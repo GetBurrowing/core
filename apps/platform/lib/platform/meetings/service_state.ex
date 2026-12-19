@@ -814,7 +814,12 @@ defmodule Platform.Meetings.ServiceState do
     Phoenix.PubSub.broadcast(Platform.PubSub, MeetingsPubSub.service_topic(room_id), event)
   end
 
-  defp humans_present?(%Room{id: room_id}) do
+  @doc """
+  Whether at least one human is active in `room`: the test the presence
+  check uses, shared with `Platform.Meetings.TranscriberRedispatcher`. A
+  plain read; it does not go through this process.
+  """
+  def humans_present?(%Room{id: room_id}) do
     room_id |> Meetings.active_participants() |> Enum.any?(&(not is_nil(&1.user_id)))
   end
 

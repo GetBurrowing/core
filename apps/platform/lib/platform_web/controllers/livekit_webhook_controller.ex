@@ -122,6 +122,9 @@ defmodule PlatformWeb.LivekitWebhookController do
     # would leak as "active" forever once the join-path activation lands.
     room_row = lookup_room(params)
 
+    # Task 01a2865d stage 2: a finished room needs no transcriber.
+    if room_row, do: note_room_closed(room_row)
+
     case room_row do
       %Meetings.Room{status: status} = active_room when status in ["active", "recording"] ->
         Meetings.finish_room(active_room)
@@ -667,12 +670,27 @@ defmodule PlatformWeb.LivekitWebhookController do
 
   # Task 01a223a2 stage 3: the room's service state hears every join (its
   # first sight seeds it from Readiness) and the transcriber's own joins and
-  # leaves. Never fails the webhook.
+  # leaves; the re-dispatch loop hears them too. Never fails the webhook.
+  defp note_room_closed(%Meetings.Room{id: room_id}) do
+    Platform.Meetings.TranscriberRedispatcher.room_closed(room_id)
+  rescue
+    error ->
+      Logger.warning("[LiveKit] transcriber re-dispatch stop failed: #{Exception.message(error)}")
+      :ok
+  end
+
   defp note_service_presence(room, participant, joined?) do
     _ = Platform.Meetings.ServiceState.open(room)
 
-    if Meetings.transcriber_participant?(participant),
-      do: Platform.Meetings.ServiceState.transcriber_present(room, joined?)
+    if Meetings.transcriber_participant?(participant) do
+      Platform.Meetings.ServiceState.transcriber_present(room, joined?)
+
+      # Task 01a2865d stage 2: a transcriber job that ended while humans are
+      # still in the room is dispatched again until its join is seen.
+      if joined?,
+        do: Platform.Meetings.TranscriberRedispatcher.transcriber_joined(room),
+        else: Platform.Meetings.TranscriberRedispatcher.transcriber_left(room)
+    end
 
     :ok
   rescue
