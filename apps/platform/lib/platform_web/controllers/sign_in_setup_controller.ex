@@ -20,18 +20,67 @@ defmodule PlatformWeb.SignInSetupController do
 
   def complete(conn, %{"code" => code}) when is_binary(code) do
     code = String.trim(code)
+    pending = get_session(conn, :email_setup)
 
     with true <- EmailSetup.mail_available?(),
-         :ok <- EmailSetupRateLimit.verify(limiter_ip(conn)),
-         {:ok, %Platform.SignInAdmin.PocketId.Token{value: token}} <-
-           EmailSetup.complete(get_session(conn, :email_setup), code) do
-      conn |> delete_session(:email_setup) |> PlatformWeb.AuthController.setup_code_login(token)
+         :ok <- EmailSetupRateLimit.verify(limiter_ip(conn)) do
+      case EmailSetup.complete(pending, code) do
+        {:ok, %Platform.SignInAdmin.PocketId.Token{value: token}} ->
+          conn
+          |> delete_session(:email_setup)
+          |> PlatformWeb.AuthController.setup_code_login(token)
+          |> remember_redirect(pending)
+
+        {:repeat, _challenge_id} ->
+          repeat_redirect(conn, pending)
+
+        _ ->
+          refuse(conn)
+      end
     else
-      _ -> conn |> put_status(:bad_request) |> page(sent?: true, error?: true)
+      _ -> refuse(conn)
     end
   end
 
-  def complete(conn, _), do: conn |> put_status(:bad_request) |> page(sent?: true, error?: true)
+  def complete(conn, _), do: refuse(conn)
+
+  # The first redeem's answer is remembered before it is returned, so a
+  # browser that dropped it and submits the same code again gets the same
+  # redirect, with nothing minted again.
+  defp remember_redirect(%Plug.Conn{status: 302} = conn, pending) do
+    case get_resp_header(conn, "location") do
+      [location] ->
+        EmailSetup.remember_redirect(pending, location, get_session(conn))
+        conn
+
+      _ ->
+        conn
+    end
+  end
+
+  defp remember_redirect(conn, _pending), do: conn
+
+  defp repeat_redirect(conn, pending) do
+    case EmailSetup.recall_redirect(pending) do
+      {:ok, location, session} ->
+        conn =
+          conn
+          |> get_session()
+          |> Map.keys()
+          |> Enum.reject(&Map.has_key?(session, &1))
+          |> Enum.reduce(conn, &delete_session(&2, &1))
+
+        session
+        |> Enum.reduce(conn, fn {key, value}, conn -> put_session(conn, key, value) end)
+        |> delete_session(:email_setup)
+        |> redirect(external: location)
+
+      :error ->
+        refuse(conn)
+    end
+  end
+
+  defp refuse(conn), do: conn |> put_status(:bad_request) |> page(sent?: true, error?: true)
 
   def invitation(conn, params) do
     with true <- EmailSetup.enabled?(),

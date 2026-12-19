@@ -207,7 +207,8 @@ defmodule PlatformWeb.SignInSetupControllerTest do
     assert get_session(completed, :email_setup) == nil
     refute get_session(completed, :post_login_path)
     assert Repo.get!(Accounts.User, user.id).sign_in_link_expires_at
-    assert {:error, :invalid} = EmailSetup.complete(pending, code)
+    # The same browser repeating the redeemed code is a repeat, never a mint.
+    assert {:repeat, _} = EmailSetup.complete(pending, code)
     claims = %{"sub" => user.oidc_sub, "email" => user.email, "name" => user.name}
 
     Application.put_env(
@@ -542,7 +543,7 @@ defmodule PlatformWeb.SignInSetupControllerTest do
 
     results = Enum.map(tasks, &Task.await(&1, 5_000))
     assert Enum.count(results, &match?({:ok, %PocketId.Token{}}, &1)) == 1
-    assert Enum.count(results, &(&1 == {:error, :invalid})) == 1
+    assert Enum.count(results, &match?({:repeat, _}, &1)) == 1
     assert_received :provider_token_minted
     refute_received :provider_token_minted
   end
@@ -716,6 +717,211 @@ defmodule PlatformWeb.SignInSetupControllerTest do
       request_code(build_conn(), user)
       refute_receive {:mail_test_adapter, _, _}, 300
       refute_received {:setup_delivery, _, _}
+    end
+  end
+
+  describe "a repeat submit of the redeemed code from the same browser (task 01a28f90)" do
+    defp counting_interaction_stub do
+      pid = self()
+
+      Req.Test.stub(Platform.OIDC, fn conn ->
+        send(pid, :interaction_begun)
+
+        conn
+        |> Plug.Conn.put_resp_header(
+          "location",
+          "/interaction?interaction=e8a7f28d-4e78-4f21-bec0-53dc068d471f"
+        )
+        |> Plug.Conn.send_resp(302, "")
+      end)
+    end
+
+    defp code_requested(conn, user) do
+      provider(user)
+      counting_interaction_stub()
+      sent = post(conn, "/auth/email/setup", %{email: user.email})
+      assert delivered(sent) == :sent
+      assert_receive {:mail_test_adapter, mail, _}, 2_000
+      {sent, mailed_code(mail)}
+    end
+
+    defp redeem(sent, code), do: sent |> recycle() |> post("/auth/email/complete", %{code: code})
+
+    defp attempts(sent),
+      do: Repo.get!(Platform.SignIn.SetupChallenge, get_session(sent, :email_setup).id).attempts
+
+    test "same cookie jar, same code: both get the byte-identical 302 and nothing is minted twice",
+         %{conn: conn, user: user} do
+      {sent, code} = code_requested(conn, user)
+
+      {[first, second], log} =
+        ExUnit.CaptureLog.with_log(fn -> [redeem(sent, code), redeem(sent, code)] end)
+
+      assert first.status == 302
+      assert second.status == 302
+      [location] = get_resp_header(first, "location")
+      assert location =~ "/lc/" <> @code
+      assert get_resp_header(second, "location") == [location]
+      assert_received :provider_token_minted
+      refute_received :provider_token_minted
+      assert_received :interaction_begun
+      refute_received :interaction_begun
+
+      for key <- [
+            :oidc_session_params,
+            :post_login_path,
+            :signed_in_with_email_code,
+            PlatformWeb.LoginOrigin.session_key()
+          ] do
+        assert get_session(second, key) == get_session(first, key), "#{key} differs"
+      end
+
+      assert get_session(second, :oidc_session_params).state
+      assert get_session(second, :email_setup) == nil
+      # The remembered redirect is a bearer secret: never logged.
+      refute log =~ @code
+      refute log =~ "/lc/"
+    end
+
+    test "the remembered redirect is kept out of process state and inspect output",
+         %{conn: conn, user: user} do
+      {sent, code} = code_requested(conn, user)
+      assert redeem(sent, code).status == 302
+      table = Platform.SignIn.EmailSetupRateLimit.redirects_table()
+      assert :ets.info(table, :protection) == :protected
+      assert :sys.get_state(Platform.SignIn.EmailSetupRateLimit) == nil
+      [{_id, _expires_at, entry}] = :ets.lookup(table, get_session(sent, :email_setup).id)
+      assert entry.location =~ @code
+      refute inspect(entry) =~ @code
+      refute inspect(entry) =~ "state"
+      refute inspect(:ets.tab2list(table)) =~ @code
+    end
+
+    test "another cookie jar, or another binding, with the redeemed code is refused and mints nothing",
+         %{conn: conn, user: user} do
+      {sent, code} = code_requested(conn, user)
+      pending = get_session(sent, :email_setup)
+      assert redeem(sent, code).status == 302
+      assert_received :provider_token_minted
+      assert_received :interaction_begun
+
+      assert post(build_conn(), "/auth/email/complete", %{code: code}).status == 400
+
+      other_binding = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+
+      foreign =
+        build_conn()
+        |> init_test_session(email_setup: %{pending | binding: other_binding})
+        |> post("/auth/email/complete", %{code: code})
+
+      assert foreign.status == 400
+      assert EmailSetup.recall_redirect(%{pending | binding: other_binding}, 0) == :error
+      refute_received :provider_token_minted
+      refute_received :interaction_begun
+    end
+
+    test "a foreign browser holding the redeemed code burns nothing and leaves the owner's repeat open",
+         %{conn: conn, user: user} do
+      {sent, code} = code_requested(conn, user)
+      pending = get_session(sent, :email_setup)
+      first = redeem(sent, code)
+      assert first.status == 302
+      [location] = get_resp_header(first, "location")
+      table = Platform.SignIn.EmailSetupRateLimit.redirects_table()
+      before = attempts(sent)
+      assert [{_, _, %Platform.SignIn.RedeemedRedirect{}}] = :ets.lookup(table, pending.id)
+
+      # No :email_setup session at all.
+      assert post(build_conn(), "/auth/email/complete", %{code: code}).status == 400
+
+      # Another challenge's binding, same challenge id, same correct code.
+      other_binding = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+
+      foreign =
+        build_conn()
+        |> init_test_session(email_setup: %{pending | binding: other_binding})
+        |> post("/auth/email/complete", %{code: code})
+
+      assert foreign.status == 400
+      assert attempts(sent) == before
+      assert [{_, _, %Platform.SignIn.RedeemedRedirect{}}] = :ets.lookup(table, pending.id)
+
+      again = redeem(sent, code)
+      assert again.status == 302
+      assert get_resp_header(again, "location") == [location]
+      assert attempts(sent) == before
+
+      assert_received :provider_token_minted
+      refute_received :provider_token_minted
+    end
+
+    test "after the 120 s window the repeat is refused", %{conn: conn, user: user} do
+      {sent, code} = code_requested(conn, user)
+      assert redeem(sent, code).status == 302
+      assert_received :provider_token_minted
+      id = get_session(sent, :email_setup).id
+      earlier = DateTime.add(DateTime.utc_now(), -121, :second)
+
+      Repo.update_all(from(c in Platform.SignIn.SetupChallenge, where: c.id == ^id),
+        set: [consumed_at: earlier]
+      )
+
+      assert redeem(sent, code).status == 400
+      refute_received :provider_token_minted
+    end
+
+    test "a wrong code on the repeat path counts toward the burn and closes the path",
+         %{conn: conn, user: user} do
+      {sent, code} = code_requested(conn, user)
+      assert redeem(sent, code).status == 302
+      assert_received :provider_token_minted
+      before = attempts(sent)
+      assert redeem(sent, "WRONGCODE").status == 400
+      assert attempts(sent) > before
+      after_wrong = attempts(sent)
+      assert redeem(sent, code).status == 400
+      assert attempts(sent) >= after_wrong
+      refute_received :provider_token_minted
+    end
+
+    test "a repeat that arrives while the first redeem is still minting waits for its redirect",
+         %{conn: conn, user: user} do
+      {sent, code} = code_requested(conn, user)
+      pending = get_session(sent, :email_setup)
+      assert {:ok, _token} = EmailSetup.complete(pending, code)
+      assert EmailSetup.recall_redirect(pending, 0) == :error
+      waiting = Task.async(fn -> EmailSetup.recall_redirect(pending, 2_000) end)
+      assert :ok = EmailSetup.remember_redirect(pending, "https://idp.example.test/lc/X", %{})
+      assert {:ok, "https://idp.example.test/lc/X", %{}} = Task.await(waiting, 3_000)
+    end
+
+    test "the sweep drops redeemed redirects and closed tombstones once their deadline passes" do
+      alias Platform.SignIn.{EmailSetupRateLimit, RedeemedRedirect}
+      table = EmailSetupRateLimit.redirects_table()
+      now_ms = System.system_time(:millisecond)
+      [past, live, closed] = for _ <- 1..3, do: Ecto.UUID.generate()
+
+      entry = fn id, expires_at ->
+        %RedeemedRedirect{
+          challenge_id: id,
+          binding_digest: "d",
+          expires_at: expires_at,
+          location: "/lc/x",
+          session: %{}
+        }
+      end
+
+      # Deadlines stored as the real path stores them: unix milliseconds.
+      :ok = EmailSetupRateLimit.store_redirect(entry.(past, now_ms - 1_000))
+      :ok = EmailSetupRateLimit.store_redirect(entry.(live, now_ms + 120_000))
+      :ok = EmailSetupRateLimit.close_redirect(closed, now_ms - 1_000)
+
+      send(EmailSetupRateLimit, :sweep)
+      _ = :sys.get_state(EmailSetupRateLimit)
+
+      assert :ets.lookup(table, past) == []
+      assert :ets.lookup(table, closed) == []
+      assert [{^live, _, %RedeemedRedirect{}}] = :ets.lookup(table, live)
     end
   end
 end

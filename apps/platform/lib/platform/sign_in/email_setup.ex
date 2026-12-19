@@ -20,7 +20,7 @@ defmodule Platform.SignIn.EmailSetup do
   alias Platform.{Accounts, Repo}
   alias Platform.Mail.System, as: SystemMail
   alias Platform.SignInAdmin.{Config, PocketId}
-  alias Platform.SignIn.{EmailSetupRateLimit, SetupChallenge}
+  alias Platform.SignIn.{EmailSetupRateLimit, RedeemedRedirect, SetupChallenge}
 
   def enabled?,
     do:
@@ -60,14 +60,37 @@ defmodule Platform.SignIn.EmailSetup do
     end
   end
 
+  # A repeat submit of the redeemed code from the same browser (same signed
+  # `:email_setup` session) within this many milliseconds of the redeem gets
+  # the first redirect again instead of a refusal. A browser can drop the
+  # first response, and the person presses Continue again.
+  @repeat_window_ms 120_000
+
+  @doc """
+  Redeems an emailed code. Returns `{:ok, token}` for the first redeem,
+  `{:repeat, challenge_id}` when the same browser repeats the redeemed code
+  inside the repeat window (nothing is minted; see `recall_redirect/2`), and
+  `{:error, :invalid}` otherwise.
+  """
   def complete(%{id: id, binding: binding}, code)
       when is_binary(binding) and is_binary(code) and byte_size(binding) <= 128 and
              byte_size(code) <= 64 do
     with true <- mail_available?(),
-         true <- Platform.UUID.valid?(id),
-         {:ok, %SetupChallenge{user_id: user_id, email_hash: email_hash}} <-
-           consume(id, binding, String.upcase(String.trim(code))),
-         %Accounts.User{archived_at: nil} = user <- Accounts.get_user(user_id),
+         true <- Platform.UUID.valid?(id) do
+      case consume(id, binding, String.upcase(String.trim(code))) do
+        {:ok, {:repeat, challenge_id}} -> {:repeat, challenge_id}
+        {:ok, %SetupChallenge{} = row} -> mint(row)
+        _ -> {:error, :invalid}
+      end
+    else
+      _ -> {:error, :invalid}
+    end
+  end
+
+  def complete(_, _), do: {:error, :invalid}
+
+  defp mint(%SetupChallenge{user_id: user_id, email_hash: email_hash}) do
+    with %Accounts.User{archived_at: nil} = user <- Accounts.get_user(user_id),
          true <- digest(String.downcase(String.trim(user.email))) == email_hash,
          {:ok, _identity, passkeys} <- eligible(user),
          {:ok, %PocketId.Token{} = token} <- PocketId.one_time_token(user.oidc_sub),
@@ -83,29 +106,115 @@ defmodule Platform.SignIn.EmailSetup do
     end
   end
 
-  def complete(_, _), do: {:error, :invalid}
-
   defp consume(id, binding, code) do
     Repo.transaction(fn ->
       row = Repo.one(from(c in SetupChallenge, where: c.id == ^id, lock: "FOR UPDATE"))
       now = DateTime.utc_now()
 
-      if row && is_nil(row.consumed_at) && row.attempts < 5 &&
-           DateTime.after?(row.expires_at, now) &&
-           Plug.Crypto.secure_compare(row.binding_hash, digest(binding)) do
-        matches = Plug.Crypto.secure_compare(row.code_hash, code_hash(binding, code))
+      cond do
+        row && is_nil(row.consumed_at) && row.attempts < 5 &&
+          DateTime.after?(row.expires_at, now) &&
+            Plug.Crypto.secure_compare(row.binding_hash, digest(binding)) ->
+          matches = Plug.Crypto.secure_compare(row.code_hash, code_hash(binding, code))
 
-        row =
-          Repo.update!(
-            Ecto.Changeset.change(row,
-              attempts: row.attempts + 1,
-              consumed_at: if(matches, do: now, else: nil)
+          row =
+            Repo.update!(
+              Ecto.Changeset.change(row,
+                attempts: row.attempts + 1,
+                consumed_at: if(matches, do: now, else: nil)
+              )
             )
-          )
 
-        if matches && row.user_id, do: row, else: nil
+          if matches && row.user_id, do: row, else: nil
+
+        row && repeatable?(row, binding, now) ->
+          if Plug.Crypto.secure_compare(row.code_hash, code_hash(binding, code)) do
+            {:repeat, row.id}
+          else
+            # A wrong guess on the repeat path still counts, and closes it.
+            Repo.update!(Ecto.Changeset.change(row, attempts: row.attempts + 1))
+            EmailSetupRateLimit.close_redirect(row.id, repeat_deadline(row))
+            nil
+          end
+
+        true ->
+          nil
       end
     end)
+  end
+
+  defp repeatable?(%SetupChallenge{consumed_at: %DateTime{} = at} = row, binding, now) do
+    elapsed = DateTime.diff(now, at, :millisecond)
+
+    elapsed >= 0 and elapsed < @repeat_window_ms and DateTime.after?(row.expires_at, now) and
+      Plug.Crypto.secure_compare(row.binding_hash, digest(binding))
+  end
+
+  defp repeatable?(_row, _binding, _now), do: false
+
+  defp repeat_deadline(%SetupChallenge{consumed_at: at}),
+    do: DateTime.to_unix(at, :millisecond) + @repeat_window_ms
+
+  @doc """
+  Remembers, in memory only, the redirect and session values the first redeem
+  of this browser's challenge produced, so a repeat submit gets the same
+  answer. Call it before the first response is returned. The values are
+  bearer secrets: never log or inspect them.
+  """
+  def remember_redirect(%{id: id, binding: binding}, location, session)
+      when is_binary(binding) and is_binary(location) and is_map(session) do
+    with true <- Platform.UUID.valid?(id),
+         %SetupChallenge{consumed_at: %DateTime{}} = row <- Repo.get(SetupChallenge, id),
+         true <- Plug.Crypto.secure_compare(row.binding_hash, digest(binding)) do
+      EmailSetupRateLimit.store_redirect(%RedeemedRedirect{
+        challenge_id: id,
+        binding_digest: digest(binding),
+        expires_at: repeat_deadline(row),
+        location: location,
+        session: session
+      })
+    else
+      _ -> :error
+    end
+  end
+
+  def remember_redirect(_, _, _), do: :error
+
+  @doc """
+  The remembered redirect for this browser's challenge: `{:ok, location,
+  session}`, or `:error` when there is none, it expired, the repeat path was
+  closed by a wrong guess, or the binding differs. A repeat can arrive while
+  the first redeem is still minting, so a missing entry is polled for up to
+  `wait_ms`.
+  """
+  def recall_redirect(pending, wait_ms \\ 2_000)
+
+  def recall_redirect(%{id: id, binding: binding}, wait_ms) when is_binary(binding) do
+    recall(id, digest(binding), System.monotonic_time(:millisecond) + wait_ms)
+  end
+
+  def recall_redirect(_, _), do: :error
+
+  defp recall(id, binding_digest, deadline) do
+    now = System.system_time(:millisecond)
+
+    case :ets.lookup(EmailSetupRateLimit.redirects_table(), id) do
+      [{^id, expires_at, %RedeemedRedirect{} = entry}] when expires_at > now ->
+        if Plug.Crypto.secure_compare(entry.binding_digest, binding_digest),
+          do: {:ok, entry.location, entry.session},
+          else: :error
+
+      [_closed_or_expired] ->
+        :error
+
+      [] ->
+        if System.monotonic_time(:millisecond) < deadline do
+          Process.sleep(50)
+          recall(id, binding_digest, deadline)
+        else
+          :error
+        end
+    end
   end
 
   defp deliver_code(row, email, code) do
