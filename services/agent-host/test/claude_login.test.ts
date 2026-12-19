@@ -24,7 +24,7 @@ import {
   parseLoginUrl,
   type ClaudeLoginDeps,
 } from "../src/claude_login.ts";
-import { unitName, userName } from "../src/ids.ts";
+import { AGENTS_GROUP, unitName, userName } from "../src/ids.ts";
 
 const A = "01a1b365-0000-7000-8000-00000000000a";
 const FIXTURES = resolve(import.meta.dir, "fixtures");
@@ -114,7 +114,14 @@ interface Rig {
   argvs: string[][];
   violations: string[];
   restarts: string[][];
+  /** ensureAgentUser's commands (getent, useradd, id, stat, ...), answered by the fake below. */
+  admin: string[][];
+  /** Runner and spawn calls in the order they happened: "admin:<argv0>" or "spawn:<last argv>". */
+  order: string[];
 }
+
+/** The account-admin commands ensureAgentUser runs as root (users.ts): answered here, never run. */
+const ADMIN = new Set(["getent", "groupadd", "useradd", "usermod", "gpasswd", "id", "stat", "chown", "chmod", "install", "cp", "loginctl"]);
 
 class StubHost extends Host {
   override async observe(agentId: string): Promise<Observation> {
@@ -124,7 +131,9 @@ class StubHost extends Host {
 
 let rigs: Rig[] = [];
 
-function rig(opts: { mode?: string; plan?: string; idleMs?: number; submitWaitMs?: number } = {}): Rig {
+function rig(
+  opts: { mode?: string; plan?: string; idleMs?: number; submitWaitMs?: number; userExists?: boolean; useraddFails?: boolean } = {},
+): Rig {
   const home = mkdtempSync(join(tmpdir(), "claude-login-"));
   mkdirSync(join(home, ".stub"));
   writeFileSync(join(home, ".stub", "good_sha"), createHash("sha256").update(SENTINEL).digest("hex"));
@@ -135,6 +144,34 @@ function rig(opts: { mode?: string; plan?: string; idleMs?: number; submitWaitMs
   const violations: string[] = [];
   const restarts: string[][] = [];
   const logs: string[] = [];
+  const admin: string[][] = [];
+  const order: string[] = [];
+  // The host's account database, as far as ensureAgentUser can see it.
+  let userExists = opts.userExists ?? true;
+  const UID = "1001";
+  const fakeAdmin = (argv: string[]) => {
+    admin.push([...argv]);
+    order.push(`admin:${argv.join(" ")}`);
+    const ok = (stdout = "") => ({ exitCode: 0, stdout, stderr: "" });
+    const no = { exitCode: 2, stdout: "", stderr: "" };
+    switch (argv[0]) {
+      case "getent":
+        if (argv[1] === "group") return ok(`${AGENTS_GROUP}:x:900:\n`);
+        if (argv[2] === userName(A)) return userExists ? ok(`${userName(A)}:x:${UID}:900::/home:/bin/bash\n`) : no;
+        return no;
+      case "useradd":
+        if (opts.useraddFails) return { exitCode: 1, stdout: "", stderr: "useradd: cannot lock /etc/passwd" };
+        userExists = true;
+        return ok();
+      case "id":
+        return userExists ? ok(argv[1] === "-u" ? `${UID}\n` : "900\n") : { exitCode: 1, stdout: "", stderr: "no such user" };
+      case "stat":
+        if (!userExists) return { exitCode: 1, stdout: "", stderr: "No such file or directory" };
+        return ok(argv[2] === "%F" ? "directory\n" : `directory ${UID}\n`);
+      default:
+        return ok();
+    }
+  };
   // Every argv passes the same check the live runner makes, and is recorded.
   const check = (argv: string[]) => {
     argvs.push([...argv]);
@@ -153,6 +190,10 @@ function rig(opts: { mode?: string; plan?: string; idleMs?: number; submitWaitMs
   const real = liveRunner(new SecretRegistry());
   const runner: Runner = {
     async run(argv, o) {
+      if (ADMIN.has(argv[0]!)) {
+        assertNoSecretsInArgv(argv, secrets);
+        return fakeAdmin(argv);
+      }
       check(argv);
       if (argv[0] === "systemctl") {
         restarts.push([...argv]);
@@ -164,6 +205,7 @@ function rig(opts: { mode?: string; plan?: string; idleMs?: number; submitWaitMs
   const spawnReal = liveLoginSpawn(secrets, () => {});
   const spawn: ClaudeLoginDeps["spawn"] = (argv, cwd, onOutput) => {
     check(argv);
+    order.push(`spawn:${argv.slice(-3).join(" ")}`);
     return spawnReal(strip(argv), cwd, onOutput);
   };
   const log = (l: string) => logs.push(l);
@@ -190,7 +232,7 @@ function rig(opts: { mode?: string; plan?: string; idleMs?: number; submitWaitMs
     undefined,
     login,
   );
-  const r = { home, host, login, secrets, pushed, logs, argvs, violations, restarts };
+  const r = { home, host, login, secrets, pushed, logs, argvs, violations, restarts, admin, order };
   rigs.push(r);
   return r;
 }
@@ -206,6 +248,48 @@ afterEach(() => {
 const start = (r: Rig, ref = "s1") => r.host.handleClaudeLoginStart({ agent_id: A, ref });
 const submit = (r: Rig, code: unknown, ref = "c1") => r.host.handleClaudeLoginCode({ agent_id: A, ref, code } as Record<string, unknown>);
 const replies = (r: Rig) => r.pushed.filter((p) => p.event === "agent.claude_login").map((p) => p.payload);
+
+describe("agent.claude_login_start makes the agent's user first (01a289c9 stage 3)", () => {
+  const useradds = (r: Rig) => r.admin.filter((a) => a[0] === "useradd");
+
+  test("a never-prepared agent: useradd agent-<id> runs BEFORE the claude auth login spawn, and the reply is url", async () => {
+    const r = rig({ userExists: false });
+    await start(r);
+    expect(useradds(r)).toHaveLength(1);
+    const ua = useradds(r)[0]!;
+    expect(ua.at(-1)).toBe(userName(A));
+    expect(ua).toContain("--create-home");
+    expect(ua[ua.indexOf("--gid") + 1]).toBe(AGENTS_GROUP);
+    const iUseradd = r.order.findIndex((o) => o.startsWith("admin:useradd "));
+    const iSpawn = r.order.findIndex((o) => o === "spawn:auth login --claudeai");
+    expect(iUseradd).toBeGreaterThanOrEqual(0);
+    expect(iSpawn).toBeGreaterThan(iUseradd);
+    // Nothing ensureAgentUser runs comes after the spawn: the user is whole first.
+    expect(r.order.slice(iSpawn + 1).filter((o) => o.startsWith("admin:"))).toEqual([]);
+    expect(replies(r)).toHaveLength(1);
+    expect(replies(r)[0]).toMatchObject({ ref: "s1", agent_id: A, result: "url" });
+    expect(String(replies(r)[0]!.url)).toMatch(LOGIN_URL);
+  });
+
+  test("an agent whose user exists: no useradd, the reply is url", async () => {
+    const r = rig({ userExists: true });
+    await start(r);
+    expect(r.admin.some((a) => a[0] === "getent" && a[1] === "passwd")).toBe(true);
+    expect(useradds(r)).toEqual([]);
+    expect(replies(r)[0]).toMatchObject({ ref: "s1", agent_id: A, result: "url" });
+  });
+
+  test("useradd fails: the reply is failed at once, nothing is spawned, and the log names the step", async () => {
+    const r = rig({ userExists: false, useraddFails: true });
+    await start(r);
+    expect(useradds(r)).toHaveLength(1);
+    expect(replies(r)).toEqual([{ ref: "s1", agent_id: A, result: "failed" }]);
+    expect(r.order.filter((o) => o.startsWith("spawn:"))).toEqual([]);
+    expect(r.argvs).toEqual([]);
+    expect(r.login.pending(A)).toBe(false);
+    expect(r.logs).toContain(`agent ${A}: claude login: could not create its user (Error)`);
+  });
+});
 
 describe("agent.claude_login_start", () => {
   test("replies {ref, agent_id, result: url, url} with the stub's claude.com URL, and nothing else is pushed", async () => {
