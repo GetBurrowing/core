@@ -38,7 +38,9 @@ defmodule PlatformWeb.Components.InboxItemKindLabelTest do
     # Task 01a24683 stage 2: a new kind, a held update waiting for an admin.
     "update_held" => "Update waiting",
     # Task 01a27560 stage 3: a new kind, an agent's sign-in needs renewing.
-    "agent_sign_in_expired" => "Sign-in expired"
+    "agent_sign_in_expired" => "Sign-in expired",
+    # Task 01a28658 stage 1: a new kind, a meeting's notes stopped at the cap.
+    "meeting_completion_parked" => "Meeting notes stuck"
   }
 
   describe "desktop labels are unchanged" do

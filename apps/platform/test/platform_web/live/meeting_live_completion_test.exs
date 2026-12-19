@@ -412,6 +412,17 @@ defmodule PlatformWeb.MeetingLiveCompletionTest do
   defp role_agent!(role, n) do
     agent = Repo.insert!(%Agent{slug: "view-#{role}-#{n}", name: role, status: "active"})
     owner = user!("#{role}-#{n}")
+
+    # A real org member owns the runtime, so it can discover the meetings
+    # completion tools that dispatch now checks for (01a28658 stage 2).
+    %OrgMembership{}
+    |> OrgMembership.changeset(%{
+      user_id: owner.id,
+      org_id: Platform.TenancyFixtures.acme_org_id(),
+      role: "member"
+    })
+    |> Repo.insert!()
+
     {:ok, runtime} = Federation.register_runtime(owner.id, %{runtime_id: "view-#{role}-#{n}"})
     {:ok, _} = Federation.link_agent(runtime, agent)
     :ok = Roles.unassign_role(role)

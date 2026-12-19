@@ -1078,7 +1078,10 @@ defmodule Platform.InboxTest do
                "content_report",
                # Task 01a24683 stage 2: the held-update notice points at
                # /admin/updates, where it is acted on; opening acknowledges it.
-               "update_held"
+               "update_held",
+               # Task 01a28658 stage 1: the parked-notes notice is read, and
+               # the fix is a role reassignment elsewhere; opening acknowledges it.
+               "meeting_completion_parked"
              ]
 
       assert Inbox.action_kinds() == [

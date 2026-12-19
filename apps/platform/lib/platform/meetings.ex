@@ -8408,6 +8408,10 @@ defmodule Platform.Meetings do
         # after the merge so it names this canvas (task 01a18ab4 stage 2).
         {:ok, prompt} = Platform.Meetings.CompletionPrompt.render(:triage, payload, meeting)
 
+        # "Delivery N of 5 …" (task 01a28658 stage 1): the attempt comes from
+        # `dispatch_payload_with_meeting/1`; no run means no line.
+        prompt = Platform.Meetings.CompletionPrompt.prepend_delivery(prompt, :triage, payload)
+
         Platform.Federation.dispatch_triage_attention(
           agent_id,
           Map.put(payload, :prompt, prompt)

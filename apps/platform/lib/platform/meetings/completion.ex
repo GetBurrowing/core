@@ -18,6 +18,17 @@ defmodule Platform.Meetings.Completion do
   }
 
   alias Platform.Chat.Canvas
+  alias Platform.Responsibilities.RuntimeGate
+
+  # Task 01a28658 stage 1: redelivery is bounded. A role-phase (scribe, then
+  # triage) gets at most this many DELIVERED frames; a failed delivery (role
+  # unassigned, runtime offline, empty prompt) does not count. The wait before
+  # delivery n+1 is `@first_backoff_seconds * 2^(n-1)`: 2, 4, 8, 16 minutes,
+  # and after the last one the same 32-minute wait before the run parks.
+  @max_delivery_attempts 5
+  @first_backoff_seconds 120
+
+  @parked_statuses ~w(scribe_failed triage_failed)
 
   # Only a real meeting opens a completion run: a `dm_call` (ADR 0067) has no
   # scribe, triage, brief synthesis or briefing canvas, so it answers like a
@@ -173,11 +184,18 @@ defmodule Platform.Meetings.Completion do
           {:error, :canvas_mismatch}
 
         true ->
+          # Scribe → triage hands the run to a new role-phase with its own
+          # delivery budget. A repeated scribe callback on a run already in
+          # triage keeps triage's count, so it cannot reset a triage park.
+          phase_reset =
+            if run.status in ["triage_pending", "triage_dispatched", "triage_failed"],
+              do: [],
+              else: [dispatch_attempts: 0, dispatched_agent_id: nil] ++ unparked()
+
           run =
-            save(run,
-              canvas_id: canvas.id,
-              status: "triage_pending",
-              last_error: nil
+            save(
+              run,
+              [canvas_id: canvas.id, status: "triage_pending", last_error: nil] ++ phase_reset
             )
 
           :ok = synthesis_changed(meeting.id, run.id, run.snapshot_hash, "pending")
@@ -192,7 +210,7 @@ defmodule Platform.Meetings.Completion do
       callback(agent_id, "triage_officer", params, fn run, meeting, canvas ->
         with true <- run.canvas_id == canvas.id || {:error, :canvas_mismatch},
              true <-
-               run.status in ["triage_pending", "triage_dispatched", "filed"] ||
+               run.status in ["triage_pending", "triage_dispatched", "triage_failed", "filed"] ||
                  {:error, :scribe_incomplete},
              items when is_list(items) <- params["action_items"],
              :ok <- validate_priorities(items),
@@ -246,10 +264,13 @@ defmodule Platform.Meetings.Completion do
             end)
 
           run =
-            save(run,
-              item_results: ledger,
-              status: if(errors == [], do: "filed", else: "triage_pending"),
-              last_error: if(errors == [], do: nil, else: Enum.join(errors, "; "))
+            save(
+              run,
+              [
+                item_results: ledger,
+                status: if(errors == [], do: "filed", else: "triage_pending"),
+                last_error: if(errors == [], do: nil, else: Enum.join(errors, "; "))
+              ] ++ if(errors == [], do: unparked(), else: [])
             )
 
           result(run)
@@ -452,21 +473,37 @@ defmodule Platform.Meetings.Completion do
         run =
           if snapshot_hash(run, snap) != run.snapshot_hash,
             do:
-              save(run,
-                snapshot: snap,
-                snapshot_hash: snapshot_hash(run, snap),
-                transcript_id: transcript.id,
-                status: "scribe_pending",
-                dispatched_at: nil
+              save(
+                run,
+                [
+                  snapshot: snap,
+                  snapshot_hash: snapshot_hash(run, snap),
+                  transcript_id: transcript.id,
+                  status: "scribe_pending",
+                  dispatched_at: nil,
+                  dispatch_attempts: 0,
+                  dispatched_agent_id: nil
+                ] ++ unparked()
               ),
             else: run
+
+        run = maybe_unpark(run)
 
         cond do
           run.status == "filed" ->
             result(run)
 
-          run.dispatched_at && DateTime.diff(DateTime.utc_now(), run.dispatched_at) < 120 ->
+          # A parked run sends nothing until its role holder changes or a new
+          # snapshot arrives (both handled above). Its one notice is retried
+          # here only if the first emit did not land.
+          run.status in @parked_statuses ->
+            notify_parked(run, meeting)
+
+          backing_off?(run) ->
             result(run)
+
+          run.dispatch_attempts >= @max_delivery_attempts ->
+            park(run, meeting)
 
           run.canvas_id && run.status in ["triage_pending", "triage_dispatched"] ->
             dispatch_triage(run, meeting)
@@ -474,10 +511,12 @@ defmodule Platform.Meetings.Completion do
           true ->
             dispatch(
               run,
+              meeting,
               "meeting_scribe",
               fn agent ->
                 payload = payload(run, meeting)
                 {:ok, prompt} = CompletionPrompt.render(:scribe, payload, meeting)
+                prompt = CompletionPrompt.prepend_delivery(prompt, :scribe, payload)
 
                 Platform.Federation.dispatch_scribe_attention(
                   agent,
@@ -555,9 +594,10 @@ defmodule Platform.Meetings.Completion do
       (is_nil(meeting.ended_at) or DateTime.compare(started_at, meeting.ended_at) != :gt)
   end
 
-  defp dispatch_triage(run, _meeting) do
+  defp dispatch_triage(run, meeting) do
     dispatch(
       run,
+      meeting,
       "triage_officer",
       fn _agent ->
         Meetings.on_scribe_canvas_created(
@@ -601,19 +641,180 @@ defmodule Platform.Meetings.Completion do
       source_transcript_ids: run.snapshot["source_transcript_ids"],
       accepted_action_candidates: accepted_actions(meeting),
       candidate_provenance_instructions:
-        "For each accepted_action_candidates entry, preserve its id in the final checklist note and submit that id in candidate_ids on the matching meeting_triage_file action item. #{Platform.Meetings.CandidateGuidance.sentence()}"
+        "For each accepted_action_candidates entry, preserve its id in the final checklist note and submit that id in candidate_ids on the matching meeting_triage_file action item. #{Platform.Meetings.CandidateGuidance.sentence()}",
+      delivery_attempt: (run.dispatch_attempts || 0) + 1,
+      max_delivery_attempts: @max_delivery_attempts
     }
 
-  defp dispatch(run, role, fun, status) do
+  @doc "The most frames one role-phase of a completion run is delivered."
+  def max_delivery_attempts, do: @max_delivery_attempts
+
+  @doc """
+  Seconds to wait after delivery `n` (n >= 1) before the next one, or before
+  parking once `n` is the last: 120 s * 2^(n-1).
+  """
+  def backoff_seconds(n) when is_integer(n) and n >= 1,
+    do: @first_backoff_seconds * Integer.pow(2, n - 1)
+
+  defp backing_off?(%CompletionRun{dispatched_at: nil}), do: false
+  defp backing_off?(%CompletionRun{dispatch_attempts: n}) when n < 1, do: false
+
+  defp backing_off?(run),
+    do:
+      DateTime.diff(DateTime.utc_now(), run.dispatched_at) <
+        backoff_seconds(run.dispatch_attempts)
+
+  defp unparked, do: [parked_at: nil, parked_reason: nil, parked_notified_at: nil]
+
+  defp phase_role("scribe_failed"), do: "meeting_scribe"
+  defp phase_role("triage_failed"), do: "triage_officer"
+
+  defp phase_role(status) when status in ["triage_pending", "triage_dispatched"],
+    do: "triage_officer"
+
+  defp phase_role(_), do: "meeting_scribe"
+
+  # A parked run whose role now has a different holder starts that phase over:
+  # attempts back to zero, parked fields cleared, and it dispatches this sweep.
+  # A run parked because its holder could not call the completion tool is
+  # re-checked every sweep: once the same holder can call it, the run resumes
+  # with its delivery count untouched (the park never spent a delivery).
+  defp maybe_unpark(%CompletionRun{status: status} = run) when status in @parked_statuses do
+    role = phase_role(status)
+    holder = Platform.Roles.agent_id_for_role(role)
+    resumed = if(status == "scribe_failed", do: "scribe_pending", else: "triage_pending")
+
+    cond do
+      holder && holder != run.dispatched_agent_id ->
+        save(
+          run,
+          [status: resumed, dispatch_attempts: 0, dispatched_at: nil] ++ unparked()
+        )
+
+      holder && capability_park?(run) && is_nil(RuntimeGate.missing_tool(role, holder)) ->
+        save(run, [status: resumed, dispatched_at: nil] ++ unparked())
+
+      true ->
+        run
+    end
+  end
+
+  defp maybe_unpark(run), do: run
+
+  defp capability_park?(run),
+    do: run.parked_reason == capability_reason(phase_role(run.status))
+
+  defp capability_reason("triage_officer"),
+    do: "the triage officer can't call meeting_triage_file"
+
+  defp capability_reason(_), do: "the scribe can't call meeting_scribe_complete"
+
+  # The holder cannot call the phase's completion tool, so a frame would only
+  # loop. Park at once without spending a delivery; one notice, same guard.
+  defp park_incapable(run, meeting, role, agent_id) do
+    run
+    |> save(
+      status: if(role == "triage_officer", do: "triage_failed", else: "scribe_failed"),
+      dispatched_at: nil,
+      dispatched_agent_id: agent_id,
+      parked_at: DateTime.utc_now(),
+      parked_reason: capability_reason(role)
+    )
+    |> notify_parked(meeting)
+  end
+
+  defp park(run, meeting) do
+    {status, reason} =
+      if phase_role(run.status) == "triage_officer",
+        do:
+          {"triage_failed",
+           "triage could not finish: no meeting_triage_file after #{@max_delivery_attempts} deliveries"},
+        else:
+          {"scribe_failed",
+           "scribe could not finish: no meeting_scribe_complete after #{@max_delivery_attempts} deliveries"}
+
+    run
+    |> save(status: status, parked_at: DateTime.utc_now(), parked_reason: reason)
+    |> notify_parked(meeting)
+  end
+
+  # One notice per park, sent inside the caller's locked/2 transaction and
+  # guarded by `parked_notified_at`, so concurrent sweeps cannot both send it.
+  # The stamp is written only when the row landed; a failed emit is retried on
+  # the next sweep rather than silently dropped.
+  defp notify_parked(%CompletionRun{parked_notified_at: nil} = run, meeting) do
+    with user_id when is_binary(user_id) <- parked_recipient(meeting),
+         {:ok, _item} <- Platform.Inbox.emit(parked_notice(run, meeting, user_id)) do
+      run |> save(parked_notified_at: DateTime.utc_now()) |> result()
+    else
+      _ -> result(run)
+    end
+  end
+
+  defp notify_parked(run, _meeting), do: result(run)
+
+  # The person who ran the meeting is the one waiting for its notes; the
+  # install's first admin is the fallback `SignInNotices` already uses.
+  defp parked_recipient(meeting) do
+    meeting.started_by_user_id || meeting.created_by_user_id ||
+      case Platform.Accounts.install_admins() do
+        [%{id: id} | _] -> id
+        [] -> nil
+      end
+  end
+
+  defp parked_notice(run, meeting, user_id) do
+    role = phase_role(run.status)
+    role_name = if role == "triage_officer", do: "triage officer", else: "scribe"
+
+    agent =
+      case run.dispatched_agent_id && Platform.Agents.get_agent(run.dispatched_agent_id) do
+        %{name: name} when is_binary(name) -> name
+        _ -> "the #{role_name}"
+      end
+
+    %{
+      user_id: user_id,
+      kind: "meeting_completion_parked",
+      source_type: "meeting",
+      source_id: meeting.id,
+      title: "#{meeting.name}: notes could not be finished",
+      body:
+        "The #{role_name} role (#{agent}) did not finish: #{run.parked_reason}. " <>
+          "To get the notes, reassign the role or fix the agent and it will retry.",
+      url: "/meetings?meeting=#{meeting.id}"
+    }
+  end
+
+  defp dispatch(run, meeting, role, fun, status) do
+    agent_id = Platform.Roles.agent_id_for_role(role)
+
     outcome =
-      case Platform.Roles.agent_id_for_role(role) do
-        nil -> {:error, :role_unassigned}
-        agent -> fun.(agent)
+      case agent_id do
+        nil ->
+          {:error, :role_unassigned}
+
+        agent ->
+          case RuntimeGate.missing_tool(role, agent) do
+            nil -> fun.(agent)
+            tool -> {:missing_tool, tool}
+          end
       end
 
     case outcome do
+      {:missing_tool, _tool} ->
+        park_incapable(run, meeting, role, agent_id)
+
       :ok ->
-        save(run, status: status, last_error: nil, dispatched_at: DateTime.utc_now()) |> result()
+        # Only a delivered frame counts toward the phase's budget.
+        save(run,
+          status: status,
+          last_error: nil,
+          dispatched_at: DateTime.utc_now(),
+          dispatch_attempts: (run.dispatch_attempts || 0) + 1,
+          dispatched_agent_id: agent_id
+        )
+        |> result()
 
       {:error, reason} ->
         save(run, last_error: inspect(reason), dispatched_at: nil)

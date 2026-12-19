@@ -82,7 +82,12 @@ defmodule Platform.Inbox.Item do
   # and `source_id` = the agent id. It links to the agent's sign-in screen.
   # One row per admin per episode; dismissed when the sign-in is renewed.
   # Listed on open.
-  @kinds ~w(chat_mention task_plan_review review_request_pending meeting_starting meeting_invited meeting_cancelled task_sponsor_assigned lifecycle_step_failed briefing meeting_briefing ux_decision mailbox_reassigned mail_priority content_report update_held agent_sign_in_expired)
+  # `meeting_completion_parked` (task 01a28658 stage 1) tells the person who
+  # ran a meeting (else its creator, else the first install admin) that its
+  # scribe or triage officer stopped being redelivered after the cap
+  # (`Platform.Meetings.Completion`), with `source_type: "meeting"` and
+  # `source_id` = the meeting id. One row per park. Acknowledged on open.
+  @kinds ~w(chat_mention task_plan_review review_request_pending meeting_starting meeting_invited meeting_cancelled task_sponsor_assigned lifecycle_step_failed briefing meeting_briefing ux_decision mailbox_reassigned mail_priority content_report update_held agent_sign_in_expired meeting_completion_parked)
   # `task_review` is the per-task rollup source for review-gate attention rows:
   # one durable row per (sponsor, task) regardless of how many review requests
   # the task fans out (see `Platform.Tasks.ReviewRequests`). Kept distinct from

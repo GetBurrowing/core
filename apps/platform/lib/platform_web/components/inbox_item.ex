@@ -303,7 +303,9 @@ defmodule PlatformWeb.Components.InboxItem do
     # Task 01a24683 stage 2: the host updater is holding a release for an admin.
     "update_held" => %{long: "Update waiting", short: "Update"},
     # Task 01a27560 stage 3: a native agent's sign-in needs renewing.
-    "agent_sign_in_expired" => %{long: "Sign-in expired", short: "Sign-in"}
+    "agent_sign_in_expired" => %{long: "Sign-in expired", short: "Sign-in"},
+    # Task 01a28658 stage 1: a meeting's notes stopped after the delivery cap.
+    "meeting_completion_parked" => %{long: "Meeting notes stuck", short: "Notes"}
   }
 
   @doc "The core kinds `kind_label/2` has an explicit entry for."
@@ -353,6 +355,9 @@ defmodule PlatformWeb.Components.InboxItem do
   # Task 01a24683 stage 2: a held update. A clock, not a pause (a pause reads
   # as a control someone pressed). Above the catch-all.
   def kind_icon("update_held"), do: "hero-clock"
+  # Task 01a28658 stage 1: a meeting's notes could not be finished. Above the
+  # catch-all.
+  def kind_icon("meeting_completion_parked"), do: "hero-exclamation-triangle"
 
   def kind_icon(other) do
     case Platform.Extensions.inbox_kind(other) do
