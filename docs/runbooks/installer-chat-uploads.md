@@ -89,6 +89,45 @@ host folder, `chown 1000:1000` the host folder itself instead.
 
 ## Recovering uploads lost before the fix
 
+### Get the tool
+
+An install that existed before this fix does not have
+`bin/burrow-recover-uploads`, and nothing puts it there on its own:
+
+- The updater replaces images and its own `bin/burrow-update`, nothing else.
+- `bin/burrow-host-files` (hosted and vendor-support renders) fetches the
+  file list baked into it at render time, from the core commit that render
+  was made from, and only at first boot. An existing hosted install does not
+  re-fetch, and a re-run would fetch the old commit's list, which has no
+  `burrow-recover-uploads`. There is no host-files refresh command.
+- A single-host render's files reach the server through cloud-init
+  user-data, which runs at first boot only. Rendering again does not reach a
+  running server.
+- An install managed by the `setup` CLI with a backup target gets it from
+  `setup run render`, which rewrites the install's files. The `mac` target
+  does not render it at all: run the repo copy,
+  `deployment/installer/backup/burrow-recover-uploads.sh`, with
+  `BURROW_CORE_DATA_VOLUME` set.
+
+So on an existing single-host install, hosted ones included, fetch it pinned
+to the core commit the install now runs (the core image's revision label,
+which names a commit with the fix once the updater has pulled a fixed
+image):
+
+    cd /opt/burrow && sudo docker inspect \
+      --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' \
+      "$(sudo docker compose ps -q core-platform)"
+
+    sudo curl --fail --proto '=https' --location -o /opt/burrow/bin/burrow-recover-uploads \
+      https://raw.githubusercontent.com/GetBurrowing/core/<ref>/deployment/installer/backup/burrow-recover-uploads.sh
+    sudo chmod +x /opt/burrow/bin/burrow-recover-uploads
+
+`<ref>` is the 40-hex commit the first command printed. On an install with no
+backup job there is no `backup.conf` to read, so set
+`BURROW_CORE_DATA_VOLUME=<install>_core-data` when you run it (the helper
+image then defaults to `busybox:1.36`; `BURROW_RECOVER_HELPER_IMAGE` overrides
+it).
+
 ### Why it happened
 
 Core images before task `01a15070` declared `VOLUME /data/platform/chat_uploads`.
@@ -102,11 +141,6 @@ with its uploads inside; the next `up` made a fresh, empty one. The first
 fix sit in one or more dangling volumes with 64-hex names. Nothing copies
 them forward on its own, so an operator does it with
 `bin/burrow-recover-uploads`. Nothing runs that script automatically.
-
-The script ships with the backup job. An install with no backup job has no
-`bin/burrow-recover-uploads`; run the repo copy instead,
-`deployment/installer/backup/burrow-recover-uploads.sh`, with
-`BURROW_CORE_DATA_VOLUME` set.
 
 ### List the candidates
 
