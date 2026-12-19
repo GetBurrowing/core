@@ -354,7 +354,9 @@ defmodule Platform.Role do
     # Once-per-install meeting cohost profile import (task 01a22de1).
     :cohost_profile_import,
     # Once-per-install pocket-id email login code switch (task 01a1e65e).
-    :pocket_id_email_login_code
+    :pocket_id_email_login_code,
+    # Logs the feedback installation label once at boot (task 01a28f20).
+    :feedback_installation_label_log
   ]
 
   # Web children that `Platform.Application.children/2` adds only under :web,

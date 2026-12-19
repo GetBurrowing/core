@@ -428,6 +428,7 @@ defmodule Platform.Application do
     |> maybe_add_default_space_seed(flag)
     |> maybe_add_cohost_profile_import(flag)
     |> maybe_add_pocket_id_email_login_code(flag)
+    |> maybe_add_feedback_installation_label_log(flag)
     |> ensure_task_router_watcher_after_endpoint()
     |> maybe_add_web_boot_gate(role)
     |> maybe_add_web_peer_link(role)
@@ -683,6 +684,26 @@ defmodule Platform.Application do
           Supervisor.child_spec(
             {Task, fn -> Platform.SignInAdmin.EmailLoginCodeBoot.run_at_boot() end},
             id: :pocket_id_email_login_code,
+            restart: :transient
+          )
+        ]
+    else
+      children
+    end
+  end
+
+  # Logs the install's feedback label once (task 01a28f20 stage 1), so an
+  # issue's `inst-...` label can be matched to the install that filed it.
+  # A one-shot `Task` like the seeds above; `log_installation_label/0`
+  # never raises. Disabled in config/test.exs: its first call may seed the
+  # sharing row, and tests call it directly inside the sandbox.
+  defp maybe_add_feedback_installation_label_log(children, flag) do
+    if flag.(:platform, :start_feedback_installation_label_log, true) do
+      children ++
+        [
+          Supervisor.child_spec(
+            {Task, fn -> Platform.Feedback.GithubPublisher.log_installation_label() end},
+            id: :feedback_installation_label_log,
             restart: :transient
           )
         ]

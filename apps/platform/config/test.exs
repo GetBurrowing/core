@@ -260,6 +260,8 @@ config :platform, :start_default_space_seed, false
 config :platform, :start_cohost_profile_import, false
 # Task 01a1e65e stage 2: tests call EmailLoginCodeBoot.run_at_boot/1 directly.
 config :platform, :start_pocket_id_email_login_code, false
+# Task 01a28f20 stage 1: tests call GithubPublisher.log_installation_label/0 directly.
+config :platform, :start_feedback_installation_label_log, false
 
 # ContainerPurger (task 019f4eaa stage 4): tests call `sweep/0` directly
 # inside the DataCase sandbox instead of racing a global daily ticker.

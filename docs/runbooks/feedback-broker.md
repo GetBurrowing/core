@@ -42,7 +42,7 @@ Once `FEEDBACK_POLICY` is set, an install needs nothing else:
 | --- | --- |
 | `FEEDBACK_BROKER_URL` | Use another broker. An explicit value that is not an `http(s)://host/...` URL makes feedback answer `publisher_not_configured`; it does **not** fall back to the default. |
 | `FEEDBACK_REPOSITORY` | Target another `owner/name` repository. The broker must be configured for the same one, or it answers `repository_mismatch`. |
-| `FEEDBACK_INSTALLATION_LABEL` | The install's label, shown in the issue's attribution (reduced to `A-Za-z0-9._-`). |
+| `FEEDBACK_INSTALLATION_LABEL` | Optional. The install's label, shown in the issue's attribution (reduced to `A-Za-z0-9._-`). Unset or blank means `inst-<10 hex>`, derived from the install's sharing id; the install logs it once at boot as `feedback installation label: ...`. |
 
 ## On the broker host
 

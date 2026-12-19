@@ -194,6 +194,69 @@ defmodule Platform.Feedback.GithubPublisher do
     |> Keyword.get(key)
   end
 
+  @installation_label_namespace "burrow-feedback-installation-label:v1"
+
+  @doc """
+  The label this install's issues carry in their attribution.
+
+  A non-blank `FEEDBACK_INSTALLATION_LABEL` (trimmed) wins. Unset or blank,
+  it is `default_installation_label/1` of the install's
+  `sharing_install_id`, so every install has a stable, opaque label with no
+  per-install setup. Never raises: if the sharing row cannot be read the
+  answer is `nil` and the issue says the installation is unnamed.
+  """
+  @spec installation_label() :: String.t() | nil
+  def installation_label do
+    case config(:installation_label) do
+      label when is_binary(label) ->
+        case String.trim(label) do
+          "" -> derived_installation_label()
+          trimmed -> trimmed
+        end
+
+      _ ->
+        derived_installation_label()
+    end
+  end
+
+  defp derived_installation_label do
+    default_installation_label(to_string(Platform.Sharing.get().sharing_install_id))
+  rescue
+    _ -> nil
+  end
+
+  @doc """
+  `"inst-"` plus the first 10 lowercase hex characters of
+  `sha256(namespace <> id)`. The raw id never appears in the label; only a
+  holder of the id can recompute it.
+  """
+  @spec default_installation_label(String.t()) :: String.t()
+  def default_installation_label(id) when is_binary(id) do
+    hex =
+      :sha256
+      |> :crypto.hash(@installation_label_namespace <> id)
+      |> Base.encode16(case: :lower)
+
+    "inst-" <> binary_part(hex, 0, 10)
+  end
+
+  @doc """
+  Logs this install's feedback label once, so an operator can match an
+  issue to the install that filed it. Run at boot by a one-shot task in
+  `Platform.Application`; never raises.
+  """
+  @spec log_installation_label() :: :ok
+  def log_installation_label do
+    case installation_label() do
+      label when is_binary(label) -> Logger.info("feedback installation label: #{label}")
+      _ -> Logger.info("feedback installation label: unavailable")
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  end
+
   @doc false
   # Map an HTTP status to the bounded error vocabulary.
   def http_error(status) when status in [401, 403, 404], do: {:error, :publisher_not_configured}

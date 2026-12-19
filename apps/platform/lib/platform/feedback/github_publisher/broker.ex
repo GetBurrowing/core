@@ -52,7 +52,7 @@ defmodule Platform.Feedback.GithubPublisher.Broker do
     body = %{
       repository: Keyword.fetch!(opts, :repository),
       fingerprint: fingerprint,
-      installation: installation_label(),
+      installation: GithubPublisher.installation_label(),
       submission: Keyword.fetch!(opts, :submission)
     }
 
@@ -124,19 +124,6 @@ defmodule Platform.Feedback.GithubPublisher.Broker do
     end
   rescue
     _ -> {:error, :sharing_disabled}
-  end
-
-  defp installation_label do
-    case GithubPublisher.config(:installation_label) do
-      label when is_binary(label) ->
-        case String.trim(label) do
-          "" -> nil
-          trimmed -> trimmed
-        end
-
-      _ ->
-        nil
-    end
   end
 
   @doc """

@@ -147,6 +147,32 @@ defmodule Platform.Feedback.PersonFormTest do
     assert user_id == user.id
   end
 
+  test "with no configured label the person issue carries the install's default label",
+       %{user: user} do
+    put_label(nil)
+
+    assert {:ok, %{status: "created"}} =
+             PersonForm.submit(user, problem("There is no way to cancel a meeting."))
+
+    assert [issue] = issues()
+    sharing_id = to_string(Platform.Sharing.get().sharing_install_id)
+    label = GithubPublisher.default_installation_label(sharing_id)
+
+    assert label =~ ~r/\Ainst-[0-9a-f]{10}\z/
+    assert issue["body"] =~ "Submitted by a person on installation `#{label}`."
+    refute issue["body"] =~ sharing_id
+  end
+
+  defp put_label(label) do
+    current = Application.get_env(:platform, GithubPublisher, [])
+
+    Application.put_env(
+      :platform,
+      GithubPublisher,
+      Keyword.put(current, :installation_label, label)
+    )
+  end
+
   test "an idea becomes a positive_change with the text as expected behavior", %{user: user} do
     assert {:ok, %{status: "created"}} =
              PersonForm.submit(user, %{"kind" => "idea", "text" => "Let me pin a chat."})

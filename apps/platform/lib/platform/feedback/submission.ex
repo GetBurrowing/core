@@ -461,7 +461,7 @@ defmodule Platform.Feedback.Submission do
         fingerprint: fingerprint,
         actor: actor.slug,
         source: sanitized.source,
-        installation: Map.get(actor, :installation, GithubPublisher.config(:installation_label))
+        installation: Map.get(actor, :installation, GithubPublisher.installation_label())
       })
 
     case GithubPublisher.publish(issue,

@@ -374,7 +374,14 @@ defmodule Platform.Feedback.SubmissionTest do
       refute Map.has_key?(body, "labels")
       assert body["repository"] == "GetBurrowing/core"
       assert body["fingerprint"] == fingerprint
-      assert body["installation"] == nil
+      # No label configured: the install's default `inst-<10 hex>` label,
+      # never the raw sharing id (task 01a28f20 stage 1).
+      sharing_id = to_string(Platform.Sharing.get().sharing_install_id)
+
+      assert body["installation"] ==
+               Platform.Feedback.GithubPublisher.default_installation_label(sharing_id)
+
+      refute raw =~ sharing_id
       assert {"idempotency-key", fingerprint} in headers
       refute Enum.any?(headers, fn {k, _} -> k == "authorization" end)
 
@@ -398,6 +405,18 @@ defmodule Platform.Feedback.SubmissionTest do
 
       assert {:ok, _} = Submission.submit(valid(), actor(agent))
       assert [%{"installation" => "burrow-7"}] = broker_bodies()
+    end
+
+    test "a blank configured label falls back to the default label", %{agent: agent} do
+      publisher = Platform.Feedback.GithubPublisher
+      saved = Application.get_env(:platform, publisher, [])
+      on_exit(fn -> Application.put_env(:platform, publisher, saved) end)
+
+      Application.put_env(:platform, publisher, Keyword.put(saved, :installation_label, "   "))
+
+      assert {:ok, _} = Submission.submit(valid(), actor(agent))
+      assert [%{"installation" => label}] = broker_bodies()
+      assert label =~ ~r/\Ainst-[0-9a-f]{10}\z/
     end
 
     test "wire_fields/1 round-trips through normalize/1 to the same map and fingerprint" do
