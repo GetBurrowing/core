@@ -113,7 +113,8 @@ defmodule Platform.Feedback.GithubPublisherTest do
         assert built.body =~ heading
       end
 
-      assert built.body =~ "Submitted by agent `higgins` on installation `burrow-7`."
+      assert built.body =~ "Submitted by an agent on installation `burrow-7`."
+      refute built.body =~ "higgins"
       assert built.body =~ GithubPublisher.fingerprint_marker(@fp)
       refute built.body =~ "Diagnostics"
     end
@@ -133,16 +134,47 @@ defmodule Platform.Feedback.GithubPublisherTest do
       assert built.title =~ "line one line two"
     end
 
-    test "an actor or installation label is reduced to a safe charset" do
+    test "an installation label is reduced to a safe charset" do
       built =
         GithubPublisher.build_issue(sanitized(), %{
           fingerprint: @fp,
-          actor: "evil`]( http://x )",
-          installation: nil
+          actor: nil,
+          installation: "label`]( http://a )"
         })
 
-      assert built.body =~
-               "Submitted by agent `evilhttpx` on installation `an unnamed installation`."
+      assert built.body =~ "Submitted by an agent on installation `labelhttpa`."
+    end
+
+    test "the actor is never printed, whatever it holds" do
+      built =
+        GithubPublisher.build_issue(sanitized(), %{
+          fingerprint: @fp,
+          actor: "maria-lopez",
+          installation: "label-a"
+        })
+
+      assert built.body =~ "Submitted by an agent on installation `label-a`."
+      refute built.body =~ "maria-lopez"
+      refute built.body =~ "agent `"
+    end
+
+    test "with no installation label the attribution is a plain sentence" do
+      for {source, who} <- [{"agent", "an agent"}, {"person", "a person"}] do
+        built =
+          GithubPublisher.build_issue(sanitized(), %{
+            fingerprint: @fp,
+            actor: "maria-lopez",
+            installation: nil,
+            source: source
+          })
+
+        assert built.body =~ "Submitted by #{who}."
+
+        refute built.body =~ "on installation"
+        refute built.body =~ "maria-lopez"
+        refute built.body =~ "unidentified"
+        refute built.body =~ "unnamed"
+      end
     end
 
     test "scoped diagnostics are a labelled section" do
@@ -250,6 +282,10 @@ defmodule Platform.Feedback.GithubPublisherTest do
 
   describe "Broker adapter (the installation side)" do
     setup do
+      # An unset label is derived from the sharing row, so every test here
+      # owns a sandbox rather than inheriting another test's dead shared owner.
+      owner = Ecto.Adapters.SQL.Sandbox.start_owner!(Platform.Repo, shared: true)
+      on_exit(fn -> Ecto.Adapters.SQL.Sandbox.stop_owner(owner) end)
       put_publisher(adapter: Broker, repository: "GetBurrowing/core")
       :ok
     end
@@ -295,9 +331,6 @@ defmodule Platform.Feedback.GithubPublisherTest do
     end
 
     test "an unset or blank installation label sends the install's default label" do
-      owner = Ecto.Adapters.SQL.Sandbox.start_owner!(Platform.Repo, shared: true)
-      on_exit(fn -> Ecto.Adapters.SQL.Sandbox.stop_owner(owner) end)
-
       test_pid = self()
 
       Req.Test.stub(Broker, fn conn ->

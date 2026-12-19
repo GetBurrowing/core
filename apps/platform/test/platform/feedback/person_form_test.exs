@@ -219,7 +219,8 @@ defmodule Platform.Feedback.PersonFormTest do
 
     assert [issue] = issues()
     assert issue["body"] =~ "_Submitted through Burrow `feedback_submit`."
-    assert issue["body"] =~ "Submitted by agent `#{agent.slug}`"
+    assert issue["body"] =~ "Submitted by an agent"
+    refute issue["body"] =~ agent.slug
     refute issue["body"] =~ "Submitted by a person"
   end
 
