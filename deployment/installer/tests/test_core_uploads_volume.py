@@ -15,6 +15,7 @@ Run: PYTHONPATH=deployment/installer python3 -m unittest discover -s deployment/
 """
 
 import copy
+import glob
 import json
 import os
 import posixpath
@@ -26,6 +27,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 INSTALLER = os.path.dirname(HERE)
 REPO = os.path.dirname(os.path.dirname(INSTALLER))
 DOCKERFILE = os.path.join(REPO, "apps", "platform", "Dockerfile")
+# Every image core-platform can run: core's, and each with-modules flavour
+# (apps/*/Dockerfile, e.g. core:play), whose runtime stage mirrors core's.
+IMAGE_DOCKERFILES = sorted(glob.glob(os.path.join(REPO, "apps", "*", "Dockerfile")))
 RUNTIME_EXS = os.path.join(REPO, "apps", "platform", "config", "runtime.exs")
 EXAMPLE = os.path.join(REPO, "deployment", "examples", "single-host.install.toml")
 
@@ -132,7 +136,7 @@ def final_stage_volumes(dockerfile_text, stage="app"):
         if current is not None:
             stages[current].append(stripped)
     if stage not in stages:
-        raise AssertionError(f"no `AS {stage}` stage in {DOCKERFILE}")
+        raise AssertionError(f"no `AS {stage}` stage in the Dockerfile")
     paths = []
     for instr in stages[stage]:
         m = re.match(r"(?i)^VOLUME\s+(.+)$", instr)
@@ -204,8 +208,12 @@ class ParserControls(unittest.TestCase):
 
 class ImageDeclaresNoVolumeUnderCoreMounts(unittest.TestCase):
     def test_every_golden_profile(self):
-        with open(DOCKERFILE, encoding="utf-8") as handle:
-            declared = final_stage_volumes(handle.read())
+        self.assertIn(DOCKERFILE, IMAGE_DOCKERFILES)
+        declared = []
+        for path in IMAGE_DOCKERFILES:
+            with open(path, encoding="utf-8") as handle:
+                rel = os.path.relpath(path, REPO)
+                declared += [(rel, v) for v in final_stage_volumes(handle.read())]
         seen = set()
         for case, rendered in golden_renders():
             seen.add(case)
@@ -213,11 +221,11 @@ class ImageDeclaresNoVolumeUnderCoreMounts(unittest.TestCase):
                 targets = compose_named_volume_targets(rendered.files["compose.yaml"][0], CORE)
                 # Positive control: the render does mount a named volume on core.
                 self.assertTrue(targets, f"{case}: core-platform mounts no named volume")
-                shadowing = [v for v in declared for t in targets if at_or_below(v, t)]
+                shadowing = [d for d in declared for t in targets if at_or_below(d[1], t)]
                 self.assertEqual(
                     shadowing,
                     [],
-                    f"{case}: the image's VOLUME {shadowing} sits at or below core-platform's "
+                    f"{case}: image VOLUME(s) {shadowing} sit at or below core-platform's "
                     f"named-volume target(s) {sorted(targets)}; every new container would get "
                     "a fresh anonymous volume there (#195)",
                 )
