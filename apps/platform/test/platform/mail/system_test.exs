@@ -79,6 +79,38 @@ defmodule Platform.Mail.SystemTest do
     assert config[:password] == "s3cret"
   end
 
+  describe "the X-SES-CONFIGURATION-SET header (task 01a28769)" do
+    test "a configuration_set adds exactly that header" do
+      configure(configuration_set: "burrow-install-0000test")
+      assert {:ok, _} = SystemMail.deliver("maria@example.test", "Hello", "plain", nil)
+
+      assert_received {:mail_test_adapter, email, _config}
+      assert email.headers == %{"X-SES-CONFIGURATION-SET" => "burrow-install-0000test"}
+
+      assert Platform.Mail.Mime.render(email) =~
+               ~r/^X-SES-CONFIGURATION-SET: burrow-install-0000test\r$/m
+    end
+
+    test "no configuration_set, nil or blank: no header, rendered bytes carry none" do
+      for extra <- [
+            [],
+            [configuration_set: nil],
+            [configuration_set: ""],
+            [configuration_set: "  "]
+          ] do
+        Application.delete_env(:platform, SystemMail)
+        configure(extra)
+        assert {:ok, _} = SystemMail.deliver("maria@example.test", "Hello", "plain", nil)
+
+        assert_received {:mail_test_adapter, email, _config}
+        assert email.headers == %{}, "headers for #{inspect(extra)}"
+
+        refute Platform.Mail.Mime.render(email) =~ ~r/x-ses-configuration-set/i,
+               "rendered header for #{inspect(extra)}"
+      end
+    end
+  end
+
   test "tls mode and a missing port default like a mail account" do
     configure(tls: "tls", port: nil, username: nil, password: nil)
     assert {:ok, _} = SystemMail.deliver("a@example.test", "Hi", "text", nil)
