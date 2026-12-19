@@ -294,6 +294,53 @@ defmodule Platform.Meetings.ServiceStateTest do
     assert gap["took_over"] == nil
   end
 
+  # Task 01a2865d stage 3: a transcriber sent back inside the threshold left
+  # a hole with no marker. One gap now spans the leave to the rejoin.
+  test "a rejoin under the threshold writes exactly one gap, from the leave to the rejoin",
+       %{room: room} do
+    Application.put_env(:platform, :transcriber_presence_threshold_seconds, 120)
+    human!(room)
+    ServiceState.open(room)
+
+    :ok = ServiceState.transcriber_present(room, false)
+    left_at = ServiceState.get(room.id).transcription.absent_since
+    assert %DateTime{} = left_at
+    Process.sleep(20)
+    :ok = ServiceState.transcriber_present(room, true)
+    rejoined_at = DateTime.utc_now()
+
+    state = ServiceState.get(room.id)
+    assert state.transcription.tier == :normal
+    refute Map.has_key?(state.transcription, :absent_since)
+
+    assert [gap] = gaps(room)
+    assert gap["took_over"] == "primary"
+    assert gap["started_at"] == DateTime.to_iso8601(left_at)
+    {:ok, ended_at, _} = DateTime.from_iso8601(gap["ended_at"])
+    assert DateTime.compare(left_at, ended_at) == :lt
+    assert DateTime.compare(ended_at, rejoined_at) in [:lt, :eq]
+
+    # A second join with nothing in between writes nothing more.
+    :ok = ServiceState.transcriber_present(room, true)
+    assert [_] = gaps(room)
+  end
+
+  test "a rejoin after the threshold still writes exactly one gap", %{room: room} do
+    Application.put_env(:platform, :transcriber_presence_threshold_seconds, 0)
+    human!(room)
+    ServiceState.open(room)
+
+    :ok = ServiceState.transcriber_present(room, false)
+    Process.sleep(50)
+    _ = :sys.get_state(ServiceState)
+    assert ServiceState.get(room.id).transcription.reason == :transcriber_absent
+
+    :ok = ServiceState.transcriber_present(room, true)
+    assert ServiceState.get(room.id).transcription.tier == :normal
+    assert [gap] = gaps(room)
+    refute gap["started_at"] == gap["ended_at"]
+  end
+
   # v3 stage 5 (review F3b): every source change writes a gap entry at the
   # switch, device back to primary included.
   test "every source change writes a marker at the switch, primary included", %{room: room} do

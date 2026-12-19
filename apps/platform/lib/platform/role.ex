@@ -238,6 +238,10 @@ defmodule Platform.Role do
     # ETS owner: per-room meeting service tiers. Its timer is armed only by a
     # LiveKit webhook request on this node, for the room it named (01a223a2).
     Platform.Meetings.ServiceState,
+    # ETS owner: the transcriber re-dispatch loop's status. Its timers are
+    # armed only by a LiveKit webhook request on this node, for the room it
+    # named; each tick makes one CreateDispatch call (task 01a2865d stage 2).
+    Platform.Meetings.TranscriberRedispatcher,
     # ETS owner: metered agents' per-agent guard counters, read and written on
     # the LLM relay's request path; its only timer prunes old minute keys and
     # never touches the DB (task 01a22e24 stage 3).

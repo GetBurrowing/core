@@ -314,6 +314,11 @@ defmodule Platform.Application do
          # owner whose only timer is a presence check armed by a webhook
          # request on this node, acting on the room that request named.
          Platform.Meetings.ServiceState,
+         # The transcriber's re-dispatch loop (task 01a2865d stage 2): an ETS
+         # owner of loop status only. Its timers are armed by a LiveKit
+         # webhook naming a room; each tick re-reads that room and makes one
+         # CreateDispatch call. Never on a request path (casts only).
+         Platform.Meetings.TranscriberRedispatcher,
          # Burrow Cloud link (task 01a22918 stage 1): `:ignore` unless both
          # BURROW_CLOUD_URL and BURROW_CLOUD_LINK_TOKEN are set, so a
          # self-hosted or team install never starts it. Polls the cloud; no

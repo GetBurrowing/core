@@ -122,6 +122,7 @@ defmodule PlatformWeb.HealthController do
             Readiness.probe()
             |> Readiness.detailed_view()
             |> Map.put(:rooms, Platform.Meetings.ServiceState.summary())
+            |> Map.put(:transcriber_redispatch, transcriber_redispatch())
           ),
         else: body
 
@@ -132,6 +133,17 @@ defmodule PlatformWeb.HealthController do
     Readiness.public_view(Readiness.summary())
   rescue
     _ -> %{status: "down", pieces: %{}}
+  end
+
+  # Rooms the transcriber is being sent back into (task 01a2865d stage 3):
+  # room ids, times, counts and closed result words only.
+  defp transcriber_redispatch do
+    rooms =
+      for row <- Platform.Meetings.TranscriberRedispatcher.status() do
+        Map.take(row, [:room_id, :waiting_since, :attempts, :last_result])
+      end
+
+    %{rooms_waiting: length(rooms), rooms: rooms}
   end
 
   defp agent_host_drift do

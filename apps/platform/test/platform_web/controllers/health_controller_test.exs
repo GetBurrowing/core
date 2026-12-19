@@ -596,6 +596,84 @@ defmodule PlatformWeb.HealthControllerTest do
       refute Map.has_key?(Jason.decode!(raw(conn, "/health"))["meetings"], "rooms")
     end
 
+    # Task 01a2865d stage 3: rooms waiting on the transcriber, ids only.
+    test "deep=meetings lists a room waiting on the transcriber, with no participant name",
+         %{conn: conn} do
+      Ecto.Adapters.SQL.Sandbox.mode(Platform.Repo, {:shared, self()})
+      saved = Application.fetch_env(:platform, :livekit_req_client)
+      saved_backoff = Application.fetch_env(:platform, :transcriber_redispatch_backoff_ms)
+
+      on_exit(fn ->
+        for {key, value} <- [
+              livekit_req_client: saved,
+              transcriber_redispatch_backoff_ms: saved_backoff
+            ] do
+          case value do
+            {:ok, v} -> Application.put_env(:platform, key, v)
+            :error -> Application.delete_env(:platform, key)
+          end
+        end
+      end)
+
+      n = System.unique_integer([:positive])
+      human_name = "Waiting Human #{n}"
+
+      {:ok, space} =
+        Platform.Chat.create_space(%{name: "HR #{n}", slug: "hr-#{n}", kind: "channel"})
+
+      # Created before the stub is the client, like the redispatcher's own
+      # tests; no test reaches a real LiveKit.
+      Application.put_env(:platform, :livekit_req_client, Req.new(plug: {Req.Test, __MODULE__}))
+      Req.Test.stub(__MODULE__, &Req.Test.json(&1, %{"id" => "AD_test"}))
+      Application.put_env(:platform, :transcriber_redispatch_backoff_ms, [60_000])
+      {:ok, room} = Platform.Meetings.ensure_room(space.id)
+      {:ok, room} = Platform.Meetings.activate_room(room)
+      on_exit(fn -> Platform.Meetings.TranscriberRedispatcher.room_closed(room.id) end)
+
+      user =
+        Platform.Repo.insert!(%Platform.Accounts.User{
+          email: "hr-#{n}@example.com",
+          name: human_name,
+          oidc_sub: "oidc-hr-#{n}"
+        })
+
+      {:ok, _} =
+        Platform.Meetings.upsert_live_participant(room, %{
+          identity: "user:#{user.id}",
+          name: human_name
+        })
+
+      redispatcher = Process.whereis(Platform.Meetings.TranscriberRedispatcher)
+      Req.Test.allow(__MODULE__, self(), redispatcher)
+      Platform.Meetings.TranscriberRedispatcher.transcriber_left(room)
+      _ = :sys.get_state(redispatcher)
+
+      body = conn |> raw("/health?deep=meetings", "Bearer " <> @key) |> Jason.decode!()
+
+      assert %{"rooms_waiting" => waiting, "rooms" => rooms} =
+               body["meetings"]["transcriber_redispatch"]
+
+      assert is_integer(waiting) and waiting >= 1
+      assert [row] = Enum.filter(rooms, &(&1["room_id"] == room.id))
+
+      assert Map.keys(row) |> Enum.sort() ==
+               ~w(attempts last_result room_id waiting_since)
+
+      assert is_integer(row["attempts"])
+      assert {:ok, _, _} = DateTime.from_iso8601(row["waiting_since"])
+
+      text = Jason.encode!(body)
+      refute text =~ human_name
+      refute text =~ room.livekit_room_name
+      refute text =~ space.name
+
+      # The plain body never carries it.
+      refute Map.has_key?(
+               Jason.decode!(raw(conn, "/health"))["meetings"],
+               "transcriber_redispatch"
+             )
+    end
+
     test "a probe timeout reads down in the deep body, still 200", %{conn: conn} do
       Req.Test.stub(
         PlatformWeb.HealthControllerTest.Meetings,
