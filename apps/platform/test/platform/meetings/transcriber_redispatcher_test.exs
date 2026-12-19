@@ -37,7 +37,8 @@ defmodule Platform.Meetings.TranscriberRedispatcherTest do
           :livekit,
           :livekit_req_client,
           :livekit_webhook_signature_required,
-          :transcriber_redispatch_backoff_ms
+          :transcriber_redispatch_backoff_ms,
+          :transcriber_presence_threshold_seconds
         ],
         &{&1, Application.fetch_env(:platform, &1)}
       )
@@ -423,6 +424,53 @@ defmodule Platform.Meetings.TranscriberRedispatcherTest do
     send(pid, {:attempt, room.id, armed_ref})
     sync(pid)
     refute_receive {:create_dispatch, _}, 50
+  end
+
+  # ── Task 01a2865d stage 3: the room is told once ──────────────────────
+
+  test "several re-dispatch attempts move the notice to down exactly once, and the rejoin writes one gap",
+       %{conn: conn, room: room, pid: pid} do
+    Application.put_env(:platform, :transcriber_presence_threshold_seconds, 0)
+    stub!()
+    %{tr: tr} = seated!(conn, room)
+    :ok = Phoenix.PubSub.subscribe(Platform.PubSub, Platform.Meetings.PubSub.room_topic(room.id))
+    # The first seat can itself log a switch to primary; count from the leave.
+    before = length(gap_entries(room))
+
+    event(conn, room, "participant_left", tr)
+    for _ <- 1..4, do: assert_receive({:create_dispatch, _}, 1_000)
+    sync(pid)
+    _ = :sys.get_state(ServiceState)
+
+    downs =
+      for {:meeting_service_state, room_id, state} <- drain_service_states(),
+          room_id == room.id,
+          state.transcription.tier == :down,
+          state.transcription.reason == :transcriber_absent,
+          do: state
+
+    assert length(downs) == 1
+    assert ServiceState.get(room.id).transcription.reason == :transcriber_absent
+
+    event(conn, room, "participant_joined", transcriber(room))
+    sync(pid)
+    assert [gap] = Enum.drop(gap_entries(room), before)
+    refute gap["started_at"] == gap["ended_at"]
+  end
+
+  defp drain_service_states(acc \\ []) do
+    receive do
+      {:meeting_service_state, _, _} = msg -> drain_service_states([msg | acc])
+    after
+      50 -> Enum.reverse(acc)
+    end
+  end
+
+  defp gap_entries(room) do
+    case Meetings.get_transcript_for_room(room.livekit_room_name) do
+      %{segments: segments} -> Enum.filter(segments, &(&1["kind"] == "gap"))
+      _ -> []
+    end
   end
 
   defp flush_dispatches do
