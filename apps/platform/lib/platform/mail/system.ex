@@ -34,6 +34,12 @@ defmodule Platform.Mail.System do
   the network, so sending works while Burrow Cloud is down, and the message
   goes straight from the install to the stored relay.
 
+  When the link answer names an SES configuration set (task 01a28769), each
+  message through the stored sender carries an `X-SES-CONFIGURATION-SET`
+  header with that name, so the vendor can attribute sends per install. With
+  no set named (an older cloud, the env sender, a self-hosted install) no
+  header is added and the message is exactly as before.
+
   No second adapter: the message goes through `Platform.Mail.Mailer` with
   the relay settings passed as `deliver/2` overrides, exactly as
   `Platform.Mail.Deliverer` does for an account. Unlike the Deliverer this
@@ -95,6 +101,7 @@ defmodule Platform.Mail.System do
       |> Email.subject(subject)
       |> Email.text_body(text_body)
       |> maybe_html(html_body)
+      |> maybe_configuration_set(cfg[:configuration_set])
 
     case Mailer.deliver(email, relay_config(cfg)) do
       {:ok, _} = ok ->
@@ -110,6 +117,19 @@ defmodule Platform.Mail.System do
     do: Email.html_body(email, html)
 
   defp maybe_html(email, _), do: email
+
+  # The only source of the name today is `Platform.Hosting.SystemMail`, which
+  # validates it before storing it; this re-checks only that it is non-blank.
+  # Any future second source of the name must go through the same name check
+  # as `Platform.Hosting.SystemMail.fields/2` (the SES set-name regex), so a
+  # CR/LF never reaches a header.
+  defp maybe_configuration_set(email, name) when is_binary(name) do
+    if String.trim(name) == "",
+      do: email,
+      else: Email.header(email, "X-SES-CONFIGURATION-SET", name)
+  end
+
+  defp maybe_configuration_set(email, _), do: email
 
   # "Burrow <noreply@x>" -> {"Burrow", "noreply@x"}; a bare address stays bare.
   defp parse_from(from) do

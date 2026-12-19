@@ -253,6 +253,34 @@ defmodule Platform.Hosting.SystemMailTest do
         refute Map.has_key?(held_row(), "configuration_set"), "held #{inspect(bad)}"
       end
     end
+
+    test "a linked install whose answer names a set delivers with the header" do
+      linked_env!()
+      answering(link(sender(@password, %{configuration_set: @config_set})))
+      pid = start_link!()
+      assert {:ok, :stored} = CloudLink.refresh(pid)
+
+      SystemMail.reset_cache()
+      assert {:ok, _} = SystemMailer.deliver("maria@example.test", "Code", "123456", nil)
+
+      assert_received {:mail_test_adapter, email, config}
+      assert email.headers == %{"X-SES-CONFIGURATION-SET" => @config_set}
+      assert config[:relay] == @host
+    end
+
+    test "a linked install whose answer names no set delivers with no header" do
+      linked_env!()
+      answering(link(sender(@password)))
+      pid = start_link!()
+      assert {:ok, :stored} = CloudLink.refresh(pid)
+
+      SystemMail.reset_cache()
+      assert {:ok, _} = SystemMailer.deliver("maria@example.test", "Code", "123456", nil)
+
+      assert_received {:mail_test_adapter, email, _config}
+      assert email.headers == %{}
+      refute Platform.Mail.Mime.render(email) =~ ~r/x-ses-configuration-set/i
+    end
   end
 
   test "password: null with a prefix that does not match changes nothing and acks nothing" do
