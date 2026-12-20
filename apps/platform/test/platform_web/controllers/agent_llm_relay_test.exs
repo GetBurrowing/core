@@ -390,6 +390,101 @@ defmodule PlatformWeb.AgentLlmRelayTest do
     end
   end
 
+  # Task 01a290c5: Anthropic SDKs send the key as `x-api-key`, not Bearer.
+  # Mutant: drop the `{_, [key | _]}` clause in authenticate/1 -> (a), (b)
+  # and (d) go red.
+  describe "x-api-key auth on every Anthropic route" do
+    defp x_api_key_conn(key) do
+      build_conn()
+      |> put_req_header("x-api-key", key)
+      |> put_req_header("content-type", "application/json")
+      |> put_req_header("anthropic-version", "2023-06-01")
+    end
+
+    @body %{
+      "model" => "claude-opus-4-1",
+      "max_tokens" => 1024,
+      "stream" => true,
+      "messages" => [%{"role" => "user", "content" => "hi"}]
+    }
+
+    test "(a) messages with only x-api-key streams; the gateway sees the bgw_ Bearer, never the brk_",
+         %{key: key, link: link} do
+      log =
+        capture_log(fn ->
+          conn = x_api_key_conn(key) |> post("/api/agents/llm/v1/messages", Jason.encode!(@body))
+          assert get_req_header(conn, "authorization") == []
+          assert conn.status == 200
+          assert conn.resp_body == @sse
+        end)
+
+      assert [{:gateway_call, "/api/gateway/v1/anthropic/v1/messages", auth, _, _}] = calls()
+      assert auth == fp(link.token)
+      refute auth == fp(key)
+      refute log =~ key
+    end
+
+    test "(b) models with only x-api-key answers the agent's model", %{key: key} do
+      log =
+        capture_log(fn ->
+          conn = x_api_key_conn(key) |> get("/api/agents/llm/v1/models")
+
+          assert %{"data" => [%{"id" => "fake-claude", "type" => "model"}]} =
+                   json_response(conn, 200)
+        end)
+
+      assert calls() == []
+      refute log =~ key
+    end
+
+    test "(c) a wrong or revoked x-api-key is 401 authentication_error, with no gateway call",
+         %{agent: agent, key: key} do
+      log =
+        capture_log(fn ->
+          wrong = "brk_" <> String.duplicate("x", 43)
+
+          for path <- ["/api/agents/llm/v1/messages", "/api/agents/llm/v1/messages/count_tokens"] do
+            assert %{"error" => %{"type" => "authentication_error"}} =
+                     x_api_key_conn(wrong)
+                     |> post(path, Jason.encode!(@body))
+                     |> json_response(401)
+          end
+
+          assert %{"error" => %{"type" => "authentication_error"}} =
+                   x_api_key_conn(wrong) |> get("/api/agents/llm/v1/models") |> json_response(401)
+
+          # Positive control, then revoke: the same key stops working.
+          assert x_api_key_conn(key) |> get("/api/agents/llm/v1/models") |> json_response(200)
+          :ok = RelayKey.revoke(agent)
+
+          assert %{"error" => %{"type" => "authentication_error"}} =
+                   x_api_key_conn(key)
+                   |> post("/api/agents/llm/v1/messages", Jason.encode!(@body))
+                   |> json_response(401)
+        end)
+
+      assert calls() == []
+      refute log =~ key
+    end
+
+    test "(d) authorization: Basic plus a valid x-api-key authenticates via x-api-key",
+         %{key: key, link: link} do
+      log =
+        capture_log(fn ->
+          conn =
+            x_api_key_conn(key)
+            |> put_req_header("authorization", "Basic " <> Base.encode64("user:pass"))
+            |> post("/api/agents/llm/v1/messages", Jason.encode!(@body))
+
+          assert conn.status == 200
+        end)
+
+      assert [{:gateway_call, _, auth, _, _}] = calls()
+      assert auth == fp(link.token)
+      refute log =~ key
+    end
+  end
+
   describe "stage 5" do
     test "a gateway error not in Anthropic's shape reaches the harness in it", %{
       conn: conn,
