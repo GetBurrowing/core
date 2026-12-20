@@ -564,6 +564,108 @@ defmodule PlatformWeb.AuthControllerAppLoginTest do
       assert exchange_codes() == 1
     end
 
+    # The hidden fields of `selector`'s form on a rendered page.
+    defp form_fields(page, selector) do
+      page
+      |> html_response(200)
+      |> LazyHTML.from_document()
+      |> LazyHTML.query(selector <> " input[type=hidden]")
+      |> Map.new(fn input ->
+        {hd(LazyHTML.attribute(input, "name")), hd(LazyHTML.attribute(input, "value"))}
+      end)
+    end
+
+    # A form posted after the system dropped the sheet's browser session: no
+    # cookie, and CSRF enforced as in production (ConnTest skips it).
+    defp post_stale(path, fields) do
+      assert_error_sent(403, fn ->
+        build_conn()
+        |> put_private(:plug_skip_csrf_protection, false)
+        |> post(path, fields)
+      end)
+    end
+
+    defp links(body, selector),
+      do:
+        body |> LazyHTML.from_document() |> LazyHTML.query(selector) |> LazyHTML.attribute("href")
+
+    # Task 01a29473 stage 3: the person's real failure. The code was asked
+    # for, the person went to Mail, the system reclaimed the sheet's browser
+    # and with it the session cookie, so the code page's form failed CSRF.
+    # The 403's only way forward led to a challenge-less /auth/login, and the
+    # rest of the flow was a web sign-in inside the sheet.
+    test "an app emailed-code sign-in whose session was dropped starts again and lands in the app",
+         %{user: user} do
+      {verifier, challenge} = pkce()
+      email_rig!(user)
+      page = challenge |> app_login() |> recycle() |> get("/auth/sign-in")
+      {sent, stale_code} = request_code(page, user)
+
+      fields = sent |> form_fields("#email-setup-complete") |> Map.put("code", stale_code)
+      {403, _headers, body} = post_stale("/auth/email/complete", fields)
+      refute_received :provider_token_minted
+      assert exchange_codes() == 0
+
+      restart = "/auth/login?" <> URI.encode_query(app_challenge: challenge)
+      assert links(body, "#app-sign-in-expired a") == [restart]
+
+      login = get(build_conn(), restart)
+      assert redirected_to(login) == "/auth/sign-in"
+
+      callback = email_code_sign_in(login, user)
+      assert redirected_to(callback, 302) =~ ~r{\Aburrow://auth/callback\?code=}
+
+      handoff = exchange!(callback, verifier)
+      assert URI.decode_query(handoff.query)["to"] == "/settings?passkey=add"
+      assert exchange_codes() == 1
+    end
+
+    test "an app sign-in's code page offers its new-code link back into the app sign-in",
+         %{user: user} do
+      {_verifier, challenge} = pkce()
+      email_rig!(user)
+      page = challenge |> app_login() |> recycle() |> get("/auth/sign-in")
+      {sent, _code} = request_code(page, user)
+
+      restart = "/auth/login?" <> URI.encode_query(app_challenge: challenge)
+      assert sent |> html_response(200) |> links("#sign-in-options > a") == [restart]
+    end
+
+    test "a stale form without a well-formed app challenge still gets the plain 403",
+         %{user: user} do
+      email_rig!(user)
+      page = get(build_conn(), "/auth/login") |> recycle() |> get("/auth/sign-in")
+      {sent, code} = request_code(page, user)
+      fields = sent |> form_fields("#email-setup-complete") |> Map.put("code", code)
+      refute Map.has_key?(fields, "app_challenge")
+
+      for fields <- [fields, Map.put(fields, "app_challenge", "not-s256")] do
+        {403, _headers, body} = post_stale("/auth/email/complete", fields)
+        assert links(body, "a") == ["/"]
+        assert body =~ "Return home"
+      end
+
+      refute_received :provider_token_minted
+    end
+
+    # Moore's negative case: the challenge only comes back when a request
+    # carries it. A plain /auth/login in a browser that began an app sign-in
+    # is a web sign-in, and its page carries no challenge.
+    test "a plain /auth/login after an app sign-in began in the same browser is a web sign-in",
+         %{user: user} do
+      {_verifier, challenge} = pkce()
+      login = challenge |> app_login() |> recycle() |> get("/auth/login")
+      assert redirected_to(login) == "/auth/sign-in"
+      assert get_session(login, :app_challenge) == nil
+
+      page = login |> recycle() |> get("/auth/sign-in")
+      refute html_response(page, 200) =~ "app_challenge"
+
+      callback = email_code_sign_in(login, user)
+      assert redirected_to(callback, 302) == "/settings?passkey=add"
+      assert Repo.aggregate(Platform.Mobile.AppLoginCode, :count) == 0
+    end
+
     test "a web emailed-code sign-in lands on the prompt and never in the app", %{user: user} do
       login = get(build_conn(), "/auth/login")
       assert redirected_to(login) == "/auth/sign-in"
