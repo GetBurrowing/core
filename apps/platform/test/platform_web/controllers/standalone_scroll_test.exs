@@ -121,8 +121,54 @@ defmodule PlatformWeb.StandaloneScrollTest do
            ),
            "the global html/body lock must stay"
 
-    assert [block] = Regex.run(~r/^\.standalone-scroll\s*\{[^}]*\}/m, css)
+    blocks = ~r/^\s*\.standalone-scroll\s*\{[^}]*\}/m |> Regex.scan(css) |> List.flatten()
+    assert [block | _] = blocks
     assert block =~ "overflow-y: auto;"
     assert block =~ "height: 100dvh;"
+  end
+
+  # Stage 2 (review finding): a fixed rem bottom pad on the shared class
+  # shrinks the content box that `min-h-full ... items-center` fills, so the
+  # access-denied / consent / invalid cards sat 16px above main's on desktop.
+  # The shared rule pads by the home-indicator inset only; the sign-in page
+  # adds its own 2rem with a utility, which must be able to win (components
+  # layer, not unlayered).
+  test "the shared .standalone-scroll rule carries no fixed rem bottom pad" do
+    css = File.read!(@css_path)
+    blocks = ~r/^\s*\.standalone-scroll\s*\{[^}]*\}/m |> Regex.scan(css) |> List.flatten()
+    assert blocks != []
+
+    for block <- blocks, [decl] <- Regex.scan(~r/padding(?:-bottom)?:[^;]*;/, block) do
+      refute decl =~ ~r/\d(?:\.\d+)?rem/, "shared rule has a fixed rem pad: #{decl}"
+    end
+
+    assert Regex.match?(
+             ~r/@layer components\s*\{\s*(?:\/\*.*?\*\/\s*)?\.standalone-scroll\s*\{/s,
+             css
+           ),
+           ".standalone-scroll must sit in the components layer so a pb-* utility overrides it"
+  end
+
+  test "only the sign-in wrapper adds the 2rem keyboard/home pad", %{conn: conn} do
+    sign_in = conn |> get("/auth/sign-in") |> html_response(200)
+
+    [class] =
+      sign_in
+      |> LazyHTML.from_document()
+      |> LazyHTML.query(@wrapper)
+      |> LazyHTML.attribute("class")
+
+    assert class =~ "pb-[calc(2rem+env(safe-area-inset-bottom))]"
+
+    denied =
+      build_conn() |> member_conn() |> get("/access-denied?module=admin") |> html_response(403)
+
+    [class] =
+      denied
+      |> LazyHTML.from_document()
+      |> LazyHTML.query(@wrapper)
+      |> LazyHTML.attribute("class")
+
+    refute class =~ "pb-"
   end
 end
