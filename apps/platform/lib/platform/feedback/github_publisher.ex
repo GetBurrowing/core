@@ -111,12 +111,13 @@ defmodule Platform.Feedback.GithubPublisher do
   Build the issue from the sanitized structure ONLY.
 
   `sanitized` is `Platform.Feedback.Submission`'s normalized map; `meta`
-  carries `:fingerprint`, `:actor` (an agent slug or nil), `:installation`
-  (a label or nil) and optionally `:source` (`"agent"` | `"person"`,
-  defaulting to the sanitized `:source`). For a person the attribution is the
-  installation label ONLY: no name, email or user id is ever written into an
-  issue, which is world-readable on a public repository (task 01a1a6a5
-  stage 2). A present `:area` adds an `Area:` line.
+  carries `:fingerprint`, `:actor` (accepted but never printed),
+  `:installation` (a label or nil) and optionally `:source` (`"agent"` |
+  `"person"`, defaulting to the sanitized `:source`). The attribution is
+  "an agent" or "a person" plus the installation label ONLY: no agent slug,
+  name, email or user id is ever written into an issue, which is
+  world-readable on a public repository (task 01a1a6a5 stage 2, task
+  01a28f20 stage 2). A present `:area` adds an `Area:` line.
 
   Every free-text field is placed inside a fenced block whose fence is
   longer than any backtick run in the text, so submitted text can neither
@@ -194,6 +195,71 @@ defmodule Platform.Feedback.GithubPublisher do
     |> Keyword.get(key)
   end
 
+  @installation_label_namespace "burrow-feedback-installation-label:v1"
+
+  @doc """
+  The label this install's issues carry in their attribution.
+
+  A non-blank `FEEDBACK_INSTALLATION_LABEL` (trimmed) wins. Unset or blank,
+  it is `default_installation_label/1` of the install's
+  `sharing_install_id`, so every install has a stable, opaque label with no
+  per-install setup. Never raises or exits: if the sharing row cannot be
+  read the answer is `nil` and the issue names no installation.
+  """
+  @spec installation_label() :: String.t() | nil
+  def installation_label do
+    case config(:installation_label) do
+      label when is_binary(label) ->
+        case String.trim(label) do
+          "" -> derived_installation_label()
+          trimmed -> trimmed
+        end
+
+      _ ->
+        derived_installation_label()
+    end
+  end
+
+  defp derived_installation_label do
+    default_installation_label(to_string(Platform.Sharing.get().sharing_install_id))
+  rescue
+    _ -> nil
+  catch
+    :exit, _ -> nil
+  end
+
+  @doc """
+  `"inst-"` plus the first 10 lowercase hex characters of
+  `sha256(namespace <> id)`. The raw id never appears in the label; only a
+  holder of the id can recompute it.
+  """
+  @spec default_installation_label(String.t()) :: String.t()
+  def default_installation_label(id) when is_binary(id) do
+    hex =
+      :sha256
+      |> :crypto.hash(@installation_label_namespace <> id)
+      |> Base.encode16(case: :lower)
+
+    "inst-" <> binary_part(hex, 0, 10)
+  end
+
+  @doc """
+  Logs this install's feedback label once, so an operator can match an
+  issue to the install that filed it. Run at boot by a one-shot task in
+  `Platform.Application`; never raises.
+  """
+  @spec log_installation_label() :: :ok
+  def log_installation_label do
+    case installation_label() do
+      label when is_binary(label) -> Logger.info("feedback installation label: #{label}")
+      _ -> Logger.info("feedback installation label: unavailable")
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  end
+
   @doc false
   # Map an HTTP status to the bounded error vocabulary.
   def http_error(status) when status in [401, 403, 404], do: {:error, :publisher_not_configured}
@@ -266,15 +332,17 @@ defmodule Platform.Feedback.GithubPublisher do
 
   # A person is attributed to the installation only: the actor slug is
   # ignored even when present, and nothing about the person is in scope here.
-  defp attribution(:person, meta) do
-    installation = label(meta[:installation], "an unnamed installation")
-    "Submitted by a person on installation `#{installation}`."
-  end
+  # The actor (`meta[:actor]`) is never printed: agent slugs are names and
+  # some read like people's names. The installation label is enough to
+  # trace an issue privately (task 01a28f20 stage 2).
+  defp attribution(:person, meta), do: attribution_line("a person", meta)
+  defp attribution(:agent, meta), do: attribution_line("an agent", meta)
 
-  defp attribution(:agent, meta) do
-    actor = label(meta[:actor], "an unidentified agent")
-    installation = label(meta[:installation], "an unnamed installation")
-    "Submitted by agent `#{actor}` on installation `#{installation}`."
+  defp attribution_line(who, meta) do
+    case label(meta[:installation], nil) do
+      nil -> "Submitted by #{who}."
+      installation -> "Submitted by #{who} on installation `#{installation}`."
+    end
   end
 
   # A slug or label is printed inside a code span, so it is reduced to a

@@ -25,8 +25,10 @@ defmodule Platform.Feedback.BrokerServer do
     * it answers only `%{repository, issue_number}` or a bounded error atom.
 
   The actor is an agent-kind actor whose `agent_id` is a UUIDv5 of the
-  client IP (so the per-actor cap is per IP) and whose slug is the caller's
-  installation label reduced to a safe charset. The wire's `source` is only
+  client IP (so the per-actor cap is per IP) and whose slug is nil: the
+  broker never treats an install-supplied value as the actor, and issues
+  never print an actor. The caller's installation label, reduced to a safe
+  charset, is passed only as the installation. The wire's `source` is only
   a display hint (validated to agent | person) that keeps the person footer
   and the person required-field rule.
 
@@ -83,7 +85,7 @@ defmodule Platform.Feedback.BrokerServer do
          {:ok, submission} <- submission(params["submission"]) do
       label = label(params["installation"])
 
-      actor = %{agent_id: ip_actor_id(remote_ip), slug: label}
+      actor = %{agent_id: ip_actor_id(remote_ip), slug: nil}
       opts = [source: source_hint(submission["source"]), installation: label]
 
       case Submission.submit(submission, actor, opts) do

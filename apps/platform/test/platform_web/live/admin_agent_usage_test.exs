@@ -283,6 +283,8 @@ defmodule PlatformWeb.AdminAgentUsageTest do
     end
 
     test "a standing out_of_credits refusal reads as out of agent credits", %{admin: admin} do
+      Application.delete_env(:platform, :agent_credits_contact)
+
       state =
         link!(
           %{refusal: %{code: :out_of_credits, action: "buy_agent_credits", notice: nil}},
@@ -296,6 +298,31 @@ defmodule PlatformWeb.AdminAgentUsageTest do
                "Out of agent credits. Agents and transcription are stopped until credits are added."
 
       assert has_element?(view, "[data-role=agent-usage-contact]")
+
+      assert view |> element("[data-role=agent-usage-contact]") |> render() =~
+               "The install&#39;s owner adds credits on the install-status page; the link is " <>
+                 "in the email they got when the install was set up."
+
+      refute view |> element("[data-role=agent-usage-contact]") |> render() =~ "Questions:"
+    end
+
+    test "out of credits with a contact configured adds the Questions sentence",
+         %{admin: admin} do
+      Application.put_env(:platform, :agent_credits_contact, "help@example.test")
+      on_exit(fn -> Application.delete_env(:platform, :agent_credits_contact) end)
+
+      state =
+        link!(
+          %{refusal: %{code: :out_of_credits, action: "buy_agent_credits", notice: nil}},
+          @postpaid
+        )
+
+      gateway!(state, @postpaid)
+      {:ok, view, _html} = live(authed(admin), "/admin")
+      contact = view |> element("[data-role=agent-usage-contact]") |> render()
+      assert contact =~ "adds credits on the install-status page"
+      assert contact =~ "Questions: help@example.test."
+      refute contact =~ "To add credits, contact"
     end
 
     test "the dictation cap: the proposed line, owner-raised", %{admin: admin} do

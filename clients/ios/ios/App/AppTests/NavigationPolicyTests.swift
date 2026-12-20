@@ -32,6 +32,40 @@ final class NavigationPolicyTests: XCTestCase {
         XCTAssertEqual(policy.decide(url: URL(string: "https://burrow.example.net/auth/login?app_challenge=x"), isMainFrame: true), .allow)
     }
 
+    func testEmailCodeSignInIsTakenOverByTheNativeFlow() {
+        let install = "https://burrow.example.net"
+        XCTAssertEqual(policy.decide(url: URL(string: "\(install)/auth/sign-in"), isMainFrame: true), .startNativeLogin)
+        XCTAssertEqual(policy.decide(url: URL(string: "\(install)/auth/sign-in?return_to=%2Fchat"), isMainFrame: true), .startNativeLogin)
+        XCTAssertEqual(policy.decide(url: URL(string: "\(install)/auth/sign-in/"), isMainFrame: true), .startNativeLogin)
+        XCTAssertEqual(policy.decide(url: URL(string: "https://BURROW.example.net/auth/sign-in"), isMainFrame: true), .startNativeLogin)
+        // The code page's own form posts end in the identity provider's
+        // one-time-login redirect, so they are taken over too.
+        XCTAssertEqual(policy.decide(url: URL(string: "\(install)/auth/email/setup"), isMainFrame: true), .startNativeLogin)
+        XCTAssertEqual(policy.decide(url: URL(string: "\(install)/auth/email/complete"), isMainFrame: true), .startNativeLogin)
+        XCTAssertEqual(policy.decide(url: URL(string: "\(install)/auth/invitation"), isMainFrame: true), .startNativeLogin)
+        // The native flow's own URL is left alone.
+        XCTAssertEqual(policy.decide(url: URL(string: "\(install)/auth/sign-in?app_challenge=x"), isMainFrame: true), .allow)
+        XCTAssertEqual(policy.decide(url: URL(string: "\(install)/auth/sign-in"), isMainFrame: false), .allow)
+        XCTAssertEqual(policy.decide(url: URL(string: "\(install)/auth/sign-in"), isMainFrame: false, isNewWindow: true), .startNativeLogin)
+        // Exact paths, not prefixes.
+        XCTAssertEqual(policy.decide(url: URL(string: "\(install)/auth/sign-in-help"), isMainFrame: true), .allow)
+        XCTAssertEqual(policy.decide(url: URL(string: "\(install)/auth/signin"), isMainFrame: true), .allow)
+        // Foundation's `URL.path` already drops a trailing slash, so the URL
+        // case above cannot catch a missing normaliser; pin it directly.
+        XCTAssertEqual(NavigationPolicy.normalisedPath("/auth/sign-in/"), "/auth/sign-in")
+        XCTAssertEqual(NavigationPolicy.normalisedPath("/"), "/")
+    }
+
+    func testAnotherHostsSignInStillOpensExternally() {
+        XCTAssertEqual(policy.decide(url: URL(string: "https://burrow.example.org/auth/sign-in"), isMainFrame: true), .openExternally)
+        XCTAssertEqual(policy.decide(url: URL(string: "https://burrow.example.net.evil.example/auth/sign-in"), isMainFrame: true), .openExternally)
+    }
+
+    /// Guard: the identity provider is never allowlisted into the view.
+    func testIdentityProviderOneTimeLoginIsNeverLoadedInTheView() {
+        XCTAssertEqual(policy.decide(url: URL(string: "https://id.example.org/lc/abc?redirect=%2Fauthorize"), isMainFrame: true), .openExternally)
+    }
+
     func testNewWindowOnInstallLoadsInMainView() {
         XCTAssertEqual(policy.decide(url: URL(string: "https://BURROW.example.net/tasks/abc"), isMainFrame: false, isNewWindow: true), .loadInMainView)
     }
@@ -44,7 +78,10 @@ final class NavigationPolicyTests: XCTestCase {
     func testNewWindowKeepsNativeAuthenticationPolicy() {
         XCTAssertEqual(policy.decide(url: URL(string: "https://burrow.example.net/auth/login"), isMainFrame: false, isNewWindow: true), .startNativeLogin)
         XCTAssertEqual(policy.decide(url: URL(string: "https://burrow.example.net/auth/logout"), isMainFrame: false, isNewWindow: true), .signOut)
-        XCTAssertEqual(policy.decide(url: URL(string: "https://burrow.example.net/auth/login?app_challenge=x"), isMainFrame: false, isNewWindow: true), .loadInMainView)
+        XCTAssertEqual(
+            policy.decide(url: URL(string: "https://burrow.example.net/auth/login?app_challenge=x"), isMainFrame: false, isNewWindow: true),
+            .loadInMainView
+        )
     }
 
     func testPullToRefreshIsOffInChat() {
