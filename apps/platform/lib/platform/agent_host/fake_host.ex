@@ -15,12 +15,15 @@ defmodule Platform.AgentHost.FakeHost do
       code: "FAKE-1234"}`, until `complete/1` (dev route
       `POST /dev/fake-agent-host/<agent_id>/complete`) marks it logged in;
       after that it reports `running`;
-    * a `claude_code` agent reports `running` when its start carried an API
-      key (`env["ANTHROPIC_API_KEY"]`, which is never kept or logged here), a
-      metered relay credential (`ANTHROPIC_AUTH_TOKEN` with
-      `ANTHROPIC_BASE_URL`, task 01a22e24), or
-      a fake Claude login has succeeded for it, and otherwise `needs_login`
-      at step `login`. Never a Claude login URL or code in an observation
+    * a `claude_code` agent whose start carried `ANTHROPIC_AUTH_TOKEN`, alone
+      or with `ANTHROPIC_API_KEY`, never reaches `running`: it reports
+      `needs_login` with a detail that starts "Channels are not currently
+      available", as real Claude Code turns channels off for it (task
+      01a290c5). Otherwise it reports `running` when its start carried an
+      API key (`env["ANTHROPIC_API_KEY"]`, with or without
+      `ANTHROPIC_BASE_URL`; a metered agent's brk_ relay key travels here,
+      task 01a22e24; never kept or logged here), or a fake Claude login has
+      succeeded for it, and otherwise `needs_login` at step `login`. Never a Claude login URL or code in an observation
       (task 01a17b10). As on a real host, `agent.claude_logout` does NOT
       change what a later start reports: a logged-out Claude Code agent whose
       unit is up still reads `running` (the login prompt sits in its pane).
@@ -83,6 +86,9 @@ defmodule Platform.AgentHost.FakeHost do
   @claude_modes [:ok, :no_subscription, :timeout]
   @report_after_ms 500
   @rejoin_after_ms 1_000
+  # What Claude Code says when ANTHROPIC_AUTH_TOKEN is set (task 01a290c5).
+  @channels_unavailable "Channels are not currently available: ANTHROPIC_AUTH_TOKEN is set; " <>
+                          "Claude Code needs claude.ai or a Console API key (ANTHROPIC_API_KEY)"
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -273,13 +279,12 @@ defmodule Platform.AgentHost.FakeHost do
 
     agent = %{
       harness: payload["harness"],
-      # A metered agent (task 01a22e24) carries no API key: Claude Code
-      # authenticates to core's LLM relay with ANTHROPIC_AUTH_TOKEN (its brk_
-      # key) at ANTHROPIC_BASE_URL, exactly as it would to any LLM gateway,
-      # and needs no Claude login. Either credential reads as logged in.
-      api_key?:
-        is_binary(env["ANTHROPIC_API_KEY"]) or
-          (is_binary(env["ANTHROPIC_AUTH_TOKEN"]) and is_binary(env["ANTHROPIC_BASE_URL"])),
+      # Claude Code's real rule (task 01a290c5): with ANTHROPIC_AUTH_TOKEN
+      # set, alone or alongside ANTHROPIC_API_KEY, it starts with channels
+      # off, so the agent never hears a DM. Only ANTHROPIC_API_KEY (a metered
+      # agent's brk_ relay key, at ANTHROPIC_BASE_URL) reads as logged in.
+      auth_token?: is_binary(env["ANTHROPIC_AUTH_TOKEN"]),
+      api_key?: is_binary(env["ANTHROPIC_API_KEY"]),
       endpoint?: is_map(payload["endpoint"]),
       started?: true
     }
@@ -412,6 +417,9 @@ defmodule Platform.AgentHost.FakeHost do
         }
     end
   end
+
+  def observation(id, %{auth_token?: true}, _state),
+    do: %{"agent_id" => id, "state" => "needs_login", "detail" => @channels_unavailable}
 
   def observation(id, %{api_key?: true}, _state), do: %{"agent_id" => id, "state" => "running"}
 
