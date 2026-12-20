@@ -197,7 +197,7 @@ defmodule Platform.Hosting.AgentUsageCodexTest do
       {agent, _} = metered_agent!(owner, "Ada")
 
       assert NativeLogin.start_env(agent) |> Map.keys() |> Enum.sort() == [
-               "ANTHROPIC_AUTH_TOKEN",
+               "ANTHROPIC_API_KEY",
                "ANTHROPIC_BASE_URL",
                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
                "ANTHROPIC_MODEL",
