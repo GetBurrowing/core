@@ -25,6 +25,7 @@
           id="invitation-sign-in"
           class="space-y-3"
         >
+          <input :if={@app_challenge} type="hidden" name="app_challenge" value={@app_challenge} />
           <.input
             id="setup-link"
             name="setup_link"
@@ -49,6 +50,12 @@
             id="email-setup-request"
             class="space-y-3 mt-4"
           >
+            <input
+              :if={@app_challenge}
+              type="hidden"
+              name="app_challenge"
+              value={@app_challenge}
+            />
             <.input
               id="setup-email"
               name="email"
@@ -80,6 +87,7 @@
           id="email-setup-complete"
           class="space-y-3"
         >
+          <input :if={@app_challenge} type="hidden" name="app_challenge" value={@app_challenge} />
           <.input
             id="setup-code"
             name="code"
@@ -95,12 +103,13 @@
           <button class="btn btn-primary w-full" type="submit">Continue</button>
         </.form>
       </section>
-      <a :if={@sent?} href="/auth/sign-in" class="link">
+      <a :if={@sent?} href={@restart_path} class="link">
         Use another sign-in option or request a new code
       </a>
       <section :if={!@sent?} class="space-y-3">
         <h2 class="text-xl font-semibold">Already have a passkey?</h2>
         <.form for={@form} action="/auth/passkey" method="post" id="passkey-sign-in">
+          <input :if={@app_challenge} type="hidden" name="app_challenge" value={@app_challenge} />
           <button class="btn btn-primary w-full" type="submit">Sign in with a passkey</button>
         </.form>
       </section>
