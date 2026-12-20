@@ -39,6 +39,7 @@ defmodule Platform.Hosting.SystemMailTest do
   @from "Burrow <noreply@install.example.test>"
   @gateway "https://cloud.link.example.test/api/gateway/v1"
   @token "bgw_system-mail-test-token-0f1e2d"
+  @config_set "burrow-install-0000test"
 
   setup context do
     Req.Test.set_req_test_to_shared(context)
@@ -196,6 +197,90 @@ defmodule Platform.Hosting.SystemMailTest do
     assert held_row()["from"] == "Burrow <hello@install.example.test>"
     # Already acked by this prefix: nothing more.
     assert mail_acks() == []
+  end
+
+  # ── The SES configuration set (task 01a28769) ───────────────────────
+
+  describe "configuration_set from the link answer" do
+    test "a valid name is held in the row and reaches relay_settings after a restart" do
+      linked_env!()
+      answering(link(sender(@password, %{configuration_set: @config_set})))
+      pid = start_link!()
+
+      assert {:ok, :stored} = CloudLink.refresh(pid)
+      assert held_row()["configuration_set"] == @config_set
+
+      SystemMail.reset_cache()
+      assert SystemMail.relay_settings()[:configuration_set] == @config_set
+    end
+
+    test "an answer without the key holds no such key and relays nil" do
+      linked_env!()
+      answering(link(sender(@password)))
+      pid = start_link!()
+
+      assert {:ok, :stored} = CloudLink.refresh(pid)
+      refute Map.has_key?(held_row(), "configuration_set")
+
+      SystemMail.reset_cache()
+      assert Keyword.has_key?(SystemMail.relay_settings(), :configuration_set)
+      assert SystemMail.relay_settings()[:configuration_set] == nil
+    end
+
+    test "password: null with the held prefix adds the name and sends no new ack" do
+      linked_env!()
+      answering(link(sender(@password)))
+      pid = start_link!()
+      assert {:ok, :stored} = CloudLink.refresh(pid)
+      refute Map.has_key?(held_row(), "configuration_set")
+      _ = acks()
+
+      answering(link(sender(nil, %{configuration_set: @config_set})))
+      assert {:ok, :stored} = CloudLink.refresh(pid)
+
+      assert held_row()["configuration_set"] == @config_set
+      assert held_row()["password"] == @password
+      assert mail_acks() == []
+    end
+
+    test "an invalid name is omitted, never stored" do
+      linked_env!()
+      pid = start_link!()
+
+      for bad <- ["bad\r\nBcc: x@example.test", String.duplicate("a", 65), "", "  ", 42] do
+        answering(link(sender(@password, %{configuration_set: bad})))
+        assert {:ok, :stored} = CloudLink.refresh(pid)
+        refute Map.has_key?(held_row(), "configuration_set"), "held #{inspect(bad)}"
+      end
+    end
+
+    test "a linked install whose answer names a set delivers with the header" do
+      linked_env!()
+      answering(link(sender(@password, %{configuration_set: @config_set})))
+      pid = start_link!()
+      assert {:ok, :stored} = CloudLink.refresh(pid)
+
+      SystemMail.reset_cache()
+      assert {:ok, _} = SystemMailer.deliver("maria@example.test", "Code", "123456", nil)
+
+      assert_received {:mail_test_adapter, email, config}
+      assert email.headers == %{"X-SES-CONFIGURATION-SET" => @config_set}
+      assert config[:relay] == @host
+    end
+
+    test "a linked install whose answer names no set delivers with no header" do
+      linked_env!()
+      answering(link(sender(@password)))
+      pid = start_link!()
+      assert {:ok, :stored} = CloudLink.refresh(pid)
+
+      SystemMail.reset_cache()
+      assert {:ok, _} = SystemMailer.deliver("maria@example.test", "Code", "123456", nil)
+
+      assert_received {:mail_test_adapter, email, _config}
+      assert email.headers == %{}
+      refute Platform.Mail.Mime.render(email) =~ ~r/x-ses-configuration-set/i
+    end
   end
 
   test "password: null with a prefix that does not match changes nothing and acks nothing" do

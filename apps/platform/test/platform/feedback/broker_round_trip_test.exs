@@ -130,7 +130,8 @@ defmodule Platform.Feedback.BrokerRoundTripTest do
 
     assert [gh] = github_issues()
     refute gh["body"] =~ "ghp_QQQQ"
-    assert gh["body"] =~ "Submitted by agent `acme-install` on installation `acme-install`."
+    assert gh["body"] =~ "Submitted by an agent on installation `acme-install`."
+    refute gh["body"] =~ "agent `acme-install`"
 
     # Each node holds its own published row.
     assert [%SubmissionRecord{status: "published", actor_agent_id: install_actor}] =

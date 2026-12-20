@@ -249,15 +249,20 @@ defmodule PlatformWeb.AgentUsageCopy do
   @doc "The short ceiling clause used in place of Raise limit in chat and straps."
   def ceiling_ask, do: @ceiling_ask
 
-  @doc "Before purchases exist, Add credits reads this (canvas 01a22e21)."
+  @doc """
+  Add credits reads this. The install's owner buys credits on the
+  install-status page, so the line points there the way `ceiling_line/1`
+  does; a configured `:agent_credits_contact` is added for questions.
+  """
   @spec add_credits_line() :: String.t()
   def add_credits_line do
-    case Application.get_env(:platform, :agent_credits_contact) do
-      contact when is_binary(contact) and contact != "" ->
-        "To add credits, contact #{provider()}: #{contact}"
+    line =
+      "The install's owner adds credits on the install-status page; the link is in the " <>
+        "email they got when the install was set up."
 
-      _ ->
-        "To add credits, contact #{provider()}."
+    case Application.get_env(:platform, :agent_credits_contact) do
+      contact when is_binary(contact) and contact != "" -> "#{line} Questions: #{contact}."
+      _ -> line
     end
   end
 

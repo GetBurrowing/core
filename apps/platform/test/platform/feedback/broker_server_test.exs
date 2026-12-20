@@ -72,7 +72,8 @@ defmodule Platform.Feedback.BrokerServerTest do
     refute issue["body"] =~ @ghp
     assert issue["body"] =~ "[REDACTED]"
     assert issue["body"] =~ "```text\nLeaked [REDACTED] in the log.\n```"
-    assert issue["body"] =~ "Submitted by agent `acme-install` on installation `acme-install`."
+    assert issue["body"] =~ "Submitted by an agent on installation `acme-install`."
+    refute issue["body"] =~ "agent `acme-install`"
     assert issue["labels"] == ["feedback", "feedback:bug"]
   end
 

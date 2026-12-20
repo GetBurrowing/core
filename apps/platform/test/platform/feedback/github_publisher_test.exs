@@ -113,7 +113,8 @@ defmodule Platform.Feedback.GithubPublisherTest do
         assert built.body =~ heading
       end
 
-      assert built.body =~ "Submitted by agent `higgins` on installation `burrow-7`."
+      assert built.body =~ "Submitted by an agent on installation `burrow-7`."
+      refute built.body =~ "higgins"
       assert built.body =~ GithubPublisher.fingerprint_marker(@fp)
       refute built.body =~ "Diagnostics"
     end
@@ -133,16 +134,47 @@ defmodule Platform.Feedback.GithubPublisherTest do
       assert built.title =~ "line one line two"
     end
 
-    test "an actor or installation label is reduced to a safe charset" do
+    test "an installation label is reduced to a safe charset" do
       built =
         GithubPublisher.build_issue(sanitized(), %{
           fingerprint: @fp,
-          actor: "evil`]( http://x )",
-          installation: nil
+          actor: nil,
+          installation: "label`]( http://a )"
         })
 
-      assert built.body =~
-               "Submitted by agent `evilhttpx` on installation `an unnamed installation`."
+      assert built.body =~ "Submitted by an agent on installation `labelhttpa`."
+    end
+
+    test "the actor is never printed, whatever it holds" do
+      built =
+        GithubPublisher.build_issue(sanitized(), %{
+          fingerprint: @fp,
+          actor: "maria-lopez",
+          installation: "label-a"
+        })
+
+      assert built.body =~ "Submitted by an agent on installation `label-a`."
+      refute built.body =~ "maria-lopez"
+      refute built.body =~ "agent `"
+    end
+
+    test "with no installation label the attribution is a plain sentence" do
+      for {source, who} <- [{"agent", "an agent"}, {"person", "a person"}] do
+        built =
+          GithubPublisher.build_issue(sanitized(), %{
+            fingerprint: @fp,
+            actor: "maria-lopez",
+            installation: nil,
+            source: source
+          })
+
+        assert built.body =~ "Submitted by #{who}."
+
+        refute built.body =~ "on installation"
+        refute built.body =~ "maria-lopez"
+        refute built.body =~ "unidentified"
+        refute built.body =~ "unnamed"
+      end
     end
 
     test "scoped diagnostics are a labelled section" do
@@ -152,8 +184,108 @@ defmodule Platform.Feedback.GithubPublisherTest do
     end
   end
 
+  describe "installation_label/0 (task 01a28f20 stage 1)" do
+    alias Platform.Sharing
+    alias Platform.Sharing.InstallSharing
+
+    setup do
+      owner = Ecto.Adapters.SQL.Sandbox.start_owner!(Platform.Repo, shared: true)
+      on_exit(fn -> Ecto.Adapters.SQL.Sandbox.stop_owner(owner) end)
+      :ok
+    end
+
+    defp expected_from_row do
+      id = to_string(Platform.Repo.one!(InstallSharing).sharing_install_id)
+      hex = :crypto.hash(:sha256, "burrow-feedback-installation-label:v1" <> id)
+      "inst-" <> binary_part(Base.encode16(hex, case: :lower), 0, 10)
+    end
+
+    test "unset: inst- plus 10 lowercase hex, stable, recomputable from the stored id" do
+      put_publisher(installation_label: nil)
+
+      first = GithubPublisher.installation_label()
+      assert first =~ ~r/\Ainst-[0-9a-f]{10}\z/
+      assert GithubPublisher.installation_label() == first
+
+      # A fresh read of the row, as after a restart, gives the same label.
+      assert first == expected_from_row()
+
+      id = to_string(Platform.Repo.one!(InstallSharing).sharing_install_id)
+      refute first =~ id
+      refute first =~ String.slice(id, 0, 8)
+    end
+
+    test "default_installation_label/1 is sha256 of namespace and id, truncated" do
+      label_a = GithubPublisher.default_installation_label("label-a")
+      assert label_a =~ ~r/\Ainst-[0-9a-f]{10}\z/
+      assert label_a == GithubPublisher.default_installation_label("label-a")
+      refute label_a == GithubPublisher.default_installation_label("label-b")
+
+      hex = :crypto.hash(:sha256, "burrow-feedback-installation-label:v1label-a")
+      assert label_a == "inst-" <> binary_part(Base.encode16(hex, case: :lower), 0, 10)
+    end
+
+    test "a non-blank configured value wins, trimmed" do
+      put_publisher(installation_label: "  label-a  ")
+      assert GithubPublisher.installation_label() == "label-a"
+    end
+
+    test "a blank or whitespace configured value falls back to the default" do
+      for blank <- ["", "   ", "\n\t"] do
+        put_publisher(installation_label: blank)
+        assert GithubPublisher.installation_label() == expected_from_row()
+      end
+    end
+
+    test "a first call with no row seeds exactly what a plain Sharing.get/0 would" do
+      put_publisher(installation_label: nil)
+
+      settings = fn row ->
+        Map.drop(Map.from_struct(row), [
+          :__meta__,
+          :id,
+          :sharing_install_id,
+          :inserted_at,
+          :updated_at
+        ])
+      end
+
+      Platform.Repo.delete_all(InstallSharing)
+      assert GithubPublisher.installation_label() =~ ~r/\Ainst-/
+      via_label = Platform.Repo.one!(InstallSharing)
+
+      Platform.Repo.delete_all(InstallSharing)
+      via_get = Sharing.get()
+
+      assert settings.(via_label) == settings.(via_get)
+      assert via_label.feedback == via_get.feedback
+      assert via_label.usage_counts == via_get.usage_counts
+    end
+
+    test "logs the label once, as one line" do
+      put_publisher(installation_label: nil)
+      label = GithubPublisher.installation_label()
+
+      previous = Logger.level()
+      Logger.configure(level: :info)
+      on_exit(fn -> Logger.configure(level: previous) end)
+
+      log =
+        capture_log([level: :info], fn ->
+          assert GithubPublisher.log_installation_label() == :ok
+        end)
+
+      assert log =~ "feedback installation label: #{label}"
+      assert length(Regex.scan(~r/feedback installation label:/, log)) == 1
+    end
+  end
+
   describe "Broker adapter (the installation side)" do
     setup do
+      # An unset label is derived from the sharing row, so every test here
+      # owns a sandbox rather than inheriting another test's dead shared owner.
+      owner = Ecto.Adapters.SQL.Sandbox.start_owner!(Platform.Repo, shared: true)
+      on_exit(fn -> Ecto.Adapters.SQL.Sandbox.stop_owner(owner) end)
       put_publisher(adapter: Broker, repository: "GetBurrowing/core")
       :ok
     end
@@ -198,12 +330,12 @@ defmodule Platform.Feedback.GithubPublisherTest do
       refute Jason.encode!(body) =~ "Submitted by agent"
     end
 
-    test "an unset or blank installation label is sent as null" do
+    test "an unset or blank installation label sends the install's default label" do
       test_pid = self()
 
       Req.Test.stub(Broker, fn conn ->
         {:ok, raw, conn} = Plug.Conn.read_body(conn)
-        send(test_pid, {:broker_body, Jason.decode!(raw)})
+        send(test_pid, {:broker_body, raw})
 
         Req.Test.json(Plug.Conn.put_status(conn, 201), %{
           "repository" => "GetBurrowing/core",
@@ -211,10 +343,15 @@ defmodule Platform.Feedback.GithubPublisherTest do
         })
       end)
 
+      sharing_id = to_string(Platform.Sharing.get().sharing_install_id)
+      expected = GithubPublisher.default_installation_label(sharing_id)
+
       for label <- [nil, "", "   "] do
         put_publisher(installation_label: label)
         assert {:ok, _} = publish(issue())
-        assert_received {:broker_body, %{"installation" => nil}}
+        assert_received {:broker_body, raw}
+        assert %{"installation" => ^expected} = Jason.decode!(raw)
+        refute raw =~ sharing_id
       end
     end
 

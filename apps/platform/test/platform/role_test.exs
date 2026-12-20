@@ -235,7 +235,8 @@ defmodule Platform.RoleTest do
                :burrow_docs_seed,
                :default_space_seed,
                :cohost_profile_import,
-               :pocket_id_email_login_code
+               :pocket_id_email_login_code,
+               :feedback_installation_label_log
              ]
     end
 
