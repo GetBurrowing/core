@@ -553,9 +553,8 @@ defmodule Platform.Agents.NativeLogin do
           "ANTHROPIC_API_KEY" => key,
           "ANTHROPIC_MODEL" => model,
           "ANTHROPIC_DEFAULT_HAIKU_MODEL" => model,
-          "ANTHROPIC_SMALL_FAST_MODEL" => model,
+          "ANTHROPIC_SMALL_FAST_MODEL" => model
           # Deferred MCP tool loading, see the @doc on `metered_env/1` (task 01a2951d).
-          "ENABLE_TOOL_SEARCH" => "true"
         }
 
       _ ->
