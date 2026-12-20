@@ -1,39 +1,58 @@
-<div class="standalone-scroll bg-zinc-950" data-role="standalone-scroll">
-  <main class="min-h-full text-zinc-100 flex items-center justify-center px-6 py-16">
-    <div
-      :if={PlatformWeb.AppSignInRestart.from_error(assigns)}
-      id="app-sign-in-expired"
-      class="w-full max-w-lg rounded-2xl border border-zinc-800 bg-zinc-900 p-8 shadow-xl"
-    >
-      <h1 class="text-3xl font-semibold tracking-tight">This sign-in page expired</h1>
-      <p class="mt-4 text-zinc-300">
-        Start again to sign in to the app. If you asked for a code, request a new one.
-      </p>
-      <a
-        href={PlatformWeb.AppSignInRestart.from_error(assigns)}
-        class="mt-8 inline-flex rounded-lg bg-zinc-100 px-4 py-2 font-medium text-zinc-950"
-      >
-        Start sign-in again
-      </a>
-    </div>
-    <div
-      :if={!PlatformWeb.AppSignInRestart.from_error(assigns)}
-      class="w-full max-w-lg rounded-2xl border border-zinc-800 bg-zinc-900 p-8 shadow-xl"
-    >
-      <p class="text-sm font-semibold uppercase tracking-wider text-amber-400">Access denied</p>
-      <h1 class="mt-4 text-3xl font-semibold tracking-tight">
-        You don't have access, ask an admin
-      </h1>
-      <p class="mt-4 text-zinc-300">You don't have access, ask an admin.</p>
-      <p :if={assigns[:module_label]} class="mt-4 text-sm text-zinc-400">
-        Module: {@module_label}
-      </p>
-      <a
-        href="/"
-        class="mt-8 inline-flex rounded-lg bg-zinc-100 px-4 py-2 font-medium text-zinc-950"
-      >
-        Return home
-      </a>
-    </div>
-  </main>
-</div>
+<%!-- A stale app sign-in form (task 01a29473) reaches this page through the
+     endpoint's render_errors, which renders with no root layout: no <head>,
+     no app.css, no theme. That card is therefore a whole document, styled
+     like the sign-in page it replaces. /access-denied renders the other card
+     inside the root layout and must stay a fragment. --%>
+<%= if restart = PlatformWeb.AppSignInRestart.from_error(assigns) do %>
+  <!DOCTYPE html>
+  <html lang="en" data-theme="dark">
+    <head>
+      <meta charset="utf-8" />
+      <meta name="viewport" content="width=device-width, initial-scale=1" />
+      <title>Sign in · Burrow</title>
+      <link rel="stylesheet" href={~p"/assets/css/app.css"} />
+    </head>
+    <body class="bg-zinc-950">
+      <div class="standalone-scroll bg-zinc-950" data-role="standalone-scroll">
+        <main class="min-h-full text-zinc-100 flex items-center justify-center px-6 py-16">
+          <div
+            id="app-sign-in-expired"
+            class="w-full max-w-lg rounded-2xl border border-zinc-800 bg-zinc-900 p-8 shadow-xl"
+          >
+            <h1 class="text-3xl font-semibold tracking-tight">This sign-in page expired</h1>
+            <p class="mt-4 text-zinc-300">
+              Start again to sign in to the app. If you asked for a code, request a new one.
+            </p>
+            <a
+              href={restart}
+              class="mt-8 inline-flex rounded-lg bg-zinc-100 px-4 py-2 font-medium text-zinc-950"
+            >
+              Start sign-in again
+            </a>
+          </div>
+        </main>
+      </div>
+    </body>
+  </html>
+<% else %>
+  <div class="standalone-scroll bg-zinc-950" data-role="standalone-scroll">
+    <main class="min-h-full text-zinc-100 flex items-center justify-center px-6 py-16">
+      <div class="w-full max-w-lg rounded-2xl border border-zinc-800 bg-zinc-900 p-8 shadow-xl">
+        <p class="text-sm font-semibold uppercase tracking-wider text-amber-400">Access denied</p>
+        <h1 class="mt-4 text-3xl font-semibold tracking-tight">
+          You don't have access, ask an admin
+        </h1>
+        <p class="mt-4 text-zinc-300">You don't have access, ask an admin.</p>
+        <p :if={assigns[:module_label]} class="mt-4 text-sm text-zinc-400">
+          Module: {@module_label}
+        </p>
+        <a
+          href="/"
+          class="mt-8 inline-flex rounded-lg bg-zinc-100 px-4 py-2 font-medium text-zinc-950"
+        >
+          Return home
+        </a>
+      </div>
+    </main>
+  </div>
+<% end %>
