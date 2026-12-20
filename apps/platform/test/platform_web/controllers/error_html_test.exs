@@ -35,6 +35,29 @@ defmodule PlatformWeb.ErrorHTMLTest do
       refute html =~ "Return home"
     end
 
+    # In the sign-in sheet the expired card rendered as unstyled black serif
+    # on white: render_errors renders without the root layout, so the card
+    # must be a whole document that loads app.css in the sign-in page's
+    # dark theme.
+    test "is a whole document styled like the sign-in page" do
+      doc =
+        render_403(
+          %Plug.CSRFProtection.InvalidCSRFTokenError{},
+          stale_post("/auth/email/setup", %{"app_challenge" => @challenge})
+        )
+        |> LazyHTML.from_document()
+
+      assert doc |> LazyHTML.query(~s(html[data-theme="dark"])) |> Enum.count() == 1
+
+      assert doc
+             |> LazyHTML.query(~s(head link[rel=stylesheet][href^="/assets/css/app.css"]))
+             |> Enum.count() == 1
+
+      assert doc
+             |> LazyHTML.query("[data-role=standalone-scroll] #app-sign-in-expired a")
+             |> Enum.count() == 1
+    end
+
     test "is the access page for any other reason, path or challenge" do
       csrf = %Plug.CSRFProtection.InvalidCSRFTokenError{}
       carried = %{"app_challenge" => @challenge}

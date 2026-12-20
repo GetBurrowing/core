@@ -620,6 +620,48 @@ defmodule PlatformWeb.AuthControllerAppLoginTest do
       assert exchange_codes() == 1
     end
 
+    # The step in the original failure log: the session was already gone
+    # when the person asked for the code, so `POST /auth/email/setup` itself
+    # failed CSRF. Its hidden app_challenge field is what leads back.
+    test "an app sign-in whose session was dropped before the code was asked for starts again and lands in the app",
+         %{user: user} do
+      {verifier, challenge} = pkce()
+      email_rig!(user)
+      page = challenge |> app_login() |> recycle() |> get("/auth/sign-in")
+
+      fields = page |> form_fields("#email-setup-request") |> Map.put("email", user.email)
+      assert fields["app_challenge"] == challenge
+      {403, _headers, body} = post_stale("/auth/email/setup", fields)
+      refute_received {:mail_test_adapter, _, _}
+      refute_received :provider_token_minted
+
+      restart = "/auth/login?" <> URI.encode_query(app_challenge: challenge)
+      assert links(body, "#app-sign-in-expired a") == [restart]
+      refute body =~ "Return home"
+
+      # Styled like the sign-in page it replaces: same stylesheet, same theme.
+      sign_in = LazyHTML.from_document(html_response(page, 200))
+      expired = LazyHTML.from_document(body)
+
+      for doc <- [sign_in, expired] do
+        assert doc |> LazyHTML.query(~s(link[rel=stylesheet][href^="/assets/css/app.css"])) |> Enum.count() == 1
+      end
+
+      theme = sign_in |> LazyHTML.query("html") |> LazyHTML.attribute("data-theme")
+      assert theme != []
+      assert expired |> LazyHTML.query("html") |> LazyHTML.attribute("data-theme") == theme
+
+      login = get(build_conn(), restart)
+      assert redirected_to(login) == "/auth/sign-in"
+
+      callback = email_code_sign_in(login, user)
+      assert redirected_to(callback, 302) =~ ~r{\Aburrow://auth/callback\?code=}
+
+      handoff = exchange!(callback, verifier)
+      assert URI.decode_query(handoff.query)["to"] == "/settings?passkey=add"
+      assert exchange_codes() == 1
+    end
+
     test "an app sign-in's code page offers its new-code link back into the app sign-in",
          %{user: user} do
       {_verifier, challenge} = pkce()
