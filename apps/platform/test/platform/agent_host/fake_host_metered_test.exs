@@ -63,6 +63,8 @@ defmodule Platform.AgentHost.FakeHostMeteredTest do
 
       assert String.ends_with?(env["ANTHROPIC_BASE_URL"], "/api/agents/llm")
       assert env["ANTHROPIC_MODEL"] == "fake-claude"
+      # Task 01a2951d: the pushed env carries deferred tool loading, literal "true".
+      assert env["ENABLE_TOOL_SEARCH"] == "true"
 
       assert_eventually(fn -> match?(%{state: :running}, AgentHost.status(agent)) end)
     end

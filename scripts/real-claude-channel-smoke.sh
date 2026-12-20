@@ -8,14 +8,17 @@
 # usage gateway are a local stub. Manual check, Mac mini only; NOT run by CI
 # (it is a shell script nothing in .github/ calls).
 #
-#   scripts/real-claude-channel-smoke.sh [--env current|old_auth_token]
+#   scripts/real-claude-channel-smoke.sh [--env current|old_auth_token|no_tool_search]
 #                                        [--claude-version X.Y.Z] [--no-restart]
 #                                        [--fixture-out PATH] [--keep]
 #                                        [--cli-ref REF] [--model ID]
 #                                        [--shapes-out PATH]
 #
 #   --env current         (default) the env NativeLogin.start_env/1 builds today:
-#                         ANTHROPIC_API_KEY=<relay key>, no ANTHROPIC_AUTH_TOKEN.
+#                         ANTHROPIC_API_KEY=<relay key>, no ANTHROPIC_AUTH_TOKEN,
+#                         ENABLE_TOOL_SEARCH=true (task 01a2951d).
+#   --env no_tool_search  the same env minus ENABLE_TOOL_SEARCH (the env before task
+#                         01a2951d): the baseline for tool_count and body size.
 #   --env old_auth_token  THE RED CONTROL: the same key under ANTHROPIC_AUTH_TOKEN,
 #                         as before this task. The smoke must FAIL with
 #                         "Channels are not currently available" or no DM reply.
@@ -67,7 +70,12 @@
 # within 120 s; the ledger has a line carrying that DM's message id; core
 # logged the relay's `authenticated via=x-api-key` for /v1/messages and never
 # `via=bearer`; the env file has ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL and
-# no ANTHROPIC_AUTH_TOKEN. Restart phase: a second start mints a new key, the
+# no ANTHROPIC_AUTH_TOKEN. Tool search (task 01a2951d, --env current): the env
+# file and the Claude Code process carry ENABLE_TOOL_SEARCH, and the first
+# /v1/messages carries the advanced-tool-use-2025-11-20 beta and no tool-search*
+# beta, its tool_types are exactly ["custom"], and at least one tool is sent
+# with defer_loading: true and at least one without it. Every env prints that
+# request's tool_count, deferred count and body bytes. Restart phase: a second start mints a new key, the
 # old key gets 401 from the relay, the new one 200, and a second DM round
 # trip passes. Finally no key value appears in any log, pane capture, ledger
 # or fixture, and the literal "brk_" appears neither in this script's output
@@ -87,6 +95,15 @@
 #                      launch, DM round trips, restart 401/200.
 #   --cli-ref de01409  FAIL: the dialog is still in the pane 30s after launch (the
 #                      red control for the cli fix).
+#
+# MEASURED 2026-12-20 (Claude Code 2.1.295, burrow-cli a1cc734, task 01a2951d),
+# first /v1/messages:
+#   --env no_tool_search  PASS: 206 tools, 0 deferred, 434,227 bytes.
+#   --env current         PASS: 14 tools (MCP collapsed to one deferred
+#                         placeholder), 69,211 bytes; advanced-tool-use-2025-11-20,
+#                         no tool-search* beta, types ["custom"]. The DM turn loads
+#                         the reply tool through ToolSearch (19 tools, 93,577 bytes),
+#                         then replies; restart 401/200.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -119,7 +136,7 @@ while [ $# -gt 0 ]; do
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
-case "$ENV_MODE" in current|old_auth_token) ;; *) echo "--env must be current or old_auth_token" >&2; exit 2 ;; esac
+case "$ENV_MODE" in current|old_auth_token|no_tool_search) ;; *) echo "--env must be current, old_auth_token or no_tool_search" >&2; exit 2 ;; esac
 
 # NEVER talk to the caller's tmux server: with $TMUX set, tmux ignores
 # TMUX_TMPDIR and `kill-server` would end the operator's own sessions. Every
@@ -327,10 +344,15 @@ start_agent() { # start_agent <label>
   names="$(bun "$SMOKE/host_shim.ts" names "$ENV_FILE" | tr '\n' ' ')"
   say "$1: env file names: $names"
   case "$ENV_MODE" in
-    current)
+    current|no_tool_search)
       grep -q " ANTHROPIC_API_KEY " <<<" $names" || fail "$1: env has no ANTHROPIC_API_KEY"
       grep -q " ANTHROPIC_BASE_URL " <<<" $names" || fail "$1: env has no ANTHROPIC_BASE_URL"
       ! grep -q " ANTHROPIC_AUTH_TOKEN " <<<" $names" || fail "$1: env carries ANTHROPIC_AUTH_TOKEN"
+      if [ "$ENV_MODE" = current ]; then
+        grep -q " ENABLE_TOOL_SEARCH " <<<" $names" || fail "$1: env has no ENABLE_TOOL_SEARCH"
+      else
+        ! grep -q " ENABLE_TOOL_SEARCH " <<<" $names" || fail "$1: no_tool_search env carries ENABLE_TOOL_SEARCH"
+      fi
       ;;
     old_auth_token)
       grep -q " ANTHROPIC_AUTH_TOKEN " <<<" $names" || fail "$1: red control env has no ANTHROPIC_AUTH_TOKEN"
@@ -413,7 +435,10 @@ round_trip() { # round_trip <label>
   done
   say "$1: the agent replied in the DM ($(rpc reply "$SPACE_ID" "$AGENT_ID" "smoke pong $nonce"))"
   grep -q "\"channel_message_ids\":\[[^]]*\"$mid\"" "$LEDGER" || fail "$1: the stub ledger has no line for DM $mid"
-  grep -q '"answer":"tool_use"' <<<"$(grep "\"channel_message_ids\":\[[^]]*\"$mid\"" "$LEDGER")" || fail "$1: the ledger line for $mid is not the reply tool call"
+  grep -q '"reply_tool":"[^"]*_reply"' <<<"$(grep "\"channel_message_ids\":\[[^]]*\"$mid\"" "$LEDGER")" || fail "$1: no ledger line for $mid is the reply tool call"
+  if grep -q '"reply_tool":"ToolSearch"' <<<"$(grep "\"channel_message_ids\":\[[^]]*\"$mid\"" "$LEDGER")"; then
+    say "$1: the reply tool was deferred; the turn loaded it through ToolSearch first"
+  fi
   say "$1: ledger line(s) for the turn: $(grep -c "\"$mid\"" "$LEDGER")"
 }
 
@@ -459,7 +484,7 @@ write_fixture() {
     fs.writeFileSync(process.argv[2], lines.map(o=>JSON.stringify(o)).join("\n")+"\n");' "$LEDGER" "$FIXTURE"
 }
 
-claude_process() { # the launched Claude Code: from the scratch prefix, and its ANTHROPIC_* env NAMES (never values)
+claude_process() { # the launched Claude Code: from the scratch prefix, and its ANTHROPIC_* / ENABLE_TOOL_SEARCH env NAMES (never values)
   local pane_pid pid="" p exe names
   pane_pid="$(stmux list-panes -t "=suite-agent:" -F '#{pane_pid}' 2>/dev/null | head -1)"
   [ -n "$pane_pid" ] || fail "$1: no suite-agent pane"
@@ -468,12 +493,36 @@ claude_process() { # the launched Claude Code: from the scratch prefix, and its 
     case "$exe" in "$SCRATCH/claude/"*) pid="$p"; break ;; esac
   done
   [ -n "$pid" ] || fail "$1: the pane's Claude Code is not the scratch $CLAUDE_VERSION binary"
-  names="$(ps -E -ww -o command= -p "$pid" | tr ' ' '\n' | sed -n 's/^\(ANTHROPIC_[A-Z_]*\)=.*/\1/p' | sort -u | tr '\n' ' ')"
-  say "$1: Claude Code pid $pid runs the scratch $CLAUDE_VERSION binary; its ANTHROPIC_* names: $names"
-  if [ "$ENV_MODE" = current ]; then
+  names="$(ps -E -ww -o command= -p "$pid" | tr ' ' '\n' | sed -n 's/^\(ANTHROPIC_[A-Z_]*\)=.*/\1/p; s/^\(ENABLE_TOOL_SEARCH\)=.*/\1/p' | sort -u | tr '\n' ' ')"
+  say "$1: Claude Code pid $pid runs the scratch $CLAUDE_VERSION binary; its ANTHROPIC_* / ENABLE_TOOL_SEARCH names: $names"
+  if [ "$ENV_MODE" != old_auth_token ]; then
     grep -q " ANTHROPIC_API_KEY " <<<" $names" || fail "$1: the Claude Code process has no ANTHROPIC_API_KEY"
     ! grep -q " ANTHROPIC_AUTH_TOKEN " <<<" $names" || fail "$1: the Claude Code process has ANTHROPIC_AUTH_TOKEN"
   fi
+  if [ "$ENV_MODE" = current ]; then
+    grep -q " ENABLE_TOOL_SEARCH " <<<" $names" || fail "$1: the Claude Code process has no ENABLE_TOOL_SEARCH"
+  fi
+}
+
+tool_search_check() { # the first /v1/messages: print its size; with --env current, assert the tool-search shape (task 01a2951d)
+  local first out rc=0
+  first="$(grep '"path":"[^"]*/v1/messages"' "$LEDGER" | head -1)"
+  [ -n "$first" ] || fail "no /v1/messages in the ledger"
+  # shellcheck disable=SC2016 # $ is a JS regex anchor inside bun -e, not shell
+  out="$(bun -e '
+    const o = JSON.parse(process.argv[1]); const mode = process.argv[2];
+    const beta = o.anthropic_beta ?? []; const n = o.tool_count ?? 0; const d = o.deferred_tool_count ?? 0;
+    console.log(`first /v1/messages: tool_count=${n} deferred=${d} body_bytes=${o.body_bytes} tool_types=${JSON.stringify(o.tool_types)} betas=${beta.join(",")}`);
+    if (mode !== "current") process.exit(0);
+    const bad = [];
+    if (!beta.includes("advanced-tool-use-2025-11-20")) bad.push("no advanced-tool-use-2025-11-20 beta");
+    if (beta.some((b) => b.startsWith("tool-search"))) bad.push("a tool-search* beta");
+    if (JSON.stringify(o.tool_types) !== JSON.stringify(["custom"])) bad.push(`tool_types ${JSON.stringify(o.tool_types)}, wanted ["custom"]`);
+    if (d < 1) bad.push("no tool with defer_loading: true");
+    if (n - d < 1) bad.push("no tool without defer_loading");
+    if (bad.length) { console.log("TOOL_SEARCH_BAD " + bad.join("; ")); process.exit(1); }' "$first" "$ENV_MODE")" || rc=$?
+  while IFS= read -r l; do say "$l"; done <<<"$out"
+  [ "$rc" = 0 ] || fail "the first /v1/messages does not have the tool-search shape (see above)"
 }
 
 phase() { # phase <label>
@@ -486,6 +535,7 @@ phase() { # phase <label>
 }
 
 phase "start"
+tool_search_check
 
 if [ "$ENV_MODE" = current ]; then
   grep -q "authenticated via=x-api-key agent=$AGENT_ID path=/api/agents/llm/v1/messages" "$CORE_LOG" ||

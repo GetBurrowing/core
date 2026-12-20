@@ -496,6 +496,19 @@ defmodule Platform.Agents.NativeLogin do
   sits below `ANTHROPIC_API_KEY` in precedence (same page) and whose channel
   eligibility is unmeasured. Whether the prompt is cleared unattended is
   measured with the real binary in task 01a290c5 stage 3.
+
+  ## Why `ENABLE_TOOL_SEARCH=true` on a metered Claude agent (task 01a2951d)
+
+  A metered Claude Code agent also gets `ENABLE_TOOL_SEARCH=true`, so its MCP
+  tools are sent with `defer_loading: true` and loaded only when used, rather
+  than every tool schema being billed into the first prompt of every session.
+  The value is the literal `"true"`, never `"auto"`: `auto` stayed off at
+  60 tools and adds a token-counting call to every launch. Claude Code then
+  sends the `advanced-tool-use-2025-11-20` beta, which the cloud gateway must
+  allow before this key ships; `tool-search` betas and typed server tools
+  stay refused there. Loaded tool definitions are billed as ordinary input
+  tokens. Only the minted-key branch carries it: the empty map, a Codex
+  agent and the Vault-key env never do.
   """
   @spec metered_env(Agent.t()) :: %{optional(String.t()) => String.t()}
   def metered_env(%Agent{} = agent) do
@@ -540,7 +553,9 @@ defmodule Platform.Agents.NativeLogin do
           "ANTHROPIC_API_KEY" => key,
           "ANTHROPIC_MODEL" => model,
           "ANTHROPIC_DEFAULT_HAIKU_MODEL" => model,
-          "ANTHROPIC_SMALL_FAST_MODEL" => model
+          "ANTHROPIC_SMALL_FAST_MODEL" => model,
+          # Deferred MCP tool loading, see the @doc on `metered_env/1` (task 01a2951d).
+          "ENABLE_TOOL_SEARCH" => "true"
         }
 
       _ ->
