@@ -1047,19 +1047,28 @@ body {
    screen is unreachable. Wrap the page body in
    `<div class="standalone-scroll" data-role="standalone-scroll">`; any
    future shell-less page uses this class rather than a bespoke wrapper.
-   Same shape as `.cal-guest-wrap` (guest booking), which predates it. */
-.standalone-scroll {
-  height: 100dvh;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
-  padding-bottom: calc(2rem + env(safe-area-inset-bottom, 0px));
-}
-/* Installed web app: html/body grow by the top inset (rule near the top of
-   this file); match it so no strip of body shows below the scroller. */
-@media all and (display-mode: standalone) {
+   Same shape as `.cal-guest-wrap` (guest booking), which predates it.
+
+   The shared bottom pad is the home-indicator inset ONLY, never a fixed
+   rem: a vertically centred page (`min-h-full ... items-center`) fills the
+   content box, so a fixed pad would shift its card up on desktop. A page
+   that wants extra room below its last control adds it with a utility
+   (the sign-in page uses `pb-[calc(2rem+env(safe-area-inset-bottom))]`),
+   which wins because this rule sits in the components layer. */
+@layer components {
   .standalone-scroll {
-    height: min(100vh, calc(100dvh + env(safe-area-inset-top, 0px)));
+    height: 100dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  /* Installed web app: html/body grow by the top inset (rule near the top
+     of this file); match it so no strip of body shows below the scroller. */
+  @media all and (display-mode: standalone) {
+    .standalone-scroll {
+      height: min(100vh, calc(100dvh + env(safe-area-inset-top, 0px)));
+    }
   }
 }
 

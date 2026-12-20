@@ -7,7 +7,10 @@
     <link rel="stylesheet" href={~p"/assets/css/app.css"} />
   </head>
   <body class="bg-base-100 text-base-content">
-    <div class="standalone-scroll p-6" data-role="standalone-scroll">
+    <div
+      class="standalone-scroll p-6 pb-[calc(2rem+env(safe-area-inset-bottom))]"
+      data-role="standalone-scroll"
+    >
       <main id="sign-in-options" class="mx-auto max-w-md space-y-6 py-10">
         <img src={~p"/images/burrow-mark.svg"} alt="Burrow" width="48" height="48" />
         <h1 class="text-3xl font-bold">Welcome to Burrow</h1>
