@@ -313,6 +313,96 @@ defmodule PlatformWeb.AuthControllerAppLoginTest do
       provider_return(started)
     end
 
+    # Task 01a29473: the emailed-code login, every hop recycled as the
+    # browser carries the cookie: the sign-in page, a code requested, the
+    # mailed code redeemed, pocket-id's /lc/<code>, then the OIDC callback.
+    # `detour: true` takes the code page's "use another sign-in option or
+    # request a new code" link back to /auth/sign-in and asks again first.
+    # `repeat: true` submits the same code twice and walks the second answer.
+    defp email_code_sign_in(conn, user, opts \\ []) do
+      email_rig!(user)
+      page = conn |> recycle() |> get("/auth/sign-in")
+      assert html_response(page, 200) =~ "email-setup-request"
+      {sent, code} = request_code(page, user)
+
+      {sent, code} =
+        if opts[:detour] do
+          again = sent |> recycle() |> get("/auth/sign-in")
+          assert html_response(again, 200) =~ "email-setup-request"
+          request_code(again, user)
+        else
+          {sent, code}
+        end
+
+      completed = sent |> recycle() |> post("/auth/email/complete", %{code: code})
+      assert redirected_to(completed) =~ "https://issuer.example.com/lc/" <> @code
+      assert_received :provider_token_minted
+
+      completed =
+        if opts[:repeat] do
+          repeated = sent |> recycle() |> post("/auth/email/complete", %{code: code})
+          assert get_resp_header(repeated, "location") == get_resp_header(completed, "location")
+          refute_received :provider_token_minted
+          repeated
+        else
+          completed
+        end
+
+      provider_return(completed)
+    end
+
+    defp request_code(page, user) do
+      sent = page |> recycle() |> post("/auth/email/setup", %{email: user.email})
+      assert html_response(sent, 200) =~ "a code is on its way"
+
+      assert_receive {:mail_test_adapter, %{subject: "Your Burrow sign-in code"} = mail, _},
+                     2_000
+
+      [_, code] = Regex.run(~r/\n([A-Z2-7]{8})\n/, mail.text_body)
+      {sent, code}
+    end
+
+    # The bundled sign-in's mail and provider admin API, as
+    # sign_in_setup_controller_test.exs stubs them: a passkey-less account,
+    # so no IdP-config call and no sign-in notice.
+    defp email_rig!(user) do
+      saved = Application.fetch_env(:platform, Platform.Mail.System)
+
+      on_exit(fn ->
+        case saved do
+          {:ok, value} -> Application.put_env(:platform, Platform.Mail.System, value)
+          :error -> Application.delete_env(:platform, Platform.Mail.System)
+        end
+      end)
+
+      Application.put_env(:platform, Platform.Mail.System,
+        from: "Burrow <noreply@example.test>",
+        host: "smtp.example.test"
+      )
+
+      pid = self()
+
+      Req.Test.stub(Platform.SignInAdmin.PocketId, fn conn ->
+        case conn.request_path do
+          "/api/users/" <> sub when sub == user.oidc_sub ->
+            Req.Test.json(conn, %{
+              id: user.oidc_sub,
+              email: user.email,
+              emailVerified: true,
+              disabled: false
+            })
+
+          path ->
+            if String.ends_with?(path, "/webauthn-credentials") do
+              Req.Test.json(conn, [])
+            else
+              send(pid, :provider_token_minted)
+              Req.Test.json(conn, %{token: @code})
+            end
+        end
+      end)
+    end
+
     defp passkey_sign_in(conn) do
       started = conn |> recycle() |> post("/auth/passkey")
       assert redirected_to(started) =~ "https://issuer.example.com/authorize?"
@@ -426,6 +516,60 @@ defmodule PlatformWeb.AuthControllerAppLoginTest do
 
       pasted = get(build_conn(), "/auth/login") |> code_sign_in(handover_link())
       assert redirected_to(pasted, 302) == "/setup/connect-ai"
+    end
+
+    test "an app emailed-code sign-in lands in the app and its handoff is the prompt",
+         %{user: user} do
+      {verifier, challenge} = pkce()
+
+      callback = challenge |> app_login() |> email_code_sign_in(user)
+      assert redirected_to(callback, 302) =~ ~r{\Aburrow://auth/callback\?code=}
+      assert get_session(callback, :app_challenge) == nil
+
+      handoff = exchange!(callback, verifier)
+      assert URI.decode_query(handoff.query)["to"] == "/settings?passkey=add"
+      assert Repo.aggregate(Platform.Mobile.AppLoginCode, :count) == 1
+
+      {conn, hops} = build_conn() |> get(handoff.path <> "?" <> handoff.query) |> follow([])
+      assert hops == ["/settings?passkey=add"]
+      assert get_session(conn, :current_user_id) == user.id
+      assert prompt?(conn)
+    end
+
+    test "an app emailed-code sign-in that goes back to the sign-in page for a new code still lands in the app",
+         %{user: user} do
+      {verifier, challenge} = pkce()
+
+      callback = challenge |> app_login() |> email_code_sign_in(user, detour: true)
+      assert redirected_to(callback, 302) =~ ~r{\Aburrow://auth/callback\?code=}
+
+      handoff = exchange!(callback, verifier)
+      assert URI.decode_query(handoff.query)["to"] == "/settings?passkey=add"
+    end
+
+    test "an app emailed-code sign-in submitted twice lands in the app once and mints nothing twice",
+         %{user: user} do
+      {verifier, challenge} = pkce()
+
+      callback = challenge |> app_login() |> email_code_sign_in(user, repeat: true)
+      assert redirected_to(callback, 302) =~ ~r{\Aburrow://auth/callback\?code=}
+
+      handoff = exchange!(callback, verifier)
+      assert URI.decode_query(handoff.query)["to"] == "/settings?passkey=add"
+      assert Repo.aggregate(Platform.Mobile.AppLoginCode, :count) == 1
+    end
+
+    test "a web emailed-code sign-in lands on the prompt and never in the app", %{user: user} do
+      login = get(build_conn(), "/auth/login")
+      assert redirected_to(login) == "/auth/sign-in"
+
+      callback = email_code_sign_in(login, user)
+      assert redirected_to(callback, 302) == "/settings?passkey=add"
+      assert get_session(callback, :current_user_id) == user.id
+      assert Repo.aggregate(Platform.Mobile.AppLoginCode, :count) == 0
+
+      {conn, _hops} = follow(callback, [])
+      assert prompt?(conn)
     end
   end
 end
