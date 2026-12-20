@@ -1039,6 +1039,39 @@ body {
   overscroll-behavior: none;
 }
 
+/* `.standalone-scroll` is THE scroll container for every page that loads
+   this stylesheet without the app shell (task 01a29476): sign-in options
+   and emailed-code entry, the access-denied page, the switcher consent
+   pages. The lock above stays (the shell depends on it), so such a page
+   has no scroller of its own and anything below the fold on a short phone
+   screen is unreachable. Wrap the page body in
+   `<div class="standalone-scroll" data-role="standalone-scroll">`; any
+   future shell-less page uses this class rather than a bespoke wrapper.
+   Same shape as `.cal-guest-wrap` (guest booking), which predates it.
+
+   The shared bottom pad is the home-indicator inset ONLY, never a fixed
+   rem: a vertically centred page (`min-h-full ... items-center`) fills the
+   content box, so a fixed pad would shift its card up on desktop. A page
+   that wants extra room below its last control adds it with a utility
+   (the sign-in page uses `pb-[calc(2rem+env(safe-area-inset-bottom))]`),
+   which wins because this rule sits in the components layer. */
+@layer components {
+  .standalone-scroll {
+    height: 100dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  /* Installed web app: html/body grow by the top inset (rule near the top
+     of this file); match it so no strip of body shows below the scroller. */
+  @media all and (display-mode: standalone) {
+    .standalone-scroll {
+      height: min(100vh, calc(100dvh + env(safe-area-inset-top, 0px)));
+    }
+  }
+}
+
 /* root.html.heex paints the install's branding background_color INLINE on
    <html> so an installed iOS web app's cold launch shows a dark first frame
    before this stylesheet arrives (task 01a0879a stage 8). An inline style
@@ -11018,7 +11051,8 @@ textarea.cal-input {
    overflow, contained overscroll and a bottom pad that clears the home
    indicator. Its children must not shrink: the card is `overflow: hidden`,
    so as a flex item its automatic minimum height is 0 and it would be
-   squeezed to the viewport and clip the times instead of scrolling. */
+   squeezed to the viewport and clip the times instead of scrolling.
+   New shell-less pages use the shared `.standalone-scroll` instead. */
 .cal-guest-wrap {
   height: 100dvh;
   overflow-y: auto;

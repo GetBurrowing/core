@@ -1,37 +1,39 @@
-<main class="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center px-6 py-16">
-  <div
-    :if={PlatformWeb.AppSignInRestart.from_error(assigns)}
-    id="app-sign-in-expired"
-    class="w-full max-w-lg rounded-2xl border border-zinc-800 bg-zinc-900 p-8 shadow-xl"
-  >
-    <h1 class="text-3xl font-semibold tracking-tight">This sign-in page expired</h1>
-    <p class="mt-4 text-zinc-300">
-      Start again to sign in to the app. If you asked for a code, request a new one.
-    </p>
-    <a
-      href={PlatformWeb.AppSignInRestart.from_error(assigns)}
-      class="mt-8 inline-flex rounded-lg bg-zinc-100 px-4 py-2 font-medium text-zinc-950"
+<div class="standalone-scroll bg-zinc-950" data-role="standalone-scroll">
+  <main class="min-h-full text-zinc-100 flex items-center justify-center px-6 py-16">
+    <div
+      :if={PlatformWeb.AppSignInRestart.from_error(assigns)}
+      id="app-sign-in-expired"
+      class="w-full max-w-lg rounded-2xl border border-zinc-800 bg-zinc-900 p-8 shadow-xl"
     >
-      Start sign-in again
-    </a>
-  </div>
-  <div
-    :if={!PlatformWeb.AppSignInRestart.from_error(assigns)}
-    class="w-full max-w-lg rounded-2xl border border-zinc-800 bg-zinc-900 p-8 shadow-xl"
-  >
-    <p class="text-sm font-semibold uppercase tracking-wider text-amber-400">Access denied</p>
-    <h1 class="mt-4 text-3xl font-semibold tracking-tight">
-      You don't have access, ask an admin
-    </h1>
-    <p class="mt-4 text-zinc-300">You don't have access, ask an admin.</p>
-    <p :if={assigns[:module_label]} class="mt-4 text-sm text-zinc-400">
-      Module: {@module_label}
-    </p>
-    <a
-      href="/"
-      class="mt-8 inline-flex rounded-lg bg-zinc-100 px-4 py-2 font-medium text-zinc-950"
+      <h1 class="text-3xl font-semibold tracking-tight">This sign-in page expired</h1>
+      <p class="mt-4 text-zinc-300">
+        Start again to sign in to the app. If you asked for a code, request a new one.
+      </p>
+      <a
+        href={PlatformWeb.AppSignInRestart.from_error(assigns)}
+        class="mt-8 inline-flex rounded-lg bg-zinc-100 px-4 py-2 font-medium text-zinc-950"
+      >
+        Start sign-in again
+      </a>
+    </div>
+    <div
+      :if={!PlatformWeb.AppSignInRestart.from_error(assigns)}
+      class="w-full max-w-lg rounded-2xl border border-zinc-800 bg-zinc-900 p-8 shadow-xl"
     >
-      Return home
-    </a>
-  </div>
-</main>
+      <p class="text-sm font-semibold uppercase tracking-wider text-amber-400">Access denied</p>
+      <h1 class="mt-4 text-3xl font-semibold tracking-tight">
+        You don't have access, ask an admin
+      </h1>
+      <p class="mt-4 text-zinc-300">You don't have access, ask an admin.</p>
+      <p :if={assigns[:module_label]} class="mt-4 text-sm text-zinc-400">
+        Module: {@module_label}
+      </p>
+      <a
+        href="/"
+        class="mt-8 inline-flex rounded-lg bg-zinc-100 px-4 py-2 font-medium text-zinc-950"
+      >
+        Return home
+      </a>
+    </div>
+  </main>
+</div>
