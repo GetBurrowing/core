@@ -151,6 +151,53 @@ function sse(p: Plan, usage: ReturnType<typeof usageFor>, msgModel: string): str
   return out;
 }
 
+// STUB_SHAPES=1 (diagnostic for the gateway allowlist): one line per
+// /v1/messages body in <ledger>.shapes.jsonl with SHAPES ONLY: key names,
+// thinking's keys and type, each distinct cache_control (values of type, ttl
+// and scope only; other keys by name), and context_management's key tree.
+// Never content, text or keys.
+const STANDARD_KEYS = new Set(["model", "messages", "max_tokens", "system", "tools", "tool_choice", "stream", "temperature", "top_p", "top_k", "stop_sequences", "metadata", "thinking", "service_tier"]);
+function keyTree(v: unknown): unknown {
+  if (Array.isArray(v)) return v.length === 0 ? [] : [keyTree(v[0])];
+  if (v !== null && typeof v === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) out[k] = k === "type" && typeof x === "string" ? x : keyTree(x);
+    return out;
+  }
+  return typeof v;
+}
+function shapes(body: Record<string, unknown>): Record<string, unknown> {
+  const cache = new Map<string, Record<string, unknown>>();
+  const walk = (v: unknown, where: string): void => {
+    if (Array.isArray(v)) return v.forEach((x) => walk(x, where));
+    if (v === null || typeof v !== "object") return;
+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+      if (k === "cache_control" && x !== null && typeof x === "object") {
+        const o = x as Record<string, unknown>;
+        const shape: Record<string, unknown> = { keys: Object.keys(o).sort() };
+        for (const f of ["type", "ttl", "scope"]) if (f in o) shape[f] = o[f];
+        const other = Object.keys(o).filter((f) => !["type", "ttl", "scope"].includes(f));
+        if (other.length > 0) shape.other_keys = other;
+        const id = JSON.stringify(shape);
+        const seen = cache.get(id) ?? { ...shape, where: [] as string[] };
+        if (!(seen.where as string[]).includes(where)) (seen.where as string[]).push(where);
+        cache.set(id, seen);
+      } else walk(x, where);
+    }
+  };
+  for (const [k, v] of Object.entries(body)) walk(v, k);
+  const thinking = body.thinking as Record<string, unknown> | undefined;
+  return {
+    top_level_keys: Object.keys(body).sort(),
+    non_standard_top_level_keys: Object.keys(body).filter((k) => !STANDARD_KEYS.has(k)).sort(),
+    thinking: thinking && typeof thinking === "object" ? { keys: Object.keys(thinking).sort(), type: thinking.type ?? null } : null,
+    cache_control: [...cache.values()],
+    context_management: "context_management" in body ? keyTree(body.context_management) : null,
+    metadata_keys: body.metadata && typeof body.metadata === "object" ? Object.keys(body.metadata as object).sort() : null,
+    tools_count: Array.isArray(body.tools) ? body.tools.length : 0,
+  };
+}
+
 function requestFacts(req: Request, body: Record<string, unknown>) {
   const tools = Array.isArray(body.tools) ? (body.tools as Tool[]) : [];
   return {
@@ -247,6 +294,7 @@ const server = Bun.serve({
       return json({ input_tokens: n });
     }
 
+    if (process.env.STUB_SHAPES === "1") appendFileSync(`${ledger}.shapes.jsonl`, `${JSON.stringify({ path, ...shapes(body) })}\n`);
     const { plan: p, channelIds, toolResult } = plan(body as { messages?: Msg[]; tools?: Tool[] });
     const usage = usageFor(raw, p.kind === "tool_use" ? 40 : 8);
     record({
