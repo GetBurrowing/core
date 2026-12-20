@@ -445,6 +445,11 @@ defmodule PlatformWeb.AuthControllerAppLoginTest do
 
     defp follow(conn, hops), do: {conn, Enum.reverse(hops)}
 
+    # The exchange answers with a `handoff` row in the same table; only the
+    # callback mints an `exchange` row.
+    defp exchange_codes,
+      do: Platform.Mobile.AppLoginCode |> Repo.all() |> Enum.count(&(&1.purpose == "exchange"))
+
     defp prompt?(conn),
       do:
         conn
@@ -528,7 +533,7 @@ defmodule PlatformWeb.AuthControllerAppLoginTest do
 
       handoff = exchange!(callback, verifier)
       assert URI.decode_query(handoff.query)["to"] == "/settings?passkey=add"
-      assert Repo.aggregate(Platform.Mobile.AppLoginCode, :count) == 1
+      assert exchange_codes() == 1
 
       {conn, hops} = build_conn() |> get(handoff.path <> "?" <> handoff.query) |> follow([])
       assert hops == ["/settings?passkey=add"]
@@ -556,7 +561,7 @@ defmodule PlatformWeb.AuthControllerAppLoginTest do
 
       handoff = exchange!(callback, verifier)
       assert URI.decode_query(handoff.query)["to"] == "/settings?passkey=add"
-      assert Repo.aggregate(Platform.Mobile.AppLoginCode, :count) == 1
+      assert exchange_codes() == 1
     end
 
     test "a web emailed-code sign-in lands on the prompt and never in the app", %{user: user} do
