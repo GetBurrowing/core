@@ -1,0 +1,460 @@
+#!/usr/bin/env bash
+# real-claude-channel-smoke.sh — core task 01a290c5 stage 3.
+#
+# A credits (metered) Claude Code agent gets a Burrow DM over its channel and
+# answers it, with the REAL Claude Code binary and the REAL burrow-cli at the
+# versions services/agent-host/versions.env pins, launched the way the agent
+# host launches it, against a core dev server whose Burrow Cloud link and
+# usage gateway are a local stub. Manual check, Mac mini only; NOT run by CI
+# (it is a shell script nothing in .github/ calls).
+#
+#   scripts/real-claude-channel-smoke.sh [--env current|old_auth_token]
+#                                        [--claude-version X.Y.Z] [--no-restart]
+#                                        [--fixture-out PATH] [--keep]
+#
+#   --env current         (default) the env NativeLogin.start_env/1 builds today:
+#                         ANTHROPIC_API_KEY=<relay key>, no ANTHROPIC_AUTH_TOKEN.
+#   --env old_auth_token  THE RED CONTROL: the same key under ANTHROPIC_AUTH_TOKEN,
+#                         as before this task. The smoke must FAIL with
+#                         "Channels are not currently available" or no DM reply.
+#   --claude-version      default: CLAUDE_CODE_VERSION from versions.env.
+#   --no-restart          skip the restart phase.
+#   --fixture-out PATH    also copy the redacted gateway ledger to PATH.
+#   --keep                keep the scratch dir, the database and nothing else.
+#   --seed-key-approval   DIAGNOSTIC, not the product path: pre-approve the key in
+#                         ~/.claude.json (customApiKeyResponses.approved = its last
+#                         20 chars, UNDOCUMENTED by Anthropic) before launch, as the
+#                         proposed burrow-cli fix would. Without it the smoke
+#                         measures what the pinned burrow-cli does on its own.
+#
+# What runs (all on 127.0.0.1, all torn down on exit, pass or fail):
+#   1. Claude Code into a scratch npm prefix; burrow-cli at BURROW_CLI_REF
+#      into scratch (its own install.sh).
+#   2. stub_gateway.ts: Burrow Cloud's install link + the usage gateway, a
+#      scripted model, and a JSON ledger line per gateway call.
+#   3. core (`mix phx.server`, MIX_ENV=dev) on its OWN database
+#      smoke_01a290c5_<pid>, linked to the stub (BURROW_CLOUD_URL), with no agent
+#      host connected and the fake host off.
+#   4. over rpc (rig.exs): a dev user, a metered agent through
+#      NativeAgents.create/3 (the control center's call), the owner's DM, and
+#      the agent.start payload (fresh runtime token + NativeLogin.start_env/1)
+#      written 0600 into scratch.
+#   5. host_shim.ts: the agent host's own renderEnvFile / connection record,
+#      then the agent host's runner.ts with the unit's environment
+#      (BURROW_UNATTENDED=1, DISABLE_AUTOUPDATER=1, scratch HOME and
+#      TMUX_TMPDIR), which runs `burrow claude --session suite-agent
+#      --remote-terminal` and `burrow pane-status --answer`. The smoke never
+#      types into the pane.
+#
+# ASSERTS (exit 1 on the first failure, with the pane dumped through the agent
+# host's redactor): the pane never shows "Channels are not currently
+# available" nor "Both ANTHROPIC_AUTH_TOKEN and ANTHROPIC_API_KEY"; an "use
+# this API key?" prompt is gone within 30 s with no keystroke from here;
+# `burrow pane-status` reads ready; a DM gets the agent's reply in the DM
+# within 120 s; the ledger has a line carrying that DM's message id; core
+# logged the relay's `authenticated via=x-api-key` for /v1/messages and never
+# `via=bearer`; the env file has ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL and
+# no ANTHROPIC_AUTH_TOKEN. Restart phase: a second start mints a new key, the
+# old key gets 401 from the relay, the new one 200, and a second DM round
+# trip passes. Finally no key value appears in any log, pane capture, ledger
+# or fixture, and the literal "brk_" appears neither in this script's output
+# nor in the fixture.
+#
+# MEASURED 2026-12-20 (Claude Code 2.1.295, burrow-cli de01409):
+#   default            FAIL: Claude Code shows the relay key as "sk-ant-...<last 20>"
+#                      whatever its prefix, and burrow-cli's api-key-confirm answer
+#                      (maskedApiKey) only accepts keys that start "sk-ant-", so the
+#                      prompt is never answered. Needs a burrow-cli change + pin bump.
+#   --seed-key-approval PASS: channel on, DM round trip, restart, 401/200.
+#   --env old_auth_token FAIL "Channels are not currently available" (the red control).
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$HERE/.." && pwd)"
+SMOKE="$HERE/real_claude_channel_smoke"
+PLATFORM="$REPO/apps/platform"
+VERSIONS="$REPO/services/agent-host/versions.env"
+
+ENV_MODE=current
+CLAUDE_VERSION=""
+RESTART=1
+FIXTURE_OUT=""
+KEEP=0
+SEED=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --env) ENV_MODE="$2"; shift 2 ;;
+    --claude-version) CLAUDE_VERSION="$2"; shift 2 ;;
+    --no-restart) RESTART=0; shift ;;
+    --fixture-out) FIXTURE_OUT="$2"; shift 2 ;;
+    --keep) KEEP=1; shift ;;
+    --seed-key-approval) SEED=1; shift ;;
+    -h|--help) sed -n '2,60p' "$0"; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+case "$ENV_MODE" in current|old_auth_token) ;; *) echo "--env must be current or old_auth_token" >&2; exit 2 ;; esac
+
+# NEVER talk to the caller's tmux server: with $TMUX set, tmux ignores
+# TMUX_TMPDIR and `kill-server` would end the operator's own sessions. Every
+# tmux call below names the agent's scratch socket with -S.
+unset TMUX TMUX_PANE
+
+[ "$(uname -s)" = Darwin ] || { echo "real-claude-channel-smoke: Mac mini only" >&2; exit 2; }
+[ -z "${CI:-}" ] || { echo "real-claude-channel-smoke: never in CI" >&2; exit 2; }
+for t in bun npm tmux elixir mix curl lsof; do
+  command -v "$t" >/dev/null || { echo "real-claude-channel-smoke: $t is required" >&2; exit 2; }
+done
+
+pin() { sed -n "s/^$1=//p" "$VERSIONS" | tr -d '[:space:]'; }
+[ -n "$CLAUDE_VERSION" ] || CLAUDE_VERSION="$(pin CLAUDE_CODE_VERSION)"
+CLI_REF="$(pin BURROW_CLI_REF)"
+
+SCRATCH="$(cd "$(mktemp -d /private/tmp/real-claude-smoke.XXXXXX)" && pwd -P)"
+chmod 700 "$SCRATCH"
+OUT="$SCRATCH/smoke.out"
+exec > >(tee -a "$OUT") 2>&1
+
+say() { echo "$(date -u +%H:%M:%S) [smoke] $*"; }
+RESULT=1
+FAIL_REASON=""
+
+# ── Ports, names, per-run placeholders ───────────────────────────────────
+free_port() {
+  local p="$1"
+  while lsof -nP -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1; do p=$((p + 1)); done
+  echo "$p"
+}
+STUB_PORT="$(free_port 4791)"
+CORE_PORT="$(free_port $((STUB_PORT + 1)))"
+DB="smoke_01a290c5_$$"
+NODE="smoke01a290c5_$$"
+NODE_FULL="$NODE@127.0.0.1"  # long names on loopback: the mini's short hostname does not resolve
+COOKIE="smoke$(openssl rand -hex 12)"
+LINK_TOKEN="blt_smoke_$(openssl rand -hex 16)"
+GATEWAY_TOKEN="bgw_smoke_$(openssl rand -hex 16)"
+MODEL="${SMOKE_MODEL:-claude-sonnet-4-5}"
+OWNER_EMAIL="smoke@localhost"
+DATABASE_URL="postgres://${PGUSER:-postgres}:${PGPASSWORD:-postgres}@127.0.0.1:${PGPORT:-5432}/$DB"
+
+HOME_DIR="$SCRATCH/home"
+WORK="$SCRATCH/work"
+TMUX_DIR="$SCRATCH/tmux"
+TMUX_SOCK="$TMUX_DIR/tmux-$(id -u)/default"  # where the runner's tmux (TMUX_TMPDIR=$TMUX_DIR) puts its server
+stmux() { tmux -S "$TMUX_SOCK" "$@"; }
+ENV_FILE="$SCRATCH/agent.env"
+LEDGER="$SCRATCH/ledger.jsonl"
+FIXTURE="$SCRATCH/ledger.redacted.jsonl"
+CORE_LOG="$SCRATCH/core.log"
+STUB_LOG="$SCRATCH/stub.log"
+RUNNER_LOG="$SCRATCH/runner.log"
+PANE="$SCRATCH/pane.txt"
+mkdir -p "$HOME_DIR" "$WORK" "$TMUX_DIR"
+chmod 700 "$HOME_DIR" "$TMUX_DIR"
+
+STUB_PID=""
+CORE_PID=""
+RUNNER_PIDFILE="$SCRATCH/runner.pid"
+
+# ── Teardown ─────────────────────────────────────────────────────────────
+stop_runner() {
+  if [ -f "$RUNNER_PIDFILE" ]; then
+    local pid
+    pid="$(cat "$RUNNER_PIDFILE")"
+    kill -TERM "$pid" 2>/dev/null || true
+    for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+    kill -KILL "$pid" 2>/dev/null || true
+    rm -f "$RUNNER_PIDFILE"
+  fi
+  if [ -S "$TMUX_SOCK" ]; then stmux kill-server 2>/dev/null || true; fi
+}
+
+teardown() {
+  local rc=$?
+  set +e
+  stop_runner
+  # burrow-cli's own detached children (watch --host-only) run with the scratch HOME.
+  pkill -f "$SCRATCH/burrow" 2>/dev/null
+  [ -n "$STUB_PID" ] && kill "$STUB_PID" 2>/dev/null
+  if [ -n "$CORE_PID" ]; then
+    kill "$CORE_PID" 2>/dev/null
+    for _ in $(seq 1 20); do kill -0 "$CORE_PID" 2>/dev/null || break; sleep 0.5; done
+    kill -KILL "$CORE_PID" 2>/dev/null
+  fi
+  pkill -f "name $NODE_FULL" 2>/dev/null
+  if [ "$KEEP" = 1 ]; then
+    say "kept $SCRATCH and database $DB"
+  else
+    (cd "$PLATFORM" && MIX_ENV=dev DATABASE_URL="$DATABASE_URL" mix ecto.drop --force >/dev/null 2>&1)
+    say "dropped database $DB"
+  fi
+  if [ "$RESULT" = 0 ]; then say "RESULT: PASS (env=$ENV_MODE claude=$CLAUDE_VERSION burrow-cli=$CLI_REF)"
+  else say "RESULT: FAIL (env=$ENV_MODE claude=$CLAUDE_VERSION): ${FAIL_REASON:-exit $rc}"; fi
+  if [ "$KEEP" != 1 ]; then
+    exec 1>&- 2>&-
+    sleep 0.2
+    rm -rf "$SCRATCH"
+  fi
+  [ "$RESULT" = 0 ] && exit 0 || exit 1
+}
+trap teardown EXIT
+trap 'FAIL_REASON="interrupted"; exit 1' INT TERM
+
+dump_pane() {
+  [ -s "$PANE" ] || return 0
+  say "pane (through the agent host's redactor):"
+  bun "$SMOKE/host_shim.ts" redact "$PANE" | sed 's/^/  | /'
+}
+fail() {
+  FAIL_REASON="$*"
+  say "FAIL: $*"
+  dump_pane
+  RESULT=1
+  exit 1
+}
+
+wait_for() { # wait_for <seconds> <description> <cmd...>
+  local secs="$1" what="$2"; shift 2
+  local deadline=$(( $(date +%s) + secs ))
+  until "$@"; do
+    [ "$(date +%s)" -lt "$deadline" ] || fail "timed out after ${secs}s waiting for $what"
+    sleep 1
+  done
+}
+
+rpc() { # rpc <args...> -> the RIG line's JSON
+  local encoded=() a
+  for a in "$@"; do encoded+=("$(printf '%s' "$a" | base64 | tr -d '\n')"); done
+  elixir --name "ctl$RANDOM$$@127.0.0.1" --cookie "$COOKIE" --hidden --rpc-eval "$NODE_FULL" \
+    "args = Enum.map(~w(${encoded[*]}), &Base.decode64!/1); Code.eval_string(File.read!(\"$SMOKE/rig.exs\"), [args: args], file: \"$SMOKE/rig.exs\")" \
+    2>>"$SCRATCH/rpc.err" | sed -n 's/^RIG //p' | tail -1
+}
+jget() { bun -e 'const o=JSON.parse(process.argv[1]||"{}"); const v=o[process.argv[2]]; console.log(Array.isArray(v)?v.join(" "):(v ?? ""))' "$1" "$2"; }
+
+say "scratch $SCRATCH; claude $CLAUDE_VERSION; burrow-cli $CLI_REF; env=$ENV_MODE"
+
+# ── 1. Claude Code and burrow-cli at the pins ────────────────────────────
+say "installing @anthropic-ai/claude-code@$CLAUDE_VERSION into scratch"
+npm i -g --prefix "$SCRATCH/claude" --no-fund --no-audit --loglevel=error \
+  "@anthropic-ai/claude-code@$CLAUDE_VERSION" >"$SCRATCH/npm.log" 2>&1 || fail "npm install failed (see npm.log)"
+got="$("$SCRATCH/claude/bin/claude" --version 2>/dev/null | awk '{print $1}')"
+[ "$got" = "$CLAUDE_VERSION" ] || fail "scratch claude reports $got, wanted $CLAUDE_VERSION"
+
+say "installing burrow-cli at $CLI_REF into scratch"
+curl -fsSL "https://raw.githubusercontent.com/GetBurrowing/burrow-cli/$CLI_REF/install.sh" -o "$SCRATCH/burrow-install.sh"
+mkdir -p "$SCRATCH/burrow/bin" "$SCRATCH/burrow/share"
+BURROW_CLI_REF="$CLI_REF" XDG_BIN_HOME="$SCRATCH/burrow/bin" XDG_DATA_HOME="$SCRATCH/burrow/share" \
+  sh "$SCRATCH/burrow-install.sh" </dev/null >"$SCRATCH/burrow-install.log" 2>&1 || fail "burrow-cli install failed"
+say "burrow-cli $("$SCRATCH/burrow/bin/burrow" --version)"
+
+AGENT_PATH="$SCRATCH/claude/bin:$SCRATCH/burrow/bin:$HOME_DIR/.local/bin:$(dirname "$(command -v bun)"):$(dirname "$(command -v tmux)"):$(dirname "$(command -v node)"):/usr/bin:/bin:/usr/sbin:/sbin"
+agent_burrow() { env -i HOME="$HOME_DIR" PATH="$AGENT_PATH" TMUX_TMPDIR="$TMUX_DIR" LANG=en_US.UTF-8 "$SCRATCH/burrow/bin/burrow" "$@"; }
+
+# ── 2. The stub Burrow Cloud ─────────────────────────────────────────────
+say "stub gateway on 127.0.0.1:$STUB_PORT"
+STUB_PORT="$STUB_PORT" STUB_LEDGER="$LEDGER" STUB_LINK_TOKEN="$LINK_TOKEN" STUB_GATEWAY_TOKEN="$GATEWAY_TOKEN" \
+  STUB_MODEL="$MODEL" bun "$SMOKE/stub_gateway.ts" >"$STUB_LOG" 2>&1 &
+STUB_PID=$!
+: >"$LEDGER"
+stub_up() { curl -fs -o /dev/null -H "authorization: Bearer $LINK_TOKEN" "http://127.0.0.1:$STUB_PORT/api/installs/v1/link"; }
+wait_for 20 "the stub gateway" stub_up
+
+# ── 3. core on its own database, linked to the stub ──────────────────────
+say "core dev server on 127.0.0.1:$CORE_PORT, database $DB"
+(
+  cd "$PLATFORM"
+  unset BURROW_FAKE_AGENT_HOST AGENT_HOST_TOKEN
+  export MIX_ENV=dev DATABASE_URL PORT="$CORE_PORT" PHX_BIND_IP=127.0.0.1 \
+    AGENT_HOST_CORE_URL="http://127.0.0.1:$CORE_PORT" \
+    BURROW_CLOUD_URL="http://127.0.0.1:$STUB_PORT" BURROW_CLOUD_LINK_TOKEN="$LINK_TOKEN"
+  mix ecto.create >/dev/null && mix ecto.migrate >/dev/null
+) >"$SCRATCH/migrate.log" 2>&1 || fail "could not create/migrate $DB (see migrate.log)"
+(
+  cd "$PLATFORM"
+  unset BURROW_FAKE_AGENT_HOST AGENT_HOST_TOKEN
+  export MIX_ENV=dev DATABASE_URL PORT="$CORE_PORT" PHX_BIND_IP=127.0.0.1 \
+    AGENT_HOST_CORE_URL="http://127.0.0.1:$CORE_PORT" \
+    BURROW_CLOUD_URL="http://127.0.0.1:$STUB_PORT" BURROW_CLOUD_LINK_TOKEN="$LINK_TOKEN"
+  exec elixir --name "$NODE_FULL" --cookie "$COOKIE" -S mix phx.server
+) >"$CORE_LOG" 2>&1 &
+CORE_PID=$!
+core_up() { curl -fs -o /dev/null "http://127.0.0.1:$CORE_PORT/health"; }
+wait_for 900 "core to answer /health" core_up
+
+curl -fs -o /dev/null "http://127.0.0.1:$CORE_PORT/dev/login?as=smoke" || fail "dev login failed"
+metered() { [ "$(jget "$(rpc 'metered?')" metered)" = true ]; }
+wait_for 60 "core to apply the stub's link (metered available)" metered
+
+setup="$(rpc setup "$OWNER_EMAIL" "$MODEL")"
+AGENT_ID="$(jget "$setup" agent_id)"
+SPACE_ID="$(jget "$setup" space_id)"
+[ -n "$AGENT_ID" ] && [ -n "$SPACE_ID" ] || fail "could not create the metered agent and its DM (rpc.err)"
+say "metered agent $AGENT_ID, DM $SPACE_ID"
+
+# ── 4/5. start the agent as the agent host does ──────────────────────────
+start_agent() { # start_agent <label>
+  local started names
+  started="$(rpc start "$AGENT_ID" "$SCRATCH/start.json" "$ENV_MODE")"
+  [ -s "$SCRATCH/start.json" ] || fail "no agent.start payload"
+  bun "$SMOKE/host_shim.ts" prepare "$SCRATCH/start.json" "$HOME_DIR" "$WORK" "$ENV_FILE" "$SEED" >/dev/null
+  [ ! -e "$SCRATCH/start.json" ] || fail "the start payload was not removed"
+  names="$(bun "$SMOKE/host_shim.ts" names "$ENV_FILE" | tr '\n' ' ')"
+  say "$1: env file names: $names"
+  case "$ENV_MODE" in
+    current)
+      echo " $names" | grep -q " ANTHROPIC_API_KEY " || fail "$1: env has no ANTHROPIC_API_KEY"
+      echo " $names" | grep -q " ANTHROPIC_BASE_URL " || fail "$1: env has no ANTHROPIC_BASE_URL"
+      ! echo " $names" | grep -q " ANTHROPIC_AUTH_TOKEN " || fail "$1: env carries ANTHROPIC_AUTH_TOKEN"
+      ;;
+    old_auth_token)
+      echo " $names" | grep -q " ANTHROPIC_AUTH_TOKEN " || fail "$1: red control env has no ANTHROPIC_AUTH_TOKEN"
+      ;;
+  esac
+  : >"$SCRATCH/prompt.seen"
+  rm -f "$SCRATCH/prompt.seen"
+  bun "$SMOKE/host_shim.ts" launch "$ENV_FILE" "$HOME_DIR" "$WORK" "$TMUX_DIR" "$AGENT_PATH" "$RUNNER_LOG" "$RUNNER_PIDFILE" >/dev/null
+  say "$1: runner started (agent host runner.ts, burrow claude --session suite-agent --remote-terminal)"
+}
+
+PROMPT_SEEN_AT=""
+check_pane() { # capture once; fail on the forbidden screens and a stuck key prompt
+  stmux capture-pane -p -J -t "=suite-agent:" -S -300 >"$PANE" 2>/dev/null || return 0
+  if grep -q "Channels are not currently available" "$PANE"; then fail "the pane showed \"Channels are not currently available\""; fi
+  if grep -q "Both ANTHROPIC_AUTH_TOKEN and ANTHROPIC_API_KEY" "$PANE"; then fail "the pane showed the both-keys warning"; fi
+  if grep -q "Do you want to use this API key" "$PANE"; then
+    if [ -z "$PROMPT_SEEN_AT" ]; then
+      PROMPT_SEEN_AT="$(date +%s)"
+      say "the \"use this API key?\" prompt is up; burrow-cli must answer it. Claude shows the key as: $(grep -o 'ANTHROPIC_API_KEY: [^ ]*' "$PANE" | head -1 | sed -E 's/brk_/<relay-prefix>/; s/[A-Za-z0-9_-]{6,}$/<tail>/')"
+    fi
+    [ $(( $(date +%s) - PROMPT_SEEN_AT )) -le 30 ] || fail "the \"use this API key?\" prompt was not answered within 30s"
+  elif [ -n "$PROMPT_SEEN_AT" ]; then
+    say "the API key prompt was answered after $(( $(date +%s) - PROMPT_SEEN_AT ))s with no keystroke from the smoke"
+    PROMPT_SEEN_AT=""
+  fi
+  return 0
+}
+pane_ready() {
+  check_pane
+  local st
+  st="$(agent_burrow pane-status --session suite-agent 2>/dev/null | tail -1)"
+  [ "$(jget "$st" state)" = ready ]
+}
+
+round_trip() { # round_trip <label>
+  local nonce posted mid found res=""
+  nonce="SMOKE-$(openssl rand -hex 6)"
+  posted="$(rpc post "$SPACE_ID" "$OWNER_EMAIL" "Smoke check $nonce: please answer this DM over the channel.")"
+  mid="$(jget "$posted" message_id)"
+  [ -n "$mid" ] || fail "$1: could not post the DM"
+  say "$1: posted DM $mid ($nonce); waiting up to 120s for the agent's reply"
+  local deadline=$(( $(date +%s) + 120 ))
+  while :; do
+    check_pane
+    res="$(rpc reply "$SPACE_ID" "$AGENT_ID" "smoke pong $nonce")"
+    found="$(jget "$res" found)"
+    [ "$found" = true ] && break
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      say "$1: reply tool results the stub saw: $(grep -o '"tool_result":{[^}]*}' "$LEDGER" | sed 's/brk_/<relay-prefix>/g' | tail -2)"
+      fail "$1: no DM reply from the agent within 120s (last lookup: $res)"
+    fi
+    sleep 2
+  done
+  say "$1: the agent replied in the DM ($(rpc reply "$SPACE_ID" "$AGENT_ID" "smoke pong $nonce"))"
+  grep -q "\"channel_message_ids\":\[[^]]*\"$mid\"" "$LEDGER" || fail "$1: the stub ledger has no line for DM $mid"
+  grep "\"channel_message_ids\":\[[^]]*\"$mid\"" "$LEDGER" | grep -q '"answer":"tool_use"' || fail "$1: the ledger line for $mid is not the reply tool call"
+  say "$1: ledger line(s) for the turn: $(grep -c "\"$mid\"" "$LEDGER")"
+}
+
+relay_status() { # relay_status <envfile> -> http status of GET /v1/models with that file's key in x-api-key
+  local hdr="$SCRATCH/hdr.$$"
+  ( umask 077
+    bun -e '
+      const fs=require("fs"); const t=fs.readFileSync(process.argv[1],"utf8");
+      const m=/^ANTHROPIC_(?:API_KEY|AUTH_TOKEN)=(.*)$/m.exec(t); if(!m) process.exit(3);
+      let v=m[1]; if(v.startsWith("\x27")&&v.endsWith("\x27")) v=v.slice(1,-1).replace(/\\([\x27\\])/g,"$1");
+      fs.writeFileSync(process.argv[2], "x-api-key: "+v+"\n", {mode:0o600});' "$1" "$hdr" )
+  curl -s -o /dev/null -w '%{http_code}' -H @"$hdr" "http://127.0.0.1:$CORE_PORT/api/agents/llm/v1/models"
+  rm -f "$hdr"
+}
+
+leak_check() {
+  local pat="$SCRATCH/keys.pat"
+  ( umask 077
+    bun -e '
+      const fs=require("fs"); const out=[];
+      for (const f of process.argv.slice(2)) { if (!fs.existsSync(f)) continue;
+        for (const m of fs.readFileSync(f,"utf8").matchAll(/^(?:ANTHROPIC_(?:API_KEY|AUTH_TOKEN))=\x27?([^\x27\n]+)/mg)) out.push(m[1]); }
+      fs.writeFileSync(process.argv[1], out.join("\n")+"\n", {mode:0o600});' "$pat" "$ENV_FILE" "$SCRATCH/agent.env.prev" )
+  local f hits=""
+  for f in "$OUT" "$CORE_LOG" "$STUB_LOG" "$RUNNER_LOG" "$LEDGER" "$FIXTURE" "$PANE" "$SCRATCH/rpc.err" "$HOME_DIR"/.burrow*/*.log; do
+    [ -f "$f" ] || continue
+    if grep -qFf "$pat" "$f"; then hits="$hits $(basename "$f")"; fi
+  done
+  rm -f "$pat"
+  [ -z "$hits" ] || fail "a relay key value appears in:$hits"
+  if grep -q "brk_" "$FIXTURE"; then fail "the fixture contains \"brk_\""; fi
+  if grep -q "brk_" "$OUT"; then fail "the smoke's own output contains \"brk_\""; fi
+  say "leak check: no key value in any log, pane capture, ledger or fixture"
+}
+
+write_fixture() {
+  bun -e '
+    const fs=require("fs");
+    const lines=fs.readFileSync(process.argv[1],"utf8").split("\n").filter(Boolean).map(l=>JSON.parse(l))
+      .filter(o=>o.path && o.path.includes("/anthropic/"))
+      .map(({ts, channel_message_ids, tool_result, reply_input, ...o})=>({...o, tool_result_is_error: tool_result ? tool_result.is_error : null, carried_channel_message: Array.isArray(channel_message_ids) && channel_message_ids.length>0}));
+    fs.writeFileSync(process.argv[2], lines.map(o=>JSON.stringify(o)).join("\n")+"\n");' "$LEDGER" "$FIXTURE"
+}
+
+claude_process() { # the launched Claude Code: from the scratch prefix, and its ANTHROPIC_* env NAMES (never values)
+  local pane_pid pid="" p exe names
+  pane_pid="$(stmux list-panes -t "=suite-agent:" -F '#{pane_pid}' 2>/dev/null | head -1)"
+  [ -n "$pane_pid" ] || fail "$1: no suite-agent pane"
+  for p in "$pane_pid" $(pgrep -P "$pane_pid" || true); do
+    exe="$(lsof -a -p "$p" -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)"
+    case "$exe" in "$SCRATCH/claude/"*) pid="$p"; break ;; esac
+  done
+  [ -n "$pid" ] || fail "$1: the pane's Claude Code is not the scratch $CLAUDE_VERSION binary"
+  names="$(ps -E -ww -o command= -p "$pid" | tr ' ' '\n' | sed -n 's/^\(ANTHROPIC_[A-Z_]*\)=.*/\1/p' | sort -u | tr '\n' ' ')"
+  say "$1: Claude Code pid $pid runs the scratch $CLAUDE_VERSION binary; its ANTHROPIC_* names: $names"
+  if [ "$ENV_MODE" = current ]; then
+    echo " $names" | grep -q " ANTHROPIC_API_KEY " || fail "$1: the Claude Code process has no ANTHROPIC_API_KEY"
+    ! echo " $names" | grep -q " ANTHROPIC_AUTH_TOKEN " || fail "$1: the Claude Code process has ANTHROPIC_AUTH_TOKEN"
+  fi
+}
+
+phase() { # phase <label>
+  start_agent "$1"
+  wait_for 180 "$1: burrow pane-status to read ready" pane_ready
+  [ -n "$PROMPT_SEEN_AT" ] && fail "$1: ready while the API key prompt is still up"
+  say "$1: pane-status ready"
+  claude_process "$1"
+  round_trip "$1"
+}
+
+phase "start"
+
+if [ "$ENV_MODE" = current ]; then
+  grep -q "authenticated via=x-api-key agent=$AGENT_ID path=/api/agents/llm/v1/messages" "$CORE_LOG" ||
+    fail "core logged no x-api-key authentication for /v1/messages"
+  ! grep -q "authenticated via=bearer agent=$AGENT_ID" "$CORE_LOG" || fail "core logged a Bearer authentication"
+  say "core: POST /api/agents/llm/v1/messages authenticated via x-api-key ($(grep -c "authenticated via=x-api-key agent=$AGENT_ID path=/api/agents/llm/v1/messages" "$CORE_LOG") calls)"
+fi
+
+if [ "$RESTART" = 1 ]; then
+  cp -p "$ENV_FILE" "$SCRATCH/agent.env.prev"
+  say "restart: stopping the runner"
+  stop_runner
+  phase "restart"
+  old="$(relay_status "$SCRATCH/agent.env.prev")"
+  new="$(relay_status "$ENV_FILE")"
+  say "restart: relay answers the previous key $old, the new key $new"
+  [ "$old" = 401 ] || fail "restart: the previous key got $old from the relay, wanted 401"
+  [ "$new" = 200 ] || fail "restart: the new key got $new from the relay, wanted 200"
+fi
+
+say "ledger: $(wc -l <"$LEDGER" | tr -d ' ') gateway calls; claude ran $("$SCRATCH/claude/bin/claude" --version | awk '{print $1}')"
+write_fixture
+leak_check
+if [ -n "$FIXTURE_OUT" ]; then cp "$FIXTURE" "$FIXTURE_OUT"; say "fixture copied to $FIXTURE_OUT"; fi
+RESULT=0

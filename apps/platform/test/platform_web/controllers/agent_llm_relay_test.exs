@@ -483,6 +483,31 @@ defmodule PlatformWeb.AgentLlmRelayTest do
       assert auth == fp(link.token)
       refute log =~ key
     end
+
+    # Stage 3's real Claude Code smoke asserts on this debug line. Mutant:
+    # swap the `via` labels in authenticate/1 -> this goes red.
+    test "the debug log names which header carried the key, never the key",
+         %{agent: agent, key: key} do
+      # Global, as sign_in_admin_test and mobile_test do: this module is async: false.
+      previous = Logger.level()
+      Logger.configure(level: :debug)
+      on_exit(fn -> Logger.configure(level: previous) end)
+
+      log =
+        capture_log([level: :debug], fn ->
+          x_api_key_conn(key) |> post("/api/agents/llm/v1/messages", Jason.encode!(@body))
+
+          build_conn()
+          |> put_req_header("authorization", "Bearer " <> key)
+          |> get("/api/agents/llm/v1/models")
+        end)
+
+      assert log =~
+               "authenticated via=x-api-key agent=#{agent.id} path=/api/agents/llm/v1/messages"
+
+      assert log =~ "authenticated via=bearer agent=#{agent.id} path=/api/agents/llm/v1/models"
+      refute log =~ key
+    end
   end
 
   describe "stage 5" do
