@@ -351,8 +351,12 @@ defmodule Platform.Agents.NativeLoginTest do
                  "ANTHROPIC_BASE_URL",
                  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
                  "ANTHROPIC_MODEL",
-                 "ANTHROPIC_SMALL_FAST_MODEL"
+                 "ANTHROPIC_SMALL_FAST_MODEL",
+                 "ENABLE_TOOL_SEARCH"
                ]
+
+        # Task 01a2951d ruling 1: the literal "true", never "auto".
+        assert env["ENABLE_TOOL_SEARCH"] == "true"
 
         assert leaks(env, link.token) == 0
         assert leaks(env, @key) == 0

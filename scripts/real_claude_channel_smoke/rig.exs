@@ -16,6 +16,9 @@
 #                                       (NativeLogin.start_env/1 as is) or `old_auth_token`
 #                                       (the red control: the same key under
 #                                       ANTHROPIC_AUTH_TOKEN, as before task 01a290c5)
+#                                       or `no_tool_search` (the env as it was before
+#                                       task 01a2951d: start_env/1 minus ENABLE_TOOL_SEARCH,
+#                                       the tool_count / body size baseline)
 #   post <space_id> <email> <text>  -> {"message_id"}
 #   reply <space_id> <agent_id> <needle> -> {"found": bool, "message_id"}
 
@@ -46,7 +49,7 @@ case args do
     {:ok, space} = Platform.Chat.find_or_create_dm(user.id, "agent", agent.id)
     rig.(%{agent_id: agent.id, space_id: space.id, runtime_id: runtime.runtime_id})
 
-  ["start", agent_id, out, mode] when mode in ["current", "old_auth_token"] ->
+  ["start", agent_id, out, mode] when mode in ["current", "old_auth_token", "no_tool_search"] ->
     agent = Repo.get!(Agent, agent_id)
     runtime = NativeAgents.get_managed_runtime(agent)
 
@@ -64,6 +67,9 @@ case args do
         "old_auth_token" ->
           {key, env} = Map.pop(env, "ANTHROPIC_API_KEY")
           Map.put(env, "ANTHROPIC_AUTH_TOKEN", key)
+
+        "no_tool_search" ->
+          Map.delete(env, "ENABLE_TOOL_SEARCH")
       end
 
     payload = %{

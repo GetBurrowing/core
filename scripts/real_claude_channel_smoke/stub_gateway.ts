@@ -23,7 +23,8 @@
  * LEDGER: one JSON line per gateway call in $STUB_LEDGER: path, status, model,
  * token counts, the request's anthropic-beta values, anthropic-version,
  * user-agent, which auth it carried (never the value), tool types and names,
- * and the channel message ids the request carried. Never a key, never message
+ * how many tools are deferred (`defer_loading: true`), the body size in
+ * bytes, and the channel message ids the request carried. Never a key, never message
  * text. The smoke's `ledger.redacted.jsonl` is this, minus timestamps and ids.
  *
  * Env: STUB_PORT, STUB_LEDGER, STUB_LINK_TOKEN (the bearer the link must
@@ -59,7 +60,7 @@ function record(line: Record<string, unknown>): void {
 
 type Block = { type?: string; text?: string; content?: unknown; tool_use_id?: string };
 type Msg = { role?: string; content?: string | Block[] };
-type Tool = { name?: string; type?: string };
+type Tool = { name?: string; type?: string; defer_loading?: boolean };
 
 function textOf(content: Msg["content"]): string {
   if (typeof content === "string") return content;
@@ -202,7 +203,7 @@ function shapes(body: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
-function requestFacts(req: Request, body: Record<string, unknown>) {
+function requestFacts(req: Request, body: Record<string, unknown>, raw: string) {
   const tools = Array.isArray(body.tools) ? (body.tools as Tool[]) : [];
   return {
     anthropic_beta: (req.headers.get("anthropic-beta") ?? "")
@@ -214,6 +215,10 @@ function requestFacts(req: Request, body: Record<string, unknown>) {
     auth: authKind(req),
     x_api_key_present: req.headers.get("x-api-key") !== null,
     tool_count: tools.length,
+    // Task 01a2951d: tools Claude Code sends with `defer_loading: true` under
+    // ENABLE_TOOL_SEARCH, and the request body's size in bytes.
+    deferred_tool_count: tools.filter((t) => t?.defer_loading === true).length,
+    body_bytes: Buffer.byteLength(raw),
     tool_types: [...new Set(tools.map((t) => (typeof t?.type === "string" ? t.type : "custom")))].sort(),
     tool_names: tools.map((t) => t?.name).filter((n): n is string => typeof n === "string").sort(),
     stream: body.stream === true,
@@ -284,7 +289,7 @@ const server = Bun.serve({
       record({ path, status: 400, auth });
       return json({ type: "error", error: { type: "invalid_request_error", message: "bad json" } }, 400);
     }
-    const facts = requestFacts(req, body);
+    const facts = requestFacts(req, body, raw);
     const msgModel = typeof body.model === "string" ? body.model : model;
 
     if (auth !== "gateway_bearer") {
