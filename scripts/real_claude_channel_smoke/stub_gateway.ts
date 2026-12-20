@@ -15,8 +15,14 @@
  * user message carries a `<channel ...>` tag (a Burrow DM delivered over the
  * channel) and the request offers a `*burrow_reply` (or legacy `*suite_reply`)
  * tool, it answers with ONE tool_use of that tool, replying into the tag's
- * space with "smoke pong <nonce>". A request whose last user message carries a
- * tool_result ends the turn with text. Anything else (Claude Code's background
+ * space with "smoke pong <nonce>". When the reply tool is DEFERRED (Claude
+ * Code under ENABLE_TOOL_SEARCH, task 01a2951d: not in `tools`, its name only
+ * in the request text) and `ToolSearch` is offered, it first calls ToolSearch
+ * (`select:<name>` when the deferred name is in the request text, else the
+ * keyword `burrow_reply`; 2.1.295 needed the keyword), then, on that search's
+ * tool_result, calls
+ * the now-loaded reply tool for the same tag. Any other request whose last user
+ * message carries a tool_result ends the turn with text. Anything else (Claude Code's background
  * calls) gets a short text answer. Every answer carries usage, including
  * cache_read_input_tokens.
  *
@@ -85,38 +91,59 @@ interface Plan {
   stop: "tool_use" | "end_turn";
 }
 
+const REPLY_NAME = [/burrow_reply$/, /suite_reply$/];
+const SEARCH_ID = "toolu_smoke_search_";
+const newId = (prefix: string) => `${prefix}${crypto.randomUUID().replace(/-/g, "")}`;
+
+function replyPlan(tag: RegExpMatchArray, name: string): Plan {
+  const spaceId = attr(tag[1], "space_id") ?? "";
+  // The LAST nonce: after a restart the tag body can quote earlier messages first.
+  const nonce = [...tag[2].matchAll(/SMOKE-[A-Za-z0-9]+/g)].pop()?.[0] ?? "no-nonce";
+  return { kind: "tool_use", tool: { id: newId("toolu_smoke_"), name, input: { space_id: spaceId, content: `smoke pong ${nonce}` } }, stop: "tool_use" };
+}
+
 function plan(body: { messages?: Msg[]; tools?: Tool[] }): { plan: Plan; channelIds: string[]; toolResult?: { is_error: boolean; text: string } } {
   const messages = Array.isArray(body.messages) ? body.messages : [];
   const last = [...messages].reverse().find((m) => m?.role === "user");
   const lastText = textOf(last?.content);
-  const channelIds = [...lastText.matchAll(CHANNEL_TAG)].map((m) => attr(m[1], "message_id")).filter((x): x is string => x !== null);
+  let channelIds = [...lastText.matchAll(CHANNEL_TAG)].map((m) => attr(m[1], "message_id")).filter((x): x is string => x !== null);
+  const tools = Array.isArray(body.tools) ? body.tools : [];
+  const findTool = (res: RegExp[]) => res.map((re) => tools.find((t) => typeof t?.name === "string" && re.test(t.name))).find((t) => t !== undefined);
+  const reply = findTool(REPLY_NAME);
 
   const hasToolResult = Array.isArray(last?.content) && last!.content.some((b) => b?.type === "tool_result");
   if (hasToolResult) {
     const tr = (last!.content as (Block & { is_error?: boolean })[]).find((b) => b?.type === "tool_result")!;
     const toolResult = { is_error: tr.is_error === true, text: textOf(tr.content as Msg["content"]).slice(0, 300) };
+    // Task 01a2951d: the answer to OUR ToolSearch call. With ENABLE_TOOL_SEARCH
+    // the reply tool is deferred, so a real model first searches for it; once
+    // Claude Code has loaded it, reply to the channel tag the search was for.
+    if (typeof tr.tool_use_id === "string" && tr.tool_use_id.startsWith(SEARCH_ID) && reply?.name) {
+      const earlier = messages.filter((m) => m?.role === "user").map((m) => textOf(m.content)).reverse().find((t) => [...t.matchAll(CHANNEL_TAG)].length > 0);
+      const tags = earlier ? [...earlier.matchAll(CHANNEL_TAG)] : [];
+      if (tags.length > 0) {
+        const tag = tags[tags.length - 1];
+        channelIds = [attr(tag[1], "message_id")].filter((x): x is string => x !== null);
+        return { plan: replyPlan(tag, reply.name), channelIds, toolResult };
+      }
+    }
     return { plan: { kind: "text", text: "Replied over the channel.", stop: "end_turn" }, channelIds, toolResult };
   }
 
   const tags = [...lastText.matchAll(CHANNEL_TAG)];
-  const tools = Array.isArray(body.tools) ? body.tools : [];
-  const reply =
-    tools.find((t) => typeof t?.name === "string" && /burrow_reply$/.test(t.name)) ??
-    tools.find((t) => typeof t?.name === "string" && /suite_reply$/.test(t.name));
   if (tags.length > 0 && reply?.name) {
-    const tag = tags[tags.length - 1];
     if (process.env.STUB_DEBUG === "1") for (const m of lastText.matchAll(/<channel[^\n]{0,200}/g)) console.error(`stub_gateway: debug ${m[0].replace(/[0-9a-f-]{36}/g, "<id>")}`);
-    const spaceId = attr(tag[1], "space_id") ?? "";
-    // The LAST nonce: after a restart the tag body can quote earlier messages first.
-    const nonce = [...tag[2].matchAll(/SMOKE-[A-Za-z0-9]+/g)].pop()?.[0] ?? "no-nonce";
-    return {
-      plan: {
-        kind: "tool_use",
-        tool: { id: `toolu_smoke_${crypto.randomUUID().replace(/-/g, "")}`, name: reply.name, input: { space_id: spaceId, content: `smoke pong ${nonce}` } },
-        stop: "tool_use",
-      },
-      channelIds,
-    };
+    return { plan: replyPlan(tags[tags.length - 1], reply.name), channelIds };
+  }
+  // Task 01a2951d: the reply tool is deferred (not in `tools`), but Claude
+  // Code's ToolSearch is: search for it by exact name, as a model would. The
+  // deferred names reach the model as text in the request, so read it there.
+  const search = tools.find((t) => t?.name === "ToolSearch");
+  if (tags.length > 0 && search) {
+    const text = JSON.stringify(body.messages ?? []) + JSON.stringify((body as { system?: unknown }).system ?? "");
+    const name = /\b(mcp__[A-Za-z0-9_-]+__(?:burrow|suite)_reply)\b/.exec(text)?.[1];
+    const query = name ? `select:${name}` : "burrow_reply";
+    return { plan: { kind: "tool_use", tool: { id: newId(SEARCH_ID), name: "ToolSearch", input: { query, max_results: 5 } }, stop: "tool_use" }, channelIds };
   }
   return { plan: { kind: "text", text: "ok", stop: "end_turn" }, channelIds };
 }

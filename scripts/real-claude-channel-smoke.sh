@@ -95,6 +95,15 @@
 #                      launch, DM round trips, restart 401/200.
 #   --cli-ref de01409  FAIL: the dialog is still in the pane 30s after launch (the
 #                      red control for the cli fix).
+#
+# MEASURED 2026-12-20 (Claude Code 2.1.295, burrow-cli a1cc734, task 01a2951d),
+# first /v1/messages:
+#   --env no_tool_search  PASS: 206 tools, 0 deferred, 434,227 bytes.
+#   --env current         PASS: 14 tools (MCP collapsed to one deferred
+#                         placeholder), 69,211 bytes; advanced-tool-use-2025-11-20,
+#                         no tool-search* beta, types ["custom"]. The DM turn loads
+#                         the reply tool through ToolSearch (19 tools, 93,577 bytes),
+#                         then replies; restart 401/200.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -426,7 +435,10 @@ round_trip() { # round_trip <label>
   done
   say "$1: the agent replied in the DM ($(rpc reply "$SPACE_ID" "$AGENT_ID" "smoke pong $nonce"))"
   grep -q "\"channel_message_ids\":\[[^]]*\"$mid\"" "$LEDGER" || fail "$1: the stub ledger has no line for DM $mid"
-  grep -q '"answer":"tool_use"' <<<"$(grep "\"channel_message_ids\":\[[^]]*\"$mid\"" "$LEDGER")" || fail "$1: the ledger line for $mid is not the reply tool call"
+  grep -q '"reply_tool":"[^"]*_reply"' <<<"$(grep "\"channel_message_ids\":\[[^]]*\"$mid\"" "$LEDGER")" || fail "$1: no ledger line for $mid is the reply tool call"
+  if grep -q '"reply_tool":"ToolSearch"' <<<"$(grep "\"channel_message_ids\":\[[^]]*\"$mid\"" "$LEDGER")"; then
+    say "$1: the reply tool was deferred; the turn loaded it through ToolSearch first"
+  fi
   say "$1: ledger line(s) for the turn: $(grep -c "\"$mid\"" "$LEDGER")"
 }
 
