@@ -176,6 +176,9 @@ defmodule Platform.Hosting.AgentUsageCodexTest do
         assert env |> Map.keys() |> Enum.sort() ==
                  ["CODEX_RELAY_BASE_URL", "CODEX_RELAY_KEY", "CODEX_RELAY_MODEL"]
 
+        # Task 01a2951d: tool search is a Claude Code setting; Codex never gets it.
+        refute Map.has_key?(env, "ENABLE_TOOL_SEARCH")
+
         assert leaks(env, link.token) == 0
         assert leaks(env, @vault_key) == 0
         assert leaks(env, "bgw_") == 0
@@ -201,7 +204,8 @@ defmodule Platform.Hosting.AgentUsageCodexTest do
                "ANTHROPIC_BASE_URL",
                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
                "ANTHROPIC_MODEL",
-               "ANTHROPIC_SMALL_FAST_MODEL"
+               "ANTHROPIC_SMALL_FAST_MODEL",
+               "ENABLE_TOOL_SEARCH"
              ]
     end
 
