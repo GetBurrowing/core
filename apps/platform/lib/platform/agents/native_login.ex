@@ -315,7 +315,7 @@ defmodule Platform.Agents.NativeLogin do
   the install's Burrow Cloud agent credits, through core's LLM relay. Its
   env is `metered_env/1` and NOTHING else, in both login modes: the relay's
   URL (`ANTHROPIC_BASE_URL`), a freshly minted per-agent `brk_` relay key
-  (`ANTHROPIC_AUTH_TOKEN`, minted at every start like the runtime token, so
+  (`ANTHROPIC_API_KEY`, minted at every start like the runtime token, so
   the previous one stops working) and the chosen model. Never the Vault's
   `ANTHROPIC_API_KEY`, never the starter key, never the install's `bgw_`
   gateway token: the `bgw_` token is never exposed through any Burrow
@@ -467,13 +467,35 @@ defmodule Platform.Agents.NativeLogin do
 
   @doc """
   A metered agent's start env: `ANTHROPIC_BASE_URL` (`<core_url>/api/agents/llm`),
-  `ANTHROPIC_AUTH_TOKEN` (a fresh `brk_` relay key), and the model as
+  `ANTHROPIC_API_KEY` (a fresh `brk_` relay key), and the model as
   `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and
   `ANTHROPIC_SMALL_FAST_MODEL`, so Claude Code's background calls use the
   same model the owner picked. A metered Codex agent gets `CODEX_RELAY_KEY`
   (the brk_), `CODEX_RELAY_BASE_URL` (`<core_url>/api/agents/llm/openai/v1`)
   and `CODEX_RELAY_MODEL` instead (task 01a22e45). `%{}` when no key can be minted (the agent
   then waits at its login, and the relay refuses nothing it never gets).
+
+  ## Why `ANTHROPIC_API_KEY` and never `ANTHROPIC_AUTH_TOKEN` (task 01a290c5)
+
+  Claude Code turns channels off ("Channels are not currently available")
+  when `ANTHROPIC_AUTH_TOKEN` is set, alone or together with
+  `ANTHROPIC_API_KEY`: channels need claude.ai or a Console API key
+  (https://code.claude.com/docs/en/channels.md). A metered agent with no
+  channel never hears its DMs. So the brk_ key goes in `ANTHROPIC_API_KEY`
+  (Claude Code sends it as `x-api-key`, which the relay reads) and
+  `ANTHROPIC_AUTH_TOKEN` is never emitted.
+
+  Claude Code asks once whether to use a custom API key. The one choice for
+  that prompt: the pinned burrow-cli's existing `api-key-confirm` dialog
+  answer (`src/claude_dialogs.ts`, at the `BURROW_CLI_REF` pinned in
+  `services/agent-host/versions.env`), which presses Yes only when the masked
+  key on screen matches the launch env's `ANTHROPIC_API_KEY`. Rejected:
+  seeding `customApiKeyResponses` in `~/.claude.json`, which is undocumented
+  (https://code.claude.com/docs/en/authentication.md documents only the
+  interactive prompt and the `/config` toggle); and `apiKeyHelper`, which
+  sits below `ANTHROPIC_API_KEY` in precedence (same page) and whose channel
+  eligibility is unmeasured. Whether the prompt is cleared unattended is
+  measured with the real binary in task 01a290c5 stage 3.
   """
   @spec metered_env(Agent.t()) :: %{optional(String.t()) => String.t()}
   def metered_env(%Agent{} = agent) do
@@ -515,7 +537,7 @@ defmodule Platform.Agents.NativeLogin do
 
         %{
           "ANTHROPIC_BASE_URL" => base,
-          "ANTHROPIC_AUTH_TOKEN" => key,
+          "ANTHROPIC_API_KEY" => key,
           "ANTHROPIC_MODEL" => model,
           "ANTHROPIC_DEFAULT_HAIKU_MODEL" => model,
           "ANTHROPIC_SMALL_FAST_MODEL" => model
