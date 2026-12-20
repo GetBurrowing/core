@@ -11,6 +11,8 @@
 #   scripts/real-claude-channel-smoke.sh [--env current|old_auth_token]
 #                                        [--claude-version X.Y.Z] [--no-restart]
 #                                        [--fixture-out PATH] [--keep]
+#                                        [--cli-ref REF] [--model ID]
+#                                        [--shapes-out PATH]
 #
 #   --env current         (default) the env NativeLogin.start_env/1 builds today:
 #                         ANTHROPIC_API_KEY=<relay key>, no ANTHROPIC_AUTH_TOKEN.
@@ -21,6 +23,17 @@
 #   --no-restart          skip the restart phase.
 #   --fixture-out PATH    also copy the redacted gateway ledger to PATH.
 #   --keep                keep the scratch dir, the database and nothing else.
+#   --cli-ref REF         install burrow-cli at REF instead of BURROW_CLI_REF from
+#                         versions.env (the red control: the old pin de01409).
+#   --model ID            the metered agent's model (default claude-sonnet-5-5,
+#                         one we sell; env SMOKE_MODEL also works). It reaches
+#                         Claude Code only through the agent: NativeAgents.create
+#                         stores it in metadata.usage.model and start_env/1 puts it
+#                         in ANTHROPIC_MODEL, ANTHROPIC_DEFAULT_HAIKU_MODEL and
+#                         ANTHROPIC_SMALL_FAST_MODEL, so it decides the request
+#                         shape Claude Code builds (adaptive thinking on 5.x).
+#   --shapes-out PATH     record /v1/messages body SHAPES (key names only, never
+#                         content or keys; stub STUB_SHAPES=1) and copy them to PATH.
 #   --seed-key-approval   DIAGNOSTIC, not the product path: pre-approve the key in
 #                         ~/.claude.json (customApiKeyResponses.approved = its last
 #                         20 chars, UNDOCUMENTED by Anthropic) before launch, as the
@@ -67,6 +80,13 @@
 #                      prompt is never answered. Needs a burrow-cli change + pin bump.
 #   --seed-key-approval PASS: channel on, DM round trip, restart, 401/200.
 #   --env old_auth_token FAIL "Channels are not currently available" (the red control).
+#
+# MEASURED 2026-12-20 (Claude Code 2.1.295, model claude-sonnet-5-5, task 01a2946f):
+#   default on the pin a1cc734 (v0.31.0)          PASS, nothing pre-approved: the
+#                      api-key dialog cleared 7s (start) and 4s (restart) after
+#                      launch, DM round trips, restart 401/200.
+#   --cli-ref de01409  FAIL: the dialog is still in the pane 30s after launch (the
+#                      red control for the cli fix).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -81,6 +101,9 @@ RESTART=1
 FIXTURE_OUT=""
 KEEP=0
 SEED=0
+CLI_REF_OVERRIDE=""
+MODEL="${SMOKE_MODEL:-claude-sonnet-5-5}"
+SHAPES_OUT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --env) ENV_MODE="$2"; shift 2 ;;
@@ -89,7 +112,10 @@ while [ $# -gt 0 ]; do
     --fixture-out) FIXTURE_OUT="$2"; shift 2 ;;
     --keep) KEEP=1; shift ;;
     --seed-key-approval) SEED=1; shift ;;
-    -h|--help) sed -n '2,60p' "$0"; exit 0 ;;
+    --cli-ref) CLI_REF_OVERRIDE="$2"; shift 2 ;;
+    --model) MODEL="$2"; shift 2 ;;
+    --shapes-out) SHAPES_OUT="$2"; shift 2 ;;
+    -h|--help) awk 'NR > 1 && /^set -euo/ { exit } NR > 1' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -108,7 +134,8 @@ done
 
 pin() { sed -n "s/^$1=//p" "$VERSIONS" | tr -d '[:space:]'; }
 [ -n "$CLAUDE_VERSION" ] || CLAUDE_VERSION="$(pin CLAUDE_CODE_VERSION)"
-CLI_REF="$(pin BURROW_CLI_REF)"
+CLI_REF="${CLI_REF_OVERRIDE:-$(pin BURROW_CLI_REF)}"
+[ -n "$CLI_REF" ] || { echo "real-claude-channel-smoke: no burrow-cli ref" >&2; exit 2; }
 
 SCRATCH="$(cd "$(mktemp -d /private/tmp/real-claude-smoke.XXXXXX)" && pwd -P)"
 chmod 700 "$SCRATCH"
@@ -133,7 +160,6 @@ NODE_FULL="$NODE@127.0.0.1"  # long names on loopback: the mini's short hostname
 COOKIE="smoke$(openssl rand -hex 12)"
 LINK_TOKEN="blt_smoke_$(openssl rand -hex 16)"
 GATEWAY_TOKEN="bgw_smoke_$(openssl rand -hex 16)"
-MODEL="${SMOKE_MODEL:-claude-sonnet-4-5}"
 OWNER_EMAIL="smoke@localhost"
 DATABASE_URL="postgres://${PGUSER:-postgres}:${PGPASSWORD:-postgres}@127.0.0.1:${PGPORT:-5432}/$DB"
 
@@ -188,8 +214,8 @@ teardown() {
     (cd "$PLATFORM" && MIX_ENV=dev DATABASE_URL="$DATABASE_URL" mix ecto.drop --force >/dev/null 2>&1)
     say "dropped database $DB"
   fi
-  if [ "$RESULT" = 0 ]; then say "RESULT: PASS (env=$ENV_MODE claude=$CLAUDE_VERSION burrow-cli=$CLI_REF)"
-  else say "RESULT: FAIL (env=$ENV_MODE claude=$CLAUDE_VERSION): ${FAIL_REASON:-exit $rc}"; fi
+  if [ "$RESULT" = 0 ]; then say "RESULT: PASS (env=$ENV_MODE claude=$CLAUDE_VERSION burrow-cli=$CLI_REF model=$MODEL)"
+  else say "RESULT: FAIL (env=$ENV_MODE claude=$CLAUDE_VERSION burrow-cli=$CLI_REF model=$MODEL): ${FAIL_REASON:-exit $rc}"; fi
   if [ "$KEEP" != 1 ]; then
     exec 1>&- 2>&-
     sleep 0.2
@@ -231,7 +257,7 @@ rpc() { # rpc <args...> -> the RIG line's JSON
 }
 jget() { bun -e 'const o=JSON.parse(process.argv[1]||"{}"); const v=o[process.argv[2]]; console.log(Array.isArray(v)?v.join(" "):(v ?? ""))' "$1" "$2"; }
 
-say "scratch $SCRATCH; claude $CLAUDE_VERSION; burrow-cli $CLI_REF; env=$ENV_MODE"
+say "scratch $SCRATCH; claude $CLAUDE_VERSION; burrow-cli $CLI_REF$([ -n "$CLI_REF_OVERRIDE" ] && echo " (--cli-ref, not the pin)"); model $MODEL; env=$ENV_MODE"
 
 # ── 1. Claude Code and burrow-cli at the pins ────────────────────────────
 say "installing @anthropic-ai/claude-code@$CLAUDE_VERSION into scratch"
@@ -253,7 +279,7 @@ agent_burrow() { env -i HOME="$HOME_DIR" PATH="$AGENT_PATH" TMUX_TMPDIR="$TMUX_D
 # ── 2. The stub Burrow Cloud ─────────────────────────────────────────────
 say "stub gateway on 127.0.0.1:$STUB_PORT"
 STUB_PORT="$STUB_PORT" STUB_LEDGER="$LEDGER" STUB_LINK_TOKEN="$LINK_TOKEN" STUB_GATEWAY_TOKEN="$GATEWAY_TOKEN" \
-  STUB_MODEL="$MODEL" bun "$SMOKE/stub_gateway.ts" >"$STUB_LOG" 2>&1 &
+  STUB_MODEL="$MODEL" STUB_SHAPES="$([ -n "$SHAPES_OUT" ] && echo 1 || echo 0)" bun "$SMOKE/stub_gateway.ts" >"$STUB_LOG" 2>&1 &
 STUB_PID=$!
 : >"$LEDGER"
 stub_up() { curl -fs -o /dev/null -H "authorization: Bearer $LINK_TOKEN" "http://127.0.0.1:$STUB_PORT/api/installs/v1/link"; }
@@ -293,8 +319,8 @@ say "metered agent $AGENT_ID, DM $SPACE_ID"
 
 # ── 4/5. start the agent as the agent host does ──────────────────────────
 start_agent() { # start_agent <label>
-  local started names
-  started="$(rpc start "$AGENT_ID" "$SCRATCH/start.json" "$ENV_MODE")"
+  local names
+  rpc start "$AGENT_ID" "$SCRATCH/start.json" "$ENV_MODE" >/dev/null
   [ -s "$SCRATCH/start.json" ] || fail "no agent.start payload"
   bun "$SMOKE/host_shim.ts" prepare "$SCRATCH/start.json" "$HOME_DIR" "$WORK" "$ENV_FILE" "$SEED" >/dev/null
   [ ! -e "$SCRATCH/start.json" ] || fail "the start payload was not removed"
@@ -302,21 +328,46 @@ start_agent() { # start_agent <label>
   say "$1: env file names: $names"
   case "$ENV_MODE" in
     current)
-      echo " $names" | grep -q " ANTHROPIC_API_KEY " || fail "$1: env has no ANTHROPIC_API_KEY"
-      echo " $names" | grep -q " ANTHROPIC_BASE_URL " || fail "$1: env has no ANTHROPIC_BASE_URL"
-      ! echo " $names" | grep -q " ANTHROPIC_AUTH_TOKEN " || fail "$1: env carries ANTHROPIC_AUTH_TOKEN"
+      grep -q " ANTHROPIC_API_KEY " <<<" $names" || fail "$1: env has no ANTHROPIC_API_KEY"
+      grep -q " ANTHROPIC_BASE_URL " <<<" $names" || fail "$1: env has no ANTHROPIC_BASE_URL"
+      ! grep -q " ANTHROPIC_AUTH_TOKEN " <<<" $names" || fail "$1: env carries ANTHROPIC_AUTH_TOKEN"
       ;;
     old_auth_token)
-      echo " $names" | grep -q " ANTHROPIC_AUTH_TOKEN " || fail "$1: red control env has no ANTHROPIC_AUTH_TOKEN"
+      grep -q " ANTHROPIC_AUTH_TOKEN " <<<" $names" || fail "$1: red control env has no ANTHROPIC_AUTH_TOKEN"
       ;;
   esac
   : >"$SCRATCH/prompt.seen"
   rm -f "$SCRATCH/prompt.seen"
   bun "$SMOKE/host_shim.ts" launch "$ENV_FILE" "$HOME_DIR" "$WORK" "$TMUX_DIR" "$AGENT_PATH" "$RUNNER_LOG" "$RUNNER_PIDFILE" >/dev/null
+  LAUNCHED_AT="$(date +%s)"
   say "$1: runner started (agent host runner.ts, burrow claude --session suite-agent --remote-terminal)"
+  key_prompt_cleared "$1"
+}
+
+KEY_PROMPT="Do you want to use this API key"
+key_prompt_cleared() { # key_prompt_cleared <label>: the api-key dialog must be gone from the pane 30s after launch
+  local seen=0 now
+  while :; do
+    now="$(date +%s)"
+    check_pane
+    if grep -q "$KEY_PROMPT" "$PANE" 2>/dev/null; then seen=1
+    elif [ "$seen" = 1 ]; then
+      say "$1: the \"$KEY_PROMPT?\" dialog was cleared $(( now - LAUNCHED_AT ))s after launch, no keystroke from the smoke"
+      return 0
+    fi
+    if [ $(( now - LAUNCHED_AT )) -ge 30 ]; then
+      if grep -q "$KEY_PROMPT" "$PANE" 2>/dev/null; then
+        fail "$1: the \"$KEY_PROMPT?\" dialog is still in the pane 30s after launch"
+      fi
+      say "$1: no \"$KEY_PROMPT?\" dialog in the pane 30s after launch"
+      return 0
+    fi
+    sleep 1
+  done
 }
 
 PROMPT_SEEN_AT=""
+LAUNCHED_AT=""
 check_pane() { # capture once; fail on the forbidden screens and a stuck key prompt
   stmux capture-pane -p -J -t "=suite-agent:" -S -300 >"$PANE" 2>/dev/null || return 0
   if grep -q "Channels are not currently available" "$PANE"; then fail "the pane showed \"Channels are not currently available\""; fi
@@ -324,9 +375,10 @@ check_pane() { # capture once; fail on the forbidden screens and a stuck key pro
   if grep -q "Do you want to use this API key" "$PANE"; then
     if [ -z "$PROMPT_SEEN_AT" ]; then
       PROMPT_SEEN_AT="$(date +%s)"
-      say "the \"use this API key?\" prompt is up; burrow-cli must answer it. Claude shows the key as: $(grep -o 'ANTHROPIC_API_KEY: [^ ]*' "$PANE" | head -1 | sed -E 's/brk_/<relay-prefix>/; s/[A-Za-z0-9_-]{6,}$/<tail>/')"
+      say "the \"use this API key?\" prompt is up; burrow-cli must answer it. Claude shows the key as: $(grep -o 'ANTHROPIC_API_KEY: [^ ]*' "$PANE" | head -1 | sed -E 's/brk_/<relay-prefix>/; s/sk-ant-/<mask-prefix>-/; s/[A-Za-z0-9_-]{6,}$/<tail>/')"
     fi
-    [ $(( $(date +%s) - PROMPT_SEEN_AT )) -le 30 ] || fail "the \"use this API key?\" prompt was not answered within 30s"
+    [ $(( $(date +%s) - PROMPT_SEEN_AT )) -le 30 ] || fail "the \"Do you want to use this API key?\" dialog was not answered within 30s"
+    [ -z "$LAUNCHED_AT" ] || [ $(( $(date +%s) - LAUNCHED_AT )) -le 30 ] || fail "the \"Do you want to use this API key?\" dialog is still in the pane more than 30s after launch"
   elif [ -n "$PROMPT_SEEN_AT" ]; then
     say "the API key prompt was answered after $(( $(date +%s) - PROMPT_SEEN_AT ))s with no keystroke from the smoke"
     PROMPT_SEEN_AT=""
@@ -361,12 +413,13 @@ round_trip() { # round_trip <label>
   done
   say "$1: the agent replied in the DM ($(rpc reply "$SPACE_ID" "$AGENT_ID" "smoke pong $nonce"))"
   grep -q "\"channel_message_ids\":\[[^]]*\"$mid\"" "$LEDGER" || fail "$1: the stub ledger has no line for DM $mid"
-  grep "\"channel_message_ids\":\[[^]]*\"$mid\"" "$LEDGER" | grep -q '"answer":"tool_use"' || fail "$1: the ledger line for $mid is not the reply tool call"
+  grep -q '"answer":"tool_use"' <<<"$(grep "\"channel_message_ids\":\[[^]]*\"$mid\"" "$LEDGER")" || fail "$1: the ledger line for $mid is not the reply tool call"
   say "$1: ledger line(s) for the turn: $(grep -c "\"$mid\"" "$LEDGER")"
 }
 
 relay_status() { # relay_status <envfile> -> http status of GET /v1/models with that file's key in x-api-key
   local hdr="$SCRATCH/hdr.$$"
+  # shellcheck disable=SC2016 # $ is a JS regex anchor inside bun -e, not shell
   ( umask 077
     bun -e '
       const fs=require("fs"); const t=fs.readFileSync(process.argv[1],"utf8");
@@ -386,7 +439,7 @@ leak_check() {
         for (const m of fs.readFileSync(f,"utf8").matchAll(/^(?:ANTHROPIC_(?:API_KEY|AUTH_TOKEN))=\x27?([^\x27\n]+)/mg)) out.push(m[1]); }
       fs.writeFileSync(process.argv[1], out.join("\n")+"\n", {mode:0o600});' "$pat" "$ENV_FILE" "$SCRATCH/agent.env.prev" )
   local f hits=""
-  for f in "$OUT" "$CORE_LOG" "$STUB_LOG" "$RUNNER_LOG" "$LEDGER" "$FIXTURE" "$PANE" "$SCRATCH/rpc.err" "$HOME_DIR"/.burrow*/*.log; do
+  for f in "$OUT" "$CORE_LOG" "$STUB_LOG" "$RUNNER_LOG" "$LEDGER" "$LEDGER.shapes.jsonl" "$FIXTURE" "$PANE" "$SCRATCH/rpc.err" "$HOME_DIR"/.burrow*/*.log; do
     [ -f "$f" ] || continue
     if grep -qFf "$pat" "$f"; then hits="$hits $(basename "$f")"; fi
   done
@@ -418,8 +471,8 @@ claude_process() { # the launched Claude Code: from the scratch prefix, and its 
   names="$(ps -E -ww -o command= -p "$pid" | tr ' ' '\n' | sed -n 's/^\(ANTHROPIC_[A-Z_]*\)=.*/\1/p' | sort -u | tr '\n' ' ')"
   say "$1: Claude Code pid $pid runs the scratch $CLAUDE_VERSION binary; its ANTHROPIC_* names: $names"
   if [ "$ENV_MODE" = current ]; then
-    echo " $names" | grep -q " ANTHROPIC_API_KEY " || fail "$1: the Claude Code process has no ANTHROPIC_API_KEY"
-    ! echo " $names" | grep -q " ANTHROPIC_AUTH_TOKEN " || fail "$1: the Claude Code process has ANTHROPIC_AUTH_TOKEN"
+    grep -q " ANTHROPIC_API_KEY " <<<" $names" || fail "$1: the Claude Code process has no ANTHROPIC_API_KEY"
+    ! grep -q " ANTHROPIC_AUTH_TOKEN " <<<" $names" || fail "$1: the Claude Code process has ANTHROPIC_AUTH_TOKEN"
   fi
 }
 
@@ -457,4 +510,9 @@ say "ledger: $(wc -l <"$LEDGER" | tr -d ' ') gateway calls; claude ran $("$SCRAT
 write_fixture
 leak_check
 if [ -n "$FIXTURE_OUT" ]; then cp "$FIXTURE" "$FIXTURE_OUT"; say "fixture copied to $FIXTURE_OUT"; fi
+if [ -n "$SHAPES_OUT" ]; then
+  [ -s "$LEDGER.shapes.jsonl" ] || fail "--shapes-out: the stub recorded no shapes"
+  if grep -q -e "brk_" -e "sk-ant" "$LEDGER.shapes.jsonl"; then fail "the shapes file contains a key prefix"; fi
+  cp "$LEDGER.shapes.jsonl" "$SHAPES_OUT"; say "shapes ($(wc -l <"$LEDGER.shapes.jsonl" | tr -d ' ') requests) copied to $SHAPES_OUT"
+fi
 RESULT=0

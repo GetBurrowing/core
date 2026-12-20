@@ -154,7 +154,8 @@ function sse(p: Plan, usage: ReturnType<typeof usageFor>, msgModel: string): str
 // STUB_SHAPES=1 (diagnostic for the gateway allowlist): one line per
 // /v1/messages body in <ledger>.shapes.jsonl with SHAPES ONLY: key names,
 // thinking's keys and type, each distinct cache_control (values of type, ttl
-// and scope only; other keys by name), and context_management's key tree.
+// and scope only; other keys by name), context_management's key tree, and
+// output_config's keys; thinking.display and output_config.effort as enums.
 // Never content, text or keys.
 const STANDARD_KEYS = new Set(["model", "messages", "max_tokens", "system", "tools", "tool_choice", "stream", "temperature", "top_p", "top_k", "stop_sequences", "metadata", "thinking", "service_tier"]);
 function keyTree(v: unknown): unknown {
@@ -166,6 +167,7 @@ function keyTree(v: unknown): unknown {
   }
   return typeof v;
 }
+const enumOrNull = (v: unknown): string | null => (typeof v === "string" && /^[a-z_]{1,24}$/.test(v) ? v : null);
 function shapes(body: Record<string, unknown>): Record<string, unknown> {
   const cache = new Map<string, Record<string, unknown>>();
   const walk = (v: unknown, where: string): void => {
@@ -190,9 +192,11 @@ function shapes(body: Record<string, unknown>): Record<string, unknown> {
   return {
     top_level_keys: Object.keys(body).sort(),
     non_standard_top_level_keys: Object.keys(body).filter((k) => !STANDARD_KEYS.has(k)).sort(),
-    thinking: thinking && typeof thinking === "object" ? { keys: Object.keys(thinking).sort(), type: thinking.type ?? null } : null,
+    // thinking.display and output_config.effort are short config enums (e.g. "summarized", "high"), kept as values; anything else non-string is dropped.
+    thinking: thinking && typeof thinking === "object" ? { keys: Object.keys(thinking).sort(), type: thinking.type ?? null, display: enumOrNull(thinking.display) } : null,
     cache_control: [...cache.values()],
     context_management: "context_management" in body ? keyTree(body.context_management) : null,
+    output_config: body.output_config && typeof body.output_config === "object" ? { keys: Object.keys(body.output_config as object).sort(), effort: enumOrNull((body.output_config as Record<string, unknown>).effort) } : null,
     metadata_keys: body.metadata && typeof body.metadata === "object" ? Object.keys(body.metadata as object).sort() : null,
     tools_count: Array.isArray(body.tools) ? body.tools.length : 0,
   };
