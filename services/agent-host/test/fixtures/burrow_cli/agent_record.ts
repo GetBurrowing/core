@@ -1,6 +1,6 @@
 /**
  * VENDORED, VERBATIM: burrow-cli's own agent-record reader and writer at
- * BURROW_CLI_REF de01409856cd993f505d92fbd36ffedefad56ad0 (0.27.3), so
+ * BURROW_CLI_REF a1cc7342924f8e082ea4fdc3b3fa0378a5231ab8 (v0.31.0), so
  * test/runner_terminal.test.ts can read the record agent-host writes back the
  * way burrow-cli does. agent-host's tests run without a burrow-cli checkout
  * (CI's bun:1 container), so the reader cannot be imported; it is copied.
@@ -10,9 +10,9 @@
  * BURROW_CLI_REF: a test fails on a bump until this file is re-vendored from
  * the new ref, so the two formats cannot drift unnoticed.
  *
- *   src/agent_connections.ts  49-72    AgentRecord
- *   src/agent_connections.ts  95-108   canonicalDir, agentKey
- *   src/agent_connections.ts  158-222  isEnvName, isRefString, serializeAgentRecord, parseAgentRecord
+ *   src/agent_connections.ts  49-80    AgentRecord
+ *   src/agent_connections.ts  103-116  canonicalDir, agentKey
+ *   src/agent_connections.ts  166-236  isEnvName, isRefString, serializeAgentRecord, parseAgentRecord
  *   src/legacy_names.ts       60-61    URL_KEY, LEGACY_URL_KEY
  *   src/legacy_names.ts       80-100   LegacyNameConflict, Json, isObject, has
  *   src/legacy_names.ts       105-116  configUrl
@@ -22,7 +22,7 @@ import { realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, resolve } from "node:path";
 
-export const VENDORED_REF = "de01409856cd993f505d92fbd36ffedefad56ad0";
+export const VENDORED_REF = "a1cc7342924f8e082ea4fdc3b3fa0378a5231ab8";
 
 // src/tmux.ts 47-52
 const SAFE_NAME = /[^A-Za-z0-9_-]+/g;
@@ -73,7 +73,7 @@ export function configUrl(raw: Json, where = "the config"): unknown {
   return fresh ? raw[URL_KEY] : raw[LEGACY_URL_KEY];
 }
 
-// src/agent_connections.ts 49-72
+// src/agent_connections.ts 49-80
 export interface AgentRecord {
   /** The canonical folder this record belongs to. */
   dir: string;
@@ -97,9 +97,17 @@ export interface AgentRecord {
    * secret.
    */
   remoteTerminal?: string;
+  /**
+   * `joined` (0.29.0, `burrow hermes --join`): this folder's agent rides the
+   * person's OWN Hermes gateway at {@link hermesHome}; Burrow runs no session
+   * for it and restore never starts it. Absent: an agent Burrow runs. Not a secret.
+   */
+  mode?: "joined";
+  /** The Hermes home a `joined` agent is added to. */
+  hermesHome?: string;
 }
 
-// src/agent_connections.ts 95-108
+// src/agent_connections.ts 103-116
 /** The folder as the store keys it: symlinks resolved when it exists, else just absolute. */
 export function canonicalDir(dir: string): string {
   const abs = resolve(dir);
@@ -115,7 +123,7 @@ export function agentKey(dir: string): string {
   return `${sanitizeSessionName(basename(canon))}-${createHash("sha256").update(canon).digest("hex").slice(0, 16)}`;
 }
 
-// src/agent_connections.ts 158-222
+// src/agent_connections.ts 166-236
 const isEnvName = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(v);
 const isRefString = (v: unknown): v is string =>
   typeof v === "string" && (v.startsWith("file:") || v.startsWith("keychain:"));
@@ -139,6 +147,10 @@ export function serializeAgentRecord(record: AgentRecord): string {
   if (record.keychainService !== undefined && record.keychainService !== "") out.keychainService = record.keychainService;
   if (record.configAccess === "owner_only" || record.configAccess === "admins") out.configAccess = record.configAccess;
   if (typeof record.remoteTerminal === "string" && record.remoteTerminal !== "") out.remoteTerminal = record.remoteTerminal;
+  if (record.mode === "joined") {
+    out.mode = "joined";
+    if (typeof record.hermesHome === "string" && record.hermesHome !== "") out.hermes_home = record.hermesHome;
+  }
   return `${JSON.stringify(out, null, 2)}\n`;
 }
 
@@ -179,5 +191,7 @@ export function parseAgentRecord(text: string): AgentRecord | null {
       : {}),
     ...(raw.configAccess === "owner_only" || raw.configAccess === "admins" ? { configAccess: raw.configAccess } : {}),
     ...(typeof raw.remoteTerminal === "string" && raw.remoteTerminal !== "" ? { remoteTerminal: raw.remoteTerminal } : {}),
+    ...(raw.mode === "joined" ? { mode: "joined" as const } : {}),
+    ...(raw.mode === "joined" && typeof raw.hermes_home === "string" && raw.hermes_home !== "" ? { hermesHome: raw.hermes_home } : {}),
   };
 }

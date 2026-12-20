@@ -347,7 +347,7 @@ defmodule Platform.Agents.NativeLoginTest do
         env = NativeLogin.start_env(Repo.reload!(agent))
 
         assert Map.keys(env) |> Enum.sort() == [
-                 "ANTHROPIC_AUTH_TOKEN",
+                 "ANTHROPIC_API_KEY",
                  "ANTHROPIC_BASE_URL",
                  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
                  "ANTHROPIC_MODEL",
@@ -357,15 +357,18 @@ defmodule Platform.Agents.NativeLoginTest do
         assert leaks(env, link.token) == 0
         assert leaks(env, @key) == 0
         assert leaks(env, "bgw_") == 0
-        refute Map.has_key?(env, "ANTHROPIC_API_KEY")
+        # Task 01a290c5: Claude Code turns channels off when
+        # ANTHROPIC_AUTH_TOKEN is set, alone or with ANTHROPIC_API_KEY.
+        refute "ANTHROPIC_AUTH_TOKEN" in Map.keys(env)
 
         assert env["ANTHROPIC_BASE_URL"] ==
                  String.trim_trailing(Platform.AgentHost.core_url(), "/") <> "/api/agents/llm"
 
         assert env["ANTHROPIC_MODEL"] == "fake-claude"
         assert env["ANTHROPIC_SMALL_FAST_MODEL"] == "fake-claude"
-        assert "brk_" <> _ = env["ANTHROPIC_AUTH_TOKEN"]
-        assert {:ok, %{id: id}} = RelayKey.verify(env["ANTHROPIC_AUTH_TOKEN"])
+        brk? = String.starts_with?(env["ANTHROPIC_API_KEY"] || "", "brk_")
+        assert brk?, "ANTHROPIC_API_KEY is not a brk_ relay key"
+        assert {:ok, %{id: id}} = RelayKey.verify(env["ANTHROPIC_API_KEY"])
         assert id == agent.id
       end
 
@@ -378,9 +381,16 @@ defmodule Platform.Agents.NativeLoginTest do
       {:ok, agent, _} =
         NativeAgents.create(owner.id, %{name: "Meter", usage: :metered, model: "fake-claude"})
 
-      first = NativeLogin.start_env(agent)["ANTHROPIC_AUTH_TOKEN"]
-      second = NativeLogin.start_env(Repo.reload!(agent))["ANTHROPIC_AUTH_TOKEN"]
+      first_env = NativeLogin.start_env(agent)
+      second_env = NativeLogin.start_env(Repo.reload!(agent))
+      first = first_env["ANTHROPIC_API_KEY"]
+      second = second_env["ANTHROPIC_API_KEY"]
 
+      # Both starts carry the key under the exact name Claude Code reads for
+      # channels, and neither carries ANTHROPIC_AUTH_TOKEN (task 01a290c5).
+      refute "ANTHROPIC_AUTH_TOKEN" in Map.keys(first_env)
+      refute "ANTHROPIC_AUTH_TOKEN" in Map.keys(second_env)
+      assert is_binary(first) and is_binary(second)
       refute fp(first) == fp(second)
       assert RelayKey.verify(first) == :error
       assert {:ok, _} = RelayKey.verify(second)

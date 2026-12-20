@@ -682,15 +682,30 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   # ── Helpers ───────────────────────────────────────────────────────────
 
+  # Which header carried the key is logged at debug, never the key: the
+  # real Claude Code smoke (task 01a290c5 stage 3,
+  # scripts/real-claude-channel-smoke.sh) asserts on this line that Claude
+  # Code's metered calls arrive via `x-api-key` (ANTHROPIC_API_KEY), not a
+  # Bearer (ANTHROPIC_AUTH_TOKEN).
   defp authenticate(conn) do
-    presented =
+    {via, presented} =
       case {get_req_header(conn, "authorization"), get_req_header(conn, "x-api-key")} do
-        {["Bearer " <> token | _], _} -> String.trim(token)
-        {_, [key | _]} -> String.trim(key)
-        _ -> nil
+        {["Bearer " <> token | _], _} -> {"bearer", String.trim(token)}
+        {_, [key | _]} -> {"x-api-key", String.trim(key)}
+        _ -> {"none", nil}
       end
 
-    RelayKey.verify(presented)
+    case RelayKey.verify(presented) do
+      {:ok, agent} = ok ->
+        Logger.debug(
+          "[agent_llm_relay] authenticated via=#{via} agent=#{agent.id} path=#{conn.request_path}"
+        )
+
+        ok
+
+      other ->
+        other
+    end
   end
 
   defp unauthorized(conn),
