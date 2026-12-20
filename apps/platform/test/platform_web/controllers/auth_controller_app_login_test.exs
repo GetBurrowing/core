@@ -644,7 +644,9 @@ defmodule PlatformWeb.AuthControllerAppLoginTest do
       expired = LazyHTML.from_document(body)
 
       for doc <- [sign_in, expired] do
-        assert doc |> LazyHTML.query(~s(link[rel=stylesheet][href^="/assets/css/app.css"])) |> Enum.count() == 1
+        assert doc
+               |> LazyHTML.query(~s(link[rel=stylesheet][href^="/assets/css/app.css"]))
+               |> Enum.count() == 1
       end
 
       theme = sign_in |> LazyHTML.query("html") |> LazyHTML.attribute("data-theme")

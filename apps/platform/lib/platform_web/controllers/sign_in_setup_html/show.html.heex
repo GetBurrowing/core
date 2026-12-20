@@ -59,12 +59,12 @@
               id="email-setup-request"
               class="space-y-3 mt-4"
             >
-            <input
-              :if={@app_challenge}
-              type="hidden"
-              name="app_challenge"
-              value={@app_challenge}
-            />
+              <input
+                :if={@app_challenge}
+                type="hidden"
+                name="app_challenge"
+                value={@app_challenge}
+              />
               <.input
                 id="setup-email"
                 name="email"
