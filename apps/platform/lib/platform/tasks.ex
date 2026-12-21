@@ -6151,8 +6151,9 @@ defmodule Platform.Tasks do
   def undeliverable_statuses, do: @undeliverable_statuses
 
   # The shared writer for both corrections. Mirrors `reopen_with_feedback/3`:
-  # one `Repo.transaction/1`, a status precondition checked INSIDE it (so a
-  # concurrent transition cannot slip between the read and the write), a
+  # one `Repo.transaction/1`, a status precondition checked INSIDE it on a
+  # row read `FOR UPDATE` (so a concurrent transition cannot slip between
+  # the read and the write), a
   # direct `Task.changeset/2` write that bypasses `@valid_task_transitions`,
   # and a post-commit board broadcast that cannot roll the change back.
   #
@@ -6199,7 +6200,12 @@ defmodule Platform.Tasks do
          in_transaction
        ) do
     Repo.transaction(fn ->
-      case Repo.get(Task, task_id) do
+      # FOR UPDATE: a concurrent router or safety-net transition (say
+      # `blocked -> deploying`) either commits before this read, and the
+      # status check below refuses, or waits behind this transaction. A
+      # plain read would let it commit between the read and the write,
+      # and the write would then overwrite it with stale metadata.
+      case Repo.one(from(t in Task, where: t.id == ^task_id, lock: "FOR UPDATE")) do
         nil ->
           Repo.rollback(:not_found)
 
