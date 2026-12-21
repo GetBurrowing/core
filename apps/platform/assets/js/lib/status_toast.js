@@ -49,8 +49,17 @@ export function toast(
   const place = () => {
     if (!w) return
     const form = d.getElementById(COMPOSE_FORM_ID)
-    const top = form ? form.getBoundingClientRect().top : w.innerHeight - 140
+    const rect = form ? form.getBoundingClientRect() : null
+    const top = rect ? rect.top : w.innerHeight - 140
     el.style.bottom = `${Math.max(w.innerHeight - top + 8, 8)}px`
+    // Centred over the composer, not the window: on desktop the composer
+    // sits in the right-hand pane, and a window-centred toast straddled the
+    // chat list.
+    if (rect && typeof rect.left === "number" && typeof rect.width === "number" && rect.width > 0) {
+      el.style.left = `${rect.left + rect.width / 2}px`
+      el.style.right = "auto"
+      el.style.transform = "translateX(-50%)"
+    }
   }
   place()
   setTimeout(place, 250)

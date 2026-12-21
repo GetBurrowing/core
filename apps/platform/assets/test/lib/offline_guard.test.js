@@ -96,7 +96,7 @@ class El {
     return null
   }
   getBoundingClientRect() {
-    return {top: 700}
+    return {top: 700, left: 400, width: 800}
   }
 }
 
@@ -346,6 +346,9 @@ describe("the offline toast", () => {
     expect(a.children[0].getAttribute("aria-hidden")).toBe("true")
     // Above the composer (its top is at 700 in the fake), not over it.
     expect(a.style.bottom).toBe(`${844 - 700 + 8}px`)
+    // Centred over the composer (the right-hand pane on desktop), not the window.
+    expect(a.style.left).toBe("800px")
+    expect(a.style.transform).toBe("translateX(-50%)")
     expect(OFFLINE_TEXT).not.toMatch(/credit|cost|price|\$/i)
 
     vi.advanceTimersByTime(2999)
