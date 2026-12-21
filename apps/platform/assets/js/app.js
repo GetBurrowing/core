@@ -39,6 +39,7 @@ import {installInAppLinks} from "./lib/in_app_links"
 import {installNavPending} from "./lib/nav_pending"
 import {installOfflineNav} from "./lib/offline_nav"
 import {installReconnectNow} from "./lib/reconnect_now"
+import {installOfflineGuard} from "./lib/offline_guard"
 import {installTopBar} from "./lib/top_bar"
 import {installPressHold} from "./hooks/button_loading"
 import {installThemePreviewReceiver} from "./hooks/theme_preview_receiver"
@@ -97,6 +98,13 @@ const offlineNav = installOfflineNav({
   onReplay: el => navPending && navPending.arm(el),
   onDrop: el => navPending && navPending.release(el),
 })
+
+// While the socket is down LiveView drops every push without a word, and the
+// thread reply composer cleared its own text on submit. Block a phx-submit or
+// a pushing phx-click with a quiet "You're offline" toast instead, before
+// LiveView or the composer's own submit listener sees it (task 01a296f2
+// stage 3, ./lib/offline_guard.js). Hooks call guardOffline() from it too.
+installOfflineGuard({liveSocket: () => liveSocket})
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
