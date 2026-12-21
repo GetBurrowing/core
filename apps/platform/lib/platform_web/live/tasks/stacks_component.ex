@@ -118,13 +118,8 @@ defmodule PlatformWeb.Tasks.StacksComponent do
     {:ok, assign(socket, assigns)}
   end
 
-  # Closing the modal is a client-side hide plus a push that is harmless if
-  # dropped (task 01a296f2): see the same helper in AssigneesComponent.
-  defp close_stack_assignee_modal_js(myself) do
-    JS.hide(to: "#stack-assignee-modal")
-    |> JS.push("stack_close_assignee_modal", target: myself)
-  end
-
+  # The assignee modal's close controls are a client-side hide plus a push
+  # that is harmless if dropped (task 01a296f2): see AssigneesComponent.
   @doc false
   def render(assigns) do
     ~H"""
@@ -1142,7 +1137,10 @@ defmodule PlatformWeb.Tasks.StacksComponent do
         <%!-- Backdrop --%>
         <div
           class="absolute inset-0 bg-black/40"
-          phx-click={close_stack_assignee_modal_js(@myself)}
+          phx-click={
+            JS.hide(to: "#stack-assignee-modal")
+            |> JS.push("stack_close_assignee_modal", target: @myself)
+          }
           data-offline-ok
         />
 
@@ -1158,7 +1156,10 @@ defmodule PlatformWeb.Tasks.StacksComponent do
             </div>
             <button
               type="button"
-              phx-click={close_stack_assignee_modal_js(@myself)}
+              phx-click={
+                JS.hide(to: "#stack-assignee-modal")
+                |> JS.push("stack_close_assignee_modal", target: @myself)
+              }
               data-offline-ok
               class="btn btn-sm btn-ghost btn-square"
               aria-label="Close"
@@ -1266,7 +1267,10 @@ defmodule PlatformWeb.Tasks.StacksComponent do
             <div class="mt-2 flex justify-end gap-2 border-t border-edge pt-3">
               <button
                 type="button"
-                phx-click={close_stack_assignee_modal_js(@myself)}
+                phx-click={
+                  JS.hide(to: "#stack-assignee-modal")
+                  |> JS.push("stack_close_assignee_modal", target: @myself)
+                }
                 data-offline-ok
                 class="btn btn-sm btn-ghost"
               >
