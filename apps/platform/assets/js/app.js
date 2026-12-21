@@ -40,6 +40,7 @@ import {installNavPending} from "./lib/nav_pending"
 import {installOfflineNav} from "./lib/offline_nav"
 import {installReconnectNow} from "./lib/reconnect_now"
 import {installOfflineGuard} from "./lib/offline_guard"
+import {installCatchUp} from "./lib/catch_up"
 import {installTopBar} from "./lib/top_bar"
 import {installPressHold} from "./hooks/button_loading"
 import {installThemePreviewReceiver} from "./hooks/theme_preview_receiver"
@@ -242,8 +243,16 @@ const LOST_STATES = new Set(["pending", "reconnecting", "escalated"])
 function reconnecting() {
   return LOST_STATES.has(escalation.getState().state)
 }
+// Catch up without moving the reader (task 01a296f2 stage 4,
+// ./lib/catch_up.js): the rejoin's patch jumped the timeline to the bottom.
+// Snapshot the reading position and focus when the connection is lost (and
+// again as the rejoin starts), and put them back once the view has rejoined.
+const catchUp = installCatchUp()
 function lose(kind) {
-  if (!reconnecting()) lossFingerprint = fingerprint(document)
+  if (!reconnecting()) {
+    lossFingerprint = fingerprint(document)
+    catchUp.snapshot()
+  }
   escalation.socketLost(kind)
 }
 
@@ -253,7 +262,10 @@ liveSocket.socket.onClose(_e => {
     lose("client")
     return
   }
-  if (!reconnecting()) lossFingerprint = fingerprint(document)
+  if (!reconnecting()) {
+    lossFingerprint = fingerprint(document)
+    catchUp.snapshot()
+  }
   escalation.socketClosed("client")
 })
 liveSocket.socket.onError(_e => {
@@ -262,6 +274,9 @@ liveSocket.socket.onError(_e => {
 })
 window.addEventListener("phx:page-loading-start", info => {
   const detail = info.detail || {}
+  // The rejoin is starting: take the position the reader has now, including
+  // any reading done while offline, before the join patch lands.
+  if (detail.kind === "initial" && reconnecting()) catchUp.snapshot()
   if (detail.kind !== "error" || liveSocket.isUnloaded()) return
   if (detail.errorKind === "server") {
     lose("server")
@@ -278,6 +293,7 @@ window.addEventListener("phx:page-loading-stop", _info => {
   escalation.recovered({changed})
   lossFingerprint = null
   if (changed) connectionView.settle()
+  catchUp.restore()
 })
 window.addEventListener("offline", () => escalation.offline())
 // The AI disclosure (task 01a1934d stage 5): the server held the space
