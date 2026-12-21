@@ -44,7 +44,9 @@ defmodule Platform.Design.AttachContrastGuardTest do
     attach: "lib/platform_web/live/chat/partials/attach.ex",
     sheet_js: "assets/js/hooks/attach_sheet.js",
     drop_js: "assets/js/hooks/drag_drop_upload.js",
-    stage_js: "assets/js/attach_stage.js"
+    # The composer toast moved out of attach_stage.js into lib/status_toast.js
+    # (task 01a296f2 stage 3); attach_stage.js re-exports it.
+    stage_js: "assets/js/lib/status_toast.js"
   }
 
   @aa_text 4.5

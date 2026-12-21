@@ -8,9 +8,10 @@
 // Variants:
 //   * "inverse" (the default, unchanged): base-content fill with base-100
 //     text, for a quick confirmation ("Image attached", "Copied").
-//   * "surface": a base-200 surface with base-content text, a base-300 border
-//     and an optional muted (text-subtle) icon. This is information, not an
-//     error, so it has no destructive colour and no primary fill.
+//   * "surface": a base-200 surface with base-content text, a border-edge
+//     outline (the border token) and an optional muted (text-subtle) icon.
+//     This is information, not an error, so it has no destructive colour and
+//     no primary fill.
 //
 // One toast per `id` at a time: a second call replaces the text and restarts
 // the timer. role=status and aria-live=polite, so screen readers announce it
@@ -22,7 +23,7 @@ const BASE = "pointer-events-none fixed inset-x-0 z-50 mx-auto w-max rounded-box
 
 export const TOAST_VARIANTS = {
   inverse: `${BASE} bg-base-content text-base-100`,
-  surface: `${BASE} flex max-w-[calc(100vw-2rem)] items-center gap-2 border border-base-300 bg-base-200 text-base-content`,
+  surface: `${BASE} flex max-w-[calc(100vw-2rem)] items-center gap-2 border border-edge bg-base-200 text-base-content`,
 }
 
 export function toast(

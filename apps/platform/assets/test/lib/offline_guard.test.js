@@ -340,7 +340,7 @@ describe("the offline toast", () => {
     expect(a.children.map((c) => c.textContent)).toContain(OFFLINE_TEXT)
     // Surface tokens, a border, a muted icon; no error colour, no primary fill.
     expect(a.className).toBe(TOAST_VARIANTS.surface)
-    for (const cls of ["bg-base-200", "text-base-content", "border", "border-base-300"]) expect(a.classList.contains(cls)).toBe(true)
+    for (const cls of ["bg-base-200", "text-base-content", "border", "border-edge"]) expect(a.classList.contains(cls)).toBe(true)
     expect(a.className).not.toMatch(/error|primary|bg-base-content/)
     expect(a.children[0].className).toMatch(/text-subtle/)
     expect(a.children[0].getAttribute("aria-hidden")).toBe("true")
