@@ -79,7 +79,25 @@
 // PlatformWeb.ReconnectEscalation.config/0 -> <meta name="reconnect-escalation">.
 // The same defaults and clamps live in PlatformWeb.ReconnectEscalation; keep
 // the two in step.
+//
+// THE ATTEMPT LIMIT IS A TIME FLOOR TOO (task 01a296f2). The table above
+// assumes closes arrive on the websocket schedule. With app.js's
+// longPollFallbackMs the socket switches to LongPoll after the first failed
+// retry, and that switch adds an extra immediate close, so the 11th close
+// came at about 9.35 s and went red inside the 10 s the defaults promise
+// (measured 3 runs of 3). So `failures >= attempts` escalates only once the
+// loss is also as old as the websocket schedule says that many retries take
+// (scheduleMs(attempts): 160 ms for 3, 14.26 s for 11). Whatever the
+// transport's close cadence, the attempt limit can never go red sooner than
+// it was designed to, and with the defaults the 10 s limit decides.
 
+const PHOENIX_BACKOFF_MS = [10, 50, 100, 150, 200, 250, 500, 1000, 2000]
+// When retry n starts after the drop on Phoenix's stock schedule.
+export function scheduleMs(n) {
+  let total = 0
+  for (let k = 1; k <= n; k++) total += PHOENIX_BACKOFF_MS[k - 1] || 5000
+  return total
+}
 export const DEFAULT_ATTEMPTS = 11
 export const DEFAULT_SECONDS = 10
 export const MAX_ATTEMPTS = 100
@@ -131,6 +149,7 @@ export function createReconnectEscalation(opts = {}) {
   const setT = opts.setTimeout || ((fn, ms) => setTimeout(fn, ms))
   const clearT = opts.clearTimeout || ((t) => clearTimeout(t))
   const onState = opts.onState || (() => {})
+  const attemptsFloorMs = scheduleMs(attempts)
 
   let state = "idle"
   let kind = null
@@ -139,6 +158,7 @@ export function createReconnectEscalation(opts = {}) {
   let dropClosed = false
   let graceTimer = null
   let deadlineTimer = null
+  let floorTimer = null
   let upToDateTimer = null
   let offlineSince = null
   let offlineTimer = null
@@ -154,6 +174,7 @@ export function createReconnectEscalation(opts = {}) {
   function clearAll() {
     graceTimer = clear(graceTimer)
     deadlineTimer = clear(deadlineTimer)
+    floorTimer = clear(floorTimer)
     upToDateTimer = clear(upToDateTimer)
     offlineTimer = clear(offlineTimer)
     tickTimer = clear(tickTimer)
@@ -172,6 +193,7 @@ export function createReconnectEscalation(opts = {}) {
   function escalate(k) {
     graceTimer = clear(graceTimer)
     deadlineTimer = clear(deadlineTimer)
+    floorTimer = clear(floorTimer)
     offlineTimer = clear(offlineTimer)
     tickTimer = clear(tickTimer)
     go("escalated", k)
@@ -191,9 +213,17 @@ export function createReconnectEscalation(opts = {}) {
       return true
     }
     if (state === "escalated") return true
-    if (failures >= attempts || now() - firstLossAt >= seconds * 1000) {
+    const elapsed = now() - firstLossAt
+    if (elapsed >= seconds * 1000) {
       escalate(kind)
       return true
+    }
+    if (failures >= attempts) {
+      if (elapsed >= attemptsFloorMs) {
+        escalate(kind)
+        return true
+      }
+      armFloor(attemptsFloorMs - elapsed)
     }
     return false
   }
@@ -237,6 +267,7 @@ export function createReconnectEscalation(opts = {}) {
   // itself (state, kind, dropClosed) is unchanged.
   function restartClock() {
     failures = 0
+    floorTimer = clear(floorTimer)
     firstLossAt = now()
     lastCheckAt = now()
     if (offlineSince != null) startOffline()
@@ -291,6 +322,16 @@ export function createReconnectEscalation(opts = {}) {
     }, ms)
   }
 
+  // The attempt limit was reached before its time floor: check again when the
+  // floor is reached, in case no other event arrives by then.
+  function armFloor(ms) {
+    if (floorTimer != null) return
+    floorTimer = setT(() => {
+      floorTimer = null
+      if (state !== "pending" && state !== "reconnecting") return
+      check()
+    }, Math.max(1, ms))
+  }
   // Record a new kind. Only the red toast depends on kind, so only an
   // escalated state re-emits; reconnecting looks the same either way.
   function setKind(k) {
