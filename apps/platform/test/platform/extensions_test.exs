@@ -1084,7 +1084,14 @@ defmodule Platform.ExtensionsTest do
     # `messaging` bundle after `react`, so both tool-definition digests move.
     # The kind digests are unchanged. Measured on the test host at the
     # stage's branch.
-    @main_tool_digest_off "e32c2afb31dda4412d56d25c5848987c8a7c26ae5b9e07da1773592be260e09e"
+    #
+    # Re-pinned by task 01a29389 stage 2: `task_close_as_delivered`'s
+    # description, `delivery_reference` parameter text, returns and
+    # limitations now state the sibling-repository task-branch rule and the
+    # left stamp, so both tool-definition digests move. Names, bundles and
+    # the kind digests are unchanged. Measured on the test host at the
+    # stage's branch.
+    @main_tool_digest_off "062dd5c27883eeab0a3283911464f1b960653f61c2241de225dffa2df2f4213d"
     @main_kinds_summaries_digest_off "514cb7a62dea7ea34226d7b60d2f243d5bb9a940bc1f5d44fd2e0e27e8074c52"
     @main_kinds_tool_schemas_digest_off "45c4c34283c8da212f6ab061ae43d1582e41b7192e8f8a442bfd45b3dd6f8e86"
     # main's lists minus exactly `play`.
@@ -1462,7 +1469,7 @@ defmodule Platform.ExtensionsTest do
                digest(without_instruction_updates(legacy_kind_props(with_main_code_mode(legacy))))
              ] == [
                @main_tool_digest_off,
-               "cdb0f8f814f543b07293af72f2b9caa80d3675f59ff756f974d06bd4669300f0"
+               "7ab57fc589c0fab78b8038015e8e8628838103a66f96a15ba40275d325a47e36"
              ]
     end
 
