@@ -263,6 +263,17 @@ defmodule Platform.Access do
            (can?(owner, permission, owner_resource(permission, resource)) or
               roster_outreaches_owner?(scope, permission, resource))
 
+  defp can_unlocked?(%Scope{} = scope, permission, resource) do
+    if not fence_admits?(scope, resource) or restriction_denied?(scope, permission, resource) do
+      false
+    else
+      case applicable(scope, permission) do
+        [] -> role_allows?(scope, permission, resource)
+        grants -> decide(scope, permission, resource, grants)
+      end
+    end
+  end
+
   # The roster bypasses only the owner's LACK OF REACH (not a participant, no
   # org to name a DM by); an explicit deny on the owner still removes the
   # owner's agents, as the Access acceptance tests require.
@@ -274,17 +285,6 @@ defmodule Platform.Access do
   defp owner_denies?(owner, permission, resource) do
     {_allows, denies} = split(matching(resource, applicable(owner, permission)))
     denies != []
-  end
-
-  defp can_unlocked?(%Scope{} = scope, permission, resource) do
-    if not fence_admits?(scope, resource) or restriction_denied?(scope, permission, resource) do
-      false
-    else
-      case applicable(scope, permission) do
-        [] -> role_allows?(scope, permission, resource)
-        grants -> decide(scope, permission, resource, grants)
-      end
-    end
   end
 
   defp owner_resource("chat." <> _, id) when is_binary(id), do: {:space, id}
@@ -357,13 +357,6 @@ defmodule Platform.Access do
     }
   end
 
-  # `permitted/3`'s side of `roster_admits?/3`: the runtime's own DMs stay in
-  # the `chat.read` allow set its owner's reach would otherwise cut out.
-  defp add_roster(allow, own, "chat.read", :space, denied) when is_list(allow),
-    do: Enum.uniq(allow ++ (roster(own) -- denied))
-
-  defp add_roster(allow, _own, _permission, _type, _denied), do: allow
-
   defp permitted_unlocked(%Scope{} = scope, permission, type)
        when type in [:memory_page, :memory_node] do
     {allows, denies} = split(applicable(scope, permission))
@@ -414,6 +407,13 @@ defmodule Platform.Access do
         )
     }
   end
+
+  # `permitted/3`'s side of `roster_admits?/3`: the runtime's own DMs stay in
+  # the `chat.read` allow set its owner's reach would otherwise cut out.
+  defp add_roster(allow, own, "chat.read", :space, denied) when is_list(allow),
+    do: Enum.uniq(allow ++ (roster(own) -- denied))
+
+  defp add_roster(allow, _own, _permission, _type, _denied), do: allow
 
   defp intersect_allowed(value, :unfenced), do: value
   defp intersect_allowed(:all, value), do: value
