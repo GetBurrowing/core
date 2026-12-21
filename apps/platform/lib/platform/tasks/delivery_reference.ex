@@ -273,7 +273,7 @@ defmodule Platform.Tasks.DeliveryReference do
   # branch named after a different task match.
   defp task_id_opt(opts) do
     with id when is_binary(id) <- Keyword.get(opts, :task_id),
-         {:ok, uuid} <- Ecto.UUID.cast(id) do
+         {:ok, uuid} <- Platform.UUID.cast(id) do
       uuid
     else
       _ -> nil
