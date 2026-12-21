@@ -27,6 +27,8 @@ defmodule PlatformWeb.Tasks.AssigneesComponent do
   """
   use PlatformWeb, :live_component
 
+  alias Phoenix.LiveView.JS
+
   alias Platform.Tasks
 
   import PlatformWeb.Tasks.PhaseAssigneeParams, only: [phase_entry: 1, all_phases_same_agent?: 1]
@@ -52,6 +54,12 @@ defmodule PlatformWeb.Tasks.AssigneesComponent do
 
   def update(assigns, socket), do: {:ok, assign(socket, assigns)}
 
+  # The modal's close controls (backdrop, X, Cancel) are a client-side hide
+  # plus a push that is harmless if dropped. Offline (task 01a296f2),
+  # offline_guard blocks pushes, but this one only clears
+  # `@show_assignee_modal` and the rejoin's remount resets it anyway, so the
+  # controls carry `data-offline-ok`: the hide runs and the modal closes.
+  # Online, the push clears the assign and the server render removes it.
   @impl true
   def render(assigns) do
     ~H"""
@@ -66,8 +74,10 @@ defmodule PlatformWeb.Tasks.AssigneesComponent do
         <%!-- Backdrop --%>
         <div
           class="absolute inset-0 bg-black/40"
-          phx-click="close_assignee_modal"
-          phx-target={@myself}
+          phx-click={
+            JS.hide(to: "#assignee-modal") |> JS.push("close_assignee_modal", target: @myself)
+          }
+          data-offline-ok
         />
 
         <%!-- Sheet / dialog --%>
@@ -82,8 +92,10 @@ defmodule PlatformWeb.Tasks.AssigneesComponent do
             </div>
             <button
               type="button"
-              phx-click="close_assignee_modal"
-              phx-target={@myself}
+              phx-click={
+                JS.hide(to: "#assignee-modal") |> JS.push("close_assignee_modal", target: @myself)
+              }
+              data-offline-ok
               class="btn btn-sm btn-ghost btn-square"
               aria-label="Close"
             >
@@ -202,8 +214,10 @@ defmodule PlatformWeb.Tasks.AssigneesComponent do
             <div class="mt-2 flex justify-end gap-2 border-t border-edge pt-3">
               <button
                 type="button"
-                phx-click="close_assignee_modal"
-                phx-target={@myself}
+                phx-click={
+                  JS.hide(to: "#assignee-modal") |> JS.push("close_assignee_modal", target: @myself)
+                }
+                data-offline-ok
                 class="btn btn-sm btn-ghost"
               >
                 Cancel

@@ -7,6 +7,7 @@
 // Duo the peek writes nothing, so desktop drag-and-drop and phones are
 // unchanged.
 import { installKanbanPeek } from "../lib/kanban_peek.js";
+import {guardOffline} from "../lib/offline_guard"
 
 const KanbanDragDrop = {
   mounted() {
@@ -75,6 +76,11 @@ const KanbanDragDrop = {
 
       // No-op if dropped on same column
       if (targetColumn === this._sourceColumn) return;
+      if (guardOffline()) {
+        this._draggedTaskId = null;
+        this._sourceColumn = null;
+        return;
+      }
 
       // pushEventTo, not pushEvent: `kanban_drop` became `board_drop` on
       // BoardComponent in task 01a008f6 stage 7, and a hook's pushEvent

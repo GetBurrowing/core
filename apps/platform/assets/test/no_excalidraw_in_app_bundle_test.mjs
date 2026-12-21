@@ -178,7 +178,46 @@ const ASSETS = resolve(HERE, "..");
 // iOS Settings control) and the agenda's scroll-gated paging in
 // hooks/calendar_mobile.js. One 1 KB step covers the overage; one more
 // leaves room for main's next merge. 1155 KB still catches the ~8.2 MB leak.
-const MAX_BYTES = 1155 * 1024;
+//
+// Raised from 1155 KB to 1161 KB by task 01a296f2 (reconnect without the
+// loop): the WITH-Play app.js measured 1,186,119 bytes in CI run
+// 50744550560 (stage 1), 3,399 over 1155 KB. Measured locally with the
+// without-modules build: main edb14122f 1,117,227, stage 1 1,120,758
+// (+3,531), stage 2 1,121,768 (+1,010), so the with-Play bundle at stage 2 is
+// about 1,187,129. The added bytes are first-party code with no new
+// dependency: lib/offline_nav.js (hold a tap while the socket is down),
+// lib/reconnect_now.js (reconnect at once on online/resume), and the
+// nav_pending, in_app_links and reload_guard hooks for them. Five 1 KB steps
+// cover the overage; one more leaves room for main's next merge. 1161 KB
+// still catches the ~8.2 MB leak.
+//
+// Raised from 1161 KB to 1163 KB by the same task's stage 3 (hold back
+// changes while offline): without modules the bundle measured 1,124,381
+// bytes, +2,613 over stage 2, so the with-Play bundle is about 1,189,742,
+// 878 over 1161 KB. The added bytes are first-party code with no new
+// dependency: lib/offline_guard.js, lib/status_toast.js (attach_stage.js's
+// toast, moved and given a surface variant) and the guardOffline() calls in
+// the hooks. One 1 KB step covers the overage; one more leaves room for
+// main's next merge. 1163 KB still catches the ~8.2 MB leak.
+//
+// Raised from 1163 KB to 1167 KB by the same task's stage 4 (catch up after a
+// reconnect, plus holding phx-click JS navigate/patch while offline): without
+// modules the bundle measured 1,128,402 bytes, +4,021 over stage 3, so the
+// with-Play bundle is about 1,193,763, 2,851 over 1163 KB (the with-Play
+// build has run 65,361 bytes above the without-modules build on this
+// branch). The added bytes are first-party code with no new dependency:
+// lib/catch_up.js and the offline_nav.js JS-command detection. Three 1 KB
+// steps cover the overage; one more leaves room for main's next merge.
+// 1167 KB still catches the ~8.2 MB leak.
+//
+// Raised from 1167 KB to 1169 KB by the same task's review fixes (reconnect
+// at once after the LongPoll fallback, the escalation time floor, reopening
+// collapsed threads): without modules the bundle measured 1,130,054 bytes,
+// +1,652, so the with-Play bundle is about 1,195,415, 407 over 1167 KB.
+// First-party code, no new dependency. One 1 KB step covers the overage;
+// one more leaves room for main's next merge. 1169 KB still catches the
+// ~8.2 MB leak.
+const MAX_BYTES = 1169 * 1024;
 
 // The profile also sets `env: %{"NODE_PATH" => [.../deps, build_path]}`, and
 // that half was missing here until this commit. js/app.js has exactly three

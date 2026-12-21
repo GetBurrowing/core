@@ -1,3 +1,4 @@
+import {guardOffline} from "../lib/offline_guard"
 // InlineEdit — wraps an inline-edit input so that:
 //
 //   1. on Enter (without Shift) the current value is pushed as the configured
@@ -18,6 +19,7 @@ const InlineEdit = {
       this.el.addEventListener("keydown", (e) => {
         if (e.key === "Enter" && !e.shiftKey && this.el.tagName === "INPUT") {
           e.preventDefault()
+          if (guardOffline()) return
           const event = this.el.dataset.submitEvent || "update_task_title"
           const taskId = this.el.dataset.taskId || this.el.getAttribute("phx-value-task-id")
           const payload = { value: this.el.value, "task-id": taskId }

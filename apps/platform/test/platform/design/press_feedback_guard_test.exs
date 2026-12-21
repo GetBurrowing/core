@@ -308,7 +308,8 @@ defmodule Platform.Design.PressFeedbackGuardTest do
       assert js =~ ~s{setAttribute("data-nav-pending", "")}
       assert js =~ ~s{setAttribute("data-nav-yielded", "")}
       assert js =~ "export const NAV_PENDING_TIMEOUT_MS = 8000"
-      assert app =~ ~r/^installNavPending\(/m
+      # app.js keeps the returned API for offline_nav.js (task 01a296f2).
+      assert app =~ ~r/^(?:const navPending = )?installNavPending\(/m
     end
   end
 end

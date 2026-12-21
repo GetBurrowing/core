@@ -101,15 +101,22 @@ describe("createReconnectEscalation", () => {
     expect(names().at(-1)).toBe("idle")
   })
 
-  it("escalates by attempts before the time limit", () => {
+  it("escalates by attempts before the time limit, once the loss is as old as those retries take", () => {
     make({ seconds: 300 })
     engine.socketLost("client")
     clock.advance(400)
     for (let i = 0; i < 9; i++) engine.attemptFailed("client")
     expect(names()).not.toContain("escalated")
+    // The 10th failure, far faster than the websocket schedule: not red yet
+    // (task 01a296f2: a faster close cadence must not go red early)...
     engine.attemptFailed("client")
+    expect(names()).not.toContain("escalated")
+    // ...red at the time 10 retries take on the stock schedule, 9.26 s.
+    clock.advance(9260 - 400 - 1)
+    expect(names()).not.toContain("escalated")
+    clock.advance(1)
     expect(states.at(-1)).toEqual({ state: "escalated", kind: "client" })
-    expect(clock.now()).toBe(400)
+    expect(clock.now()).toBe(9260)
   })
 
   it("escalates by seconds with zero failures", () => {
@@ -362,6 +369,7 @@ describe("createReconnectEscalation", () => {
     engine.socketLost("server")
     engine.attemptFailed("server")
     engine.attemptFailed("server")
+    clock.advance(60) // two retries' worth of the stock schedule
     expect(states.at(-1)).toEqual({ state: "escalated", kind: "server" })
   })
 
@@ -421,6 +429,7 @@ describe("createReconnectEscalation", () => {
     expect(engine.getState().failures).toBe(1)
     expect(names()).not.toContain("escalated")
     engine.socketClosed("client") // retry 2
+    clock.advance(60) // two retries' worth of the stock schedule
     expect(states.at(-1)).toEqual({ state: "escalated", kind: "client" })
   })
 })
@@ -476,6 +485,39 @@ describe("the real Phoenix schedule with fast failures", () => {
     const red = run({}, 20000)
     expect(red.escalatedAt).toBe(10000)
     expect(red.failuresAt).toBe(10)
+  })
+
+  it("LongPoll cadence (an extra close at the fallback): no red before 10 s, red at 10.0 s", () => {
+    // Measured at 1dff3a1f: after the first failed websocket retry Phoenix
+    // falls back to LongPoll, whose switch adds one immediate close, so the
+    // 11th close came at about 9.35 s and the defaults went red there.
+    clock = fakeClock()
+    states = []
+    let escalatedAt = null
+    engine = createReconnectEscalation({
+      isOnline: () => true,
+      now: clock.now,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
+      onState: (s) => {
+        states.push(s)
+        if (s.state === "escalated" && escalatedAt == null) escalatedAt = clock.now()
+      },
+    })
+    engine.socketClosed("client") // the drop
+    let t = 0
+    for (let k = 1; k <= 12; k++) {
+      t += retryDelay(k)
+      if (t > 9999) break
+      clock.advance(t - clock.now())
+      engine.socketClosed("client")
+      if (k === 1) engine.socketClosed("client") // the fallback's extra close
+    }
+    clock.advance(9999 - clock.now())
+    expect(engine.getState().failures).toBeGreaterThanOrEqual(11)
+    expect(escalatedAt).toBe(null)
+    clock.advance(1)
+    expect(escalatedAt).toBe(10000)
   })
 
   it("attempts=3 goes red at the 3rd retry's close, 160 ms", () => {
