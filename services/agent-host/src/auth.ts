@@ -124,7 +124,9 @@ export async function checkApiKey(env: Record<string, string> | null, fetchImpl:
 }
 
 /**
- * Claude Code 2.1.295's auth failures, copied word for word from burrow-cli
+ * Claude Code's auth failures, all six in the 2.1.295 and the 2.1.354 binary
+ * (`·` is stored there as the single byte 0xB7: a UTF-8 grep finds none of
+ * them), copied word for word from burrow-cli
  * src/claude_login.ts `AUTH_ERRORS` at burrow-cli commit 9e444ad (core
  * cannot import burrow-cli). test/fixtures/burrow-cli-auth-errors-9e444ad.txt
  * holds the same list with the commit, so a change on one side is a diff.
@@ -154,12 +156,14 @@ const PANE_RULE = /^─{10,}$/;
  * question here.
  *
  * The pane's bottom is the input box: a rule line, the `❯` line (which may
- * hold text the person typed and never sent), a rule line, then the footer
+ * hold text the person typed and never sent, or, on 2.1.354, a placeholder
+ * such as `Once fixed, send a message`), a rule line, then the footer
  * (`⏵⏵ …`). Everything from the upper of those two rules down is skipped,
  * whatever it says. Above it, scanning the last {@link PANE_AUTH_LINES}
  * lines bottom-up:
  *   - passed over (neither a match nor a stop): blank lines, rule lines, an
- *     empty `❯`, `✻` lines (a turn's "done" line or a spinner) and `←` lines
+ *     empty `❯`, `✻` lines (a turn's "done" line or a spinner; 2.1.354 may
+ *     draw none after a failed turn) and `←` lines
  *     (an inbound channel message);
  *   - a line that contains an auth error (a leading `⎿`, `●` or `⏺` stripped)
  *     is the answer. This test comes BEFORE the reply stop: Claude Code draws

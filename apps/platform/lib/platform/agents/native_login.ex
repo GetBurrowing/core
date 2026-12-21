@@ -5,12 +5,14 @@ defmodule Platform.Agents.NativeLogin do
 
   ## What ships: an Anthropic API key, or the owner's own Claude sign-in
 
-  Claude Code 2.1.295 (the CLI the agent host pins) has no subscription login
-  that finishes on its own. `claude auth login` prints a claude.com authorize
-  URL whose redirect is Anthropic's code page, then waits at "Paste code here
-  if prompted >". The only other variant redirects to `localhost:<port>`, so it
-  finishes only in a browser on the agent's own machine. (Measured on the test
-  rig on 2026-10-09 and again for task 01a1b365; see the org journal.)
+  Claude Code 2.1.354 (the CLI the agent host pins) has no subscription login
+  that finishes on its own. `claude auth login` prints a claude.ai authorize
+  URL (claude.com up to 2.1.295) whose redirect is Anthropic's code page, then
+  waits at "Paste code here if prompted >". The only other variant redirects to
+  `localhost:<port>`, so it finishes only in a browser on the agent's own
+  machine. (Measured on the test
+  rig on 2026-10-09, again for task 01a1b365, and on 2.1.354 for task
+  01a29a85; see the org journal.)
 
   Anthropic's Claude Code terms
   (code.claude.com/docs/en/legal-and-compliance) say developers "may not

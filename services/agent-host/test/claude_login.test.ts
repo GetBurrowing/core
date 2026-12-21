@@ -1,7 +1,7 @@
 /**
  * Claude subscription login (core task 01a1b365 stage 1, claude_login.ts):
- * the URL parser against the MEASURED transcript (2.1.295), then the whole
- * host path against a stub `claude` (test/fixtures/claude-stub.sh) run for
+ * the URL parser against the MEASURED transcripts (2.1.295 and 2.1.354), then,
+ * in each version's wording, the whole host path against a stub `claude` (test/fixtures/claude-stub.sh) run for
  * real over a pipe, without runuser: the reply shapes, every outcome, the
  * restart on ok, and the leak scan.
  */
@@ -29,6 +29,20 @@ import { AGENTS_GROUP, unitName, userName } from "../src/ids.ts";
 const A = "01a1b365-0000-7000-8000-00000000000a";
 const FIXTURES = resolve(import.meta.dir, "fixtures");
 const TRANSCRIPT = readFileSync(join(FIXTURES, "claude-auth-login-2.1.295.txt"), "utf8");
+const TRANSCRIPT_354 = readFileSync(join(FIXTURES, "claude-auth-login-2.1.354.txt"), "utf8");
+
+/** Whose wording the stub prints; each flow below runs once per version. */
+const VERSIONS = ["2.1.295", "2.1.354"] as const;
+const URL_START = { "2.1.295": "https://claude.com/cai/oauth/authorize?", "2.1.354": "https://claude.ai/oauth/authorize?" };
+let stubVersion: (typeof VERSIONS)[number] = "2.1.354";
+function flows(name: string, body: () => void): void {
+  for (const v of VERSIONS) {
+    describe(`${name} [${v}]`, () => {
+      beforeEach(() => void (stubVersion = v));
+      body();
+    });
+  }
+}
 const STUB = join(FIXTURES, "claude-stub.sh");
 chmodSync(STUB, 0o755);
 
@@ -48,6 +62,26 @@ describe("parseLoginUrl (measured transcript)", () => {
     expect(url!.startsWith("https://claude.com/cai/oauth/authorize?code=true&")).toBe(true);
     expect(url).toContain("redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback");
     expect(url).toMatch(LOGIN_URL);
+  });
+
+  test("reads 2.1.354's claude.ai URL from the line after its lead, in every pipe case", () => {
+    expect(TRANSCRIPT_354).toContain("2.1.354 (Claude Code)");
+    expect(TRANSCRIPT_354).toContain("Paste code here if prompted >");
+    const cases = TRANSCRIPT_354.split("=== PIPE ").slice(1);
+    expect(cases).toHaveLength(5);
+    for (const c of cases) {
+      expect(c).toContain("visit:\nhttps://claude.ai/oauth/authorize?");
+      expect(parseLoginUrl(c)).toBe("https://claude.ai/oauth/authorize?[redacted]");
+    }
+    // The fixture carries no live query, in either version's URL format.
+    expect(TRANSCRIPT_354).not.toMatch(/https:\/\/claude\.(com|ai)\/\S*\?(?!\[redacted\]\s)/);
+  });
+
+  test("2.1.354's status JSON, with its added fields, still reads as signed out", () => {
+    const json = /=== claude auth status --json \(fresh\)\n([\s\S]*?\n\})/.exec(TRANSCRIPT_354)![1]!;
+    expect(json).toContain("loginExpiresAt");
+    expect(parseAuthStatus(json)).toEqual({ loggedIn: false, authMethod: "none", email: null, subscriptionType: null });
+    expect(outcome(parseAuthStatus(json))).toEqual({ result: "bad_code" });
   });
 
   test("refuses every URL that is not Anthropic's own sign-in with a query", () => {
@@ -143,6 +177,7 @@ function rig(
   const home = mkdtempSync(join(tmpdir(), "claude-login-"));
   mkdirSync(join(home, ".stub"));
   writeFileSync(join(home, ".stub", "good_sha"), createHash("sha256").update(SENTINEL).digest("hex"));
+  writeFileSync(join(home, ".stub", "version"), stubVersion);
   if (opts.mode) writeFileSync(join(home, ".stub", "mode"), opts.mode);
   if (opts.plan) writeFileSync(join(home, ".stub", "plan"), opts.plan);
   const secrets = new SecretRegistry();
@@ -255,7 +290,7 @@ const start = (r: Rig, ref = "s1") => r.host.handleClaudeLoginStart({ agent_id: 
 const submit = (r: Rig, code: unknown, ref = "c1") => r.host.handleClaudeLoginCode({ agent_id: A, ref, code } as Record<string, unknown>);
 const replies = (r: Rig) => r.pushed.filter((p) => p.event === "agent.claude_login").map((p) => p.payload);
 
-describe("agent.claude_login_start makes the agent's user first (01a289c9 stage 3)", () => {
+flows("agent.claude_login_start makes the agent's user first (01a289c9 stage 3)", () => {
   const useradds = (r: Rig) => r.admin.filter((a) => a[0] === "useradd");
 
   test("a never-prepared agent: useradd agent-<id> runs BEFORE the claude auth login spawn, and the reply is url", async () => {
@@ -297,8 +332,8 @@ describe("agent.claude_login_start makes the agent's user first (01a289c9 stage 
   });
 });
 
-describe("agent.claude_login_start", () => {
-  test("replies {ref, agent_id, result: url, url} with the stub's claude.com URL, and nothing else is pushed", async () => {
+flows("agent.claude_login_start", () => {
+  test("replies {ref, agent_id, result: url, url} with the stub's own URL, and nothing else is pushed", async () => {
     const r = rig();
     await start(r);
     expect(r.pushed.map((p) => p.event)).toEqual(["agent.claude_login"]);
@@ -306,6 +341,7 @@ describe("agent.claude_login_start", () => {
     expect(Object.keys(reply!).sort()).toEqual(["agent_id", "ref", "result", "url"]);
     expect(reply).toMatchObject({ ref: "s1", agent_id: A, result: "url" });
     expect(String(reply!.url)).toMatch(LOGIN_URL);
+    expect(String(reply!.url).startsWith(URL_START[stubVersion])).toBe(true);
     expect(String(reply!.url)).toContain("state=STUBSTATE");
     // It ran the agent's own CLI, as the agent, with `auth login --claudeai`.
     expect(r.argvs[0]!.slice(0, 4)).toEqual(["runuser", "-u", userName(A), "--"]);
@@ -350,7 +386,7 @@ describe("agent.claude_login_start", () => {
   });
 });
 
-describe("agent.claude_login_code outcomes", () => {
+flows("agent.claude_login_code outcomes", () => {
   test("ok: the known-good code logs in; account and plan come from auth status; the unit restarts", async () => {
     const r = rig();
     await start(r);
@@ -463,7 +499,7 @@ function leaks(all: Record<string, string>, needle: string): string[] {
     .map(([name]) => name);
 }
 
-describe("LEAK: the code and the URL stay where they belong", () => {
+flows("LEAK: the code and the URL stay where they belong", () => {
   const consoleOut: string[] = [];
   const saved = { log: console.log, error: console.error, warn: console.warn, info: console.info };
   beforeEach(() => {
@@ -506,7 +542,7 @@ describe("LEAK: the code and the URL stay where they belong", () => {
     // Positive control: the daemon did log the login's lifecycle.
     expect(daemon).toContain("claude login waiting for its owner's code");
     expect(daemon).toContain("claude login: ok");
-    for (const needle of ["STUBSTATE", "STUBCHALLENGE", "oauth", "claude.com", "Paste code", "Login failed", "Opening browser", "stub-stderr-transcript-marker", "WRONG-code"]) {
+    for (const needle of ["STUBSTATE", "STUBCHALLENGE", "oauth", "claude.com", "claude.ai", "Paste code", "Login failed", "Couldn't log in", "Opening browser", "stub-stderr-transcript-marker", "WRONG-code"]) {
       expect([needle, daemon.includes(needle)]).toEqual([needle, false]);
     }
     // The URL is in exactly the two start replies and in no other push.

@@ -25,7 +25,8 @@ import { PACKAGED_RUNNER, dropIn, templateUnit } from "../src/units.ts";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { PhoenixChannel, agentHostUrl, backoffMs, type SocketLike } from "../src/phoenix.ts";
-import { alive, runAgent, type RunnerIo } from "../src/runner.ts";
+import { alive, runAgent, type ClaudeRunnerIo } from "../src/runner.ts";
+import { MANAGED_SETTINGS, loggable, modelArgs, readSettingsFiles, type SettingsFile } from "../src/claude_model.ts";
 import { READ_SCRIPT, detectDrift, isFileKey, parseFiles, redactForRead, sha256Hex, writeAgentFiles } from "../src/files.ts";
 import type { Runner } from "../src/exec.ts";
 import { LOGIN_MARKERS, captureArgv, redactPane, scrubLine } from "../src/pane.ts";
@@ -304,10 +305,12 @@ describe("phoenix", () => {
 });
 
 describe("the runner", () => {
-  const io = (results: Record<string, number[]>, stop = { v: false }): RunnerIo & { calls: string[][] } => {
+  const io = (results: Record<string, number[]>, stop = { v: false }): ClaudeRunnerIo & { calls: string[][]; logs: string[] } => {
     const calls: string[][] = [];
+    const logs: string[] = [];
     return {
       calls,
+      logs,
       async spawn(argv) {
         calls.push(argv);
         const k = argv.slice(0, 2).join(" ");
@@ -315,15 +318,16 @@ describe("the runner", () => {
         return { exitCode: q.length > 1 ? q.shift()! : q[0]!, stdout: "" };
       },
       sleep: async () => {},
-      log: () => {},
+      log: (l) => logs.push(l),
       stopping: () => stop.v,
+      modelInputs: () => ({ env: {}, files: [] }),
     };
   };
 
   test("launches burrow claude, then exits 1 when pane-status says the session is gone", async () => {
     const r = io({ "burrow pane-status": [0, 0, 1] });
     expect(await runAgent(r)).toBe(1);
-    expect(r.calls[0]).toEqual(["burrow", "claude", "--session", "suite-agent", "--remote-terminal"]);
+    expect(r.calls[0]).toEqual(["burrow", "claude", "--session", "suite-agent", "--remote-terminal", "--model", "default"]);
     expect(r.calls.filter((c) => c[1] === "pane-status")).toHaveLength(3);
     // Nothing the runner runs types into a pane.
     expect(r.calls.some((c) => c.includes("send-keys"))).toBe(false);
@@ -337,6 +341,94 @@ describe("the runner", () => {
   test("a stop exits 0", async () => {
     const stop = { v: true };
     expect(await runAgent(io({}, stop))).toBe(0);
+  });
+
+  test("a saved model is read at every start: the launch carries no --model, and the log names the file and the model", async () => {
+    const r = io({ "burrow pane-status": [1] });
+    let text = '{"model":"claude-opus-5-5"}';
+    r.modelInputs = () => ({ env: {}, files: [{ name: "~/.claude/settings.json", text }] });
+    expect(await runAgent(r)).toBe(1);
+    expect(r.calls[0]).toEqual(["burrow", "claude", "--session", "suite-agent", "--remote-terminal"]);
+    expect(r.logs[0]).toBe("model: set in ~/.claude/settings.json, left alone (claude-opus-5-5)");
+    // `/model default` removed the key; the next start follows the default.
+    text = "{}";
+    r.calls.length = 0;
+    expect(await runAgent(r)).toBe(1);
+    expect(r.calls[0]!.slice(-2)).toEqual(["--model", "default"]);
+  });
+});
+
+describe("which model a Claude agent starts on (claude_model.ts, task 01a29a85)", () => {
+  const USER = "~/.claude/settings.json";
+  const PROJECT = "<work dir>/.claude/settings.json";
+  const LOCAL = "<work dir>/.claude/settings.local.json";
+  const FOLLOW = ["--model", "default"];
+  /** The four files in precedence order; one not named does not exist. */
+  const files = (texts: Record<string, string>): SettingsFile[] =>
+    [MANAGED_SETTINGS, LOCAL, PROJECT, USER].map((name) => ({ name, text: texts[name] ?? null }));
+
+  const TABLE: [name: string, env: Record<string, string>, texts: Record<string, string>, args: string[], log: string][] = [
+    ["no files: follows the default", {}, {}, FOLLOW, "model: following the default"],
+    ["seeded {} files: follows the default", {}, { [PROJECT]: "{}", [USER]: "{}" }, FOLLOW, "model: following the default"],
+    ["other settings only: follows the default", {}, { [USER]: '{"theme":"dark"}' }, FOLLOW, "model: following the default"],
+    ["ANTHROPIC_MODEL empty: follows the default", { ANTHROPIC_MODEL: "" }, {}, FOLLOW, "model: following the default"],
+    ["saved claude-opus-5-5 is left alone", {}, { [USER]: '{"model":"claude-opus-5-5"}' }, [], `model: set in ${USER}, left alone (claude-opus-5-5)`],
+    ["saved claude-sonnet-5-5 is left alone", {}, { [USER]: '{"model":"claude-sonnet-5-5"}' }, [], `model: set in ${USER}, left alone (claude-sonnet-5-5)`],
+    ["saved opus is passed as itself", {}, { [USER]: '{"model":"opus"}' }, ["--model", "opus"], `model: alias set in ${USER}, passed at launch (opus)`],
+    ["saved sonnet[1m] is passed as itself", {}, { [USER]: '{"model":"sonnet[1m]"}' }, ["--model", "sonnet[1m]"], `model: alias set in ${USER}, passed at launch (sonnet[1m])`],
+    ["saved 'default' follows the default", {}, { [USER]: '{"model":"default"}' }, FOLLOW, "model: following the default"],
+    ["a project-level model is left alone", {}, { [PROJECT]: '{"model":"claude-opus-5-5"}', [USER]: "{}" }, [], `model: set in ${PROJECT}, left alone (claude-opus-5-5)`],
+    ["the project's model wins over the user's", {}, { [PROJECT]: '{"model":"claude-sonnet-5-5"}', [USER]: '{"model":"opus"}' }, [], `model: set in ${PROJECT}, left alone (claude-sonnet-5-5)`],
+    ["settings.local.json wins over the project's", {}, { [LOCAL]: '{"model":"opus"}', [PROJECT]: '{"model":"claude-sonnet-5-5"}' }, ["--model", "opus"], `model: alias set in ${LOCAL}, passed at launch (opus)`],
+    ["managed settings win over all", {}, { [MANAGED_SETTINGS]: '{"model":"claude-opus-5-5"}', [LOCAL]: '{"model":"opus"}' }, [], `model: set in ${MANAGED_SETTINGS}, left alone (claude-opus-5-5)`],
+    ["broken JSON is treated as a choice", {}, { [USER]: '{"model":' }, [], `model: ${USER} cannot be parsed, left alone`],
+    ["broken JSON above a saved alias", {}, { [PROJECT]: "{", [USER]: '{"model":"opus"}' }, [], `model: ${PROJECT} cannot be parsed, left alone`],
+    ["JSON that is not an object", {}, { [USER]: "[]" }, [], `model: ${USER} cannot be parsed, left alone`],
+    ["a model that is not a string", {}, { [USER]: '{"model":{"id":"opus"}}' }, [], `model: set in ${USER}, left alone (unrecognised value)`],
+    ["ANTHROPIC_MODEL set: no argument, whatever is saved", { ANTHROPIC_MODEL: "claude-opus-5-5" }, { [USER]: '{"model":"opus"}' }, [], "model: set by ANTHROPIC_MODEL, left alone"],
+    ["ANTHROPIC_MODEL set and nothing saved: no argument", { ANTHROPIC_MODEL: "claude-opus-5-5" }, {}, [], "model: set by ANTHROPIC_MODEL, left alone"],
+  ];
+  for (const [name, env, texts, args, log] of TABLE) {
+    test(`modelArgs: ${name}`, () => {
+      expect(modelArgs({ env, files: files(texts) })).toEqual({ args, log });
+    });
+  }
+
+  test("a file that is there but cannot be read is treated as a choice", () => {
+    expect(modelArgs({ env: {}, files: [{ name: USER, text: null, unreadable: true }] })).toEqual({ args: [], log: `model: ${USER} cannot be read, left alone` });
+  });
+
+  test("only a plain model name is ever logged; any other value, and the rest of the file, is not", () => {
+    for (const ok of ["claude-opus-5-5", "claude-opus-5-5[1m]", "claude-haiku-4-5-20251001", "claude-3-5-sonnet-20241022", "opusplan"]) expect(loggable(ok)).toBe(ok);
+    for (const bad of ["sk-ant-api03-SECRET", "claude-opus-5-5\nSECRET", "claude-SECRET", "claude-opus-5-5-SECRET", "arn:aws:bedrock:SECRET", "", "OPUS", 7, null]) {
+      expect(loggable(bad)).toBe("unrecognised value");
+      const { args, log } = modelArgs({ env: {}, files: files({ [USER]: JSON.stringify({ model: bad, env: { TOKEN: "SECRET" } }) }) });
+      expect(args).toEqual([]);
+      expect(log).toBe(`model: set in ${USER}, left alone (unrecognised value)`);
+    }
+    expect(modelArgs({ env: { ANTHROPIC_MODEL: "SECRET" }, files: [] }).log).not.toContain("SECRET");
+    expect(modelArgs({ env: {}, files: files({ [USER]: '{"SECRET' }) }).log).not.toContain("SECRET");
+  });
+
+  test("readSettingsFiles reads the four files in Claude Code's precedence order; missing is not unreadable", () => {
+    const seen: string[] = [];
+    const got = readSettingsFiles("/home/a", "/home/a/work", (p) => {
+      seen.push(p);
+      if (p === "/home/a/.claude/settings.json") return "{}";
+      throw Object.assign(new Error("x"), { code: p.endsWith("settings.local.json") ? "EACCES" : "ENOENT" });
+    });
+    expect(seen).toEqual([
+      "/etc/claude-code/managed-settings.json",
+      "/home/a/work/.claude/settings.local.json",
+      "/home/a/work/.claude/settings.json",
+      "/home/a/.claude/settings.json",
+    ]);
+    expect(got).toEqual([
+      { name: MANAGED_SETTINGS, text: null },
+      { name: LOCAL, text: null, unreadable: true },
+      { name: PROJECT, text: null },
+      { name: USER, text: "{}" },
+    ]);
   });
 });
 
@@ -423,6 +515,14 @@ describe("recent output (pane.ts)", () => {
   for (const [name, text] of [["login-url", loginUrl], ["login-method", loginMethod], ["api-key-confirm", apiKey]] as const) {
     test(`a ${name} screen is withheld whole`, () => {
       expect(redactPane(text, false)).toEqual({ lines: [], hidden: "login" });
+    });
+  }
+
+  // Claude Code 2.1.354, captured by burrow-cli (its test/fixtures/claude-code-2.1.354-login/), URL query redacted.
+  for (const name of ["login-method.120", "login-method-session.120", "login-url.120", "login-url-session.120"]) {
+    test(`2.1.354's ${name} screen is withheld whole`, () => {
+      const pane = readFileSync(resolve(import.meta.dir, `fixtures/pane-login/2.1.354-${name}.txt`), "utf8");
+      expect(redactPane(pane, false)).toEqual({ lines: [], hidden: "login" });
     });
   }
 
@@ -1056,6 +1156,9 @@ describe("ensureAgentUser with a missing home", () => {
  *   invalid-key-turn.120.txt  MEASURED: burrow-cli
  *     test/fixtures/claude-code-2.1.295-onboarding/invalid-key-turn.120.txt at
  *     burrow-cli commit 9e444ad, copied verbatim.
+ *   invalid-key-turn-2.1.354.120.txt  MEASURED: the same turn on 2.1.354, from
+ *     burrow-cli's test/fixtures/claude-code-2.1.354-onboarding/, verbatim: no
+ *     `✻` line, and a placeholder in the input box.
  *   login-expired-turn.120.txt  DERIVED: the same, with the error line
  *     replaced by the field report's string. Not captured.
  *   later-reply-{channel,prompt} / login-after-error /
@@ -1081,6 +1184,15 @@ describe("a subscription login's expiry, read from the pane (task 01a27560)", ()
 
   test("burrow-cli's measured invalid-key turn reads its error", () => {
     expect(paneAuthFailure(fixture("invalid-key-turn.120.txt"))).toBe("Invalid API key · Fix external API key");
+  });
+
+  test("2.1.354's invalid-key turn (no done line, a placeholder in the input box) reads its error", () => {
+    const pane = fixture("invalid-key-turn-2.1.354.120.txt");
+    expect(pane).toMatch(/^❯\sOnce fixed, send a message$/m); // Claude Code draws a no-break space here.
+    expect(pane).not.toContain("✻");
+    expect(paneAuthFailure(pane)).toBe("Invalid API key · Fix external API key");
+    // DERIVED from it: every other auth error in the same place.
+    for (const e of PANE_AUTH_ERRORS) expect(paneAuthFailure(pane.replace("Invalid API key · Fix external API key", e))).toBe(e);
   });
 
   test("the field string under a turn reads Login expired", () => {
