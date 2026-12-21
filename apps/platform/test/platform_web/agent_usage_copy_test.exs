@@ -162,11 +162,12 @@ defmodule PlatformWeb.AgentUsageCopyTest do
   end
 
   describe "the limit sentence" do
-    test "postpaid admin: spend and the promise, Raise limit below the ceiling" do
+    test "postpaid admin: spend and reservation explanation, Raise limit below the ceiling" do
       assert Copy.limit_sentence(@postpaid, :admin) == %{
                text:
                  "$12.40 used this month. Agents stop at your $50 monthly limit. " <>
-                   "A reply that's already running still finishes, so the month can end slightly over $50.",
+                   "Agents can stop before this limit if there isn't enough left to cover the next reply. " <>
+                   "If a reply costs more than reserved, the full cost is charged and that model is paused.",
                action: :raise_limit
              }
 

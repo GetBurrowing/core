@@ -14,11 +14,10 @@ defmodule PlatformWeb.AgentUsageCopy do
       say "Agents stop", not "Agents and transcription stop". The prepaid
       lines keep "Agents and transcription stop": both stop at an empty
       balance.
-    * The limit is not a hard cap. A call's hold covers its maximum output
-      but not input the request body never carried (an image or file by
-      reference, a server tool's results), and a call already running is
-      finished and billed. So the postpaid admin sentence no longer
-      promises "won't go over"; it says the month can end slightly over.
+    * Metered calls reserve an upper bound on their charge (task 01a22fa2).
+      Agents can stop before the monthly limit when the next reply's hold
+      does not fit. If a reply unexpectedly costs more than reserved, the
+      full cost is charged and the model is paused.
 
   ## Roles
 
@@ -205,7 +204,8 @@ defmodule PlatformWeb.AgentUsageCopy do
             %{
               text:
                 "#{money(spent)} used this month. #{@limit_stop_phrase} at your #{money(limit)} monthly limit. " <>
-                  "A reply that's already running still finishes, so the month can end slightly over #{money(limit)}.",
+                  "Agents can stop before this limit if there isn't enough left to cover the next reply. " <>
+                  "If a reply costs more than reserved, the full cost is charged and that model is paused.",
               action: raise_or_ceiling(usage)
             }
 
