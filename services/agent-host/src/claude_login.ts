@@ -70,8 +70,13 @@ export const SUBMIT_WAIT_MS = 30_000;
 /** A login nobody finished is ended after this long. */
 export const IDLE_MS = 10 * 60_000;
 
-/** Plans a Burrow agent may run on. */
-export const SUBSCRIPTION_PLANS = new Set(["pro", "max"]);
+/**
+ * Plans a Burrow agent may run on, as `claude auth status --json` names them
+ * (lowercased). Team and Enterprise seats include Claude Code and sign in
+ * through the same claude.ai page; until 2026-12-21 only "pro" and "max"
+ * passed, which bounced a paying Team customer with "no_subscription".
+ */
+export const SUBSCRIPTION_PLANS = new Set(["pro", "max", "team", "enterprise"]);
 
 export type StartReply = { result: "url"; url: string } | { result: "failed" };
 export type CodeReply =

@@ -475,7 +475,7 @@ defmodule Platform.AgentHost do
   `claude auth status --json` on the host decides: `{:ok, %{account, plan}}`
   (the agent's unit then restarts, logged in), or `{:error, :bad_code |
   :no_subscription | :no_session | :failed | :timeout | :not_connected}`.
-  `no_subscription` means the account has no Pro or Max plan; the host has
+  `no_subscription` means the account has no Pro, Max, Team or Enterprise plan; the host has
   logged the agent out again.
 
   Refused like `claude_login_start/3`, and with `{:error, :no_session}` when no

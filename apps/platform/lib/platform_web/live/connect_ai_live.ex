@@ -1530,7 +1530,8 @@ defmodule PlatformWeb.ConnectAiLive do
       "That code didn't work. Codes expire after a few minutes. Open Claude sign-in again and paste the new code."
 
   def claude_failure_text(:no_subscription),
-    do: "This account doesn't have Claude Pro or Max. Sign in with the account that does."
+    do:
+      "This account doesn't have a Claude Pro, Max, Team or Enterprise plan. Sign in with the account that does."
 
   def claude_failure_text(:server),
     do: "Burrow didn't answer. Try again in a minute. If it keeps happening, ask Burrow support."
