@@ -108,7 +108,7 @@ describe("reconnect_now", () => {
     expect(socket.resets).toBe(1)
   })
 
-  it("the old conn is dropped without its close reaching the socket (no code-1000 failsafe)", () => {
+  it("the old conn is dropped without its close reaching the socket", () => {
     socket.conn = fakeConn("connecting")
     socket.conn.onclose = (e) => socket.socketCloses.push(e.code)
     socket.transport = FakeLongPoll

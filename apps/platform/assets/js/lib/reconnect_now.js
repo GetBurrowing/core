@@ -28,9 +28,10 @@
 //     started (Phoenix's transportConnect, stamped here) under
 //     FRESH_OPEN_MS ago on the websocket transport. A LongPoll conn in
 //     "connecting" is a retry loop and is eligible.
-//   * The old conn is abandoned with its handlers removed before closing it.
-//     LongPoll.close() defaults to code 1000, and a 1000 close with a main
-//     view is LiveView's failsafe reload, so it must never reach onclose.
+//   * The old conn is abandoned with its handlers removed before closing it,
+//     so its close never reaches Phoenix's onConnClose: that would count one
+//     more failed close, error the channels again and schedule a backoff
+//     retry racing this connect.
 //   * If the page fell back to LongPoll after the websocket had already
 //     worked here (primaryPassedHealthCheck) and the fallback is not
 //     memorized for this session (phx:fallback:LongPoll, which Phoenix sets
@@ -90,8 +91,7 @@ export function installReconnectNow({
     }
   }
 
-  // Drop the current conn without letting its close reach Phoenix (or
-  // LiveView's code-1000 failsafe reload through it).
+  // Drop the current conn without letting its close reach Phoenix.
   function abandon(s) {
     const c = s.conn
     if (c) {
