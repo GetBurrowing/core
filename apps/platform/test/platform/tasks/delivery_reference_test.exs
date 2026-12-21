@@ -41,6 +41,44 @@ defmodule Platform.Tasks.DeliveryReferenceTest do
     def pull_request(_slug, _number), do: {:error, {:unavailable, @message}}
   end
 
+  defmodule SiblingStubRunner do
+    @moduledoc """
+    Slug-aware stub for `resolve/3`. Every call is sent to the calling
+    process as `{:runner_call, call}`, so a test can assert that a refusal
+    happened before GitHub was asked anything.
+    """
+    @behaviour Platform.Tasks.DeliveryReference.Runner
+
+    @impl true
+    def commit(slug, sha), do: reply({:commit, slug, sha})
+
+    @impl true
+    def pull_request(slug, number), do: reply({:pr, slug, number})
+
+    @impl true
+    def default_branch(slug), do: reply({:default_branch, slug})
+
+    defp reply(key) do
+      send(self(), {:runner_call, key})
+      responses = Application.get_env(:platform, :delivery_reference_stub, %{})
+      Map.get(responses, key, {:error, :not_found})
+    end
+  end
+
+  defmodule NoDefaultBranchRunner do
+    @moduledoc "A runner that predates `default_branch/1` (the callback is optional)."
+    @behaviour Platform.Tasks.DeliveryReference.Runner
+
+    @impl true
+    def commit(_slug, _sha), do: {:error, :not_found}
+
+    @impl true
+    def pull_request(slug, number) do
+      responses = Application.get_env(:platform, :delivery_reference_stub, %{})
+      Map.get(responses, {:pr, slug, number}, {:error, :not_found})
+    end
+  end
+
   defp pin_runner(module) do
     previous = Application.get_env(:platform, :delivery_reference)
     Application.put_env(:platform, :delivery_reference, runner: module)
@@ -63,6 +101,34 @@ defmodule Platform.Tasks.DeliveryReferenceTest do
         value -> Application.put_env(:platform, :delivery_reference_stub, value)
       end
     end)
+  end
+
+  @project "https://github.com/ExampleOrg/app-core"
+  @sibling "ExampleOrg/app-cloud"
+  @other_owner "OtherOrg/app-cloud"
+
+  defp sibling_pr(slug, task_id, overrides \\ %{}) do
+    Map.merge(
+      %{
+        "state" => "MERGED",
+        "mergedAt" => "2026-12-20T10:00:00Z",
+        "mergeCommit" => %{"oid" => "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"},
+        "url" => "https://github.com/#{slug}/pull/68",
+        "headRefName" => "task/" <> task_id,
+        "baseRefName" => "main",
+        "isCrossRepository" => false
+      },
+      overrides
+    )
+  end
+
+  defp pin_sibling(slug, pr, default \\ {:ok, "main"}) do
+    pin_responses(%{{:pr, slug, 68} => {:ok, pr}, {:default_branch, slug} => default})
+  end
+
+  defp ref(slug, kind \\ "pull/68") do
+    {:ok, ref} = DeliveryReference.parse("https://github.com/#{slug}/#{kind}")
+    ref
   end
 
   describe "parse/1" do
@@ -286,6 +352,171 @@ defmodule Platform.Tasks.DeliveryReferenceTest do
       assert hash.slug == nil
       assert {:ok, _} = DeliveryReference.resolve(sha, @repo)
       assert {:ok, _} = DeliveryReference.resolve(hash, @repo)
+    end
+  end
+
+  describe "resolve/3 — a merged PR on the task's branch in a sibling repository" do
+    setup do
+      pin_runner(SiblingStubRunner)
+      %{task_id: Ecto.UUID.generate()}
+    end
+
+    test "T1: same owner, merged, head task/<id>, not a fork, base = default -> attributed to the sibling repo",
+         %{task_id: task_id} do
+      pin_sibling(@sibling, sibling_pr(@sibling, task_id))
+
+      assert {:ok, resolved} =
+               DeliveryReference.resolve(ref(@sibling), @project, task_id: task_id)
+
+      assert resolved["repo"] == @sibling
+      assert resolved["attribution"] == "task_branch"
+      assert resolved["head_ref"] == "task/" <> task_id
+      assert resolved["base_ref"] == "main"
+      assert resolved["kind"] == "pr"
+      assert resolved["value"] == 68
+      assert resolved["url"] == "https://github.com/#{@sibling}/pull/68"
+      assert resolved["merge_commit"] == "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      assert resolved["merged_at"] == "2026-12-20T10:00:00Z"
+      assert {:ok, _, _} = DateTime.from_iso8601(resolved["resolved_at"])
+
+      # It was answered against ITS OWN repository, never the project's.
+      assert_received {:runner_call, {:pr, @sibling, 68}}
+      assert_received {:runner_call, {:default_branch, @sibling}}
+      refute_received {:runner_call, {:pr, "ExampleOrg/app-core", _}}
+    end
+
+    test "T2: the same PR with NO task_id keeps the default {:foreign_repo, ...} refusal",
+         %{task_id: task_id} do
+      pin_sibling(@sibling, sibling_pr(@sibling, task_id))
+
+      assert DeliveryReference.resolve(ref(@sibling), @project) ==
+               {:error, {:foreign_repo, @sibling, "ExampleOrg/app-core"}}
+
+      assert DeliveryReference.resolve(ref(@sibling), @project, []) ==
+               {:error, {:foreign_repo, @sibling, "ExampleOrg/app-core"}}
+
+      # A task id that is not a full UUID is no task id at all.
+      assert DeliveryReference.resolve(ref(@sibling), @project,
+               task_id: String.slice(task_id, 0, 8)
+             ) == {:error, {:foreign_repo, @sibling, "ExampleOrg/app-core"}}
+
+      refute_received {:runner_call, _}
+    end
+
+    test "T3: a different owner is refused with {:foreign_repo, ...} and GitHub is never asked",
+         %{task_id: task_id} do
+      pin_sibling(@other_owner, sibling_pr(@other_owner, task_id))
+
+      assert DeliveryReference.resolve(ref(@other_owner), @project, task_id: task_id) ==
+               {:error, {:foreign_repo, @other_owner, "ExampleOrg/app-core"}}
+
+      refute_received {:runner_call, _}
+    end
+
+    test "T4: a different owner the task DECLARES in :sibling_repos resolves", %{task_id: task_id} do
+      pin_sibling(@other_owner, sibling_pr(@other_owner, task_id))
+
+      assert {:ok, %{"repo" => @other_owner, "attribution" => "task_branch"}} =
+               DeliveryReference.resolve(ref(@other_owner), @project,
+                 task_id: task_id,
+                 sibling_repos: ["ExampleOrg/app-core", "otherorg/APP-CLOUD"]
+               )
+    end
+
+    test "T5: an OPEN (or merged-without-timestamp) sibling PR is :not_merged, and the default branch is not read",
+         %{task_id: task_id} do
+      pin_sibling(
+        @sibling,
+        sibling_pr(@sibling, task_id, %{"state" => "OPEN", "mergedAt" => nil})
+      )
+
+      assert DeliveryReference.resolve(ref(@sibling), @project, task_id: task_id) ==
+               {:error, :not_merged}
+
+      pin_sibling(@sibling, sibling_pr(@sibling, task_id, %{"mergedAt" => nil}))
+
+      assert DeliveryReference.resolve(ref(@sibling), @project, task_id: task_id) ==
+               {:error, :not_merged}
+
+      refute_received {:runner_call, {:default_branch, _}}
+    end
+
+    test "T6: a head branch named after ANOTHER task is foreign_repo_unattributed",
+         %{task_id: task_id} do
+      other_head = "task/" <> Ecto.UUID.generate()
+      pin_sibling(@sibling, sibling_pr(@sibling, task_id, %{"headRefName" => other_head}))
+
+      assert DeliveryReference.resolve(ref(@sibling), @project, task_id: task_id) ==
+               {:error, {:foreign_repo_unattributed, @sibling, other_head}}
+
+      refute_received {:runner_call, {:default_branch, _}}
+    end
+
+    test "T7: a cross-repository (fork) PR is foreign_repo_unattributed :cross_repository",
+         %{task_id: task_id} do
+      for fork_flag <- [true, nil] do
+        pin_sibling(@sibling, sibling_pr(@sibling, task_id, %{"isCrossRepository" => fork_flag}))
+
+        assert DeliveryReference.resolve(ref(@sibling), @project, task_id: task_id) ==
+                 {:error, {:foreign_repo_unattributed, @sibling, :cross_repository}}
+      end
+
+      refute_received {:runner_call, {:default_branch, _}}
+    end
+
+    test "T8: a base branch that is not the default is foreign_repo_unattributed {:base, ...}",
+         %{task_id: task_id} do
+      pin_sibling(@sibling, sibling_pr(@sibling, task_id, %{"baseRefName" => "release-1"}))
+
+      assert DeliveryReference.resolve(ref(@sibling), @project, task_id: task_id) ==
+               {:error, {:foreign_repo_unattributed, @sibling, {:base, "release-1", "main"}}}
+    end
+
+    test "T9: an unreadable default branch is {:unavailable, _}, never :ok", %{task_id: task_id} do
+      pr = sibling_pr(@sibling, task_id)
+
+      # gh could not answer.
+      pin_sibling(@sibling, pr, {:error, {:unavailable, "gh: network unreachable"}})
+
+      assert {:error, {:unavailable, "gh: network unreachable"}} =
+               DeliveryReference.resolve(ref(@sibling), @project, task_id: task_id)
+
+      # A runner that does not export the optional callback.
+      pin_runner(NoDefaultBranchRunner)
+
+      assert {:error, {:unavailable, message}} =
+               DeliveryReference.resolve(ref(@sibling), @project, task_id: task_id)
+
+      assert message =~ "default branch"
+    end
+
+    test "T10: a foreign COMMIT URL with a task_id is still {:foreign_repo, ...}",
+         %{task_id: task_id} do
+      pin_responses(%{{:commit, @sibling, "b85a4a96"} => {:ok, %{"sha" => "b85a4a96"}}})
+
+      assert DeliveryReference.resolve(ref(@sibling, "commit/b85a4a96"), @project,
+               task_id: task_id,
+               sibling_repos: [@sibling]
+             ) == {:error, {:foreign_repo, @sibling, "ExampleOrg/app-core"}}
+
+      refute_received {:runner_call, _}
+    end
+
+    test "a same-repo resolution gains \"repo\" with a task_id, and is unchanged without one",
+         %{task_id: task_id} do
+      pin_responses(%{
+        {:pr, "ExampleOrg/app-core", 68} =>
+          {:ok, %{"state" => "MERGED", "url" => "u", "mergeCommit" => nil}}
+      })
+
+      {:ok, hash} = DeliveryReference.parse("#68")
+
+      assert {:ok, with_task} = DeliveryReference.resolve(hash, @project, task_id: task_id)
+      assert with_task["repo"] == "ExampleOrg/app-core"
+      refute Map.has_key?(with_task, "attribution")
+
+      assert {:ok, without_task} = DeliveryReference.resolve(hash, @project)
+      refute Map.has_key?(without_task, "repo")
     end
   end
 end

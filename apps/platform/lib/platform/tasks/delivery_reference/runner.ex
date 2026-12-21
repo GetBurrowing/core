@@ -33,6 +33,15 @@ defmodule Platform.Tasks.DeliveryReference.Runner do
   Both are `@optional_callbacks`, so runners that only verify a single
   reference (the test stubs) keep compiling. Callers must check
   `function_exported?/3` before calling them.
+
+  ## `default_branch/1`
+
+  Read by `Platform.Tasks.DeliveryReference.resolve/3` when it attributes
+  a merged PR in a sibling repository to its task: the PR must have
+  merged into that repository's default branch. Also optional. A runner
+  that does not export it makes that rule answer `{:unavailable, _}` —
+  never a pass, because "I could not read the default branch" is not
+  "the base matches".
   """
 
   @typedoc "Raw commit facts, as returned by `gh api repos/<slug>/commits/<sha>`."
@@ -43,6 +52,8 @@ defmodule Platform.Tasks.DeliveryReference.Runner do
 
   `"state"` is GitHub's own spelling — `"OPEN"`, `"CLOSED"`, `"MERGED"`.
   `Platform.Tasks.DeliveryReference.resolve/2` accepts only `"MERGED"`.
+  `"headRefName"`, `"baseRefName"` and `"isCrossRepository"` are read by
+  `resolve/3` for a PR in a sibling repository.
   """
   @type pull_request :: %{optional(String.t()) => term()}
 
@@ -67,5 +78,8 @@ defmodule Platform.Tasks.DeliveryReference.Runner do
   @callback code_search(slug :: String.t(), term :: String.t()) ::
               {:ok, [code_search_hit()]} | {:error, {:unavailable, String.t()}}
 
-  @optional_callbacks merged_pull_requests: 2, code_search: 2
+  @callback default_branch(slug :: String.t()) ::
+              {:ok, String.t()} | {:error, :not_found | {:unavailable, String.t()}}
+
+  @optional_callbacks merged_pull_requests: 2, code_search: 2, default_branch: 1
 end

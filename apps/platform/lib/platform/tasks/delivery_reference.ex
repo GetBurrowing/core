@@ -43,6 +43,34 @@ defmodule Platform.Tasks.DeliveryReference do
   Comparison is `RepoRef.same?/2`, so case and `.git`/scheme spelling do
   not manufacture a mismatch.
 
+  ### The one exception: a merged PR on the task's own branch
+
+  A task filed under one project can ship in a sibling repository: the
+  branch `task/<task uuid>` exists only there, and its merged PR is the
+  delivery. `resolve/3` attributes such a PR to its task, resolving it
+  against ITS OWN repository (never against the project's), only when the
+  caller passes `:task_id` and ALL of these hold, checked in this order
+  and refusing at the first failure with nothing looked up past it:
+
+    1. the repository is attributable: same owner as the project's
+       repository, or declared by the task (`:sibling_repos`). Otherwise
+       the default `{:foreign_repo, named, project}` — and GitHub is not
+       asked anything;
+    2. the PR is `MERGED` with a `mergedAt` (`:not_merged`);
+    3. its head branch is exactly `task/<task_id>`;
+    4. it is not a cross-repository (fork) PR;
+    5. its base branch is the repository's default branch.
+
+  Failures of 3-5 are `{:foreign_repo_unattributed, named, why}`.
+
+  Why this is safe where the general case is not: the head branch name
+  carries the task's FULL UUID, a fact GitHub reports and nobody can
+  mistype or guess into a collision; a fork could name its branch after
+  any task, so forks are refused; and a merge into a non-default branch
+  is not a delivery. A PR body naming the task was rejected as the
+  attribution: a body is free text. A foreign COMMIT URL stays refused
+  even with `:task_id` — a commit names no task.
+
   ## Resolution has three outcomes, not two
 
   `{:error, {:unavailable, message}}` is distinct from
@@ -169,34 +197,68 @@ defmodule Platform.Tasks.DeliveryReference do
   @doc """
   Resolve a parsed reference against the repository at `repo_url`.
 
+  Same as `resolve/3` with no options.
+  """
+  @spec resolve(t(), term()) :: resolution()
+  def resolve(%__MODULE__{} = ref, repo_url), do: resolve(ref, repo_url, [])
+
+  @typedoc "What `resolve/2` and `resolve/3` return."
+  @type resolution ::
+          {:ok, map()}
+          | {:error,
+             :not_found
+             | :not_merged
+             | {:unavailable, String.t()}
+             | {:foreign_repo, String.t(), String.t()}
+             | {:foreign_repo_unattributed, String.t(),
+                String.t() | nil | :cross_repository | {:base, term(), String.t()}}}
+
+  @doc """
+  Resolve a parsed reference against the repository at `repo_url`.
+
   A `:sha` resolves when the commit exists. A `:pr` resolves ONLY when
   its state is `MERGED` — an open PR, or one closed without merging, is
   `{:error, :not_merged}`, because "there was a PR" is not "it shipped".
 
   A reference that NAMES a repository (either URL form) is refused with
   `{:error, {:foreign_repo, named_slug, project_slug}}` when that
-  repository is not the project's — see the moduledoc.
+  repository is not the project's — see the moduledoc — with ONE
+  exception, a merged PR on the task's own branch, which applies only
+  when `:task_id` is given.
+
+  ## Options
+
+    * `:task_id` — the task's full UUID. Without it (or with a value that
+      is not a UUID) the behaviour is exactly `resolve/2`'s.
+    * `:sibling_repos` — repository slugs (or URLs) the task declares; a
+      PR in one of them is attributable even under a different owner.
 
   `{:ok, map}` always carries `"kind"`, `"value"`, `"url"` and
-  `"resolved_at"`, plus `"merge_commit"` for a PR.
+  `"resolved_at"`, plus `"merge_commit"` for a PR. With `:task_id` it
+  also carries `"repo"` (the slug the reference resolved against); a PR
+  attributed in a sibling repository adds `"attribution" =>
+  "task_branch"`, `"head_ref"` and `"base_ref"`.
   """
-  @spec resolve(t(), term()) ::
-          {:ok, map()}
-          | {:error,
-             :not_found
-             | :not_merged
-             | {:unavailable, String.t()}
-             | {:foreign_repo, String.t(), String.t()}}
-  def resolve(%__MODULE__{} = ref, repo_url) do
+  @spec resolve(t(), term(), keyword()) :: resolution()
+  def resolve(%__MODULE__{} = ref, repo_url, opts) when is_list(opts) do
+    task_id = task_id_opt(opts)
+
     case RepoRef.normalize(repo_url) do
       {:ok, slug} ->
         # The slug check runs BEFORE any lookup: a foreign URL must not
         # even be answered against this project's repository, or the
         # answer itself is the wrong-row attribution.
-        if is_nil(ref.slug) or RepoRef.same?(ref.slug, slug) do
-          do_resolve(ref, slug)
-        else
-          {:error, {:foreign_repo, ref.slug, slug}}
+        cond do
+          is_nil(ref.slug) or RepoRef.same?(ref.slug, slug) ->
+            with {:ok, resolved} <- do_resolve(ref, slug) do
+              {:ok, put_repo(resolved, slug, task_id)}
+            end
+
+          attributable?(ref, slug, task_id, Keyword.get(opts, :sibling_repos, [])) ->
+            resolve_task_branch_pr(ref, task_id)
+
+          true ->
+            {:error, {:foreign_repo, ref.slug, slug}}
         end
 
       :error ->
@@ -204,6 +266,123 @@ defmodule Platform.Tasks.DeliveryReference do
          {:unavailable,
           "cannot resolve a GitHub repository from #{inspect(repo_url)}; " <>
             "the project has no usable repo_url, so the reference could not be checked"}}
+    end
+  end
+
+  # Only a full UUID can be the attribution key: a prefix would let a
+  # branch named after a different task match.
+  defp task_id_opt(opts) do
+    with id when is_binary(id) <- Keyword.get(opts, :task_id),
+         {:ok, uuid} <- Ecto.UUID.cast(id) do
+      uuid
+    else
+      _ -> nil
+    end
+  end
+
+  # With no task id the map is exactly what `resolve/2` always returned.
+  defp put_repo(resolved, _slug, nil), do: resolved
+  defp put_repo(resolved, slug, _task_id), do: Map.put(resolved, "repo", slug)
+
+  # Rule (a). A foreign COMMIT is never attributable: a commit names no task.
+  defp attributable?(%__MODULE__{kind: :pr, slug: named}, project_slug, task_id, siblings)
+       when is_binary(task_id) and is_binary(named) do
+    same_owner?(named, project_slug) or
+      Enum.any?(List.wrap(siblings), &RepoRef.same?(&1, named))
+  end
+
+  defp attributable?(_ref, _project_slug, _task_id, _siblings), do: false
+
+  defp same_owner?(left, right) do
+    case {RepoRef.normalize(left), RepoRef.normalize(right)} do
+      {{:ok, a}, {:ok, b}} -> String.downcase(owner(a)) == String.downcase(owner(b))
+      _ -> false
+    end
+  end
+
+  defp owner(slug), do: slug |> String.split("/", parts: 2) |> hd()
+
+  # Rules (b)-(e), in order; each refuses before the next lookup runs.
+  defp resolve_task_branch_pr(%__MODULE__{value: number, slug: named} = ref, task_id) do
+    with {:ok, pr} <- runner().pull_request(named, number),
+         :ok <- merged_with_timestamp(pr),
+         :ok <- task_head(pr, named, task_id),
+         :ok <- same_repository(pr, named),
+         {:ok, default} <- default_branch(named),
+         :ok <- default_base(pr, named, default) do
+      {:ok,
+       %{
+         "kind" => "pr",
+         "value" => number,
+         "url" => pr["url"] || "https://github.com/#{named}/pull/#{number}",
+         "merge_commit" => merge_commit(pr),
+         "merged_at" => pr["mergedAt"],
+         "resolved_at" => DateTime.utc_now() |> DateTime.to_iso8601(),
+         "raw" => ref.raw,
+         "repo" => named,
+         "attribution" => "task_branch",
+         "head_ref" => pr["headRefName"],
+         "base_ref" => pr["baseRefName"]
+       }}
+    end
+  end
+
+  defp merged_with_timestamp(%{"state" => "MERGED", "mergedAt" => at})
+       when is_binary(at) and at != "",
+       do: :ok
+
+  defp merged_with_timestamp(_pr), do: {:error, :not_merged}
+
+  defp task_head(pr, named, task_id) do
+    head = pr["headRefName"]
+
+    if head == "task/" <> task_id do
+      :ok
+    else
+      {:error, {:foreign_repo_unattributed, named, head}}
+    end
+  end
+
+  # Only an explicit `false` passes: a missing field is not proof the PR
+  # is not from a fork.
+  defp same_repository(%{"isCrossRepository" => false}, _named), do: :ok
+
+  defp same_repository(_pr, named),
+    do: {:error, {:foreign_repo_unattributed, named, :cross_repository}}
+
+  defp default_branch(named) do
+    runner = runner()
+
+    if Code.ensure_loaded?(runner) and function_exported?(runner, :default_branch, 1) do
+      case runner.default_branch(named) do
+        {:ok, branch} when is_binary(branch) and branch != "" ->
+          {:ok, branch}
+
+        {:error, :not_found} ->
+          {:error, :not_found}
+
+        {:error, {:unavailable, _}} = unavailable ->
+          unavailable
+
+        other ->
+          {:error,
+           {:unavailable, "unexpected default branch answer for #{named}: #{inspect(other)}"}}
+      end
+    else
+      {:error,
+       {:unavailable,
+        "#{inspect(runner)} cannot read the default branch of #{named}, " <>
+          "so the PR's base branch could not be checked"}}
+    end
+  end
+
+  defp default_base(pr, named, default) do
+    base = pr["baseRefName"]
+
+    if base == default do
+      :ok
+    else
+      {:error, {:foreign_repo_unattributed, named, {:base, base, default}}}
     end
   end
 
