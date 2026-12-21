@@ -22,6 +22,11 @@
 // and nothing is left stuck. Then one quiet toast: "You're offline. Try again
 // in a moment."
 //
+// NOT blocked either: a control marked `data-offline-ok`, whose client ops
+// do the job and whose push is harmless if dropped (a modal's close: JS.hide
+// plus a push that only clears the server's "open" flag, which the rejoin's
+// remount resets anyway). Blocking it left the modal impossible to close.
+//
 // NOT blocked: pure client JS commands (JS.toggle, JS.show, JS.hide, class
 // and attribute ops, JS.dispatch, JS.navigate/JS.patch), phx-change typing,
 // links (offline_nav.js holds those), and pages with no main LiveView.
@@ -121,6 +126,7 @@ export function installOfflineGuard({
     if (e.defaultPrevented) return
     const el = closestPhxClick(e.target)
     if (!el) return
+    if (typeof el.hasAttribute === "function" && el.hasAttribute("data-offline-ok")) return
     if (!clickPushes(el.getAttribute("phx-click"), el)) return
     if (!isOffline()) return
     block(e)

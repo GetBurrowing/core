@@ -265,6 +265,38 @@ defmodule PlatformWeb.Tasks.TaskDetailPhaseAssigneesTest do
     assert row_text(review) == "Validation Ardent (Phase Rows) Same as task assignee"
   end
 
+  test "every close control hides the modal on the client and may run offline (task 01a296f2)",
+       %{conn: conn} do
+    project = create_project()
+    a = create_agent("Ardent (Offline Close)")
+    task = create_task(project, %{assignee_id: a.id, assignee_type: "agent"})
+
+    {:ok, view, _html} = live(authenticated_conn(conn), ~p"/tasks/#{task.id}")
+    html = open_phase(view, "review")
+
+    # The backdrop, the X and Cancel: a JS command that hides the modal and
+    # then pushes the close, marked so offline_guard lets it run offline.
+    closers =
+      html
+      |> LazyHTML.from_document()
+      |> LazyHTML.query("#assignee-modal [data-offline-ok]")
+      |> Enum.to_list()
+
+    assert length(closers) == 3
+
+    for node <- closers do
+      click = attr(node, "phx-click")
+      assert click =~ ~s("hide"), "expected a JS.hide, got #{click}"
+      assert click =~ ~s("to":"#assignee-modal")
+      assert click =~ ~s("push"), "expected the close push, got #{click}"
+      assert click =~ ~s("close_assignee_modal")
+    end
+
+    # Online, the push still closes it on the server.
+    view |> element("#assignee-modal button", "Cancel") |> render_click()
+    refute has_element?(view, "#assignee-modal")
+  end
+
   test "with no task assignee the blank option reads Unassigned", %{conn: conn} do
     project = create_project()
     _a = create_agent("Ardent (Phase Rows)")

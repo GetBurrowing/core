@@ -267,6 +267,24 @@ describe("offline_guard", () => {
     expect(t.toasts).toEqual([])
   })
 
+  it("a modal close marked data-offline-ok (JS.hide + push) runs while disconnected, with no toast", () => {
+    // AssigneesComponent's Cancel: hide the modal on the client; the push
+    // only clears @show_assignee_modal, and a dropped one is harmless.
+    const cancel = t.main.appendChild(
+      new El(t.doc, "button", {
+        "phx-click": JSON.stringify([["hide", {to: "#assignee-modal"}], ["push", {event: "close_assignee_modal"}]]),
+        "data-offline-ok": "",
+      }),
+    )
+    const label = cancel.appendChild(new El(t.doc, "span", {}))
+    t.down()
+    const e = t.win.dispatch("click", label)
+    expect(e.defaultPrevented).toBe(false)
+    expect(t.toasts).toEqual([])
+    // LiveView received it and ran the command list (the hide).
+    expect(cancel.classList.contains("phx-click-loading")).toBe(true)
+  })
+
   it("phx-change typing while disconnected is not blocked", () => {
     t.down()
     const e = t.win.dispatch("change", t.filter)

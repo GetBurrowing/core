@@ -43,6 +43,8 @@ defmodule PlatformWeb.Tasks.StacksComponent do
 
   require Logger
 
+  alias Phoenix.LiveView.JS
+
   alias Platform.Repo
   alias Platform.Tasks
   alias Platform.Chat.CanvasAccess
@@ -114,6 +116,13 @@ defmodule PlatformWeb.Tasks.StacksComponent do
 
   def update(assigns, socket) do
     {:ok, assign(socket, assigns)}
+  end
+
+  # Closing the modal is a client-side hide plus a push that is harmless if
+  # dropped (task 01a296f2): see the same helper in AssigneesComponent.
+  defp close_stack_assignee_modal_js(myself) do
+    JS.hide(to: "#stack-assignee-modal")
+    |> JS.push("stack_close_assignee_modal", target: myself)
   end
 
   @doc false
@@ -1133,8 +1142,8 @@ defmodule PlatformWeb.Tasks.StacksComponent do
         <%!-- Backdrop --%>
         <div
           class="absolute inset-0 bg-black/40"
-          phx-click="stack_close_assignee_modal"
-          phx-target={@myself}
+          phx-click={close_stack_assignee_modal_js(@myself)}
+          data-offline-ok
         />
 
         <%!-- Sheet / dialog --%>
@@ -1149,8 +1158,8 @@ defmodule PlatformWeb.Tasks.StacksComponent do
             </div>
             <button
               type="button"
-              phx-click="stack_close_assignee_modal"
-              phx-target={@myself}
+              phx-click={close_stack_assignee_modal_js(@myself)}
+              data-offline-ok
               class="btn btn-sm btn-ghost btn-square"
               aria-label="Close"
             >
@@ -1257,8 +1266,8 @@ defmodule PlatformWeb.Tasks.StacksComponent do
             <div class="mt-2 flex justify-end gap-2 border-t border-edge pt-3">
               <button
                 type="button"
-                phx-click="stack_close_assignee_modal"
-                phx-target={@myself}
+                phx-click={close_stack_assignee_modal_js(@myself)}
+                data-offline-ok
                 class="btn btn-sm btn-ghost"
               >
                 Cancel
