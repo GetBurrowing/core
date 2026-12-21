@@ -968,7 +968,9 @@ defmodule PlatformWeb.GithubWebhookController do
             maybe_stamp_delivered_but_open(task_id, pr, merged_at, delivering_repo)
 
           on_current_plan ->
-            case select_validation_for_repo(on_current_plan, task_id, delivering_repo) do
+            case select_validation_for_repo(on_current_plan, task_id, delivering_repo,
+                   head_ref: get_in(pr, ["head", "ref"])
+                 ) do
               {:ok, validation} ->
                 pass_pr_merged_validation(validation, task_id, pr, merged_at)
 
@@ -1043,13 +1045,48 @@ defmodule PlatformWeb.GithubWebhookController do
   # `https://github.com/Owner/Name` while webhooks deliver the bare
   # `Owner/Name`, and GitHub treats owner/name case-insensitively; that is
   # ONE normalizer's job, not this module's.
+  #
+  # BRANCH AS WELL AS REPO (task 01a29389 stage 3). A merged PR is
+  # attributed to its task by its head branch OR by a task UUID in its body
+  # (`process_merged_pr/3`), so a repo match alone let a PR merged in the
+  # right repository from a DIFFERENT branch pass the gate. The merge
+  # reconciler never could: it polls the gate's own repo AND branch. With
+  # `head_ref:` given (the merged-PR path), a scoped gate whose payload
+  # records a non-blank `"branch"` matches only when the PR's head ref is
+  # exactly that branch; a repo match with a branch mismatch is
+  # `{:unmatched, repo}` and is recorded as such. A gate recording no branch
+  # (legacy) and an unscoped gate are unchanged, and so are the CI and
+  # auto-merge callers, which pass no `head_ref:`. The stack rollup fan-out
+  # (`RollupWebhookProcessor`) never reaches this function.
   @doc false
-  def select_validation_for_repo(candidates, task_id, delivering_repo) do
-    case Enum.find(candidates, &RepoRef.same?(gate_repo(&1), delivering_repo)) do
-      %Validation{} = matched -> {:ok, matched}
-      nil -> select_unscoped_validation(candidates, task_id, delivering_repo)
+  def select_validation_for_repo(candidates, task_id, delivering_repo, opts \\ []) do
+    case Enum.filter(candidates, &RepoRef.same?(gate_repo(&1), delivering_repo)) do
+      [] ->
+        select_unscoped_validation(candidates, task_id, delivering_repo)
+
+      repo_matches ->
+        case Enum.find(repo_matches, &branch_matches?(&1, opts)) do
+          %Validation{} = matched -> {:ok, matched}
+          nil -> {:unmatched, delivering_repo}
+        end
     end
   end
+
+  defp branch_matches?(%Validation{} = gate, opts) do
+    case {Keyword.fetch(opts, :head_ref), gate_branch(gate)} do
+      {:error, _} -> true
+      {{:ok, _head_ref}, nil} -> true
+      {{:ok, head_ref}, branch} -> head_ref == branch
+    end
+  end
+
+  # The branch a scoped gate records, or nil when it records none.
+  defp gate_branch(%Validation{evaluation_payload: %{"branch" => branch}})
+       when is_binary(branch) do
+    if String.trim(branch) == "", do: nil, else: branch
+  end
+
+  defp gate_branch(_), do: nil
 
   # LEGACY UNSCOPED ROW — every `pr_merged` written before the gates carried
   # a repository. It may still pass, but only when it is UNAMBIGUOUS: a nil
@@ -1162,11 +1199,19 @@ defmodule PlatformWeb.GithubWebhookController do
   # telemetry, and an evidence entry on the first pending gate.
   defp record_unmatched_repo_delivery(candidates, task_id, delivering_repo, pr) do
     expected = expected_repos(candidates, task_id)
+    head_ref = get_in(pr, ["head", "ref"])
+    branch_mismatch = branch_mismatch(candidates, delivering_repo, head_ref)
+
+    cause =
+      case branch_mismatch do
+        nil -> unmatched_cause(delivering_repo, expected)
+        branches -> branch_mismatch_cause(head_ref, branches)
+      end
 
     Logger.warning(
       "[Webhook] Merged PR #{pr["html_url"]} delivered from #{inspect(delivering_repo)} " <>
         "matched no pr_merged gate on task #{task_id} (gates: #{inspect(expected)}) — " <>
-        unmatched_cause(delivering_repo, expected) <>
+        cause <>
         " Nothing was passed; the merge is real but it is not this gate's merge. The " <>
         "deploy stage stays running until every declared repository merges. See task " <>
         "019fa63a."
@@ -1178,7 +1223,34 @@ defmodule PlatformWeb.GithubWebhookController do
       %{task_id: task_id, delivering_repo: delivering_repo, expected_repos: expected}
     )
 
-    append_unmatched_repo_delivery(List.first(candidates), delivering_repo, pr)
+    append_unmatched_repo_delivery(
+      List.first(candidates),
+      delivering_repo,
+      pr,
+      if(branch_mismatch, do: {:branch_mismatch, head_ref})
+    )
+  end
+
+  # The branches recorded by the gates that DID match the delivering repo,
+  # when the only reason nothing passed is that none of them is the PR's
+  # head ref. nil when the miss is about the repository.
+  defp branch_mismatch(candidates, delivering_repo, head_ref) do
+    branches =
+      candidates
+      |> Enum.filter(&RepoRef.same?(gate_repo(&1), delivering_repo))
+      |> Enum.map(&gate_branch/1)
+
+    if branches != [] and Enum.all?(branches, &(is_binary(&1) and &1 != head_ref)) do
+      branches
+    else
+      nil
+    end
+  end
+
+  defp branch_mismatch_cause(head_ref, branches) do
+    "the repository matches, but the PR's head branch #{inspect(head_ref)} is not the " <>
+      "branch the gate records (#{Enum.map_join(branches, ", ", &inspect/1)}). A PR named " <>
+      "in a body, or merged from another branch, is not this gate's merge."
   end
 
   # The two causes present identically as "the deploy is stuck", and the fix
@@ -1211,7 +1283,12 @@ defmodule PlatformWeb.GithubWebhookController do
   # transitions the validation's status and would advance the stage, which is
   # the exact thing an unmatched delivery must not do. `status` is untouched
   # here.
-  defp append_unmatched_repo_delivery(%Validation{} = validation, delivering_repo, pr) do
+  defp append_unmatched_repo_delivery(
+         %Validation{} = validation,
+         delivering_repo,
+         pr,
+         branch_mismatch
+       ) do
     evidence = validation.evidence || %{}
 
     existing =
@@ -1220,11 +1297,13 @@ defmodule PlatformWeb.GithubWebhookController do
         _ -> []
       end
 
-    entry = %{
-      "repo" => delivering_repo,
-      "pr_url" => pr["html_url"],
-      "observed_at" => DateTime.utc_now() |> DateTime.to_iso8601()
-    }
+    entry =
+      %{
+        "repo" => delivering_repo,
+        "pr_url" => pr["html_url"],
+        "observed_at" => DateTime.utc_now() |> DateTime.to_iso8601()
+      }
+      |> put_branch_mismatch(branch_mismatch)
 
     validation
     |> Validation.changeset(%{
@@ -1245,7 +1324,14 @@ defmodule PlatformWeb.GithubWebhookController do
     end
   end
 
-  defp append_unmatched_repo_delivery(nil, _delivering_repo, _pr), do: :ok
+  defp append_unmatched_repo_delivery(nil, _delivering_repo, _pr, _branch_mismatch), do: :ok
+
+  # Only a branch-mismatch entry carries these keys, so a repo-mismatch
+  # entry reads exactly as it always has.
+  defp put_branch_mismatch(entry, nil), do: entry
+
+  defp put_branch_mismatch(entry, {:branch_mismatch, head_ref}),
+    do: Map.merge(entry, %{"cause" => "branch_mismatch", "head_ref" => head_ref})
 
   # The CI-side twin of `record_unmatched_repo_delivery/4`: a `check_suite`
   # that ran in a repository none of the task's `ci_passed` gates name.
