@@ -209,7 +209,15 @@ const ASSETS = resolve(HERE, "..");
 // lib/catch_up.js and the offline_nav.js JS-command detection. Three 1 KB
 // steps cover the overage; one more leaves room for main's next merge.
 // 1167 KB still catches the ~8.2 MB leak.
-const MAX_BYTES = 1167 * 1024;
+//
+// Raised from 1167 KB to 1169 KB by the same task's review fixes (reconnect
+// at once after the LongPoll fallback, the escalation time floor, reopening
+// collapsed threads): without modules the bundle measured 1,130,054 bytes,
+// +1,652, so the with-Play bundle is about 1,195,415, 407 over 1167 KB.
+// First-party code, no new dependency. One 1 KB step covers the overage;
+// one more leaves room for main's next merge. 1169 KB still catches the
+// ~8.2 MB leak.
+const MAX_BYTES = 1169 * 1024;
 
 // The profile also sets `env: %{"NODE_PATH" => [.../deps, build_path]}`, and
 // that half was missing here until this commit. js/app.js has exactly three
