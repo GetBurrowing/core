@@ -252,6 +252,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "task 01a1b678 stage 3: runtime_agent/1 looks up runtime_id: with the id field of the AgentRuntime row get_by_runtime_id/1 just loaded, a UUIDv7 primary key"},
     {"platform/sharing/help_channel.ex", :platform_uuid_guard, "-", 1, :must_cast,
      "task 01a1b678 stage 3: help_space?/1 casts a tool call's space_id (from MCP args) with Platform.UUID.cast/1; a malformed id answers false before any query"},
+    {"platform/tasks/delivery_reference.ex", :platform_uuid_guard, "-", 1, :must_cast,
+     "task 01a29389 stage 1: task_id_opt/1 casts resolve/3's :task_id with Platform.UUID.cast/1 before using it as the head-branch attribution key; a malformed or partial id is nil and the PR stays refused as {:foreign_repo, ...}. The id never reaches the Repo"},
     {"platform/federation/tool_surface.ex", :get_by, "Agent", 1, :safe_internal,
      "task 01a1b678 stage 3: sharing_runtime_agent/1 looks up runtime_id: with the id field of the AgentRuntime row get_runtime_by_runtime_id/1 just loaded, a UUIDv7 primary key"},
     {"platform/sharing/usage_receiver.ex", :platform_uuid_guard, "-", 1, :must_cast,
