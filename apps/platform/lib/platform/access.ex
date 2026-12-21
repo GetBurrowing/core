@@ -247,14 +247,34 @@ defmodule Platform.Access do
 
   def can?(scope, permission, resource), do: Scope.can?(scope, permission, resource)
 
+  # A runtime reads the conversations it is in, whoever opened them: the
+  # owner cap governs what the agent may DO, not which of its own DMs it may
+  # read. Before `roster_admits?/3` (legacypie, 2026-12-21) a person only
+  # reached the DMs they were a party to, so every DM between an agent and
+  # anyone but its owner read as `restricted` while the channel still pushed
+  # the text, and the attachments in it were refused.
   defp can_unlocked?(
-         %Scope{own_cap: %Scope{} = own, owner_cap: %Scope{} = owner},
+         %Scope{own_cap: %Scope{} = own, owner_cap: %Scope{} = owner} = scope,
          permission,
          resource
        ),
        do:
          can?(own, permission, resource) and
-           can?(owner, permission, owner_resource(permission, resource))
+           (can?(owner, permission, owner_resource(permission, resource)) or
+              roster_outreaches_owner?(scope, permission, resource))
+
+  # The roster bypasses only the owner's LACK OF REACH (not a participant, no
+  # org to name a DM by); an explicit deny on the owner still removes the
+  # owner's agents, as the Access acceptance tests require.
+  defp roster_outreaches_owner?(%Scope{owner_cap: %Scope{} = owner} = scope, permission, resource) do
+    roster_admits?(scope, permission, resource) and
+      not owner_denies?(owner, permission, owner_resource(permission, resource))
+  end
+
+  defp owner_denies?(owner, permission, resource) do
+    {_allows, denies} = split(matching(resource, applicable(owner, permission)))
+    denies != []
+  end
 
   defp can_unlocked?(%Scope{} = scope, permission, resource) do
     if not fence_admits?(scope, resource) or restriction_denied?(scope, permission, resource) do
@@ -329,10 +349,20 @@ defmodule Platform.Access do
     %Permitted{
       resource_type: own_set.resource_type,
       permission: permission,
-      allow: intersect_allowed(own_set.allow, owner_set.allow),
+      allow:
+        own_set.allow
+        |> intersect_allowed(owner_set.allow)
+        |> add_roster(own, permission, type, owner_set.deny),
       deny: Enum.uniq(own_set.deny ++ owner_set.deny)
     }
   end
+
+  # `permitted/3`'s side of `roster_admits?/3`: the runtime's own DMs stay in
+  # the `chat.read` allow set its owner's reach would otherwise cut out.
+  defp add_roster(allow, own, "chat.read", :space, denied) when is_list(allow),
+    do: Enum.uniq(allow ++ (roster(own) -- denied))
+
+  defp add_roster(allow, _own, _permission, _type, _denied), do: allow
 
   defp permitted_unlocked(%Scope{} = scope, permission, type)
        when type in [:memory_page, :memory_node] do
@@ -691,6 +721,21 @@ defmodule Platform.Access do
   defp fence_of(_scope), do: :unfenced
 
   defp fence_admits?(scope, resource) do
+    # A runtime that is a participant has its own conversation inside its
+    # reach whatever org (a DM has none) its owner's fence names.
+    in_own_roster?(scope, resource) or fence_admits_resource?(scope, resource)
+  end
+
+  defp in_own_roster?(%Scope{own_cap: %Scope{} = own}, resource) do
+    case roster_space_id(resource) do
+      nil -> false
+      space_id -> space_id in roster(own)
+    end
+  end
+
+  defp in_own_roster?(_scope, _resource), do: false
+
+  defp fence_admits_resource?(scope, resource) do
     case fence_of(scope) do
       :unfenced ->
         true
@@ -705,6 +750,30 @@ defmodule Platform.Access do
         end
     end
   end
+
+  # Is `resource` a space (or a canvas in a space) the runtime itself is in?
+  # Only for reads of its own conversations; the roster is the own side's
+  # build-time `chat.read` snapshot (`Platform.Access.Scope.for_runtime/2`).
+  defp roster_admits?(scope, permission, resource)
+       when permission in ["chat.read", "canvas.read"],
+       do: in_own_roster?(scope, resource)
+
+  defp roster_admits?(_scope, _permission, _resource), do: false
+
+  defp roster(%Scope{permissions: %{"chat.read" => ids}}) when is_list(ids), do: ids
+  defp roster(_scope), do: []
+
+  defp roster_space_id(id) when is_binary(id), do: id
+  defp roster_space_id({:space, id}) when is_binary(id), do: id
+
+  defp roster_space_id({:canvas, _} = typed) do
+    case Lineage.base_candidates(typed) do
+      [_self, space_id | _] when is_binary(space_id) -> space_id
+      _ -> nil
+    end
+  end
+
+  defp roster_space_id(_resource), do: nil
 
   defp in_fence?(typed, org_ids, user_id) do
     [_self | context] = Lineage.base_candidates(typed)
