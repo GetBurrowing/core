@@ -178,7 +178,19 @@ const ASSETS = resolve(HERE, "..");
 // iOS Settings control) and the agenda's scroll-gated paging in
 // hooks/calendar_mobile.js. One 1 KB step covers the overage; one more
 // leaves room for main's next merge. 1155 KB still catches the ~8.2 MB leak.
-const MAX_BYTES = 1155 * 1024;
+//
+// Raised from 1155 KB to 1161 KB by task 01a296f2 (reconnect without the
+// loop): the WITH-Play app.js measured 1,186,119 bytes in CI run
+// 50744550560 (stage 1), 3,399 over 1155 KB. Measured locally with the
+// without-modules build: main edb14122f 1,117,227, stage 1 1,120,758
+// (+3,531), stage 2 1,121,768 (+1,010), so the with-Play bundle at stage 2 is
+// about 1,187,129. The added bytes are first-party code with no new
+// dependency: lib/offline_nav.js (hold a tap while the socket is down),
+// lib/reconnect_now.js (reconnect at once on online/resume), and the
+// nav_pending, in_app_links and reload_guard hooks for them. Five 1 KB steps
+// cover the overage; one more leaves room for main's next merge. 1161 KB
+// still catches the ~8.2 MB leak.
+const MAX_BYTES = 1161 * 1024;
 
 // The profile also sets `env: %{"NODE_PATH" => [.../deps, build_path]}`, and
 // that half was missing here until this commit. js/app.js has exactly three
