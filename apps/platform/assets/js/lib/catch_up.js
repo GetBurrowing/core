@@ -171,9 +171,13 @@ export function installCatchUp({
   function reopenThreads(ids) {
     for (const id of ids || []) {
       if (doc.getElementById(`${THREAD_PREFIX}${id}`)) continue
-      const region = doc.getElementById(`${THREAD_PREFIX}region-${id}`)
-      if (!region) continue // the message is not in this window any more
-      reopenThread(id, region)
+      // The thread region (a thread with replies), else the message row (a
+      // thread opened to write the first reply has no region when collapsed).
+      const el =
+        doc.getElementById(`${THREAD_PREFIX}region-${id}`) ||
+        (/^[\w-]+$/.test(id) ? doc.querySelector(`[data-message-id="${id}"]`) : null)
+      if (!el) continue // the message is not in this window any more
+      reopenThread(id, el)
     }
   }
 

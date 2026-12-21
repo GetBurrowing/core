@@ -40,7 +40,12 @@ function fakePage(rowCount = 60, rowHeight = 40, clientHeight = 400) {
     activeElement: null,
     els: {},
     threads: [],
-    querySelector: (sel) => (sel === "#chat-message-scroller" ? sc : null),
+    querySelector(sel) {
+      if (sel === "#chat-message-scroller") return sc
+      const m = sel.match(/^\[data-message-id="(.+)"\]$/)
+      if (m) return this.els[`row-${m[1]}`] || null
+      return null
+    },
     querySelectorAll(sel) {
       if (sel !== '.thread-replies[id^="inline-thread-"]') throw new Error(`fake doc cannot query ${sel}`)
       return this.threads
@@ -253,6 +258,16 @@ describe("catch_up", () => {
     delete p.doc.els["inline-thread-region-gone"]
     api.restore()
     expect(reopened).toEqual([])
+  })
+
+  it("reopens a thread with no replies yet through its message row", () => {
+    p.openThread("first")
+    api.snapshot()
+    p.collapse("first")
+    delete p.doc.els["inline-thread-region-first"] // no replies: no region when collapsed
+    p.doc.els["row-first"] = {id: "message-row-first"}
+    api.restore()
+    expect(reopened).toEqual([["first", "message-row-first"]])
   })
 
   it("puts focus and caret back in a reply box once its reopened thread is there again", () => {
