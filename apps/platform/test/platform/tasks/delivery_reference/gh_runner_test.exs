@@ -28,6 +28,48 @@ defmodule Platform.Tasks.DeliveryReference.GhRunnerTest do
     end
   end
 
+  describe "pull_request_args/2 and default_branch_args/1" do
+    test "T11: `gh pr view` asks for the head, base and fork fields" do
+      assert GhRunner.pull_request_args(@slug, 68) == [
+               "pr",
+               "view",
+               "68",
+               "-R",
+               @slug,
+               "--json",
+               "state,mergedAt,mergeCommit,url,headRefName,baseRefName,isCrossRepository"
+             ]
+    end
+
+    test "T11: `gh repo view` reads defaultBranchRef with the repository as a positional argument" do
+      assert GhRunner.default_branch_args(@slug) == [
+               "repo",
+               "view",
+               @slug,
+               "--json",
+               "defaultBranchRef"
+             ]
+    end
+  end
+
+  describe "default_branch_result/1" do
+    test "a named default branch is {:ok, name}" do
+      assert GhRunner.default_branch_result(~s({"defaultBranchRef": {"name": "main"}})) ==
+               {:ok, "main"}
+    end
+
+    test "a missing, blank or unparseable default branch is {:unavailable, _}, never {:ok, _}" do
+      for output <- [
+            ~s({"defaultBranchRef": null}),
+            ~s({"defaultBranchRef": {"name": ""}}),
+            ~s({}),
+            "not json"
+          ] do
+        assert {:error, {:unavailable, _}} = GhRunner.default_branch_result(output)
+      end
+    end
+  end
+
   describe "code_search_args/2" do
     test "builds a read-only `gh search code` argv with the term after --" do
       assert GhRunner.code_search_args(@slug, "no running stage") == [

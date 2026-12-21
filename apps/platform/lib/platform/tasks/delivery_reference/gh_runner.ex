@@ -1,10 +1,11 @@
 defmodule Platform.Tasks.DeliveryReference.GhRunner do
   @moduledoc """
-  Default `Platform.Tasks.DeliveryReference.Runner` — four read-only `gh`
+  Default `Platform.Tasks.DeliveryReference.Runner` — five read-only `gh`
   subcommands and nothing else:
 
       gh api repos/<slug>/commits/<sha>
-      gh pr view <number> -R <slug> --json state,mergedAt,mergeCommit,url
+      gh pr view <number> -R <slug> --json state,mergedAt,mergeCommit,url,headRefName,baseRefName,isCrossRepository
+      gh repo view <slug> --json defaultBranchRef
       gh pr list -R <slug> --state merged --limit <n> --json number,title,body,mergedAt,mergeCommit,url
       gh search code --repo <slug> --json path --limit 5 -- <term>
 
@@ -61,19 +62,56 @@ defmodule Platform.Tasks.DeliveryReference.GhRunner do
 
   @impl true
   def pull_request(slug, number) do
-    args = [
-      "pr",
-      "view",
-      Integer.to_string(number),
-      "-R",
-      slug,
-      "--json",
-      "state,mergedAt,mergeCommit,url"
-    ]
-
-    case run(args) do
+    case run(pull_request_args(slug, number)) do
       {:ok, output} -> decode(output)
       other -> other
+    end
+  end
+
+  @impl true
+  def default_branch(slug) when is_binary(slug) do
+    case run(default_branch_args(slug)) do
+      {:ok, output} -> default_branch_result(output)
+      other -> other
+    end
+  end
+
+  # `headRefName`, `baseRefName` and `isCrossRepository` are what
+  # `DeliveryReference.resolve/3` needs to attribute a PR in a sibling
+  # repository to its task (the head branch carries the task's UUID, the
+  # PR is not from a fork, and it merged into the default branch).
+  @pull_request_fields "state,mergedAt,mergeCommit,url,headRefName,baseRefName,isCrossRepository"
+
+  @doc "argv for `gh pr view` (without the `gh` binary)."
+  @spec pull_request_args(String.t(), pos_integer()) :: [String.t()]
+  def pull_request_args(slug, number) when is_integer(number) and number > 0 do
+    ["pr", "view", Integer.to_string(number), "-R", slug, "--json", @pull_request_fields]
+  end
+
+  @doc """
+  argv for `gh repo view` (without the `gh` binary). The repository is the
+  positional argument: `gh repo view` takes no `-R` flag.
+  """
+  @spec default_branch_args(String.t()) :: [String.t()]
+  def default_branch_args(slug), do: ["repo", "view", slug, "--json", "defaultBranchRef"]
+
+  @doc """
+  Interprets `gh repo view --json defaultBranchRef` output. Only a
+  non-blank string `defaultBranchRef.name` is `{:ok, name}`; anything else
+  is `{:unavailable, _}`, because a default branch we could not read must
+  never let a base-branch comparison pass.
+  """
+  @spec default_branch_result(String.t()) ::
+          {:ok, String.t()} | {:error, {:unavailable, String.t()}}
+  def default_branch_result(output) when is_binary(output) do
+    case Jason.decode(output) do
+      {:ok, %{"defaultBranchRef" => %{"name" => name}}} when is_binary(name) and name != "" ->
+        {:ok, name}
+
+      _ ->
+        {:error,
+         {:unavailable,
+          "`gh repo view` did not report a default branch: " <> String.slice(output, 0, 500)}}
     end
   end
 

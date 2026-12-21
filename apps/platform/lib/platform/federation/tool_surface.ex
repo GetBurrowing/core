@@ -2601,20 +2601,20 @@ defmodule Platform.Federation.ToolSurface do
       %{
         name: "task_close_as_delivered",
         description:
-          "Record a task as `done` when the work genuinely shipped without a plan cycle \u2014 a `backlog` / `planning` / `blocked` / `stack_pending` task whose fix merged by direct PR. AUTHORIZATION: callable ONLY when the AgentRuntime you are calling through is owned by a user who is a root-org admin; the authority is that admin's, delegated, and the closure records both the admin and this agent. `delivery_reference` is REQUIRED and is VERIFIED against the project's repository before anything is written \u2014 accepted forms are a 7\u201340 character commit sha, `#1018`, a github.com pull URL, or a github.com commit URL, and a URL naming a DIFFERENT repository than the project's is refused. A PR resolves only when it is MERGED. This does NOT widen the transition table: `backlog -> done` remains absent from @valid_task_transitions, and a task already in `in_progress` / `in_review` / `deploying` is refused, because those have a legitimate route to `done` and this must not become a way around the review gate.",
+          "Record a task as `done` when the work genuinely shipped without a plan cycle \u2014 a `backlog` / `planning` / `blocked` / `stack_pending` task whose fix merged by direct PR. AUTHORIZATION: callable ONLY when the AgentRuntime you are calling through is owned by a user who is a root-org admin; the authority is that admin's, delegated, and the closure records both the admin and this agent. `delivery_reference` is REQUIRED and is VERIFIED against GitHub before anything is written \u2014 accepted forms are a 7\u201340 character commit sha, `#1018`, a github.com pull URL, or a github.com commit URL. A PR resolves only when it is MERGED. A URL naming a DIFFERENT repository than the project's is refused, with ONE exception: a pull URL in a sibling repository is accepted when ALL hold \u2014 the repository has the same owner as the project's (or the task's deploy strategy declares it), the PR is merged, its head branch is exactly `task/<this task's id>`, it is not from a fork, and its base is that repository's default branch. A commit URL in another repository is always refused. Closing records `done` and leaves every unpassed check of the current plan UNPASSED, stamped `evidence.left` (via `close_as_delivered`): it passes no gate. This does NOT widen the transition table: `backlog -> done` remains absent from @valid_task_transitions, and a task already in `in_progress` / `in_review` / `deploying` is refused, because those have a legitimate route to `done` and this must not become a way around the review gate.",
         parameters: %{
           task_id: %{type: "string", required: true, description: "The task to close"},
           delivery_reference: %{
             type: "string",
             required: true,
             description:
-              "What says the work shipped: a commit sha (7\u201340 hex chars), `#1018`, https://github.com/<owner>/<repo>/pull/<n>, or https://github.com/<owner>/<repo>/commit/<sha>. Free text is refused. The owner/repo in a URL must be the project's own."
+              "What says the work shipped: a commit sha (7\u201340 hex chars), `#1018`, https://github.com/<owner>/<repo>/pull/<n>, or https://github.com/<owner>/<repo>/commit/<sha>. Free text is refused. The owner/repo in a URL must be the project's own, except a merged pull URL in a same-owner (or declared) repository whose head branch is `task/<this task's id>`, not from a fork, merged into that repository's default branch."
           }
         },
         returns:
-          "%{task_id, status: \"done\", delivery_reference, resolution} \u2014 `resolution` is the repo-lookup payload persisted under `metadata.closed_as_delivered.resolution`.",
+          "%{task_id, status: \"done\", delivery_reference, resolution} \u2014 `resolution` is the repo-lookup payload persisted under `metadata.closed_as_delivered.resolution`; it carries `repo` (the slug it resolved against) and, for a sibling-repository PR, `attribution: \"task_branch\"`, `head_ref` and `base_ref`.",
         limitations:
-          "Refuses `not_authorized` (non-admin owner) before reading the task at all, so the refusal cannot be used to probe a task's status or existence. Refuses an unparseable reference, a reference that names another repository, a sha/PR that does not exist (`not_found`), an unmerged PR (`not_merged`), and \u2014 RECOVERABLY, never as not-found \u2014 a lookup that could not run because `gh` is unavailable.",
+          "Refuses `not_authorized` (non-admin owner) before reading the task at all, so the refusal cannot be used to probe a task's status or existence. Refuses an unparseable reference, a reference that names a repository with a different owner that the task does not declare (and any foreign commit URL), a sibling-repository PR whose head branch is not `task/<task id>`, that comes from a fork, or that merged into a non-default branch (`foreign_repo_unattributed`), a sha/PR that does not exist (`not_found`), an unmerged PR (`not_merged`), and \u2014 RECOVERABLY, never as not-found \u2014 a lookup that could not run because `gh` is unavailable. On success every unpassed validation of the current plan keeps its status and gains `evidence.left`, so validation_pass / validation_evaluate refuse it with `left_when_marked_done` and the merge reconciler stops polling it; the task's router is stopped and its execution and review leases are abandoned.",
         when_to_use:
           "When work shipped outside the plan pipeline and the task is stranded in a status from which `done` is unreachable. Not a general completion route: use task_complete for a task that has a legitimate transition."
       },
@@ -13875,7 +13875,20 @@ defmodule Platform.Federation.ToolSurface do
   defp resolve_delivery_reference(parsed, task) do
     repo_url = task.project_id |> Tasks.get_project() |> then(&(&1 && &1.repo_url))
 
-    case DeliveryReference.resolve(parsed, repo_url) do
+    # `task_id` lets a merged PR in a sibling repository be attributed to
+    # THIS task by its head branch `task/<task id>` (task 01a29389); the
+    # declared repos let a different owner's repository qualify when the
+    # task's deploy strategy names it. See `DeliveryReference.resolve/3`.
+    sibling_repos =
+      task
+      |> Tasks.resolve_deploy_repos()
+      |> Enum.map(& &1.slug)
+      |> Enum.reject(&is_nil/1)
+
+    case DeliveryReference.resolve(parsed, repo_url,
+           task_id: task.id,
+           sibling_repos: sibling_repos
+         ) do
       {:ok, resolution} ->
         {:ok, resolution}
 
@@ -13915,8 +13928,28 @@ defmodule Platform.Federation.ToolSurface do
                "repository's object to this task.",
            recoverable: true,
            suggestion:
-             "Cite a reference in #{project_slug} \u2014 or, if the work really shipped in " <>
-               "#{named}, close the task in that repository's project instead."
+             "Cite a reference in #{project_slug}. A merged pull request in another " <>
+               "repository is accepted only when that repository has the same owner as " <>
+               "#{project_slug} (or the task's deploy strategy declares it) and the PR's " <>
+               "head branch is task/#{task.id}. A commit URL in another repository is " <>
+               "never accepted: a commit does not name the task."
+         }}
+
+      {:error, {:foreign_repo_unattributed, named, why}} ->
+        # The repository qualified (same owner, or declared), and GitHub
+        # was asked, but the PR is not attributable to THIS task. Not
+        # recoverable by retrying: the facts GitHub reported will not change.
+        {:error,
+         %{
+           error:
+             "#{parsed.raw} is a pull request in #{named}, but " <>
+               unattributed_reason(why, task) <> " Nothing was recorded.",
+           recoverable: false,
+           suggestion:
+             "A pull request in #{named} closes this task only when it is merged, its " <>
+               "head branch is exactly task/#{task.id}, it is not from a fork, and it " <>
+               "merged into #{named}'s default branch. Cite that PR, or a reference in " <>
+               "the project's own repository."
          }}
 
       {:error, {:unavailable, message}} ->
@@ -13932,6 +13965,24 @@ defmodule Platform.Federation.ToolSurface do
          }}
     end
   end
+
+  defp unattributed_reason(:cross_repository, _task),
+    do: "it comes from a fork, and a fork can name its branch after any task."
+
+  defp unattributed_reason({:base, base, default}, _task),
+    do:
+      "it merged into #{inspect(base)}, not the repository's default branch " <>
+        "#{inspect(default)}, so it did not ship."
+
+  defp unattributed_reason({:url_repo, actual}, _task),
+    do:
+      "GitHub answered with a pull request at #{inspect(actual)}, a different " <>
+        "repository (renamed or transferred), so it is not the one cited."
+
+  defp unattributed_reason(head, task),
+    do:
+      "its head branch is #{inspect(head)}, not task/#{task.id}, so nothing ties it " <>
+        "to this task."
 
   defp janitor_hand_back_error(reason) do
     {code, message, suggestion} =
