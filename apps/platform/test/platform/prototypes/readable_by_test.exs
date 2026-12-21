@@ -150,7 +150,12 @@ defmodule Platform.Prototypes.ReadableByTest do
     on_exit(fn -> :telemetry.detach(ref) end)
 
     assert readable?(admin, owned)
-    refute_received {[:platform, :chat, :canvas_read], ^ref, _, _}
+
+    # The handler is global and this module is async, so another test's
+    # canvas read can land in this mailbox. Refute only an audit row for
+    # THIS canvas.
+    canvas_id = canvas.id
+    refute_received {[:platform, :chat, :canvas_read], ^ref, _, %{resource_id: ^canvas_id}}
   end
 
   test "f: with no space and no canvas, org membership is still required", c do
