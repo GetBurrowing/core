@@ -9,8 +9,8 @@
 // phone back on the network, or an app coming back to the foreground, could
 // sit for up to 5 s before the next tick.
 //
-// WHAT IT DOES. On `online`, `resume`, `pageshow` (persisted) and, as a
-// backstop, `visibilitychange` to visible: if the socket is not connected,
+// WHAT IT DOES. On `online`, `resume` and, as a backstop, `visibilitychange`
+// to visible: if the socket is not connected,
 // not in a fresh open (below), and its last close was not clean (a
 // deliberate disconnect stays down), it resets the backoff, drops the old
 // conn and connects again at once. A burst (online + visibilitychange +
@@ -126,16 +126,15 @@ export function installReconnectNow({
 
   const onOnline = () => attempt("online")
   const onResume = () => attempt("resume")
-  const onPageShow = (e) => {
-    if (e && e.persisted) attempt("pageshow")
-  }
+  // No `pageshow` listener: on a bfcache restore (a persisted pageshow)
+  // LiveView 1.1 reloads the page itself (live_socket.js bindTopLevelEvents)
+  // before this code could do anything useful.
   const onVisibility = () => {
     if (doc.visibilityState === "visible") attempt("visible")
   }
 
   getSocket() // stamp Phoenix's own opens from the start
   win.addEventListener("online", onOnline)
-  win.addEventListener("pageshow", onPageShow)
   doc.addEventListener("resume", onResume)
   doc.addEventListener("visibilitychange", onVisibility)
 
@@ -143,7 +142,6 @@ export function installReconnectNow({
     attempt,
     dispose() {
       win.removeEventListener("online", onOnline)
-      win.removeEventListener("pageshow", onPageShow)
       doc.removeEventListener("resume", onResume)
       doc.removeEventListener("visibilitychange", onVisibility)
     },

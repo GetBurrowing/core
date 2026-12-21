@@ -203,29 +203,24 @@ describe("reconnect_now", () => {
     socket.closeWasClean = true
     win.fire("online")
     doc.fire("resume")
-    win.fire("pageshow", {persisted: true})
     expect(socket.connects).toBe(0)
   })
 
-  it("resume, persisted pageshow and visible each reconnect; a non-persisted pageshow and hidden do not", () => {
-    const fire = [
-      () => doc.fire("resume"),
-      () => win.fire("pageshow", {persisted: true}),
-      () => doc.fire("visibilitychange"),
-    ]
+  it("resume and visible each reconnect; pageshow (LiveView reloads on a bfcache restore) and hidden do not", () => {
+    const fire = [() => doc.fire("resume"), () => doc.fire("visibilitychange")]
     for (const f of fire) {
       socket.conn.readyState = "closed"
       clock.t += MIN_GAP_MS
       f()
     }
-    expect(socket.connects).toBe(3)
+    expect(socket.connects).toBe(2)
 
     socket.conn.readyState = "closed"
     clock.t += MIN_GAP_MS
-    win.fire("pageshow", {persisted: false})
+    win.fire("pageshow", {persisted: true})
     doc.visibilityState = "hidden"
     doc.fire("visibilitychange")
-    expect(socket.connects).toBe(3)
+    expect(socket.connects).toBe(2)
   })
 
   it("does nothing while reload_guard holds a busy upload", () => {
