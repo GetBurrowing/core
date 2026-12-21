@@ -190,7 +190,16 @@ const ASSETS = resolve(HERE, "..");
 // nav_pending, in_app_links and reload_guard hooks for them. Five 1 KB steps
 // cover the overage; one more leaves room for main's next merge. 1161 KB
 // still catches the ~8.2 MB leak.
-const MAX_BYTES = 1161 * 1024;
+//
+// Raised from 1161 KB to 1163 KB by the same task's stage 3 (hold back
+// changes while offline): without modules the bundle measured 1,124,381
+// bytes, +2,613 over stage 2, so the with-Play bundle is about 1,189,742,
+// 878 over 1161 KB. The added bytes are first-party code with no new
+// dependency: lib/offline_guard.js, lib/status_toast.js (attach_stage.js's
+// toast, moved and given a surface variant) and the guardOffline() calls in
+// the hooks. One 1 KB step covers the overage; one more leaves room for
+// main's next merge. 1163 KB still catches the ~8.2 MB leak.
+const MAX_BYTES = 1163 * 1024;
 
 // The profile also sets `env: %{"NODE_PATH" => [.../deps, build_path]}`, and
 // that half was missing here until this commit. js/app.js has exactly three
