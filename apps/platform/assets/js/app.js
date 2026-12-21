@@ -247,7 +247,13 @@ function reconnecting() {
 // ./lib/catch_up.js): the rejoin's patch jumped the timeline to the bottom.
 // Snapshot the reading position and focus when the connection is lost (and
 // again as the rejoin starts), and put them back once the view has rejoined.
-const catchUp = installCatchUp()
+// Open inline threads come back collapsed (the server's expanded_threads is
+// reset by the remount), so catch_up reopens them with the event the thread
+// chip sends.
+const catchUp = installCatchUp({
+  reopenThread: (id, el) =>
+    liveSocket.execJS(el, JSON.stringify([["push", {event: "toggle_inline_thread", value: {"message-id": id}}]])),
+})
 function lose(kind) {
   if (!reconnecting()) {
     lossFingerprint = fingerprint(document)

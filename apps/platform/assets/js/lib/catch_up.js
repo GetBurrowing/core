@@ -22,11 +22,23 @@
 //     and puts the caret back. A composer that still has focus is never
 //     blurred or refocused (on iOS that flickers the keyboard), and its caret
 //     is left alone.
+//   * Open inline threads (fix after review). A thread's open state is the
+//     server assign `expanded_threads`, which the rejoin's remount resets,
+//     so an open thread came back collapsed and its reply box was gone. The
+//     snapshot keeps the ids of the open threads (`#inline-thread-<id>`);
+//     after the rejoin each one that came back collapsed is reopened through
+//     `reopenThread(id, el)` (app.js pushes the same `toggle_inline_thread`
+//     the thread chip sends). The reply box's draft comes back from
+//     ClientState when its ComposeInput mounts. Focus that was in a reply
+//     box is put back once the box is there again (the same re-apply ticks
+//     as the scroll), still with preventScroll and no blur of anything.
 
 export const SCROLLER_SELECTOR = "#chat-message-scroller"
 export const ROW_SELECTOR = "[data-message-id]"
 export const PINNED_SLACK_PX = 4
 export const RESETTLE_MS = [0, 120, 300, 600]
+export const THREAD_SELECTOR = '.thread-replies[id^="inline-thread-"]'
+export const THREAD_PREFIX = "inline-thread-"
 
 function textOffset(root, node, offset) {
   // Characters before (node, offset) inside root, for a contenteditable.
@@ -114,6 +126,8 @@ export function installCatchUp({
   scrollerSelector = SCROLLER_SELECTOR,
   rowSelector = ROW_SELECTOR,
   resettleMs = RESETTLE_MS,
+  threadSelector = THREAD_SELECTOR,
+  reopenThread = () => {},
 } = {}) {
   let snap = null
   let timers = []
@@ -140,9 +154,27 @@ export function installCatchUp({
     return {id: el.id, selection: readSelection(el, win)}
   }
 
+  function readThreads() {
+    const ids = []
+    for (const el of doc.querySelectorAll(threadSelector)) {
+      const id = el.id && el.id.startsWith(THREAD_PREFIX) ? el.id.slice(THREAD_PREFIX.length) : null
+      if (id) ids.push(id)
+    }
+    return ids
+  }
+
   function snapshot() {
-    snap = {scroll: readScroll(), focus: readFocus()}
+    snap = {scroll: readScroll(), focus: readFocus(), threads: readThreads()}
     return snap
+  }
+
+  function reopenThreads(ids) {
+    for (const id of ids || []) {
+      if (doc.getElementById(`${THREAD_PREFIX}${id}`)) continue
+      const region = doc.getElementById(`${THREAD_PREFIX}region-${id}`)
+      if (!region) continue // the message is not in this window any more
+      reopenThread(id, region)
+    }
   }
 
   function findRow(sc, id) {
@@ -163,17 +195,20 @@ export function installCatchUp({
     if (shift !== 0) sc.scrollTop = sc.scrollTop + shift
   }
 
+  // True once there is nothing left to do for focus.
   function applyFocus(f) {
-    if (!f) return
+    if (!f) return true
     const el = doc.getElementById(f.id)
-    if (!el || typeof el.focus !== "function") return
+    // Not there yet (a reply box whose thread is being reopened): try again.
+    if (!el || typeof el.focus !== "function") return false
     // Still focused: never blur and refocus (iOS keyboard flicker), and the
     // caret is where the person left it.
-    if (doc.activeElement === el) return
+    if (doc.activeElement === el) return true
     // Focus moved to something else on purpose while offline: leave it.
-    if (doc.activeElement && doc.activeElement !== doc.body) return
+    if (doc.activeElement && doc.activeElement !== doc.body) return true
     el.focus({preventScroll: true})
     writeSelection(el, f.selection, doc, win)
+    return true
   }
 
   function restore() {
@@ -184,10 +219,12 @@ export function installCatchUp({
     if (!s) return
     restoredAt = Date.now()
     gestureAt = 0
-    applyFocus(s.focus)
+    reopenThreads(s.threads)
+    let focusDone = applyFocus(s.focus)
     for (const ms of resettleMs) {
       timers.push(
         setTimer(() => {
+          if (!focusDone) focusDone = applyFocus(s.focus)
           if (gestureAt) return
           applyScroll(s.scroll)
         }, ms),

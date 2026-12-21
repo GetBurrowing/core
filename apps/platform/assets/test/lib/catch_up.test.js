@@ -39,7 +39,12 @@ function fakePage(rowCount = 60, rowHeight = 40, clientHeight = 400) {
     body: {id: ""},
     activeElement: null,
     els: {},
+    threads: [],
     querySelector: (sel) => (sel === "#chat-message-scroller" ? sc : null),
+    querySelectorAll(sel) {
+      if (sel !== '.thread-replies[id^="inline-thread-"]') throw new Error(`fake doc cannot query ${sel}`)
+      return this.threads
+    },
     getElementById(id) {
       return this.els[id] || null
     },
@@ -82,14 +87,53 @@ function fakePage(rowCount = 60, rowHeight = 40, clientHeight = 400) {
     for (const t of timers.splice(0).sort((a, b) => a.ms - b.ms)) if (!t.cleared) t.fn()
   }
   const firstVisible = () => rows.find((r) => r.getBoundingClientRect().bottom > SC_TOP + 1)
-  return {sc, rows, doc, field, win, setTimer, runTimers, firstVisible, makeRow, rowHeight}
+  // An open inline thread on message `id`: its region, its replies container
+  // and its reply box (a ComposeInput field).
+  const openThread = (id) => {
+    const region = {id: `inline-thread-region-${id}`}
+    const replies = {id: `inline-thread-${id}`}
+    const box = {
+      id: `inline-thread-compose-${id}`,
+      selectionStart: 0,
+      selectionEnd: 0,
+      focusCalls: [],
+      focus(opts) {
+        this.focusCalls.push(opts)
+        doc.activeElement = this
+      },
+      setSelectionRange(a, b) {
+        this.selectionStart = a
+        this.selectionEnd = b
+      },
+    }
+    doc.els[region.id] = region
+    doc.els[replies.id] = replies
+    doc.els[box.id] = box
+    doc.threads.push(replies)
+    return {region, replies, box}
+  }
+  // What the rejoin's remount did: the thread is collapsed, its box gone.
+  const collapse = (id) => {
+    delete doc.els[`inline-thread-${id}`]
+    delete doc.els[`inline-thread-compose-${id}`]
+    doc.threads = doc.threads.filter((t) => t.id !== `inline-thread-${id}`)
+    if (doc.activeElement && doc.activeElement.id === `inline-thread-compose-${id}`) doc.activeElement = doc.body
+  }
+  return {sc, rows, doc, field, win, setTimer, runTimers, firstVisible, makeRow, rowHeight, openThread, collapse}
 }
 
 describe("catch_up", () => {
-  let p, api
+  let p, api, reopened
   beforeEach(() => {
     p = fakePage()
-    api = installCatchUp({doc: p.doc, win: p.win, setTimer: p.setTimer, clearTimer: (t) => (t.cleared = true)})
+    reopened = []
+    api = installCatchUp({
+      doc: p.doc,
+      win: p.win,
+      setTimer: p.setTimer,
+      clearTimer: (t) => (t.cleared = true),
+      reopenThread: (id, el) => reopened.push([id, el.id]),
+    })
   })
 
   const rejoinJump = () => {
@@ -190,5 +234,40 @@ describe("catch_up", () => {
     api.restore()
     p.runTimers()
     expect(p.sc.scrollTop).toBe(0)
+  })
+
+  it("reopens a thread the rejoin collapsed, once, and leaves a still-open one alone", () => {
+    p.openThread("a")
+    p.openThread("b")
+    api.snapshot()
+    p.collapse("a")
+    api.restore()
+    p.runTimers()
+    expect(reopened).toEqual([["a", "inline-thread-region-a"]])
+  })
+
+  it("does not reopen a thread whose message left the window", () => {
+    p.openThread("gone")
+    api.snapshot()
+    p.collapse("gone")
+    delete p.doc.els["inline-thread-region-gone"]
+    api.restore()
+    expect(reopened).toEqual([])
+  })
+
+  it("puts focus and caret back in a reply box once its reopened thread is there again", () => {
+    const t = p.openThread("a")
+    t.box.focus()
+    t.box.setSelectionRange(4, 4) // "held reply", caret after "held"
+    t.box.focusCalls = []
+    api.snapshot()
+    p.collapse("a")
+    api.restore()
+    expect(reopened).toEqual([["a", "inline-thread-region-a"]])
+    // The server's reply re-renders the thread: a new box mounts.
+    const again = p.openThread("a")
+    p.runTimers()
+    expect(again.box.focusCalls).toEqual([{preventScroll: true}])
+    expect([again.box.selectionStart, again.box.selectionEnd]).toEqual([4, 4])
   })
 })
