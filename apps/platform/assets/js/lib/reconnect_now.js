@@ -11,11 +11,32 @@
 //
 // WHAT IT DOES. On `online`, `resume`, `pageshow` (persisted) and, as a
 // backstop, `visibilitychange` to visible: if the socket is not connected,
-// not already connecting, and its last close was not clean (a deliberate
-// disconnect stays down), it resets the backoff and does what Phoenix does on
-// visibility (socket.js visibilitychange handler):
-// `teardown(() => connect())`. A burst (online + visibilitychange + resume in
-// one wake) makes ONE attempt: at most one per `minGapMs` (1000 ms).
+// not in a fresh open (below), and its last close was not clean (a
+// deliberate disconnect stays down), it resets the backoff, drops the old
+// conn and connects again at once. A burst (online + visibilitychange +
+// resume in one wake) makes ONE attempt: at most one per `minGapMs`
+// (1000 ms).
+//
+// LONGPOLL (fix after review, measured at 1dff3a1f). app.js sets
+// longPollFallbackMs, so after the first failed websocket retry of a real
+// outage Phoenix's connectWithFallback switches the transport to LongPoll for
+// the rest of the page's life. A failed LongPoll attempt runs closeAndRetry,
+// which leaves readyState "connecting" between retries, so connectionState()
+// read "connecting" at every online/resume and this module never fired: the
+// socket opened about 5150 ms after online, on the backoff tick. Now:
+//   * "connecting" is skipped only for a genuinely fresh open, one that
+//     started (Phoenix's transportConnect, stamped here) under
+//     FRESH_OPEN_MS ago on the websocket transport. A LongPoll conn in
+//     "connecting" is a retry loop and is eligible.
+//   * The old conn is abandoned with its handlers removed before closing it.
+//     LongPoll.close() defaults to code 1000, and a 1000 close with a main
+//     view is LiveView's failsafe reload, so it must never reach onclose.
+//   * If the page fell back to LongPoll after the websocket had already
+//     worked here (primaryPassedHealthCheck) and the fallback is not
+//     memorized for this session (phx:fallback:LongPoll, which Phoenix sets
+//     only when the websocket never worked), the transport goes back to
+//     WebSocket before connecting. connect() then runs connectWithFallback
+//     again, so a network that blocks websockets still falls back.
 //
 // It skips while `isHeld()` says reload_guard is holding a reload for a busy
 // upload, because reload_guard's own nudge owns the socket then.
@@ -25,6 +46,7 @@
 // as any backoff retry.
 
 export const MIN_GAP_MS = 1000
+export const FRESH_OPEN_MS = 1000
 
 export function installReconnectNow({
   socket = () => null,
@@ -33,23 +55,72 @@ export function installReconnectNow({
   now = () => Date.now(),
   isHeld = () => false,
   minGapMs = MIN_GAP_MS,
+  freshOpenMs = FRESH_OPEN_MS,
+  WebSocketClass = typeof WebSocket === "undefined" ? null : WebSocket,
 } = {}) {
   let lastAttempt = -Infinity
+  let openStartedAt = -Infinity
+  let stamped = null
 
-  const getSocket = () => (typeof socket === "function" ? socket() : socket)
+  // Stamp every transport open Phoenix starts (its own backoff retries
+  // included), so "connecting" can be told apart from a stuck retry loop.
+  function stamp(s) {
+    if (!s || stamped === s || typeof s.transportConnect !== "function") return
+    stamped = s
+    const original = s.transportConnect
+    s.transportConnect = function stampedTransportConnect(...args) {
+      openStartedAt = now()
+      return original.apply(this, args)
+    }
+  }
+
+  const getSocket = () => {
+    const s = typeof socket === "function" ? socket() : socket
+    stamp(s)
+    return s
+  }
+
+  const onLongPoll = (s) => !!(WebSocketClass && s.transport && s.transport !== WebSocketClass)
+
+  function fallbackMemorized(s) {
+    try {
+      return typeof s.getSession === "function" && !!s.getSession("phx:fallback:LongPoll")
+    } catch (_e) {
+      return false
+    }
+  }
+
+  // Drop the current conn without letting its close reach Phoenix (or
+  // LiveView's code-1000 failsafe reload through it).
+  function abandon(s) {
+    const c = s.conn
+    if (c) {
+      c.onopen = c.onerror = c.onmessage = c.onclose = () => {}
+      try {
+        c.close()
+      } catch (_e) {}
+    }
+    s.conn = null
+  }
 
   function attempt(reason) {
     const s = getSocket()
     if (!s) return false
     if (typeof s.isConnected === "function" && s.isConnected()) return false
-    if (typeof s.connectionState === "function" && s.connectionState() === "connecting") return false
+    const longPoll = onLongPoll(s)
+    const connecting = typeof s.connectionState === "function" && s.connectionState() === "connecting"
+    if (connecting && !longPoll && now() - openStartedAt < freshOpenMs) return false
     if (s.closeWasClean) return false
     if (isHeld()) return false
     const t = now()
     if (t - lastAttempt < minGapMs) return false
     lastAttempt = t
     if (s.reconnectTimer && typeof s.reconnectTimer.reset === "function") s.reconnectTimer.reset()
-    s.teardown(() => s.connect())
+    abandon(s)
+    if (longPoll && s.primaryPassedHealthCheck && !fallbackMemorized(s) && typeof s.replaceTransport === "function") {
+      s.replaceTransport(WebSocketClass)
+    }
+    s.connect()
     return reason || true
   }
 
@@ -62,6 +133,7 @@ export function installReconnectNow({
     if (doc.visibilityState === "visible") attempt("visible")
   }
 
+  getSocket() // stamp Phoenix's own opens from the start
   win.addEventListener("online", onOnline)
   win.addEventListener("pageshow", onPageShow)
   doc.addEventListener("resume", onResume)
