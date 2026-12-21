@@ -728,6 +728,31 @@ defmodule Platform.GameStream.ExtensionParityTest do
             String.replace(description, "project_files, plugin.", "project_files.")
           )
 
+        # Task 01a29389 states the sibling-repository task-branch rule and the
+        # left stamp in task_close_as_delivered's description, delivery_reference
+        # text, returns and limitations (the new text is pinned in platform's
+        # extensions_test.exs). Pin a marker of each, then restore main's text
+        # so the frozen digests still cover every other byte.
+        %{name: "task_close_as_delivered"} = tool ->
+          assert tool.description =~ "head branch is exactly `task/<this task's id>`"
+          assert tool.parameters.delivery_reference.description =~ "task/<this task's id>"
+          assert tool.returns =~ "attribution: \"task_branch\""
+          assert tool.limitations =~ "foreign_repo_unattributed"
+
+          %{
+            tool
+            | description:
+                "Record a task as `done` when the work genuinely shipped without a plan cycle \u2014 a `backlog` / `planning` / `blocked` / `stack_pending` task whose fix merged by direct PR. AUTHORIZATION: callable ONLY when the AgentRuntime you are calling through is owned by a user who is a root-org admin; the authority is that admin's, delegated, and the closure records both the admin and this agent. `delivery_reference` is REQUIRED and is VERIFIED against the project's repository before anything is written \u2014 accepted forms are a 7\u201340 character commit sha, `#1018`, a github.com pull URL, or a github.com commit URL, and a URL naming a DIFFERENT repository than the project's is refused. A PR resolves only when it is MERGED. This does NOT widen the transition table: `backlog -> done` remains absent from @valid_task_transitions, and a task already in `in_progress` / `in_review` / `deploying` is refused, because those have a legitimate route to `done` and this must not become a way around the review gate.",
+              returns:
+                "%{task_id, status: \"done\", delivery_reference, resolution} \u2014 `resolution` is the repo-lookup payload persisted under `metadata.closed_as_delivered.resolution`.",
+              limitations:
+                "Refuses `not_authorized` (non-admin owner) before reading the task at all, so the refusal cannot be used to probe a task's status or existence. Refuses an unparseable reference, a reference that names another repository, a sha/PR that does not exist (`not_found`), an unmerged PR (`not_merged`), and \u2014 RECOVERABLY, never as not-found \u2014 a lookup that could not run because `gh` is unavailable."
+          }
+          |> put_in(
+            [:parameters, :delivery_reference, :description],
+            "What says the work shipped: a commit sha (7\u201340 hex chars), `#1018`, https://github.com/<owner>/<repo>/pull/<n>, or https://github.com/<owner>/<repo>/commit/<sha>. Free text is refused. The owner/repo in a URL must be the project's own."
+          )
+
         tool ->
           tool
       end)
