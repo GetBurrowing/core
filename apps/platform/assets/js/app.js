@@ -38,6 +38,7 @@ import {createConnectionStatusView, fingerprint} from "./lib/connection_status_v
 import {installInAppLinks} from "./lib/in_app_links"
 import {installNavPending} from "./lib/nav_pending"
 import {installOfflineNav} from "./lib/offline_nav"
+import {installReconnectNow} from "./lib/reconnect_now"
 import {installTopBar} from "./lib/top_bar"
 import {installPressHold} from "./hooks/button_loading"
 import {installThemePreviewReceiver} from "./hooks/theme_preview_receiver"
@@ -292,6 +293,16 @@ window.addEventListener("pageshow", () => escalation.resumed())
 window.addEventListener("online", () => {
   const connected = liveSocket.isConnected() && document.querySelector("[data-phx-main].phx-connected") !== null
   escalation.online({connected})
+})
+// Reconnect at once when the network returns or the app comes back to the
+// foreground, instead of waiting for the next backoff tick (up to 5 s).
+// Installed after the escalation listeners above, so the indicator has
+// already been told about the resume when the attempt starts (task 01a296f2
+// stage 2, ./lib/reconnect_now.js). Skipped while reload_guard holds a reload
+// for a running upload: its own nudge owns the socket then.
+installReconnectNow({
+  socket: () => liveSocket.getSocket(),
+  isHeld: () => reloadGuard.pending() && uploadManager.isBusy(),
 })
 
 // #connection-status is phx-update="ignore", but LiveView still merges data-*
