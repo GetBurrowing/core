@@ -5919,6 +5919,12 @@ defmodule Platform.Tasks do
   # `cancelled` is deliberately absent — a wrongly-cancelled task must be
   # walked back through `reinstate_cancelled_task/3` first, so the repair
   # leaves two auditable steps rather than one silent jump.
+  #
+  # `blocked` can hold a running deploy stage with a pending pr_merged gate
+  # (a safety-net block while deploying). Closing it therefore stamps the
+  # current plan's unmet validations `left` in the same transaction and
+  # releases the router and leases after commit (task 01a29389), so the
+  # closed task leaves nothing polling or re-dispatching it.
   @undeliverable_statuses ~w(backlog planning blocked stack_pending)
 
   @doc """
@@ -6026,6 +6032,17 @@ defmodule Platform.Tasks do
       verified the reference, stored as `"resolution"`.
 
   Neither key is written when the option is absent.
+
+  ## A closed task leaves no live gate (task 01a29389)
+
+  Inside the SAME transaction as the status write, every validation of the
+  current plan that had not passed keeps its status and gains
+  `evidence.left` (`via: "close_as_delivered"`, the admin as actor), exactly
+  as `complete_task/3` stamps them. A left validation is refused by
+  `PlanEngine.evaluate_validation/2` with `:left_when_marked_done`, and
+  `DeployMergeReconciler` stops polling it. Nothing is passed: a pr_merged
+  gate on a closed task stays unpassed. After commit the task's router is
+  stopped and its execution and review leases are abandoned.
   """
   @spec close_as_delivered(String.t(), String.t() | nil, any()) ::
           {:ok, Task.t()}
@@ -6060,8 +6077,8 @@ defmodule Platform.Tasks do
         {:error, :delivery_reference_required}
 
       true ->
-        apply_operator_correction(
-          task_id,
+        task_id
+        |> apply_operator_correction(
           @undeliverable_statuses,
           :not_correctable,
           admin,
@@ -6087,8 +6104,23 @@ defmodule Platform.Tasks do
                 )
                 |> drop_delivered_but_open_keys()
             }
+          end,
+          # Inside the status write's transaction (task 01a29389): a closed
+          # task must not leave a live gate behind, and a refused or failed
+          # write must not leave a stamp behind. Statuses are untouched — a
+          # left gate is never passed.
+          fn _updated ->
+            stamp_left_validations(task_id, {:user, admin.id}, "close_as_delivered")
           end
         )
+        |> case do
+          {:ok, closed} ->
+            _ = release_working_agents(closed)
+            {:ok, closed}
+
+          error ->
+            error
+        end
     end
   end
 
@@ -6119,11 +6151,24 @@ defmodule Platform.Tasks do
   def undeliverable_statuses, do: @undeliverable_statuses
 
   # The shared writer for both corrections. Mirrors `reopen_with_feedback/3`:
-  # one `Repo.transaction/1`, a status precondition checked INSIDE it (so a
-  # concurrent transition cannot slip between the read and the write), a
+  # one `Repo.transaction/1`, a status precondition checked INSIDE it on a
+  # row read `FOR UPDATE` (so a concurrent transition cannot slip between
+  # the read and the write), a
   # direct `Task.changeset/2` write that bypasses `@valid_task_transitions`,
   # and a post-commit board broadcast that cannot roll the change back.
-  defp apply_operator_correction(task_id, from_statuses, refusal, admin, via, attrs_fun) do
+  #
+  # `in_transaction` (optional) runs inside the same transaction, after the
+  # status write succeeded; whatever it raises rolls the write back. Only
+  # `close_as_delivered/4` passes one.
+  defp apply_operator_correction(
+         task_id,
+         from_statuses,
+         refusal,
+         admin,
+         via,
+         attrs_fun,
+         in_transaction \\ nil
+       ) do
     # `task_id` arrives as a RAW BINARY from a human — these functions are
     # invoked from an operator console, where the id is typed or pasted
     # rather than read off a struct. `Repo.get/2` raises
@@ -6133,13 +6178,34 @@ defmodule Platform.Tasks do
     if not Platform.UUID.valid?(task_id) do
       {:error, :not_found}
     else
-      do_apply_operator_correction(task_id, from_statuses, refusal, admin, via, attrs_fun)
+      do_apply_operator_correction(
+        task_id,
+        from_statuses,
+        refusal,
+        admin,
+        via,
+        attrs_fun,
+        in_transaction
+      )
     end
   end
 
-  defp do_apply_operator_correction(task_id, from_statuses, refusal, admin, via, attrs_fun) do
+  defp do_apply_operator_correction(
+         task_id,
+         from_statuses,
+         refusal,
+         admin,
+         via,
+         attrs_fun,
+         in_transaction
+       ) do
     Repo.transaction(fn ->
-      case Repo.get(Task, task_id) do
+      # FOR UPDATE: a concurrent router or safety-net transition (say
+      # `blocked -> deploying`) either commits before this read, and the
+      # status check below refuses, or waits behind this transaction. A
+      # plain read would let it commit between the read and the write,
+      # and the write would then overwrite it with stale metadata.
+      case Repo.one(from(t in Task, where: t.id == ^task_id, lock: "FOR UPDATE")) do
         nil ->
           Repo.rollback(:not_found)
 
@@ -6151,8 +6217,12 @@ defmodule Platform.Tasks do
               |> Repo.update()
             end)
             |> case do
-              {:ok, updated} -> updated
-              {:error, changeset} -> Repo.rollback(changeset)
+              {:ok, updated} ->
+                if in_transaction, do: in_transaction.(updated)
+                updated
+
+              {:error, changeset} ->
+                Repo.rollback(changeset)
             end
           else
             Repo.rollback(refusal)

@@ -467,6 +467,11 @@ defmodule Platform.Tasks.DeployMergeReconciler do
     query
     |> Repo.all()
     |> scope_to_current_plans()
+    # A gate a person or an admin walked away from — `evidence.left`, written
+    # by `Tasks.complete_task/3` or `Tasks.close_as_delivered/4` — stays
+    # `pending` forever by design and can never be passed, so polling it is
+    # GitHub traffic every sweep for nothing (task 01a29389).
+    |> Enum.reject(&PlanEngine.left_when_marked_done?(&1.validation))
   end
 
   # `current_plan/1` is queried once per distinct task, not once per gate: a

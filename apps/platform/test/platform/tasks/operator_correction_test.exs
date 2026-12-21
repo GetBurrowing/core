@@ -621,4 +621,89 @@ defmodule Platform.Tasks.OperatorCorrectionTest do
                Tasks.reinstate_cancelled_task(Ecto.UUID.generate(), "reason", admin)
     end
   end
+
+  # Task 01a29389 review: both corrections read the task row FOR UPDATE
+  # inside their transaction, so a concurrent router or safety-net
+  # transition cannot commit between the status check and the write. The
+  # SQL sandbox shares one connection per test, so a second transaction
+  # cannot be made to block here; what is asserted deterministically is
+  # that the read which decides the status check carries the lock.
+  describe "the correction reads the task row FOR UPDATE" do
+    test "close_as_delivered/3 locks the row it checks", %{project: project} do
+      backlog = task!(project, "backlog")
+      admin = admin!()
+
+      queries =
+        capture_task_queries(backlog.id, fn ->
+          assert {:ok, %Task{status: "done"}} =
+                   Tasks.close_as_delivered(backlog.id, "fe85bcf1", admin)
+        end)
+
+      assert [first_read | _] = Enum.filter(queries, &task_select?/1)
+      assert first_read =~ "FOR UPDATE"
+    end
+
+    test "reinstate_cancelled_task/3 locks the row it checks", %{project: project} do
+      cancelled = task!(project, "cancelled")
+      admin = admin!()
+
+      queries =
+        capture_task_queries(cancelled.id, fn ->
+          assert {:ok, %Task{status: "backlog"}} =
+                   Tasks.reinstate_cancelled_task(cancelled.id, "shipped", admin)
+        end)
+
+      assert [first_read | _] = Enum.filter(queries, &task_select?/1)
+      assert first_read =~ "FOR UPDATE"
+    end
+  end
+
+  defp task_select?(query) when is_binary(query),
+    do: String.starts_with?(query, "SELECT") and query =~ ~s(FROM "tasks")
+
+  defp task_select?(_query), do: false
+
+  # Every SQL statement run for THIS task's id while `fun` executed. The
+  # `[:platform, :repo, :query]` handler is global, so filtering on the
+  # params keeps sibling async tests out.
+  defp capture_task_queries(task_id, fun) do
+    test_pid = self()
+    handler_id = "operator-correction-queries-#{System.unique_integer([:positive])}"
+
+    :ok =
+      :telemetry.attach(
+        handler_id,
+        [:platform, :repo, :query],
+        fn _event, _measurements, meta, _config ->
+          params = Map.get(meta, :params) || []
+
+          if Enum.any?(params, &same_uuid?(&1, task_id)) do
+            send(test_pid, {:repo_query, handler_id, Map.get(meta, :query)})
+          end
+        end,
+        nil
+      )
+
+    try do
+      fun.()
+    after
+      :telemetry.detach(handler_id)
+    end
+
+    collect_queries(handler_id, [])
+  end
+
+  defp collect_queries(handler_id, acc) do
+    receive do
+      {:repo_query, ^handler_id, query} -> collect_queries(handler_id, [query | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
+  defp same_uuid?(param, task_id) when is_binary(param) do
+    param == task_id or Ecto.UUID.cast(param) == {:ok, task_id}
+  end
+
+  defp same_uuid?(_param, _task_id), do: false
 end

@@ -1872,6 +1872,83 @@ defmodule Platform.Tasks.DeployMergeReconcilerTest do
                AlwaysMergedRunner.merged_pr(%{repo: @core, branch: "x"})
     end
   end
+
+  # ── A gate scoped to a sibling repository (task 01a29389 stage 3) ────────
+
+  @sibling_project "ExampleOrg/app-core"
+  @sibling_repo "ExampleOrg/app-cloud"
+  @sibling_tip "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+
+  # The real injection path on a project whose repo is app-core, then the
+  # one minted gate scoped to app-cloud on the task branch with a recorded
+  # tip — the shape a rescoped gate has.
+  defp sibling_gate_task! do
+    {:ok, project} =
+      Tasks.create_project(%{
+        name: "Sibling Reconciler #{System.unique_integer([:positive])}",
+        repo_url: "https://github.com/#{@sibling_project}"
+      })
+
+    {:ok, task} =
+      Tasks.create_task(%{
+        project_id: project.id,
+        title: "Ships in a sibling repository",
+        status: "in_review",
+        deploy_target: "production",
+        deploy_strategy: %{"type" => "pr_merge", "config" => %{"auto_merge" => false}}
+      })
+
+    {:ok, plan} = Tasks.create_plan(%{task_id: task.id, status: "approved"})
+    {:ok, s1} = Tasks.create_stage(%{plan_id: plan.id, position: 1, name: "Build"})
+    {:ok, _} = PlanEngine.start_stage(s1.id)
+    {:ok, plan} = PlanEngine.advance(plan.id)
+
+    deploy_stage = Enum.find(plan.stages, &(&1.name == "Deploy: PR merge"))
+    [gate] = gates_for_stage(deploy_stage.id)
+
+    gate =
+      put_payload!(gate, %{
+        "repo" => @sibling_repo,
+        "repo_url" => "https://github.com/#{@sibling_repo}",
+        "branch" => "task/#{task.id}",
+        "branch_tip_sha" => @sibling_tip
+      })
+
+    assert Repo.get!(TaskRecord, task.id).status == "deploying"
+    %{task: task, plan: plan, stage: deploy_stage, gate: gate}
+  end
+
+  describe "sweep/1 — a gate scoped to a sibling repository" do
+    test "T6: a merge reported ONLY for the project repo leaves the sibling-repo gate pending" do
+      %{task: task, stage: stage, gate: gate} = sibling_gate_task!()
+      script(@sibling_project, merged(68, head_sha: @sibling_tip))
+
+      assert DeployMergeReconciler.sweep(runner: StubRunner) == 0
+
+      # It asked about the gate's OWN repository, on the gate's branch.
+      assert_received {:merged_pr_called, %{repo: repo, branch: branch}}
+      assert repo == "https://github.com/#{@sibling_repo}"
+      assert branch == "task/#{task.id}"
+
+      assert reload(gate).status == "pending"
+      assert reload_stage(stage).status == "running"
+      assert Repo.get!(TaskRecord, task.id).status == "deploying"
+    end
+
+    test "T7: a merge reported for the sibling repo passes the gate and the task reaches done" do
+      %{task: task, plan: plan, stage: stage, gate: gate} = sibling_gate_task!()
+      script(@sibling_repo, merged(68, head_sha: @sibling_tip))
+
+      assert DeployMergeReconciler.sweep(runner: StubRunner) == 1
+
+      passed = reload(gate)
+      assert passed.status == "passed"
+      assert passed.evaluated_by == "deploy_merge_reconciler"
+      assert reload_stage(stage).status == "passed"
+      assert Repo.get!(Platform.Tasks.Plan, plan.id).status == "completed"
+      assert Repo.get!(TaskRecord, task.id).status == "done"
+    end
+  end
 end
 
 defmodule Platform.Tasks.DeployMergeReconcilerTickLogTest do

@@ -1,3 +1,4 @@
+import {guardOffline} from "../lib/offline_guard"
 /**
  * ThemePicker hook — the utility bar's preset and mode picker (task 01a1557a,
  * Burrow redesign 2, stage 4). It replaces the ThemeToggle hook in place.
@@ -174,6 +175,7 @@ const ThemePicker = {
   // Applies first, so the page repaints with no server round trip, then
   // stores. The pushed pair is what the boot script actually applied.
   select(option) {
+    if (guardOffline()) return
     const group = option.dataset.themeOption
     const value = option.dataset.value
     const current = currentTheme()
@@ -205,6 +207,7 @@ const ThemePicker = {
   // "Use install default": apply the boot script's default at once, then
   // ask the server to forget the stored choice.
   useInstallDefault() {
+    if (guardOffline()) return
     const previous = currentTheme()
     const target = installDefault()
     const api = window.burrowTheme

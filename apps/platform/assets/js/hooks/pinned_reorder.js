@@ -1,3 +1,4 @@
+import {guardOffline} from "../lib/offline_guard"
 /**
  * PinnedReorder hook: mouse drag and Alt+arrow keys for the pinned
  * CONVERSATION rows of the desktop list pane (Burrow redesign 25 stage 3,
@@ -229,7 +230,7 @@ const PinnedReorder = {
     this._end()
     this._armSwallow()
 
-    if (target && target.to !== target.from) {
+    if (target && target.to !== target.from && !guardOffline()) {
       this.pushEvent("move_pinned_row", { space_id: drag.spaceId, to_position: target.to })
     }
   },
@@ -446,6 +447,7 @@ const PinnedReorder = {
     if (!row) return
 
     e.preventDefault()
+    if (guardOffline()) return
     const spaceId = row.dataset.spaceId
     this._focusId = spaceId
     this.pushEvent(
