@@ -13974,6 +13974,11 @@ defmodule Platform.Federation.ToolSurface do
       "it merged into #{inspect(base)}, not the repository's default branch " <>
         "#{inspect(default)}, so it did not ship."
 
+  defp unattributed_reason({:url_repo, actual}, _task),
+    do:
+      "GitHub answered with a pull request at #{inspect(actual)}, a different " <>
+        "repository (renamed or transferred), so it is not the one cited."
+
   defp unattributed_reason(head, task),
     do:
       "its head branch is #{inspect(head)}, not task/#{task.id}, so nothing ties it " <>

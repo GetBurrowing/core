@@ -452,6 +452,49 @@ defmodule Platform.Tasks.DeliveryReferenceTest do
       refute_received {:runner_call, {:default_branch, _}}
     end
 
+    test "T6b: a head that only STARTS with task/<id>, or upcases it, is foreign_repo_unattributed",
+         %{task_id: task_id} do
+      # The compare is exact. A prefix match would accept a branch such as
+      # task/<id>-followup, which any later branch can be named; GitHub
+      # branch names are case-sensitive, so an upcased id is another branch.
+      for head <- ["task/" <> task_id <> "-suffix", "task/" <> String.upcase(task_id)] do
+        assert head != "task/" <> task_id
+        pin_sibling(@sibling, sibling_pr(@sibling, task_id, %{"headRefName" => head}))
+
+        assert DeliveryReference.resolve(ref(@sibling), @project, task_id: task_id) ==
+                 {:error, {:foreign_repo_unattributed, @sibling, head}},
+               "expected #{inspect(head)} to be refused"
+      end
+
+      refute_received {:runner_call, {:default_branch, _}}
+    end
+
+    test "T6c: a PR whose own url names another repository (renamed or transferred) is foreign_repo_unattributed",
+         %{task_id: task_id} do
+      moved = "ExampleOrg/app-cloud-old"
+
+      pin_sibling(
+        @sibling,
+        sibling_pr(@sibling, task_id, %{"url" => "https://github.com/#{moved}/pull/68"})
+      )
+
+      assert DeliveryReference.resolve(ref(@sibling), @project, task_id: task_id) ==
+               {:error, {:foreign_repo_unattributed, @sibling, {:url_repo, moved}}}
+
+      refute_received {:runner_call, {:default_branch, _}}
+
+      # POSITIVE CONTROL: the same url in another spelling of the cited repo.
+      pin_sibling(
+        @sibling,
+        sibling_pr(@sibling, task_id, %{
+          "url" => "https://github.com/exampleorg/APP-CLOUD/pull/68"
+        })
+      )
+
+      assert {:ok, %{"attribution" => "task_branch"}} =
+               DeliveryReference.resolve(ref(@sibling), @project, task_id: task_id)
+    end
+
     test "T7: a cross-repository (fork) PR is foreign_repo_unattributed :cross_repository",
          %{task_id: task_id} do
       for fork_flag <- [true, nil] do

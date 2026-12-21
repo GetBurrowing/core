@@ -306,6 +306,7 @@ defmodule Platform.Tasks.DeliveryReference do
   defp resolve_task_branch_pr(%__MODULE__{value: number, slug: named} = ref, task_id) do
     with {:ok, pr} <- runner().pull_request(named, number),
          :ok <- merged_with_timestamp(pr),
+         :ok <- url_repo(pr, named),
          :ok <- task_head(pr, named, task_id),
          :ok <- same_repository(pr, named),
          {:ok, default} <- default_branch(named),
@@ -332,6 +333,26 @@ defmodule Platform.Tasks.DeliveryReference do
        do: :ok
 
   defp merged_with_timestamp(_pr), do: {:error, :not_merged}
+
+  # `gh` follows renames and transfers, so the PR it answers for `named`
+  # can live in a repository under another name. Its own `url` says which;
+  # it must still be `named`. An absent url is not a different repository
+  # (the resolution falls back to `named`'s), a url naming another one is.
+  defp url_repo(%{"url" => url}, named) when is_binary(url) do
+    case Regex.run(@pr_url, url) do
+      [_, owner, name, _number] ->
+        slug = owner <> "/" <> name
+
+        if RepoRef.same?(slug, named),
+          do: :ok,
+          else: {:error, {:foreign_repo_unattributed, named, {:url_repo, slug}}}
+
+      _ ->
+        {:error, {:foreign_repo_unattributed, named, {:url_repo, url}}}
+    end
+  end
+
+  defp url_repo(_pr, _named), do: :ok
 
   defp task_head(pr, named, task_id) do
     head = pr["headRefName"]
