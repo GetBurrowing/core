@@ -164,10 +164,71 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
 
       assert html =~
                "$12.40 used this month. Agents stop at your $50 monthly limit. " <>
-                 "A reply that&#39;s already running still finishes, so the month can end slightly over $50."
+                 "Agents can stop before this limit if there isn&#39;t enough left to cover the next reply. " <>
+                 "If a reply costs more than reserved, the full cost is charged and that model is paused."
 
       assert html =~ "Raise limit"
       refute html =~ "ceiling set by the install"
+    end
+
+    test "reservation wording preserves a non-default limit and configured currency", %{
+      conn: conn,
+      admin: admin
+    } do
+      previous = Application.fetch_env(:platform, :agent_usage_currency)
+      Application.put_env(:platform, :agent_usage_currency, "€")
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:platform, :agent_usage_currency, value)
+          :error -> Application.delete_env(:platform, :agent_usage_currency)
+        end
+      end)
+
+      link!(%{}, %{@postpaid | "monthly_limit_millicredits" => 75_000})
+      view = open_native(conn, admin)
+
+      assert has_element?(
+               view,
+               "[data-role=limit-sentence]",
+               "€12.40 used this month. Agents stop at your €75 monthly limit. " <>
+                 "Agents can stop before this limit if there isn't enough left to cover the next reply. " <>
+                 "If a reply costs more than reserved, the full cost is charged and that model is paused."
+             )
+
+      assert has_element?(view, "[data-role=limit-sentence] a", "Raise limit")
+      refute form_html(view) =~ "$"
+    end
+
+    test "prepaid admin and member retain their credit balance boundaries", %{
+      conn: conn,
+      admin: admin,
+      member: member
+    } do
+      link!(%{}, %{"mode" => "prepaid", "balance_millicredits" => 18_200})
+      view = open_native(conn, admin)
+
+      assert has_element?(
+               view,
+               "[data-role=limit-sentence]",
+               "$18.20 in agent credits. Agents and transcription stop when they run out, " <>
+                 "so you're never charged more than you've added."
+             )
+
+      refute form_html(view) =~ "Raise limit"
+      refute form_html(view) =~ "more than reserved"
+
+      member_view = open_native(build_conn(), member)
+
+      assert has_element?(
+               member_view,
+               "[data-role=limit-sentence]",
+               "Agents stop replying if this install runs out of agent credits."
+             )
+
+      member_line = member_view |> element("[data-role=limit-sentence]") |> render()
+      refute member_line =~ ~r/[$€\d]/
+      refute member_line =~ "more than reserved"
     end
 
     test "at the ceiling the ceiling line replaces Raise limit", %{conn: conn, admin: admin} do
@@ -208,6 +269,8 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
       refute html =~ "$12.40"
       refute html =~ "$50"
       refute html =~ "used this month"
+      refute html =~ "more than reserved"
+      refute html =~ "Raise limit"
     end
 
     test "limit reached: the stopped line, Create aria-disabled with it as the description",
@@ -331,6 +394,8 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
       assert html =~ "Agents stop at your $50 monthly limit."
       refute html =~ "used this month"
       refute html =~ "$12"
+      refute html =~ "more than reserved"
+      refute html =~ "Raise limit"
     end
 
     test "limit reached below the ceiling: the stopped line and Raise limit", %{
