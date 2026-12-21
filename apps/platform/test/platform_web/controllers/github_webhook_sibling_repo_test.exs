@@ -41,7 +41,8 @@ defmodule PlatformWeb.GithubWebhookSiblingRepoTest do
         project_id: project.id,
         title: "Ships in a sibling repository",
         status: "in_review",
-        deploy_target: "production"
+        deploy_target: "production",
+        deploy_strategy: %{"type" => "pr_merge", "config" => %{"auto_merge" => false}}
       })
 
     {:ok, plan} = Tasks.create_plan(%{task_id: task.id, status: "approved"})
@@ -163,8 +164,7 @@ defmodule PlatformWeb.GithubWebhookSiblingRepoTest do
 
     log =
       capture_log(fn ->
-        conn = signed_github_post(conn, @github_webhook_path, payload)
-        assert conn.status == 201
+        assert signed_github_post(conn, @github_webhook_path, payload).status == 201
       end)
 
     [delivery] = assert_still_deploying(fixture).evidence["unmatched_repo_deliveries"]
