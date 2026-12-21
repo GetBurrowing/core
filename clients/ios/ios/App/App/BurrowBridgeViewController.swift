@@ -980,6 +980,9 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     }
 
     func signIn(to install: Install, then url: URL?) {
+        // WebLoadLog never carries a host (WebLoadTrace.swift), so the line
+        // says only whether this is the install on screen.
+        WebLoadLog.event("sign-in start current-install=\(install.host == currentInstall?.host) replacing=\(auth != nil)")
         // One sign-in sheet at a time: a second ASWebAuthenticationSession
         // over a live one does not present, and its callback never comes.
         auth?.cancel()
@@ -989,15 +992,27 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         auth = authSession
         session.beginSignIn(host: install.host)
         authSession.start { [weak self, weak authSession] result in
-            guard let self, let authSession, self.auth === authSession else { return }
+            guard let self, let authSession, self.auth === authSession else {
+                // A newer sign-in replaced this one (or the controller went
+                // away); its outcome is dropped here.
+                let outcome: String
+                switch result {
+                case .success: outcome = "success"
+                case .failure(let error): outcome = AuthSession.Failure.logKind(error)
+                }
+                WebLoadLog.event("sign-in outcome dropped: replaced by a newer sign-in outcome=\(outcome)")
+                return
+            }
             self.auth = nil
             self.session.endSignIn()
             switch result {
             case .success(let handoff):
+                WebLoadLog.event("sign-in outcome success")
                 self.loadTraced(URLRequest(url: handoff), reason: "sign-in-handoff")
                 // A fresh bearer: tell this install where to ring.
                 VoIPRegistrar.shared.registerWithSignedInInstalls()
-            case .failure:
+            case .failure(let error):
+                WebLoadLog.event("sign-in outcome \(AuthSession.Failure.logKind(error)); showing the picker")
                 self.presentPicker()
             }
         }
@@ -1065,6 +1080,8 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
             }
             return true
         case .startNativeLogin:
+            let inFlight = session.signingInHost == install.host
+            WebLoadLog.event("startNativeLogin cancelled=\(WebLoadLog.describe(action.request.url)) sign-in-in-flight=\(inFlight)")
             DispatchQueue.main.async {
                 // A handoff that did not take lands here; do not loop on it.
                 if let last = self.lastHandoffAt, Date().timeIntervalSince(last) < 15 {

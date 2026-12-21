@@ -313,6 +313,96 @@ defmodule PlatformWeb.AuthControllerAppLoginTest do
       provider_return(started)
     end
 
+    # Task 01a29473: the emailed-code login, every hop recycled as the
+    # browser carries the cookie: the sign-in page, a code requested, the
+    # mailed code redeemed, pocket-id's /lc/<code>, then the OIDC callback.
+    # `detour: true` takes the code page's "use another sign-in option or
+    # request a new code" link back to /auth/sign-in and asks again first.
+    # `repeat: true` submits the same code twice and walks the second answer.
+    defp email_code_sign_in(conn, user, opts \\ []) do
+      email_rig!(user)
+      page = conn |> recycle() |> get("/auth/sign-in")
+      assert html_response(page, 200) =~ "email-setup-request"
+      {sent, code} = request_code(page, user)
+
+      {sent, code} =
+        if opts[:detour] do
+          again = sent |> recycle() |> get("/auth/sign-in")
+          assert html_response(again, 200) =~ "email-setup-request"
+          request_code(again, user)
+        else
+          {sent, code}
+        end
+
+      completed = sent |> recycle() |> post("/auth/email/complete", %{code: code})
+      assert redirected_to(completed) =~ "https://issuer.example.com/lc/" <> @code
+      assert_received :provider_token_minted
+
+      completed =
+        if opts[:repeat] do
+          repeated = sent |> recycle() |> post("/auth/email/complete", %{code: code})
+          assert get_resp_header(repeated, "location") == get_resp_header(completed, "location")
+          refute_received :provider_token_minted
+          repeated
+        else
+          completed
+        end
+
+      provider_return(completed)
+    end
+
+    defp request_code(page, user) do
+      sent = page |> recycle() |> post("/auth/email/setup", %{email: user.email})
+      assert html_response(sent, 200) =~ "a code is on its way"
+
+      assert_receive {:mail_test_adapter, %{subject: "Your Burrow sign-in code"} = mail, _},
+                     2_000
+
+      [_, code] = Regex.run(~r/\n([A-Z2-7]{8})\n/, mail.text_body)
+      {sent, code}
+    end
+
+    # The bundled sign-in's mail and provider admin API, as
+    # sign_in_setup_controller_test.exs stubs them: a passkey-less account,
+    # so no IdP-config call and no sign-in notice.
+    defp email_rig!(user) do
+      saved = Application.fetch_env(:platform, Platform.Mail.System)
+
+      on_exit(fn ->
+        case saved do
+          {:ok, value} -> Application.put_env(:platform, Platform.Mail.System, value)
+          :error -> Application.delete_env(:platform, Platform.Mail.System)
+        end
+      end)
+
+      Application.put_env(:platform, Platform.Mail.System,
+        from: "Burrow <noreply@example.test>",
+        host: "smtp.example.test"
+      )
+
+      pid = self()
+
+      Req.Test.stub(Platform.SignInAdmin.PocketId, fn conn ->
+        case conn.request_path do
+          "/api/users/" <> sub when sub == user.oidc_sub ->
+            Req.Test.json(conn, %{
+              id: user.oidc_sub,
+              email: user.email,
+              emailVerified: true,
+              disabled: false
+            })
+
+          path ->
+            if String.ends_with?(path, "/webauthn-credentials") do
+              Req.Test.json(conn, [])
+            else
+              send(pid, :provider_token_minted)
+              Req.Test.json(conn, %{token: @code})
+            end
+        end
+      end)
+    end
+
     defp passkey_sign_in(conn) do
       started = conn |> recycle() |> post("/auth/passkey")
       assert redirected_to(started) =~ "https://issuer.example.com/authorize?"
@@ -354,6 +444,11 @@ defmodule PlatformWeb.AuthControllerAppLoginTest do
     end
 
     defp follow(conn, hops), do: {conn, Enum.reverse(hops)}
+
+    # The exchange answers with a `handoff` row in the same table; only the
+    # callback mints an `exchange` row.
+    defp exchange_codes,
+      do: Platform.Mobile.AppLoginCode |> Repo.all() |> Enum.count(&(&1.purpose == "exchange"))
 
     defp prompt?(conn),
       do:
@@ -426,6 +521,209 @@ defmodule PlatformWeb.AuthControllerAppLoginTest do
 
       pasted = get(build_conn(), "/auth/login") |> code_sign_in(handover_link())
       assert redirected_to(pasted, 302) == "/setup/connect-ai"
+    end
+
+    test "an app emailed-code sign-in lands in the app and its handoff is the prompt",
+         %{user: user} do
+      {verifier, challenge} = pkce()
+
+      callback = challenge |> app_login() |> email_code_sign_in(user)
+      assert redirected_to(callback, 302) =~ ~r{\Aburrow://auth/callback\?code=}
+      assert get_session(callback, :app_challenge) == nil
+
+      handoff = exchange!(callback, verifier)
+      assert URI.decode_query(handoff.query)["to"] == "/settings?passkey=add"
+      assert exchange_codes() == 1
+
+      {conn, hops} = build_conn() |> get(handoff.path <> "?" <> handoff.query) |> follow([])
+      assert hops == ["/settings?passkey=add"]
+      assert get_session(conn, :current_user_id) == user.id
+      assert prompt?(conn)
+    end
+
+    test "an app emailed-code sign-in that goes back to the sign-in page for a new code still lands in the app",
+         %{user: user} do
+      {verifier, challenge} = pkce()
+
+      callback = challenge |> app_login() |> email_code_sign_in(user, detour: true)
+      assert redirected_to(callback, 302) =~ ~r{\Aburrow://auth/callback\?code=}
+
+      handoff = exchange!(callback, verifier)
+      assert URI.decode_query(handoff.query)["to"] == "/settings?passkey=add"
+    end
+
+    test "an app emailed-code sign-in submitted twice lands in the app once and mints nothing twice",
+         %{user: user} do
+      {verifier, challenge} = pkce()
+
+      callback = challenge |> app_login() |> email_code_sign_in(user, repeat: true)
+      assert redirected_to(callback, 302) =~ ~r{\Aburrow://auth/callback\?code=}
+
+      handoff = exchange!(callback, verifier)
+      assert URI.decode_query(handoff.query)["to"] == "/settings?passkey=add"
+      assert exchange_codes() == 1
+    end
+
+    # The hidden fields of `selector`'s form on a rendered page.
+    defp form_fields(page, selector) do
+      page
+      |> html_response(200)
+      |> LazyHTML.from_document()
+      |> LazyHTML.query(selector <> " input[type=hidden]")
+      |> Map.new(fn input ->
+        {hd(LazyHTML.attribute(input, "name")), hd(LazyHTML.attribute(input, "value"))}
+      end)
+    end
+
+    # A form posted after the system dropped the sheet's browser session: no
+    # cookie, and CSRF enforced as in production (ConnTest skips it).
+    defp post_stale(path, fields) do
+      assert_error_sent(403, fn ->
+        build_conn()
+        |> put_private(:plug_skip_csrf_protection, false)
+        |> post(path, fields)
+      end)
+    end
+
+    defp links(body, selector),
+      do:
+        body |> LazyHTML.from_document() |> LazyHTML.query(selector) |> LazyHTML.attribute("href")
+
+    # Task 01a29473 stage 3: the person's real failure. The code was asked
+    # for, the person went to Mail, the system reclaimed the sheet's browser
+    # and with it the session cookie, so the code page's form failed CSRF.
+    # The 403's only way forward led to a challenge-less /auth/login, and the
+    # rest of the flow was a web sign-in inside the sheet.
+    test "an app emailed-code sign-in whose session was dropped starts again and lands in the app",
+         %{user: user} do
+      {verifier, challenge} = pkce()
+      email_rig!(user)
+      page = challenge |> app_login() |> recycle() |> get("/auth/sign-in")
+      {sent, stale_code} = request_code(page, user)
+
+      fields = sent |> form_fields("#email-setup-complete") |> Map.put("code", stale_code)
+      {403, _headers, body} = post_stale("/auth/email/complete", fields)
+      refute_received :provider_token_minted
+      assert exchange_codes() == 0
+
+      restart = "/auth/login?" <> URI.encode_query(app_challenge: challenge)
+      assert links(body, "#app-sign-in-expired a") == [restart]
+
+      login = get(build_conn(), restart)
+      assert redirected_to(login) == "/auth/sign-in"
+
+      callback = email_code_sign_in(login, user)
+      assert redirected_to(callback, 302) =~ ~r{\Aburrow://auth/callback\?code=}
+
+      handoff = exchange!(callback, verifier)
+      assert URI.decode_query(handoff.query)["to"] == "/settings?passkey=add"
+      assert exchange_codes() == 1
+    end
+
+    # The step in the original failure log: the session was already gone
+    # when the person asked for the code, so `POST /auth/email/setup` itself
+    # failed CSRF. Its hidden app_challenge field is what leads back.
+    test "an app sign-in whose session was dropped before the code was asked for starts again and lands in the app",
+         %{user: user} do
+      {verifier, challenge} = pkce()
+      email_rig!(user)
+      page = challenge |> app_login() |> recycle() |> get("/auth/sign-in")
+
+      fields = page |> form_fields("#email-setup-request") |> Map.put("email", user.email)
+      assert fields["app_challenge"] == challenge
+      {403, _headers, body} = post_stale("/auth/email/setup", fields)
+      refute_received {:mail_test_adapter, _, _}
+      refute_received :provider_token_minted
+
+      restart = "/auth/login?" <> URI.encode_query(app_challenge: challenge)
+      assert links(body, "#app-sign-in-expired a") == [restart]
+      refute body =~ "Return home"
+
+      # Styled like the sign-in page it replaces: same stylesheet, same theme.
+      sign_in = LazyHTML.from_document(html_response(page, 200))
+      expired = LazyHTML.from_document(body)
+
+      stylesheets = fn doc ->
+        doc
+        |> LazyHTML.query(~s(link[rel=stylesheet][href^="/assets/css/app.css"]))
+        |> Enum.count()
+      end
+
+      assert stylesheets.(sign_in) >= 1
+      assert stylesheets.(expired) == 1
+
+      theme = sign_in |> LazyHTML.query("html") |> LazyHTML.attribute("data-theme")
+      assert theme != []
+      assert expired |> LazyHTML.query("html") |> LazyHTML.attribute("data-theme") == theme
+
+      login = get(build_conn(), restart)
+      assert redirected_to(login) == "/auth/sign-in"
+
+      callback = email_code_sign_in(login, user)
+      assert redirected_to(callback, 302) =~ ~r{\Aburrow://auth/callback\?code=}
+
+      handoff = exchange!(callback, verifier)
+      assert URI.decode_query(handoff.query)["to"] == "/settings?passkey=add"
+      assert exchange_codes() == 1
+    end
+
+    test "an app sign-in's code page offers its new-code link back into the app sign-in",
+         %{user: user} do
+      {_verifier, challenge} = pkce()
+      email_rig!(user)
+      page = challenge |> app_login() |> recycle() |> get("/auth/sign-in")
+      {sent, _code} = request_code(page, user)
+
+      restart = "/auth/login?" <> URI.encode_query(app_challenge: challenge)
+      assert sent |> html_response(200) |> links("#sign-in-options > a") == [restart]
+    end
+
+    test "a stale form without a well-formed app challenge still gets the plain 403",
+         %{user: user} do
+      email_rig!(user)
+      page = get(build_conn(), "/auth/login") |> recycle() |> get("/auth/sign-in")
+      {sent, code} = request_code(page, user)
+      fields = sent |> form_fields("#email-setup-complete") |> Map.put("code", code)
+      refute Map.has_key?(fields, "app_challenge")
+
+      for fields <- [fields, Map.put(fields, "app_challenge", "not-s256")] do
+        {403, _headers, body} = post_stale("/auth/email/complete", fields)
+        assert links(body, "a") == ["/"]
+        assert body =~ "Return home"
+      end
+
+      refute_received :provider_token_minted
+    end
+
+    # Moore's negative case: the challenge only comes back when a request
+    # carries it. A plain /auth/login in a browser that began an app sign-in
+    # is a web sign-in, and its page carries no challenge.
+    test "a plain /auth/login after an app sign-in began in the same browser is a web sign-in",
+         %{user: user} do
+      {_verifier, challenge} = pkce()
+      login = challenge |> app_login() |> recycle() |> get("/auth/login")
+      assert redirected_to(login) == "/auth/sign-in"
+      assert get_session(login, :app_challenge) == nil
+
+      page = login |> recycle() |> get("/auth/sign-in")
+      refute html_response(page, 200) =~ "app_challenge"
+
+      callback = email_code_sign_in(login, user)
+      assert redirected_to(callback, 302) == "/settings?passkey=add"
+      assert Repo.aggregate(Platform.Mobile.AppLoginCode, :count) == 0
+    end
+
+    test "a web emailed-code sign-in lands on the prompt and never in the app", %{user: user} do
+      login = get(build_conn(), "/auth/login")
+      assert redirected_to(login) == "/auth/sign-in"
+
+      callback = email_code_sign_in(login, user)
+      assert redirected_to(callback, 302) == "/settings?passkey=add"
+      assert get_session(callback, :current_user_id) == user.id
+      assert Repo.aggregate(Platform.Mobile.AppLoginCode, :count) == 0
+
+      {conn, _hops} = follow(callback, [])
+      assert prompt?(conn)
     end
   end
 end

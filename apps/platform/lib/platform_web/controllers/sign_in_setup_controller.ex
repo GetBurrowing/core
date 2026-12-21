@@ -1,6 +1,7 @@
 defmodule PlatformWeb.SignInSetupController do
   use PlatformWeb, :controller
   alias Platform.SignIn.{EmailSetup, EmailSetupRateLimit}
+  alias PlatformWeb.AppSignInRestart
 
   def show(conn, _params) do
     if EmailSetup.enabled?(), do: page(conn), else: redirect(conn, to: "/auth/login")
@@ -113,7 +114,14 @@ defmodule PlatformWeb.SignInSetupController do
     end
   end
 
+  # Task 01a29473: inside a native app sign-in the page carries the app's
+  # challenge in every form and in its start-over link, so a sheet whose
+  # session the system dropped can still find its way back to the app sign-in
+  # (see `PlatformWeb.AppSignInRestart`). A web sign-in carries none.
   defp page(conn, opts \\ []) do
+    challenge = get_session(conn, :app_challenge)
+    app_restart = AppSignInRestart.login_path(challenge)
+
     conn
     |> put_resp_header("cache-control", "no-store")
     |> put_resp_header("referrer-policy", "no-referrer")
@@ -124,6 +132,8 @@ defmodule PlatformWeb.SignInSetupController do
       sent?: opts[:sent?] || false,
       error?: opts[:error?] || false,
       link_error?: opts[:link_error?] || false,
+      app_challenge: app_restart && challenge,
+      restart_path: app_restart || "/auth/sign-in",
       form: Phoenix.Component.to_form(%{})
     )
   end

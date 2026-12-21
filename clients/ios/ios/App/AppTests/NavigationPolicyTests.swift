@@ -56,6 +56,16 @@ final class NavigationPolicyTests: XCTestCase {
         XCTAssertEqual(NavigationPolicy.normalisedPath("/"), "/")
     }
 
+    /// An in-view /auth/sign-in is taken over, while the URL the sheet opens
+    /// with is never cancelled by the policy (it carries app_challenge).
+    func testTheSheetsOwnURLIsAllowedWhileAnInViewSignInIsTakenOver() {
+        XCTAssertEqual(policy.decide(url: URL(string: "https://burrow.example.net/auth/sign-in"), isMainFrame: true), .startNativeLogin)
+        let sheetURL = AuthSession.loginURL(host: "burrow.example.net", challenge: "x")
+        XCTAssertEqual(sheetURL.path, "/auth/login")
+        XCTAssertEqual(policy.decide(url: sheetURL, isMainFrame: true), .allow)
+        XCTAssertEqual(policy.decide(url: URL(string: "https://burrow.example.net/auth/login?app_challenge=x"), isMainFrame: true), .allow)
+    }
+
     func testAnotherHostsSignInStillOpensExternally() {
         XCTAssertEqual(policy.decide(url: URL(string: "https://burrow.example.org/auth/sign-in"), isMainFrame: true), .openExternally)
         XCTAssertEqual(policy.decide(url: URL(string: "https://burrow.example.net.evil.example/auth/sign-in"), isMainFrame: true), .openExternally)

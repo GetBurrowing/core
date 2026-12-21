@@ -398,7 +398,11 @@ defmodule PlatformWeb.AuthController do
   # single-use exchange code bound to the challenge and redirect to the app's
   # custom scheme. The scheme and path are fixed here, never taken from a
   # parameter, so this is not an open redirect. Anything else, including a
-  # holding user, lands exactly as before.
+  # holding user, lands exactly as before. The emailed-code sign-in reaches
+  # here too: `POST /auth/email/complete` signs in with the bundled identity
+  # provider, which returns to this callback with the challenge still in the
+  # session (task 01a29473; `PlatformWeb.AppSignInRestart` restores it after
+  # the sheet loses its session).
   defp admit_callback(conn, oidc_user, surface) do
     if game = game_login(conn) do
       case Platform.Games.admit_oidc(game, oidc_user) do

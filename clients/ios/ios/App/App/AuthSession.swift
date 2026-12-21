@@ -45,7 +45,22 @@ final class AuthSession: NSObject, ASWebAuthenticationPresentationContextProvidi
         case noCode
         case exchangeFailed(Int)
         case badResponse
+        /// The exchange answered 200 but the bearer did not reach the Keychain.
+        case keychainSaveFailed
         case couldNotStart
+
+        /// A fixed word for the log: never the code, verifier or bearer.
+        static func logKind(_ error: Error) -> String {
+            switch error {
+            case Failure.cancelled: return "cancelled"
+            case Failure.noCode: return "noCode"
+            case Failure.exchangeFailed(let status): return "exchangeFailed(\(status))"
+            case Failure.badResponse: return "badResponse"
+            case Failure.keychainSaveFailed: return "keychainSaveFailed"
+            case Failure.couldNotStart: return "couldNotStart"
+            default: return "other(\(WebLoadLog.describe(error)))"
+            }
+        }
     }
 
     private let install: Install
@@ -131,7 +146,7 @@ final class AuthSession: NSObject, ASWebAuthenticationPresentationContextProvidi
                 return completion(.failure(Failure.badResponse))
             }
             guard KeychainTokenStore.shared.store(token, for: host) else {
-                return completion(.failure(Failure.badResponse))
+                return completion(.failure(Failure.keychainSaveFailed))
             }
             WidgetCountsRefresher.refresh(host: host)
             IntentAppHooks.didSignIn(host: host)

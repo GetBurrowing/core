@@ -659,6 +659,23 @@ So the shell signs in natively:
 A main-frame load of the install's own `/auth/login` (the web app asking for a
 sign-in) is cancelled by `NavigationPolicy` and runs the native flow instead.
 
+**Emailed code, end to end.** On an install with the bundled sign-in service
+the sheet's `/auth/login?app_challenge=` shows the emailed-code page; the
+person asks for a code, reads it in Mail and submits it, and
+`POST /auth/email/complete` signs them in with the identity provider, which
+returns to `GET /auth/oidc/callback`. Because the session still holds the app
+challenge, that callback answers 302 to `burrow://auth/callback`, the sheet
+closes by itself, and steps 3 and 4 above follow (`GET /auth/app/handoff`).
+The session cookie lives only as long as the sheet's browser, so while the
+person is in Mail the system can reclaim it and take the challenge and the
+CSRF token with it; the code submit then failed with a 403 whose way forward
+was a plain web sign-in inside the sheet, and the app stayed signed out. Since
+task 01a29473 every form on that page carries the challenge in a hidden
+`app_challenge` field, its "use another sign-in option" link goes to
+`/auth/login?app_challenge=`, and a stale-form 403 that carries a challenge
+shows "This sign-in page expired" with a link back to the same place, so the
+person asks for a new code and the sheet still ends at `burrow://`.
+
 Never logged anywhere: the APNs device token, the bearer, login codes, the
 PKCE verifier.
 
