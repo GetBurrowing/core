@@ -37,6 +37,7 @@ import {createReconnectEscalation, parseThresholds} from "./lib/reconnect_escala
 import {createConnectionStatusView, fingerprint} from "./lib/connection_status_view"
 import {installInAppLinks} from "./lib/in_app_links"
 import {installNavPending} from "./lib/nav_pending"
+import {installOfflineNav} from "./lib/offline_nav"
 import {installTopBar} from "./lib/top_bar"
 import {installPressHold} from "./hooks/button_loading"
 import {installThemePreviewReceiver} from "./hooks/theme_preview_receiver"
@@ -82,6 +83,19 @@ installMeetingPresence(window, document)
 // tab's open_more_sheet before either sees it. Inert unless <html> carries
 // both data-native-duo and data-native-duo-open at the click.
 installDuoMorePage(window, document, () => liveSocket)
+
+// A tap on a live or in-app link while the socket is down would be a full
+// page load that throws away the reconnect in progress (task 01a296f2,
+// ./lib/offline_nav.js). Hold the last such tap and replay it once the main
+// view has rejoined. Capture phase, installed before the LiveSocket (whose
+// own handler would let the browser follow the href) and before nav_pending,
+// which it keeps marked through `hold`/`arm`/`release`.
+const offlineNav = installOfflineNav({
+  liveSocket: () => liveSocket,
+  onHold: el => navPending && navPending.hold(el),
+  onReplay: el => navPending && navPending.arm(el),
+  onDrop: el => navPending && navPending.release(el),
+})
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
@@ -145,7 +159,7 @@ document.addEventListener("touchstart", () => {}, {passive: true})
 // rolls back with a toast if the navigation fails or times out (8s). On
 // rollback, release LiveView's pending link so tapping again really retries:
 // LiveView ignores a click on the href it still believes is loading.
-installNavPending({
+const navPending = installNavPending({
   onRollback: () => {
     liveSocket.pendingLink = null
   },
@@ -290,7 +304,9 @@ new MutationObserver(() => connectionView.reassert()).observe(document.body, {
 })
 
 // connect if there are any LiveViews on the page
-installInAppLinks(liveSocket)
+installInAppLinks(liveSocket, document, window, {
+  holdIfDisconnected: (event, anchor, path) => offlineNav.holdIfDisconnected(event, anchor, path),
+})
 liveSocket.connect()
 
 // expose liveSocket on window for web console debug logs and latency simulation:
