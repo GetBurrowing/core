@@ -433,3 +433,83 @@ describe("nav_pending with a held tap", () => {
     expect(t.p.meetings.hasAttribute("data-nav-pending")).toBe(true)
   })
 })
+
+describe("offline_nav: phx-click JS navigate/patch", () => {
+  let t, navBtn, navIcon, mixedPatch, clientOnly, pushAndNav
+  beforeEach(() => {
+    t = setup()
+    const doc = t.p.doc
+    const btn = (value) => t.p.main.appendChild(new El(doc, "button", {attrs: {"phx-click": value}}))
+    navBtn = btn(JSON.stringify([["navigate", {href: "/tasks/abc"}]]))
+    navIcon = navBtn.appendChild(new El(doc, "span", {cls: ["hero-arrow-right"]}))
+    mixedPatch = btn(JSON.stringify([["hide", {to: "#menu"}], ["patch", {href: "/chat/b?tab=files", replace: true}]]))
+    clientOnly = btn(JSON.stringify([["toggle", {to: "#menu"}], ["add_class", {names: ["open"]}]]))
+    pushAndNav = btn(JSON.stringify([["push", {event: "save"}], ["navigate", {href: "/tasks"}]]))
+    // LiveView's own click binding runs the command list: exec_navigate and
+    // exec_patch call historyRedirect / pushHistoryPatch, which do a full
+    // load (recorded in ls.redirects) while disconnected.
+    t.win.addEventListener("click", (e) => {
+      const el = e.target.closest("[phx-click]")
+      if (!el) return
+      for (const [kind, args] of JSON.parse(el.getAttribute("phx-click"))) {
+        if (kind === "navigate") t.ls.historyRedirect(e, args.href, args.replace ? "replace" : "push", null, el)
+        if (kind === "patch") t.ls.pushHistoryPatch(e, args.href, args.replace ? "replace" : "push", el)
+      }
+    })
+  })
+
+  const rejoin = () => {
+    setConnected(t, true)
+    t.win.fire("phx:page-loading-stop", {kind: "initial"})
+    t.clock.run()
+  }
+
+  it("a navigate in a command list is held while disconnected and replayed once after the rejoin", () => {
+    setConnected(t, false)
+    const e = t.win.click(navBtn)
+    expect(e.defaultPrevented).toBe(true)
+    expect(leftPage(t)).toEqual([])
+    rejoin()
+    t.win.fire("phx:page-loading-stop", {kind: "redirect"})
+    t.clock.run()
+    expect(t.ls.navs).toEqual([{kind: "redirect", href: "https://app.test/tasks/abc", linkState: "push", targetEl: navBtn}])
+  })
+
+  it("a patch in a mixed list is held and replayed through pushHistoryPatch with its replace state", () => {
+    setConnected(t, false)
+    expect(t.win.click(mixedPatch).defaultPrevented).toBe(true)
+    expect(leftPage(t)).toEqual([])
+    rejoin()
+    expect(t.ls.navs).toEqual([{kind: "patch", href: "https://app.test/chat/b?tab=files", linkState: "replace", targetEl: mixedPatch}])
+  })
+
+  it("a click on a child inside a phx-click navigate button is held", () => {
+    setConnected(t, false)
+    expect(t.win.click(navIcon).defaultPrevented).toBe(true)
+    expect(leftPage(t)).toEqual([])
+    expect(t.offline.held().anchor).toBe(navBtn)
+  })
+
+  it("the last tap wins across links and JS navigations", () => {
+    setConnected(t, false)
+    t.win.click(navBtn)
+    t.win.click(t.p.meetings)
+    rejoin()
+    expect(t.ls.navs.map((n) => n.href)).toEqual(["https://app.test/meetings"])
+  })
+
+  it("pure client ops are not held, and a list that also pushes is left to offline_guard", () => {
+    setConnected(t, false)
+    expect(t.win.click(clientOnly).defaultPrevented).toBe(false)
+    expect(t.offline.held()).toBe(null)
+    t.win.click(pushAndNav)
+    expect(t.offline.held()).toBe(null)
+  })
+
+  it("a connected JS navigate passes through untouched", () => {
+    const e = t.win.click(navBtn)
+    expect(e.defaultPrevented).toBe(false)
+    expect(t.offline.held()).toBe(null)
+    expect(t.ls.navs).toEqual([{kind: "redirect", href: "/tasks/abc", linkState: "push", targetEl: navBtn}])
+  })
+})

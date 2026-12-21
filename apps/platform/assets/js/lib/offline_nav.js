@@ -15,7 +15,13 @@
 // nav_pending.js) looks at plain clicks on
 //   * live links, `a[data-phx-link]` ("patch" or "redirect"), and
 //   * the in-app links in_app_links.js handles, `a[data-in-app-link="path"]`
-//     (same origin, not a raw asset).
+//     (same origin, not a raw asset), and
+//   * a phx-click whose JS command list runs `navigate` or `patch` (on the
+//     clicked element or a parent, as LiveView resolves it). LiveView's
+//     exec_navigate/exec_patch call historyRedirect/pushHistoryPatch, which
+//     fall back to a full page load while disconnected, exactly like a link.
+//     A list that also pushes is left to offline_guard.js (it gets the
+//     offline toast); a list of pure client ops is never held.
 // While the main view is not connected (`liveSocket.isConnected()` false, or
 // no `[data-phx-main].phx-connected`), it calls preventDefault and
 // stopImmediatePropagation and HOLDS one navigation. The last tap wins. When
@@ -59,11 +65,51 @@ export function mainConnected(liveSocket, doc) {
 
 // Reads the click into a navigation, or null when it is not one this module
 // may hold.
+// The last navigate/patch op of a phx-click JS command list, or null when the
+// list has none, also pushes, or is not a command list.
+export function jsNavigation(value) {
+  const v = typeof value === "string" ? value.trim() : ""
+  if (!v.startsWith("[")) return null
+  let ops
+  try {
+    ops = JSON.parse(v)
+  } catch (_e) {
+    return null
+  }
+  if (!Array.isArray(ops)) return null
+  let nav = null
+  for (const op of ops) {
+    if (!Array.isArray(op)) continue
+    const [kind, args] = op
+    if (kind === "push") return null
+    if ((kind === "navigate" || kind === "patch") && args && typeof args.href === "string") {
+      nav = {kind: kind === "patch" ? "patch" : "redirect", href: args.href, replace: !!args.replace}
+    }
+  }
+  return nav
+}
+
+function clickNavigation(t, win) {
+  const el = t.closest("[phx-click]")
+  if (!el) return null
+  const nav = jsNavigation(el.getAttribute("phx-click"))
+  if (!nav) return null
+  let url
+  try {
+    url = new URL(nav.href, win.location.href)
+  } catch (_e) {
+    return null
+  }
+  if (url.origin !== win.location.origin || !/^https?:$/.test(url.protocol)) return null
+  return {anchor: el, kind: nav.kind, href: url.href, linkState: nav.replace ? "replace" : "push"}
+}
+
 export function navigationFor(e, win) {
   const t = e && e.target
   if (!t || typeof t.closest !== "function") return null
   const anchor = t.closest(`${LIVE_LINK_SELECTOR}, ${IN_APP_SELECTOR}`)
-  if (!anchor || opensElsewhere(anchor)) return null
+  if (!anchor) return clickNavigation(t, win)
+  if (opensElsewhere(anchor)) return null
   const href = anchor.getAttribute("href")
   if (!href || href.startsWith("#")) return null
   let url
