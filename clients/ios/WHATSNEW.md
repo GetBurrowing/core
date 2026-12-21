@@ -4,6 +4,20 @@ The top `## v<version>` section is sent as the build's "What to Test" by
 `scripts/set_testflight_notes.py`. It must match project.yml's
 MARKETING_VERSION, and it is capped at 4000 characters.
 
+## v1.4: signing in by emailed code
+New in this build:
+- On the page where you enter your emailed code, "Use another sign-in option" now opens the sign-in sheet, so you can pick another way in instead of being stuck on the code page.
+- After you sign out and back in, calls to this iPhone ring again.
+- Signing in with an emailed code now finishes in the app. You land in your Burrow signed in, not just signed in on the web page inside the sign-in sheet.
+- The sign-in and code pages scroll on short screens (a folded phone, or with the keyboard up), so you can always reach the code field and the Continue button.
+- If the sign-in sheet loses its place, for example after you switch to Mail for the code, you get a "This sign-in page expired" page with a "Start sign-in again" button instead of a dead end.
+
+Please try:
+1. If the emailed-code page opens inside the app (from a link in chat, for example), tap "Use another sign-in option". The sign-in sheet should open, and you should stay in Burrow.
+2. Sign in, then have someone call you from a direct message. Your iPhone should ring.
+3. Sign in to a hosted install with an emailed code using the normal sign-in button. The app should open signed in.
+4. Do it again, but switch to Mail to fetch the code and leave the app in the background for more than 40 seconds before entering it. You should still end up signed in to the app.
+
 ## v1.4: Pocket TTS reads replies on this iPhone
 New in this build:
 - Reply voice can now be Pocket TTS, a natural-sounding voice that runs entirely on this iPhone. It is offered on iPhones with iOS 27 and enough memory; on others the list is unchanged.
