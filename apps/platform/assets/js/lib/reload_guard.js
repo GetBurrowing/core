@@ -20,6 +20,16 @@
 // `retryMs`. Once nothing is busy, a still-needed reload proceeds exactly as
 // LiveView asked for it (the original method, same arguments). If the view
 // recovered in the meantime, nothing happens.
+//
+// OFFLINE OR HIDDEN (task 01a296f2 stage 1). The same hold applies while the
+// page is offline (`!navigator.onLine`) or hidden (`document.visibilityState
+// === "hidden"`): a reload then lands on the browser's offline error page, or
+// throws away a backgrounded phone's page for nothing. The reload is held
+// (no disconnect, so Phoenix keeps reconnecting and a rejoin cancels it) and
+// goes ahead unchanged once the page is online and visible again: `online`
+// and `visibilitychange` re-check at once. A server "disconnect" broadcast
+// closes the socket with 1000 like any failsafe, so it reloads exactly as
+// before when the page is online and visible, and on return otherwise.
 
 export function installReloadGuard(liveSocket, opts = {}) {
   const isBusy = opts.isBusy || (() => false)
@@ -27,6 +37,12 @@ export function installReloadGuard(liveSocket, opts = {}) {
   const setT = opts.setTimeout || ((fn, ms) => setTimeout(fn, ms))
   const clearT = opts.clearTimeout || ((t) => clearTimeout(t))
   const log = opts.log || ((...args) => console.warn(...args))
+  const isOnline = opts.isOnline || (() => typeof navigator === "undefined" || navigator.onLine !== false)
+  const isHidden = opts.isHidden || (() => typeof document !== "undefined" && document.visibilityState === "hidden")
+  const win = opts.win || (typeof window !== "undefined" ? window : null)
+  const doc = opts.doc || (typeof document !== "undefined" ? document : null)
+  const away = () => !isOnline() || isHidden()
+  const held = () => isBusy() || away()
 
   const original = liveSocket.reloadWithJitter
   let deferred = null
@@ -67,17 +83,34 @@ export function installReloadGuard(liveSocket, opts = {}) {
       schedule(retryMs)
       return
     }
+    if (away()) {
+      schedule(retryMs)
+      return
+    }
     deferred = null
     original.apply(liveSocket, args)
   }
 
   liveSocket.reloadWithJitter = function guardedReloadWithJitter(view, ...rest) {
-    if (!isBusy()) return original.call(liveSocket, view, ...rest)
-    if (!deferred) log("[large-upload] LiveView asked to reload the page; held while an upload is running")
+    if (!held()) return original.call(liveSocket, view, ...rest)
+    const busy = isBusy()
+    if (!deferred) {
+      log(
+        busy
+          ? "[large-upload] LiveView asked to reload the page; held while an upload is running"
+          : "[lv-socket] LiveView asked to reload the page; held while offline or hidden",
+      )
+    }
     deferred = { view, args: [view, ...rest] }
-    nudgeReconnect()
+    if (busy) nudgeReconnect()
     schedule(retryMs)
   }
+
+  const recheck = () => {
+    if (deferred && !away()) schedule(0)
+  }
+  if (win && typeof win.addEventListener === "function") win.addEventListener("online", recheck)
+  if (doc && typeof doc.addEventListener === "function") doc.addEventListener("visibilitychange", recheck)
 
   return {
     // Re-check now (an upload just finished or failed).
@@ -92,6 +125,8 @@ export function installReloadGuard(liveSocket, opts = {}) {
       timer = null
       deferred = null
       liveSocket.reloadWithJitter = original
+      if (win && typeof win.removeEventListener === "function") win.removeEventListener("online", recheck)
+      if (doc && typeof doc.removeEventListener === "function") doc.removeEventListener("visibilitychange", recheck)
     },
   }
 }

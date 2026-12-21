@@ -12,6 +12,8 @@
 // cancels the failed ref and stages a copy of the same File.
 
 import { inlineMaxFromDom, partitionFiles, routeFiles, stagedFiles } from "./hooks/large_upload"
+import { toast } from "./lib/status_toast"
+import { guardOffline } from "./lib/offline_guard"
 
 const COMPOSE_FORM_ID = "compose-form"
 const REMEMBERED_MAX = 50
@@ -98,35 +100,10 @@ export function attachedToastText(count) {
 
 // A short status toast above the composer ("Image attached"). The message
 // pill's Copy (hooks/message_gestures.js) reuses it with its own id, a
-// `data-role` e2e can find, and its own duration.
-export function toast(text, { id = "attach-toast", role = null, ms = 2500 } = {}) {
-  if (typeof document === "undefined") return
-  let el = document.getElementById(id)
-  if (!el) {
-    el = document.createElement("div")
-    el.id = id
-    if (role) el.dataset.role = role
-    el.setAttribute("role", "status")
-    el.className =
-      "pointer-events-none fixed inset-x-0 z-50 mx-auto w-max rounded-box bg-base-content px-3 py-1.5 text-sm text-base-100 shadow-lg"
-    document.body.appendChild(el)
-  }
-  // Just above the composer, whatever its height. The tray that this toast
-  // announces grows the composer a moment later, so place it again then.
-  const place = () => {
-    const form = document.getElementById(COMPOSE_FORM_ID)
-    const top = form ? form.getBoundingClientRect().top : window.innerHeight - 140
-    el.style.bottom = `${Math.max(window.innerHeight - top + 8, 8)}px`
-  }
-  place()
-  setTimeout(place, 250)
-  el.textContent = text
-  el.hidden = false
-  clearTimeout(el._timer)
-  el._timer = setTimeout(() => {
-    el.hidden = true
-  }, ms)
-}
+// `data-role` e2e can find, and its own duration. It lives in
+// ./lib/status_toast.js now, shared with the offline guard (task 01a296f2
+// stage 3); re-exported here so existing imports keep working.
+export { toast }
 
 // Delegated click on a failed thumbnail's retry glyph. Installed once; the
 // hook passed in is the one that pushes (the composer's ComposeInput).
@@ -134,6 +111,8 @@ let retryHook = null
 let retryInstalled = false
 
 export function retry(hook, ref) {
+  // Offline: hold the change back with the toast (task 01a296f2, ./lib/offline_guard.js).
+  if (guardOffline()) return true
   // A transport-failed item (a socket drop interrupted it) is the server's
   // `:attach_failed`, not a LiveView entry.
   const failed = failedFiles.get(ref)

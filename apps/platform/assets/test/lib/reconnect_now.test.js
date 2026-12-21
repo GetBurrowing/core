@@ -1,0 +1,240 @@
+import {describe, it, expect, beforeEach} from "vitest"
+import {installReconnectNow, MIN_GAP_MS, FRESH_OPEN_MS} from "../../js/lib/reconnect_now.js"
+
+/**
+ * Reconnect at once on foreground and network return (task 01a296f2 stage 2,
+ * fixed after review). The fake socket mirrors the Phoenix Socket parts the
+ * module touches: conn + connectionState/isConnected, closeWasClean,
+ * reconnectTimer.reset, transport / replaceTransport / primaryPassedHealthCheck
+ * / getSession (the LongPoll fallback), and connect() -> transportConnect().
+ */
+
+class FakeWebSocket {}
+class FakeLongPoll {}
+
+function fakeConn(readyState) {
+  const conn = {
+    readyState, // "connecting" | "open" | "closed"
+    closed: 0,
+    closeEvents: [],
+    close() {
+      conn.closed += 1
+      conn.readyState = "closed"
+      // LongPoll.close() defaults to code 1000; whatever onclose is set gets it.
+      conn.onclose({code: 1000})
+    },
+  }
+  return conn
+}
+
+function fakeSocket(clock) {
+  const s = {
+    transport: FakeWebSocket,
+    conn: fakeConn("closed"),
+    closeWasClean: false,
+    primaryPassedHealthCheck: true,
+    session: {},
+    connects: 0,
+    opens: [],
+    resets: 0,
+    socketCloses: [],
+    connectionState() {
+      return this.conn ? this.conn.readyState : "closed"
+    },
+    isConnected() {
+      return this.connectionState() === "open"
+    },
+    reconnectTimer: {
+      reset() {
+        s.resets += 1
+      },
+    },
+    getSession(key) {
+      return s.session[key] || null
+    },
+    replaceTransport(t) {
+      s.closeWasClean = true
+      s.transport = t
+    },
+    transportConnect() {
+      s.closeWasClean = false
+      s.conn = fakeConn("connecting")
+      s.conn.onclose = (e) => s.socketCloses.push(e.code)
+      s.opens.push({at: clock.t, transport: s.transport})
+    },
+    connect() {
+      if (s.conn) return
+      s.connects += 1
+      s.transportConnect()
+    },
+  }
+  s.conn.onclose = (e) => s.socketCloses.push(e.code)
+  return s
+}
+
+function fakeTarget() {
+  const listeners = {}
+  return {
+    visibilityState: "visible",
+    addEventListener: (t, fn) => (listeners[t] ||= []).push(fn),
+    removeEventListener: (t, fn) => {
+      listeners[t] = (listeners[t] || []).filter((f) => f !== fn)
+    },
+    fire: (t, e = {}) => (listeners[t] || []).forEach((fn) => fn(e)),
+  }
+}
+
+describe("reconnect_now", () => {
+  let socket, win, doc, clock, held, api
+  beforeEach(() => {
+    clock = {t: 10_000}
+    socket = fakeSocket(clock)
+    win = fakeTarget()
+    doc = fakeTarget()
+    held = false
+    api = installReconnectNow({
+      socket: () => socket,
+      win,
+      doc,
+      now: () => clock.t,
+      isHeld: () => held,
+      WebSocketClass: FakeWebSocket,
+    })
+  })
+
+  it("`online` while disconnected makes exactly one connect, with the backoff reset", () => {
+    win.fire("online")
+    expect(socket.connects).toBe(1)
+    expect(socket.resets).toBe(1)
+  })
+
+  it("the old conn is dropped without its close reaching the socket", () => {
+    socket.conn = fakeConn("connecting")
+    socket.conn.onclose = (e) => socket.socketCloses.push(e.code)
+    socket.transport = FakeLongPoll
+    clock.t += 5000
+    win.fire("online")
+    expect(socket.socketCloses).toEqual([])
+    expect(socket.connects).toBe(1)
+  })
+
+  it("three events within 1 s make one connect", () => {
+    win.fire("online")
+    socket.conn.readyState = "closed" // the attempt failed fast
+    clock.t += 300
+    doc.fire("visibilitychange")
+    clock.t += 300
+    doc.fire("resume")
+    expect(socket.connects).toBe(1)
+
+    clock.t += MIN_GAP_MS
+    doc.fire("resume")
+    expect(socket.connects).toBe(2)
+  })
+
+  it("an event while connected, or during a fresh websocket open, makes none", () => {
+    socket.conn.readyState = "open"
+    win.fire("online")
+    doc.fire("resume")
+    expect(socket.connects).toBe(0)
+
+    // Phoenix's own backoff retry started a websocket open just now.
+    socket.conn = null
+    socket.connect()
+    socket.connects = 0
+    clock.t += FRESH_OPEN_MS - 1
+    win.fire("online")
+    doc.fire("visibilitychange")
+    expect(socket.connects).toBe(0)
+  })
+
+  it("a websocket stuck in connecting for longer than a fresh open is retried", () => {
+    socket.conn = null
+    socket.connect()
+    socket.connects = 0
+    clock.t += FRESH_OPEN_MS + 1
+    win.fire("online")
+    expect(socket.connects).toBe(1)
+  })
+
+  describe("after the LongPoll fallback (closeAndRetry leaves readyState connecting)", () => {
+    beforeEach(() => {
+      socket.transport = FakeLongPoll
+      socket.conn = fakeConn("connecting")
+      socket.conn.onclose = (e) => socket.socketCloses.push(e.code)
+      socket.transportConnect = ((orig) =>
+        function () {
+          return orig.apply(this, arguments)
+        })(socket.transportConnect)
+      clock.t += 300 // a LongPoll retry is always "connecting"; age does not matter
+    })
+
+    it("online gives exactly one attempt, back on the websocket transport", () => {
+      win.fire("online")
+      expect(socket.connects).toBe(1)
+      expect(socket.opens.at(-1).transport).toBe(FakeWebSocket)
+      expect(socket.socketCloses).toEqual([])
+    })
+
+    it("a three-event burst still gives one", () => {
+      win.fire("online")
+      clock.t += 200
+      doc.fire("resume")
+      clock.t += 200
+      doc.fire("visibilitychange")
+      expect(socket.connects).toBe(1)
+    })
+
+    it("a memorized fallback (the websocket never worked here) stays on LongPoll", () => {
+      socket.session["phx:fallback:LongPoll"] = "true"
+      win.fire("online")
+      expect(socket.connects).toBe(1)
+      expect(socket.opens.at(-1).transport).toBe(FakeLongPoll)
+    })
+
+    it("a page whose websocket never passed the health check stays on LongPoll", () => {
+      socket.primaryPassedHealthCheck = false
+      win.fire("online")
+      expect(socket.opens.at(-1).transport).toBe(FakeLongPoll)
+    })
+  })
+
+  it("a clean close (a deliberate disconnect) makes none", () => {
+    socket.closeWasClean = true
+    win.fire("online")
+    doc.fire("resume")
+    expect(socket.connects).toBe(0)
+  })
+
+  it("resume and visible each reconnect; pageshow (LiveView reloads on a bfcache restore) and hidden do not", () => {
+    const fire = [() => doc.fire("resume"), () => doc.fire("visibilitychange")]
+    for (const f of fire) {
+      socket.conn.readyState = "closed"
+      clock.t += MIN_GAP_MS
+      f()
+    }
+    expect(socket.connects).toBe(2)
+
+    socket.conn.readyState = "closed"
+    clock.t += MIN_GAP_MS
+    win.fire("pageshow", {persisted: true})
+    doc.visibilityState = "hidden"
+    doc.fire("visibilitychange")
+    expect(socket.connects).toBe(2)
+  })
+
+  it("does nothing while reload_guard holds a busy upload", () => {
+    held = true
+    win.fire("online")
+    expect(socket.connects).toBe(0)
+    held = false
+    win.fire("online")
+    expect(socket.connects).toBe(1)
+  })
+
+  it("dispose removes the listeners", () => {
+    api.dispose()
+    win.fire("online")
+    expect(socket.connects).toBe(0)
+  })
+})

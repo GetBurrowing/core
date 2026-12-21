@@ -1,3 +1,4 @@
+import {guardOffline} from "../lib/offline_guard"
 /**
  * MarkdownEditor hook — sends content updates to the LiveView
  * for server-side markdown rendering and live preview.
@@ -40,6 +41,7 @@ const MarkdownEditor = {
     })
 
     this._save = () => {
+      if (guardOffline()) return
       this.pushEvent("save_page", { content: this.el.value })
     }
   },

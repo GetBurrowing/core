@@ -26,7 +26,7 @@ export function installInAppLinks(
   liveSocket,
   doc = document,
   win = window,
-  { openImageLayer = defaultOpenImageLayer } = {},
+  { openImageLayer = defaultOpenImageLayer, holdIfDisconnected = () => false } = {},
 ) {
   const onClick = (event) => {
     const clickedAnchor = event.target.closest?.("a[href]")
@@ -60,6 +60,11 @@ export function installInAppLinks(
       })
       return
     }
+    // While the socket is down, historyRedirect falls back to Browser.redirect,
+    // a full page load that restarts the reconnect. offline_nav.js normally
+    // holds these taps in its capture listener before they get here; this is
+    // the same hold for any that arrive anyway (task 01a296f2 stage 1).
+    if (holdIfDisconnected(event, anchor, path)) return
     if (liveSocket && typeof liveSocket.historyRedirect === "function") {
       // Cross-LiveView navigation; LiveView falls back to a same-window
       // redirect when the destination cannot be mounted as a LiveView.

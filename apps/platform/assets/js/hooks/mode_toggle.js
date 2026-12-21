@@ -1,3 +1,4 @@
+import {guardOffline} from "../lib/offline_guard"
 /**
  * ModeToggle hook — the desktop sidebar's theme mode row, `#mode-toggle`
  * (Burrow redesign 22 stage 1; master-desktop.html L588).
@@ -47,6 +48,7 @@ const ModeToggle = {
   },
 
   flip() {
+    if (guardOffline()) return
     const current = currentTheme()
     const next = {preset: current.preset, mode: nextMode(current.resolved || current.mode)}
 

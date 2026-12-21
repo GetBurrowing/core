@@ -37,6 +37,10 @@ import {createReconnectEscalation, parseThresholds} from "./lib/reconnect_escala
 import {createConnectionStatusView, fingerprint} from "./lib/connection_status_view"
 import {installInAppLinks} from "./lib/in_app_links"
 import {installNavPending} from "./lib/nav_pending"
+import {installOfflineNav} from "./lib/offline_nav"
+import {installReconnectNow} from "./lib/reconnect_now"
+import {installOfflineGuard} from "./lib/offline_guard"
+import {installCatchUp} from "./lib/catch_up"
 import {installTopBar} from "./lib/top_bar"
 import {installPressHold} from "./hooks/button_loading"
 import {installThemePreviewReceiver} from "./hooks/theme_preview_receiver"
@@ -82,6 +86,26 @@ installMeetingPresence(window, document)
 // tab's open_more_sheet before either sees it. Inert unless <html> carries
 // both data-native-duo and data-native-duo-open at the click.
 installDuoMorePage(window, document, () => liveSocket)
+
+// A tap on a live or in-app link while the socket is down would be a full
+// page load that throws away the reconnect in progress (task 01a296f2,
+// ./lib/offline_nav.js). Hold the last such tap and replay it once the main
+// view has rejoined. Capture phase, installed before the LiveSocket (whose
+// own handler would let the browser follow the href) and before nav_pending,
+// which it keeps marked through `hold`/`arm`/`release`.
+const offlineNav = installOfflineNav({
+  liveSocket: () => liveSocket,
+  onHold: el => navPending && navPending.hold(el),
+  onReplay: el => navPending && navPending.arm(el),
+  onDrop: el => navPending && navPending.release(el),
+})
+
+// While the socket is down LiveView drops every push without a word, and the
+// thread reply composer cleared its own text on submit. Block a phx-submit or
+// a pushing phx-click with a quiet "You're offline" toast instead, before
+// LiveView or the composer's own submit listener sees it (task 01a296f2
+// stage 3, ./lib/offline_guard.js). Hooks call guardOffline() from it too.
+installOfflineGuard({liveSocket: () => liveSocket})
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
@@ -145,7 +169,7 @@ document.addEventListener("touchstart", () => {}, {passive: true})
 // rolls back with a toast if the navigation fails or times out (8s). On
 // rollback, release LiveView's pending link so tapping again really retries:
 // LiveView ignores a click on the href it still believes is loading.
-installNavPending({
+const navPending = installNavPending({
   onRollback: () => {
     liveSocket.pendingLink = null
   },
@@ -219,8 +243,22 @@ const LOST_STATES = new Set(["pending", "reconnecting", "escalated"])
 function reconnecting() {
   return LOST_STATES.has(escalation.getState().state)
 }
+// Catch up without moving the reader (task 01a296f2 stage 4,
+// ./lib/catch_up.js): the rejoin's patch jumped the timeline to the bottom.
+// Snapshot the reading position and focus when the connection is lost (and
+// again as the rejoin starts), and put them back once the view has rejoined.
+// Open inline threads come back collapsed (the server's expanded_threads is
+// reset by the remount), so catch_up reopens them with the event the thread
+// chip sends.
+const catchUp = installCatchUp({
+  reopenThread: (id, el) =>
+    liveSocket.execJS(el, JSON.stringify([["push", {event: "toggle_inline_thread", value: {"message-id": id}}]])),
+})
 function lose(kind) {
-  if (!reconnecting()) lossFingerprint = fingerprint(document)
+  if (!reconnecting()) {
+    lossFingerprint = fingerprint(document)
+    catchUp.snapshot()
+  }
   escalation.socketLost(kind)
 }
 
@@ -230,7 +268,10 @@ liveSocket.socket.onClose(_e => {
     lose("client")
     return
   }
-  if (!reconnecting()) lossFingerprint = fingerprint(document)
+  if (!reconnecting()) {
+    lossFingerprint = fingerprint(document)
+    catchUp.snapshot()
+  }
   escalation.socketClosed("client")
 })
 liveSocket.socket.onError(_e => {
@@ -239,6 +280,9 @@ liveSocket.socket.onError(_e => {
 })
 window.addEventListener("phx:page-loading-start", info => {
   const detail = info.detail || {}
+  // The rejoin is starting: take the position the reader has now, including
+  // any reading done while offline, before the join patch lands.
+  if (detail.kind === "initial" && reconnecting()) catchUp.snapshot()
   if (detail.kind !== "error" || liveSocket.isUnloaded()) return
   if (detail.errorKind === "server") {
     lose("server")
@@ -255,6 +299,7 @@ window.addEventListener("phx:page-loading-stop", _info => {
   escalation.recovered({changed})
   lossFingerprint = null
   if (changed) connectionView.settle()
+  catchUp.restore()
 })
 window.addEventListener("offline", () => escalation.offline())
 // The AI disclosure (task 01a1934d stage 5): the server held the space
@@ -279,6 +324,16 @@ window.addEventListener("online", () => {
   const connected = liveSocket.isConnected() && document.querySelector("[data-phx-main].phx-connected") !== null
   escalation.online({connected})
 })
+// Reconnect at once when the network returns or the app comes back to the
+// foreground, instead of waiting for the next backoff tick (up to 5 s).
+// Installed after the escalation listeners above, so the indicator has
+// already been told about the resume when the attempt starts (task 01a296f2
+// stage 2, ./lib/reconnect_now.js). Skipped while reload_guard holds a reload
+// for a running upload: its own nudge owns the socket then.
+installReconnectNow({
+  socket: () => liveSocket.getSocket(),
+  isHeld: () => reloadGuard.pending() && uploadManager.isBusy(),
+})
 
 // #connection-status is phx-update="ignore", but LiveView still merges data-*
 // attributes from the server render onto it, which would reset data-state to
@@ -290,7 +345,9 @@ new MutationObserver(() => connectionView.reassert()).observe(document.body, {
 })
 
 // connect if there are any LiveViews on the page
-installInAppLinks(liveSocket)
+installInAppLinks(liveSocket, document, window, {
+  holdIfDisconnected: (event, anchor, path) => offlineNav.holdIfDisconnected(event, anchor, path),
+})
 liveSocket.connect()
 
 // expose liveSocket on window for web console debug logs and latency simulation:

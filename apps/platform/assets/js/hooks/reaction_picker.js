@@ -1,3 +1,4 @@
+import {guardOffline} from "../lib/offline_guard"
 /**
  * ReactionPicker hook — the ~1,850-emoji picker's whole client surface: the
  * categorised inventory built ONCE, the search field, the ranked result list,
@@ -1165,6 +1166,7 @@ const ReactionPicker = {
   _react(emoji) {
     const messageId = this.picker && this.picker.dataset.messageId
     if (!messageId || !emoji) return
+    if (guardOffline()) return
 
     // HYPHENATED KEY. See the moduledoc: "message_id" does not match the
     // server's clause and falls through to a FunctionClauseError.

@@ -41,6 +41,15 @@
 // the location now IS that path, the failure toast is withdrawn, so the page
 // never shows the destination beside "Couldn't open" it.
 //
+// HELD TAPS (task 01a296f2 stage 1). While the socket is down, offline_nav.js
+// holds the tap instead of letting the browser do a full page load, and stops
+// the click before this module's own listener sees it. It calls `hold(el)`
+// instead: the control is marked pending exactly as for a live tap, but no
+// timeout runs, so a reconnect that takes longer than 8 s never rolls the tab
+// back with a failure toast. `arm(el)` starts the 8 s timeout when the held
+// navigation is actually replayed; `release(el)` drops a held tap that a later
+// one superseded.
+//
 // `onRollback` lets app.js release LiveView's pending link so "Try again"
 // is a real retry (LiveView ignores a click on the href it is still loading).
 
@@ -167,10 +176,17 @@ export function installNavPending({
     }
   }
 
-  function start(el) {
+  function arm(p) {
+    if (p.timer == null) p.timer = setTimer(() => rollback("timeout"), timeoutMs)
+  }
+
+  function start(el, {held = false} = {}) {
     const path = pathOf(el.getAttribute("href"), win.location.href)
     if (!path) return
-    if (pending && pending.el === el) return
+    if (pending && pending.el === el) {
+      if (!held) arm(pending)
+      return
+    }
     clear()
     rolledBackPath = null
 
@@ -184,8 +200,10 @@ export function installNavPending({
     for (const m of marked) m.setAttribute("data-nav-pending", "")
 
     pending = {el, path, label: controlLabel(el), marked, yielded, timer: null}
-    pending.timer = setTimer(() => rollback("timeout"), timeoutMs)
+    if (!held) arm(pending)
   }
+
+  const navControl = (el) => (el && typeof el.matches === "function" && el.matches(NAV_CONTROL_SELECTOR) ? el : null)
 
   const onClick = (e) => {
     if (!plainClick(e)) return
@@ -219,6 +237,19 @@ export function installNavPending({
 
   return {
     pending: () => pending,
+    // A tap offline_nav.js is holding while the socket is down: marked, no timer.
+    hold(el) {
+      if (navControl(el)) start(el, {held: true})
+    },
+    // The held tap is being replayed: its timeout starts now.
+    arm(el) {
+      if (pending && pending.el === el) arm(pending)
+      else if (navControl(el) && el.isConnected) start(el)
+    },
+    // A held tap a later tap superseded (that tap's hold clears it anyway).
+    release(el) {
+      if (pending && pending.el === el && pending.timer == null) clear()
+    },
     dispose() {
       clear()
       win.removeEventListener("click", onClick, true)

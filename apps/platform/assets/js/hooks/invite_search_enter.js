@@ -1,3 +1,4 @@
+import {guardOffline} from "../lib/offline_guard"
 // InviteSearchEnter (task 01a192d6 stage 3; search on input, task 01a27b4f).
 //
 // Two jobs on the invite search box:
@@ -47,6 +48,7 @@ export function clearIfTargeted(el, payload) {
 export function handleEnter(hook, e) {
   if (e.key !== "Enter" || e.isComposing) return false
   e.preventDefault()
+  if (guardOffline()) return true
   cancelSearch(hook)
   const target = hook.el.getAttribute("phx-target")
   hook.pushEventTo(
