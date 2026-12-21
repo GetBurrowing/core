@@ -422,7 +422,7 @@ defmodule PlatformWeb.ConnectAiLiveTest do
           has_element?(
             view,
             "#connect-ai-claude-error.text-error",
-            "This account doesn't have Claude Pro or Max. Sign in with the account that does."
+            "This account doesn't have a Claude Pro, Max, Team or Enterprise plan. Sign in with the account that does."
           )
         end,
         3_000
@@ -758,7 +758,7 @@ defmodule PlatformWeb.ConnectAiLiveTest do
                "That code didn't work. Codes expire after a few minutes. Open Claude sign-in again and paste the new code."
 
       assert ConnectAiLive.claude_failure_text(:no_subscription) ==
-               "This account doesn't have Claude Pro or Max. Sign in with the account that does."
+               "This account doesn't have a Claude Pro, Max, Team or Enterprise plan. Sign in with the account that does."
 
       assert ConnectAiLive.claude_failure_text(:host_outdated) ==
                "This install's agent host is older than Claude sign-in, so it can't make a sign-in link yet. " <>

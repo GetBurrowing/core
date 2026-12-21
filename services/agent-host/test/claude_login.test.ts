@@ -86,6 +86,12 @@ describe("code shape and outcome (pure)", () => {
       plan: "max",
     });
     expect(outcome(st({ loggedIn: true, authMethod: "claude.ai", email: "a@example.com", subscriptionType: "pro" })).result).toBe("ok");
+    expect(outcome(st({ loggedIn: true, authMethod: "claude.ai", email: "a@example.com", subscriptionType: "team" }))).toEqual({
+      result: "ok",
+      account: "a@example.com",
+      plan: "team",
+    });
+    expect(outcome(st({ loggedIn: true, authMethod: "claude.ai", email: "a@example.com", subscriptionType: "Enterprise" })).result).toBe("ok");
     expect(outcome(st({ loggedIn: true, authMethod: "claude.ai", email: "a@example.com", subscriptionType: "free" }))).toEqual({ result: "no_subscription" });
     expect(outcome(st({ loggedIn: true, authMethod: "claude.ai", email: "a@example.com" }))).toEqual({ result: "no_subscription" });
     // An API key in the env reads as logged in (measured): not a subscription login.
@@ -389,7 +395,7 @@ describe("agent.claude_login_code outcomes", () => {
     expect(r.argvs).toHaveLength(1);
   });
 
-  test("no_subscription: logged in on a plan that is not pro or max, then logged out again", async () => {
+  test("no_subscription: logged in on a plan that is not pro, max, team or enterprise, then logged out again", async () => {
     const r = rig({ plan: "free" });
     await start(r);
     await submit(r, SENTINEL);
