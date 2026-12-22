@@ -528,9 +528,10 @@ defmodule PlatformWeb.ControlCenter.NativeAgentsLiveTest do
       view |> element("#ba-advanced") |> render_click()
       view |> element("#choose-native") |> render_click()
 
-      # Codex is shown and disabled until `suite codex` has merged.
-      assert has_element?(view, ~s{#native-agent-form input[value=codex][disabled]})
-      assert render(view) =~ "Not available yet"
+      # Codex is a choice like Claude Code, which stays the default.
+      assert has_element?(view, ~s{#native-agent-form input[value=codex]:not([disabled])})
+      assert has_element?(view, ~s{#native-agent-form input[value=claude_code][checked]})
+      refute render(view) =~ "Not available yet"
 
       view
       |> form("#native-agent-form", native: %{name: "Ada Native", harness: "claude_code"})
@@ -567,13 +568,40 @@ defmodule PlatformWeb.ControlCenter.NativeAgentsLiveTest do
       assert event.metadata["path"] == "control_center"
     end
 
-    test "a codex harness is refused server-side", %{conn: conn, owner: owner} do
+    # Task 01a29f4c T12. Mutant: `push_patch` to the agent's page for every
+    # harness, as before.
+    test "T12 a Codex agent is created, started, and its owner lands on its sign-in page", %{
+      conn: conn,
+      owner: owner
+    } do
+      join_host!()
+      {:ok, view, _html} = live(as(conn, owner), ~p"/control")
+      view |> element("#add-agent-btn-sidebar") |> render_click()
+      view |> element("#ba-advanced") |> render_click()
+      view |> element("#choose-native") |> render_click()
+
+      view
+      |> form("#native-agent-form", native: %{name: "Cody Native", harness: "codex"})
+      |> render_submit()
+
+      agent = Repo.get_by!(Agent, name: "Cody Native")
+      assert_redirect(view, ~p"/control/#{agent.slug}/chatgpt-login")
+
+      assert %AgentRuntime{harness: "codex", desired_state: "running", owner_user_id: owner_id} =
+               NativeAgents.get_managed_runtime(agent)
+
+      assert owner_id == owner.id
+      assert_receive {:agent_host_push, "agent.start", %{"agent_id" => id, "harness" => "codex"}}
+      assert id == agent.id
+    end
+
+    test "a harness this form does not offer is refused server-side", %{conn: conn, owner: owner} do
       join_host!()
       {:ok, view, _html} = live(as(conn, owner), ~p"/control")
 
       html =
         render_hook(view, "submit_native", %{
-          "native" => %{"name" => "Cody", "harness" => "codex"}
+          "native" => %{"name" => "Cody", "harness" => "openai_compatible"}
         })
 
       assert html =~ "That harness is not available yet."

@@ -15,13 +15,17 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
   use PlatformWeb, :verified_routes
 
   import Phoenix.Component, only: [assign: 3]
-  import Phoenix.LiveView, only: [put_flash: 3, push_patch: 2, start_async: 3]
+
+  import Phoenix.LiveView,
+    only: [put_flash: 3, push_navigate: 2, push_patch: 2, start_async: 3]
+
   import PlatformWeb.ControlCenter.Helpers, only: [changeset_error_summary: 1]
 
   alias Platform.AgentHost
   alias Platform.Agents.{Agent, NativeAgents, NativeLogin}
   alias Platform.Hosting.AgentUsage
   alias Platform.Repo
+  alias PlatformWeb.AgentSignInPath
   alias PlatformWeb.ControlCenter.MeteredPicker
 
   @refused "Only the agent's owner or an admin can do that."
@@ -251,7 +255,6 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
       name == "" ->
         {:noreply, put_flash(socket, :error, "Name is required.")}
 
-      # Codex is offered only once suite-cli's `suite codex` has merged.
       harness not in available_harnesses() ->
         {:noreply, put_flash(socket, :error, "That harness is not available yet.")}
 
@@ -297,8 +300,11 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
   defp name_error(socket, picker, name, message),
     do: assign(socket, :metered_picker, %{picker | name: name, name_error: message})
 
-  @doc "Harnesses this build can run. Codex waits on suite-cli's `suite codex`."
-  def available_harnesses, do: ["claude_code"]
+  @doc """
+  The harnesses offered for an agent on its owner's own login: Claude Code, and
+  Codex since every Codex agent has a ChatGPT sign-in page (task 01a29f4c).
+  """
+  def available_harnesses, do: ["claude_code", "codex"]
 
   @doc "Per-agent assigns this module owns, reset on a new selection."
   def reset(socket), do: assign(socket, :native_recent_output, nil)
@@ -342,7 +348,7 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
          |> assign(:show_onboarding_chooser, false)
          |> assign(:onboarding_flow, nil)
          |> put_flash(:info, "Created #{agent.name}.")
-         |> push_patch(to: ~p"/control/#{agent.slug}")}
+         |> open_created(agent, harness)}
 
       {:error, :adding_restricted} ->
         {:noreply, assign(socket, :sheet_refusal, Platform.Access.Agents.add_revoked_message())}
@@ -354,6 +360,14 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
         {:noreply, put_flash(socket, :error, "Could not create the agent: #{inspect(reason)}")}
     end
   end
+
+  # A new Codex agent waits for its owner's ChatGPT sign-in, so that is what
+  # its owner sees next. Claude Code's ways to log in are on the agent's page.
+  defp open_created(socket, agent, "codex"),
+    do: push_navigate(socket, to: AgentSignInPath.path(agent, "codex"))
+
+  defp open_created(socket, agent, _harness),
+    do: push_patch(socket, to: ~p"/control/#{agent.slug}")
 
   defp run("native_start", agent, socket) do
     agent |> AgentHost.start_agent() |> reply(socket, "Start")

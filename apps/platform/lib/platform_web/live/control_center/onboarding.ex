@@ -377,9 +377,8 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
   defp metered?(_), do: false
 
   # Name and harness, nothing else: the token, the user and the unit are the
-  # install's job. Codex CLI stays disabled until suite-cli's `suite codex`
-  # has merged, and the server refuses it too
-  # (`NativeAgentEvents.available_harnesses/0`).
+  # install's job. The choices are `NativeAgentEvents.available_harnesses/0`;
+  # the server refuses any other.
   defp native_flow(assigns) do
     ~H"""
     <form id="native-agent-form" phx-submit="submit_native" class="mt-6 space-y-4">
@@ -409,17 +408,14 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
             />
             <span class="text-sm text-base-content">Claude Code</span>
           </label>
-          <label class="flex items-center gap-3 rounded-field border border-edge px-3 py-3 opacity-60">
+          <label class="flex cursor-pointer items-center gap-3 rounded-field border border-edge px-3 py-3">
             <input
               type="radio"
               name="native[harness]"
               value="codex"
               class="radio radio-sm"
-              disabled
             />
-            <span class="text-sm text-base-content">
-              Codex CLI <span class="block text-xs text-subtle">Not available yet</span>
-            </span>
+            <span class="text-sm text-base-content">Codex CLI</span>
           </label>
         </div>
       </fieldset>
