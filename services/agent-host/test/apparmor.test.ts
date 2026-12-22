@@ -5,16 +5,19 @@
  *
  * Mutant this names: write the profile unconditionally (whatever `enabled`
  * says) -> "disabled: a host with no sandboxed agent is left exactly as it
- * was" and "removing the last sandboxed agent removes the profile".
+ * was" and "removing the last sandboxed agent removes the profile". Never
+ * unload it -> "the profile goes with the last agent that is up".
  */
 import { describe, expect, test } from "bun:test";
-import type { Runner } from "../src/exec.ts";
+import { SecretRegistry, type Runner } from "../src/exec.ts";
+import { sandboxedAgentsUp, stopAgent, type AgentsDeps } from "../src/agents.ts";
+import { Host } from "../src/host.ts";
 import {
   BWRAP_APPARMOR,
   BWRAP_APPARMOR_PATH,
   USERNS_SYSCTL,
   reconcileBwrapProfile,
-  sandboxedAgentEnabled,
+  BwrapProfile,
   type ProfileFs,
 } from "../src/apparmor.ts";
 
@@ -91,16 +94,110 @@ describe("the bwrap AppArmor profile follows the sandboxed agents", () => {
     // No sysctl at all (an older kernel) reads the same.
     expect(await reconcileBwrapProfile({ runner, log: () => {}, fs: fakeFs({}) }, true)).toBe("not_restricted");
   });
+});
 
-  test("enabled means some agent's env names openai_compatible", () => {
-    const envs: Record<string, Record<string, string> | null> = {
-      a: env("claude_code"),
-      b: env("codex"),
-      c: null,
-      d: env("openai_compatible"),
+describe("who needs the profile (agents.ts, BwrapProfile)", () => {
+  const P = "01a29ad3-0000-7000-8000-0000000000a1";
+  const Q = "01a29ad3-0000-7000-8000-0000000000a2";
+  const C = "01a29ad3-0000-7000-8000-0000000000c1";
+  const envs: Record<string, string> = { [P]: "openai_compatible", [Q]: "openai_compatible", [C]: "claude_code" };
+
+  /** A host with these units; every env file stays, as on a real host after a delete. */
+  function setup(units: Record<string, string>) {
+    const fs = fakeFs({ ...RESTRICTED });
+    const parser: string[] = [];
+    const runner: Runner = {
+      async run(argv) {
+        if (argv[0] === "apparmor_parser") parser.push(argv[1]!);
+        const id = Object.keys(units).find((i) => argv.some((a) => a.includes(i)));
+        if (argv[1] === "stop" && id !== undefined) units[id] = "inactive";
+        return { exitCode: 0, stdout: argv[1] === "show" && id !== undefined ? `ActiveState=${units[id]}\nSubState=x\n` : "", stderr: "" };
+      },
     };
-    expect(sandboxedAgentEnabled(["a", "b", "c", "d"], (id) => envs[id] ?? null)).toBe(true);
-    expect(sandboxedAgentEnabled(["a", "b", "c"], (id) => envs[id] ?? null)).toBe(false);
-    expect(sandboxedAgentEnabled([], () => null)).toBe(false);
+    const profile = new BwrapProfile({ runner, log: () => {}, fs }, async () => (await sandboxedAgentsUp(runner, Object.keys(units), (id) => env(envs[id]!))).length > 0);
+    const deps: AgentsDeps = { runner, secrets: new SecretRegistry(), runnerCommand: [], log: () => {}, bwrapProfile: profile, execFs: { install: () => {}, remove: () => {} } };
+    return { fs, parser, units, runner, profile, deps, loaded: () => fs.exists(BWRAP_APPARMOR_PATH) };
+  }
+
+  test("up, or about to be restarted by systemd, needs it; stopped, failed, or another harness does not", async () => {
+    const table = [
+      [{ [P]: "active" }, true],
+      [{ [P]: "activating" }, true],
+      [{ [P]: "deactivating" }, true],
+      // A state that could not be read never takes it away.
+      [{ [P]: "" }, true],
+      [{ [P]: "inactive" }, false],
+      [{ [P]: "failed" }, false],
+      [{ [C]: "active" }, false],
+      [{ [P]: "inactive", [Q]: "active" }, true],
+      [{}, false],
+    ] as const;
+    for (const [units, want] of table) {
+      const h = setup({ ...units });
+      await h.profile.reconcile();
+      expect([units, h.loaded()]).toEqual([units, want]);
+    }
+  });
+
+  test("the profile goes with the last agent that is up, though every env file is still there", async () => {
+    const h = setup({ [P]: "active", [Q]: "active", [C]: "active" });
+    await h.profile.reconcile();
+    await stopAgent(h.deps, P);
+    expect(h.loaded()).toBe(true);
+    await stopAgent(h.deps, Q);
+    expect(h.loaded()).toBe(false);
+    expect(h.parser).toEqual(["-r", "-R"]);
+    // A restart of the host finds two stopped agents, or two deleted ones.
+    await h.profile.reconcile();
+    expect(h.loaded()).toBe(false);
+  });
+
+  test("a start loads it before the unit, and keeps it while another agent stops", async () => {
+    const h = setup({ [P]: "inactive", [Q]: "active" });
+    let during = false;
+    await h.profile.whileStarting(P, async () => {
+      expect(h.loaded()).toBe(true);
+      await stopAgent(h.deps, Q);
+      during = h.loaded();
+      h.units[P] = "active";
+    });
+    expect(during).toBe(true);
+    await h.profile.reconcile();
+    expect(h.loaded()).toBe(true);
+  });
+
+  test("a start that begins while a stop is being worked out is not lost to it", async () => {
+    const h = setup({ [P]: "inactive", [Q]: "inactive" });
+    const before = h.profile.reconcile();
+    const started = h.profile.whileStarting(P, async () => h.loaded());
+    await before;
+    expect(await started).toBe(true);
+  });
+
+  test("a start that fails lets go of it", async () => {
+    const h = setup({ [P]: "inactive" });
+    await expect(h.profile.whileStarting(P, async () => Promise.reject(new Error("no")))).rejects.toThrow("no");
+    await h.profile.reconcile();
+    expect(h.loaded()).toBe(false);
+  });
+
+  test("the watch lets it go when the last agent goes down by itself", async () => {
+    const h = setup({ [P]: "active" });
+    const host = new Host(h.deps, { push: async () => "ok" }, "full_machine");
+    await h.profile.reconcile();
+    await host.watch([P]);
+    expect(h.loaded()).toBe(true);
+    h.units[P] = "failed";
+    await host.watch([P]);
+    expect(h.loaded()).toBe(false);
+
+    // One the start itself already reported down is let go too.
+    h.units[P] = "active";
+    await h.profile.reconcile();
+    h.units[P] = "failed";
+    await host.report(await host.observe(P), true);
+    expect(h.loaded()).toBe(true);
+    await host.watch([P]);
+    expect(h.loaded()).toBe(false);
   });
 });

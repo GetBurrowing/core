@@ -49,6 +49,7 @@ import {
 import { installSandboxExec, liveExecFs, removeSandboxExec, type ExecFs } from "./sandbox_exec.ts";
 import { dropIn, templateUnit } from "./units.ts";
 import { ensureAgentUser, type AgentUser } from "./users.ts";
+import type { BwrapProfile } from "./apparmor.ts";
 import {
   detectDrift,
   isFileKey,
@@ -164,12 +165,11 @@ export interface AgentsDeps {
   /** suite-cli's conventions text, or null. Defaults to {@link loadBurrowConventions}. */
   conventions?: () => Promise<string | null>;
   /**
-   * Bring the bwrap AppArmor profile in line with the agents now configured
-   * (apparmor.ts `reconcileBwrapProfile`), run on every start once the env
-   * file is written and before the unit restarts. Set by main.ts on a
-   * full_machine host only; absent, nothing is touched.
+   * Keeps the bwrap AppArmor profile in line with the agents that are up
+   * (apparmor.ts). Set by main.ts on a full_machine host only; absent, nothing
+   * is touched.
    */
-  bwrapProfile?: () => Promise<unknown>;
+  bwrapProfile?: Pick<BwrapProfile, "reconcile" | "whileStarting">;
   /** Test seam for sandbox_exec.ts's writes. */
   execFs?: ExecFs;
 }
@@ -488,9 +488,16 @@ async function prepareSandboxedAgent(deps: AgentsDeps, cmd: StartCommand): Promi
 
 export async function startAgent(deps: AgentsDeps, cmd: StartCommand): Promise<void> {
   const user = await prepareAgent(deps, cmd);
-  // This start may have enabled the sandboxed harness, or switched the last
-  // sandboxed agent away from it (core task 01a2337d stage 4).
-  if (deps.bwrapProfile !== undefined) await deps.bwrapProfile();
+  const start = () => startPrepared(deps, cmd, user);
+  // The profile before the unit; for the other harnesses after it, because the
+  // restart may have ended the last sandboxed agent.
+  if (cmd.harness === SANDBOXED_HARNESS && deps.bwrapProfile !== undefined) return await deps.bwrapProfile.whileStarting(cmd.agent_id, start);
+  await start();
+  await deps.bwrapProfile?.reconcile();
+}
+
+/** Everything after {@link prepareAgent}: the agent's files, then the unit. */
+async function startPrepared(deps: AgentsDeps, cmd: StartCommand, user: AgentUser): Promise<void> {
   // The agent's files, as the agent, BEFORE the unit (and `suite claude`)
   // starts: the stored copy wins, and suite-cli writes CLAUDE.md only when
   // it is absent.
@@ -544,6 +551,7 @@ export async function stopAgent(deps: AgentsDeps, agentId: string): Promise<void
   // Core tells this host about a stop, never about a delete, so the script
   // goes with every stop. The next start writes it again.
   removeSandboxExec(agentId, deps.execFs);
+  await deps.bwrapProfile?.reconcile();
 }
 
 /**

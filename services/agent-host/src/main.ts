@@ -26,9 +26,9 @@ import { Host, WATCH_MS } from "./host.ts";
 import { readBuildTree } from "./build.ts";
 import { liveDockerFetch, socketPath } from "./docker.ts";
 import { adoptLegacy, liveLegacyFs } from "./legacy.ts";
-import { knownAgents, refreshSandboxExecs } from "./agents.ts";
+import { knownAgents, refreshSandboxExecs, sandboxedAgentsUp } from "./agents.ts";
 import { readAgentEnv } from "./auth.ts";
-import { reconcileBwrapProfile, sandboxedAgentEnabled } from "./apparmor.ts";
+import { BwrapProfile } from "./apparmor.ts";
 import { PhoenixChannel, agentHostUrl, bunSocket } from "./phoenix.ts";
 
 const PROFILES = new Set(["full_machine", "contained"]);
@@ -63,15 +63,14 @@ if (import.meta.main) {
   }
 
   const runner = liveRunner(secrets);
-  // The bwrap AppArmor profile exists only while a sandboxed agent is
-  // enabled, and only on a full_machine host (apparmor.ts, core task
-  // 01a2337d stage 4): checked at boot, then after every start.
+  // The bwrap AppArmor profile exists only while a sandboxed agent is up, and
+  // only on a full_machine host (apparmor.ts).
   const bwrapProfile =
     profile === "full_machine"
-      ? () => reconcileBwrapProfile({ runner, log }, sandboxedAgentEnabled(knownAgents(), readAgentEnv))
+      ? new BwrapProfile({ runner, log }, async () => (await sandboxedAgentsUp(runner, knownAgents(), readAgentEnv)).length > 0)
       : undefined;
   const deps = { runner, secrets, runnerCommand, log, bwrapProfile };
-  await bwrapProfile?.().catch((e: unknown) => log(`apparmor reconcile failed: ${String(e)}`));
+  await bwrapProfile?.reconcile();
 
   // Before anything else can restart an agent an older host started (sandbox_exec.ts).
   await refreshSandboxExecs(deps).catch((e: unknown) => log(`sandbox scripts not refreshed: ${String(e)}`));

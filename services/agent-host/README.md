@@ -130,7 +130,7 @@ both times. Where bwrap works, the line does not appear.
 
 Do not make the line go away by allowing user namespaces for bwrap. That opens
 them to every local user, and the host does it only while an
-`openai_compatible` agent is enabled (below).
+`openai_compatible` agent is up (below).
 
 ## The sandboxed harness: `openai_compatible` (core task 01a2337d)
 
@@ -190,9 +190,10 @@ agent-host container must be able to create nested ones (see
 with `kernel.apparmor_restrict_unprivileged_userns=1` the agent host grants
 `userns` to `/usr/bin/bwrap` with an AppArmor profile (`src/apparmor.ts`).
 That profile lets every local user create user namespaces through bwrap, so
-it exists only while an `openai_compatible` agent is enabled on the host: it
-is written and loaded on the start that enables one, and unloaded and removed
-at boot or on the start that leaves none. The installer does not write it.
+it exists only while an `openai_compatible` agent is up on the host: a start
+loads it first, and it is unloaded and removed when the last one stops or goes
+down, or at boot. A deleted agent's env file, which core never asks this host
+to remove, does not keep it. The installer does not write it.
 
 Environment: `BURROW_CORE_URL`, `AGENT_HOST_TOKEN`, and `AGENT_HOST_PROFILE`
 (`full_machine` or `contained`). The profile is reported to core as is, and

@@ -121,6 +121,8 @@ export function hostFeatures(profile: string): string[] {
 export class Host {
   private readonly last = new Map<string, string>();
   private readonly queues = new Map<string, Promise<void>>();
+  /** An agent was reported down since the last watch: it may have been the last to need the bwrap profile. */
+  private wentDown = false;
   /** Agents whose API key a check found rejected since their last start. */
   private readonly authRejected = new Set<string>();
   /**
@@ -237,16 +239,20 @@ export class Host {
     const k = key(o);
     if (!force && this.last.get(o.agent_id) === k) return;
     this.last.set(o.agent_id, k);
+    if (o.state === "crashed" || o.state === "stopped") this.wentDown = true;
     // Already scrubbed (agents.ts observePi). The agent's own journal has it too.
     if (o.state === "crashed" && o.detail?.startsWith("sandbox_unavailable")) this.deps.log(`agent ${o.agent_id}: ${o.detail}`);
     await this.transport.push("agent.state", o as unknown as Payload);
   }
 
   /** One pass over every known agent, reporting what changed. */
-  async watch(): Promise<void> {
-    for (const id of knownAgents()) {
+  async watch(ids: string[] = knownAgents()): Promise<void> {
+    for (const id of ids) {
       await this.enqueue(id, async () => this.report(await this.observe(id)));
     }
+    if (!this.wentDown) return;
+    this.wentDown = false;
+    await this.deps.bwrapProfile?.reconcile();
   }
 
   handleStart(payload: Payload): Promise<void> {
