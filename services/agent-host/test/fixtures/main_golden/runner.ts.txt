@@ -1,7 +1,9 @@
 /**
  * What `burrow-agent@<id>.service` runs, AS THE AGENT'S OWN USER.
  *
- * 1. `burrow claude --session suite-agent --remote-terminal` (CLAUDE_LAUNCH)
+ * 1. `burrow claude --session suite-agent --remote-terminal` (CLAUDE_LAUNCH),
+ *    then the model arguments claude_model.ts decides (burrow-cli hands Claude
+ *    any argument it does not know, verbatim),
  *    in the agent's work dir, with no terminal. burrow-cli does all the Claude
  *    wiring (plugin checkout, MCP entries, CLAUDE.md if absent), creates the
  *    tmux session, answers the launch dialogs it knows, and returns. Its tmux
@@ -58,6 +60,7 @@
 import { mkdirSync } from "node:fs";
 import { SESSION, statusFile } from "./ids.ts";
 import { userInfo } from "node:os";
+import { modelArgs, readSettingsFiles, type ModelInputs } from "./claude_model.ts";
 import { assertCodexTerminal, superviseTerminalHost, type CodexTerminal, type TerminalHostIo } from "./terminal_host.ts";
 import {
   codexEnv,
@@ -80,6 +83,11 @@ export interface RunnerIo {
   stopping(): boolean;
 }
 
+/** What {@link runAgent} also needs: the env and settings files its model rules read. */
+export interface ClaudeRunnerIo extends RunnerIo {
+  modelInputs(): ModelInputs;
+}
+
 /** One check. Returns false when the session is gone. */
 export async function alive(io: RunnerIo, session: string): Promise<boolean> {
   const status = await io.spawn(["burrow", "pane-status", "--session", session, "--answer"]);
@@ -95,8 +103,10 @@ export function claudeLaunch(session: string = SESSION): string[] {
 }
 export const CLAUDE_LAUNCH = claudeLaunch(SESSION);
 
-export async function runAgent(io: RunnerIo, session: string = SESSION, terminal?: TerminalHostIo): Promise<number> {
-  const launched = await io.spawn(claudeLaunch(session));
+export async function runAgent(io: ClaudeRunnerIo, session: string = SESSION, terminal?: TerminalHostIo): Promise<number> {
+  const model = modelArgs(io.modelInputs());
+  io.log(model.log);
+  const launched = await io.spawn([...claudeLaunch(session), ...model.args]);
   // `burrow claude` ends by trying to attach, which fails with no terminal; its
   // exit code says nothing about the session. The session is the truth.
   io.log(`burrow claude returned ${launched.exitCode}`);
@@ -244,5 +254,6 @@ if (import.meta.main) {
     };
     process.exit(await runCodexAgent(io, login, agentId, opts, runBridge, codexTerminal, SESSION, relay));
   }
-  process.exit(await runAgent(io, SESSION, terminal));
+  const modelInputs = () => ({ env: process.env, files: readSettingsFiles(process.env.HOME ?? userInfo().homedir, process.cwd()) });
+  process.exit(await runAgent({ ...io, modelInputs }, SESSION, terminal));
 }

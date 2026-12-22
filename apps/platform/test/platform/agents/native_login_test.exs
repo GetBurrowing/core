@@ -349,14 +349,21 @@ defmodule Platform.Agents.NativeLoginTest do
         assert Map.keys(env) |> Enum.sort() == [
                  "ANTHROPIC_API_KEY",
                  "ANTHROPIC_BASE_URL",
+                 "ANTHROPIC_DEFAULT_FABLE_MODEL",
                  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                 "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                 "ANTHROPIC_DEFAULT_SONNET_MODEL",
                  "ANTHROPIC_MODEL",
                  "ANTHROPIC_SMALL_FAST_MODEL",
+                 "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
                  "ENABLE_TOOL_SEARCH"
                ]
 
         # Task 01a2951d ruling 1: the literal "true", never "auto".
         assert env["ENABLE_TOOL_SEARCH"] == "true"
+
+        # Task 01a29bbf: a string, the agent host refuses any other env value.
+        assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32000"
 
         assert leaks(env, link.token) == 0
         assert leaks(env, @key) == 0
@@ -368,8 +375,19 @@ defmodule Platform.Agents.NativeLoginTest do
         assert env["ANTHROPIC_BASE_URL"] ==
                  String.trim_trailing(Platform.AgentHost.core_url(), "/") <> "/api/agents/llm"
 
-        assert env["ANTHROPIC_MODEL"] == "fake-claude"
-        assert env["ANTHROPIC_SMALL_FAST_MODEL"] == "fake-claude"
+        # Task 01a29a85: every name Claude Code reads a model from, so no
+        # alias (opus, sonnet, haiku, fable) resolves to a model not sold.
+        for name <- [
+              "ANTHROPIC_MODEL",
+              "ANTHROPIC_DEFAULT_OPUS_MODEL",
+              "ANTHROPIC_DEFAULT_SONNET_MODEL",
+              "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+              "ANTHROPIC_DEFAULT_FABLE_MODEL",
+              "ANTHROPIC_SMALL_FAST_MODEL"
+            ] do
+          assert {name, env[name]} == {name, "fake-claude"}
+        end
+
         brk? = String.starts_with?(env["ANTHROPIC_API_KEY"] || "", "brk_")
         assert brk?, "ANTHROPIC_API_KEY is not a brk_ relay key"
         assert {:ok, %{id: id}} = RelayKey.verify(env["ANTHROPIC_API_KEY"])
@@ -377,6 +395,28 @@ defmodule Platform.Agents.NativeLoginTest do
       end
 
       Application.delete_env(:platform, :native_agent_login)
+    end
+
+    test "every Claude model on credits gets the same output cap", %{owner: owner} do
+      link!()
+
+      {:ok, agent, _} =
+        NativeAgents.create(owner.id, %{name: "Meter", usage: :metered, model: "fake-claude"})
+
+      for model <- [
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "claude-opus-5-6",
+            "claude-fable-5-2"
+          ] do
+        agent = Repo.reload!(agent)
+        metadata = put_in(agent.metadata, ["usage", "model"], model)
+        agent = agent |> Ecto.Changeset.change(metadata: metadata) |> Repo.update!()
+        env = NativeLogin.start_env(agent)
+
+        assert env["ANTHROPIC_MODEL"] == model
+        assert {model, env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"]} == {model, "32000"}
+      end
     end
 
     test "every start mints a fresh relay key and retires the previous one", %{owner: owner} do

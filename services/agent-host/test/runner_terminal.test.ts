@@ -11,7 +11,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, mkdirSync, w
 import * as nodeFs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLAUDE_LAUNCH, POLL_MS, runAgent, runCodexAgent, type RunnerIo } from "../src/runner.ts";
+import { CLAUDE_LAUNCH, POLL_MS, runAgent, runCodexAgent, type ClaudeRunnerIo, type RunnerIo } from "../src/runner.ts";
 import {
   TERMINAL_HOST,
   TERMINAL_HOST_BACKOFF_MS,
@@ -30,7 +30,7 @@ import { VENDORED_REF, agentKey, parseAgentRecord, serializeAgentRecord } from "
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-function runnerIo(paneStatus: number[], stop = { v: false }): RunnerIo & { calls: string[][] } {
+function runnerIo(paneStatus: number[], stop = { v: false }): ClaudeRunnerIo & { calls: string[][] } {
   const calls: string[][] = [];
   return {
     calls,
@@ -44,6 +44,7 @@ function runnerIo(paneStatus: number[], stop = { v: false }): RunnerIo & { calls
     },
     log: () => {},
     stopping: () => stop.v,
+    modelInputs: () => ({ env: {}, files: [] }),
   };
 }
 
@@ -71,11 +72,11 @@ function hostIo(stop = { v: false }) {
 }
 
 describe("the Claude launch records the remote-terminal opt-in", () => {
-  test("runAgent spawns exactly CLAUDE_LAUNCH first, with --remote-terminal", async () => {
+  test("runAgent spawns exactly CLAUDE_LAUNCH and the model arguments first, with --remote-terminal", async () => {
     expect(CLAUDE_LAUNCH).toEqual(["burrow", "claude", "--session", "suite-agent", "--remote-terminal"]);
     const r = runnerIo([0, 1]);
     expect(await runAgent(r)).toBe(1);
-    expect(r.calls[0]).toEqual(CLAUDE_LAUNCH);
+    expect(r.calls[0]).toEqual([...CLAUDE_LAUNCH, "--model", "default"]);
     expect(r.calls.filter((c) => c[1] === "claude")).toHaveLength(1);
   });
 

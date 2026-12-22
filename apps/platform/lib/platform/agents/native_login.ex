@@ -5,12 +5,14 @@ defmodule Platform.Agents.NativeLogin do
 
   ## What ships: an Anthropic API key, or the owner's own Claude sign-in
 
-  Claude Code 2.1.295 (the CLI the agent host pins) has no subscription login
-  that finishes on its own. `claude auth login` prints a claude.com authorize
-  URL whose redirect is Anthropic's code page, then waits at "Paste code here
-  if prompted >". The only other variant redirects to `localhost:<port>`, so it
-  finishes only in a browser on the agent's own machine. (Measured on the test
-  rig on 2026-10-09 and again for task 01a1b365; see the org journal.)
+  Claude Code 2.1.354 (the CLI the agent host pins) has no subscription login
+  that finishes on its own. `claude auth login` prints a claude.ai authorize
+  URL (claude.com up to 2.1.295) whose redirect is Anthropic's code page, then
+  waits at "Paste code here if prompted >". The only other variant redirects to
+  `localhost:<port>`, so it finishes only in a browser on the agent's own
+  machine. (Measured on the test
+  rig on 2026-10-09, again for task 01a1b365, and on 2.1.354 for task
+  01a29a85; see the org journal.)
 
   Anthropic's Claude Code terms
   (code.claude.com/docs/en/legal-and-compliance) say developers "may not
@@ -78,6 +80,10 @@ defmodule Platform.Agents.NativeLogin do
   @env_name "ANTHROPIC_API_KEY"
   @endpoint_slug "openai-compatible-endpoint-key"
   @endpoint_env_name "OPENAI_COMPATIBLE_API_KEY"
+  # The most output one request of a credits agent on Claude may ask for (task
+  # 01a29bbf). The usage gateway sizes each request's hold from `max_tokens`,
+  # and Claude Code 2.1.354 asks for 128,000 when nothing is set.
+  @claude_max_output_tokens 32_000
 
   @modes [:api_key, :operator]
 
@@ -467,10 +473,13 @@ defmodule Platform.Agents.NativeLogin do
 
   @doc """
   A metered agent's start env: `ANTHROPIC_BASE_URL` (`<core_url>/api/agents/llm`),
-  `ANTHROPIC_API_KEY` (a fresh `brk_` relay key), and the model as
-  `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and
-  `ANTHROPIC_SMALL_FAST_MODEL`, so Claude Code's background calls use the
-  same model the owner picked. A metered Codex agent gets `CODEX_RELAY_KEY`
+  `ANTHROPIC_API_KEY` (a fresh `brk_` relay key), and the model the owner
+  picked under all six names Claude Code reads one from: `ANTHROPIC_MODEL`
+  (the main loop), `ANTHROPIC_DEFAULT_OPUS_MODEL`,
+  `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and
+  `ANTHROPIC_DEFAULT_FABLE_MODEL` (what the aliases `opus`, `sonnet`, `haiku`
+  and `fable` mean) and `ANTHROPIC_SMALL_FAST_MODEL` (background calls). See
+  "Why every alias" below. A metered Codex agent gets `CODEX_RELAY_KEY`
   (the brk_), `CODEX_RELAY_BASE_URL` (`<core_url>/api/agents/llm/openai/v1`)
   and `CODEX_RELAY_MODEL` instead (task 01a22e45). `%{}` when no key can be minted (the agent
   then waits at its login, and the relay refuses nothing it never gets).
@@ -497,6 +506,15 @@ defmodule Platform.Agents.NativeLogin do
   eligibility is unmeasured. Whether the prompt is cleared unattended is
   measured with the real binary in task 01a290c5 stage 3.
 
+  ## Why every alias names the sold model (task 01a29a85)
+
+  A subagent, skill or command can ask for a model by alias (`model: opus`).
+  With only `ANTHROPIC_MODEL` set, Claude Code 2.1.354 resolved `opus` to its
+  own current Opus (`claude-opus-5-6`) and built the request for that model.
+  The relay then rewrote the name to the sold model, leaving a request shaped
+  for one model and sent to another. The relay's rewrite stays: it is what
+  bounds the cost, and this only keeps the request's shape in step with it.
+
   ## Why `ENABLE_TOOL_SEARCH=true` on a metered Claude agent (task 01a2951d)
 
   A metered Claude Code agent also gets `ENABLE_TOOL_SEARCH=true`, so its MCP
@@ -509,6 +527,17 @@ defmodule Platform.Agents.NativeLogin do
   stay refused there. Loaded tool definitions are billed as ordinary input
   tokens. Only the minted-key branch carries it: the empty map, a Codex
   agent and the Vault-key env never do.
+
+  ## Why `CLAUDE_CODE_MAX_OUTPUT_TOKENS` on a metered Claude agent (task 01a29bbf)
+
+  The usage gateway reserves credits for each request from its `max_tokens`.
+  With nothing set, Claude Code 2.1.354 asks for 128,000 on every model sold.
+  With this set, it sends exactly this value on every request it makes: main
+  turns, session titles, subagents and `/compact`. The value is a string,
+  because the agent host refuses a start command whose env value is not one.
+  It is one value for every Claude model, and it reaches an agent only when
+  core next starts or restarts it. Only the minted-key branch carries it, as
+  with `ENABLE_TOOL_SEARCH`.
   """
   @spec metered_env(Agent.t()) :: %{optional(String.t()) => String.t()}
   def metered_env(%Agent{} = agent) do
@@ -552,10 +581,16 @@ defmodule Platform.Agents.NativeLogin do
           "ANTHROPIC_BASE_URL" => base,
           "ANTHROPIC_API_KEY" => key,
           "ANTHROPIC_MODEL" => model,
+          # One per alias, see the @doc on `metered_env/1` (task 01a29a85).
+          "ANTHROPIC_DEFAULT_OPUS_MODEL" => model,
+          "ANTHROPIC_DEFAULT_SONNET_MODEL" => model,
           "ANTHROPIC_DEFAULT_HAIKU_MODEL" => model,
+          "ANTHROPIC_DEFAULT_FABLE_MODEL" => model,
           "ANTHROPIC_SMALL_FAST_MODEL" => model,
           # Deferred MCP tool loading, see the @doc on `metered_env/1` (task 01a2951d).
-          "ENABLE_TOOL_SEARCH" => "true"
+          "ENABLE_TOOL_SEARCH" => "true",
+          # A string, see the @doc on `metered_env/1` (task 01a29bbf).
+          "CLAUDE_CODE_MAX_OUTPUT_TOKENS" => Integer.to_string(@claude_max_output_tokens)
         }
 
       _ ->

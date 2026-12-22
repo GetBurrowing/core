@@ -24,7 +24,9 @@ export const MAX_LINE = 500;
 export const LOGIN_MARKERS = [
   "Select login method",
   "Paste code here",
+  // Up to 2.1.295, then 2.1.354.
   "Browser didn't open? Use the url below to sign in",
+  "Browser didn't open? Use the URL below to sign in",
   "/oauth/authorize",
   "/oauth/code/callback",
   "Detected a custom API key in your environment",

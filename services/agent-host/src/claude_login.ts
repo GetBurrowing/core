@@ -11,10 +11,13 @@
  * Anthropic's page. Whether core may send the code at all is decided in core
  * (stage 2 of that task); this module only takes it if it arrives.
  *
- * MEASURED, not remembered (Claude Code 2.1.295, a throwaway node:22
- * container, fresh HOME, no account, no login completed, 2026-11-07; the
- * transcript, state and challenge redacted, is
- * test/fixtures/claude-auth-login-2.1.295.txt):
+ * MEASURED, not remembered (Claude Code 2.1.295 on 2026-11-07 and 2.1.354 on
+ * 2026-12-21, a throwaway node:22 container, fresh HOME, no account, no login
+ * completed; the transcripts, with the URL's secrets redacted, are
+ * test/fixtures/claude-auth-login-<version>.txt). Both behave as below. What
+ * 2.1.354 changed is wording only: the URL is on the line after "visit:" and
+ * reads https://claude.ai/oauth/authorize?..., and the two refusals have new
+ * texts. SIGTERM still ends a waiting login; EOF on its stdin still does not.
  *
  *   - there is no device-code or polling login for claude.ai. `claude auth
  *     login` prints "If the browser didn't open, visit:

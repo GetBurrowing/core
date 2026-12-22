@@ -13,6 +13,8 @@ defmodule Platform.AgentHost.RedactTest do
     for line <- [
           " Select login method:",
           " Paste code here if prompted >",
+          " Browser didn't open? Use the url below to sign in (c to copy)",
+          " Browser didn't open? Use the URL below to sign in (c to copy)",
           "https://claude.com/cai/oauth/authorize?code=true&state=x",
           "  Detected a custom API key in your environment"
         ] do
