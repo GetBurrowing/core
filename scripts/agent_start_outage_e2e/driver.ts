@@ -114,13 +114,9 @@ async function processes(a: Agent): Promise<{ key: string; cmd: string; comm: st
   if (group !== "") walk(`/sys/fs/cgroup${group}`);
   return out;
 }
-const ENGINE: Record<Kind, RegExp> = {
-  claude: /^claude --/,
-  codex: /\bcodex\b.*\bapp-server\b/,
-  pi: /pi-coding-agent|^pi\b|\/pi --mode/,
-  google: /pi-coding-agent|^pi\b|\/pi --mode/,
-};
-const engine = async (a: Agent) => (await processes(a)).filter((p) => ENGINE[a.kind].test(p.cmd) || (a.kind === "claude" && p.comm === "claude" && !/ mcp /.test(p.cmd))).map((p) => p.key).sort();
+/** The engines' own process names; `claude mcp list` is Claude Code too, and no engine. */
+const ENGINE: Record<Kind, string> = { claude: "claude", codex: "codex", pi: "pi", google: "pi" };
+const engine = async (a: Agent) => (await processes(a)).filter((p) => p.comm === ENGINE[a.kind] && !/^claude mcp /.test(p.cmd)).map((p) => p.key).sort();
 
 const mine = (a: Agent, from = 0) => hits.filter((h) => h.uid === a.uid && h.at >= from);
 /** The engine asking for its tools: not burrow-cli's own questions, and not `claude mcp list`. */
