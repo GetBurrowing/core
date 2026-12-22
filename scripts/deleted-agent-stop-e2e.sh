@@ -178,8 +178,9 @@ is() { [ "$(ah systemctl show -p ActiveState --value "$(unit "$1")" 2>/dev/null)
 pid() { ah systemctl show -p MainPID --value "$(unit "$1")"; }
 # The agent's processes, less the ones its own user manager (lingering) runs.
 processes() { ah ps -u "$(user "$1")" -o pid=,cgroup:200=,args= 2>/dev/null | grep -v '/user\.slice/' | awk '{ $2 = ""; print }' || true; }
-# When a unit last went down or up in this boot, in ms; 0 when it did not.
-at() { ah bash -c 't="$(systemctl show -p "$1" --value --timestamp=us "$2")"; [ -n "$t" ] && date -d "$t" +%s%3N || echo 0' _ "$1" "$(unit "$2")"; }
+# When a unit was last Started or Stopped in this boot, in ms, from the journal
+# (systemd forgets a stopped unit's own timestamps); 0 when it was not.
+at() { ah journalctl -b -u "$(unit "$2")" -o short-unix --no-pager | awk -v w="$1" '/ systemd\[1\]: / && $4 == w { t = $1 } END { printf "%d", t * 1000 }'; }
 commands() { grep -c " $1 $2\$" "$WORK/rig/commands.log" 2>/dev/null || true; }
 last_stop() { grep " agent.stop $1\$" "$WORK/rig/commands.log" | tail -1 | cut -d' ' -f1; }
 secs() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f s", (b - a) / 1000 }'; }
@@ -224,7 +225,8 @@ down() { # down CHECK ID WHEN
 stopped_after_join() { # stopped_after_join CHECK ID
   wait_for 45 is "$2" inactive || fail "$1: still up 45 s after the host joined: $(show "$2")"
   [ "$(commands agent.stop "$2")" -ge 1 ] || fail "$1: no stop command was recorded"
-  ok "$1: down after the join: $(show "$2"); join to stop command $(secs "$JOINED" "$(last_stop "$2")"), join to unit down $(secs "$JOINED" "$(at InactiveEnterTimestamp "$2")")"
+  [ "$(at Stopped "$2")" != 0 ] || fail "$1: the journal does not show the stop"
+  ok "$1: down after the join: $(show "$2"); join to stop command $(secs "$JOINED" "$(last_stop "$2")"), join to unit down $(secs "$JOINED" "$(at Stopped "$2")")"
 }
 
 wait_for 900 core_started || { podman logs --tail 30 "$CORE" 2>&1; fail "core did not start"; }
@@ -279,8 +281,9 @@ say "before the delete, the agent's processes:"; processes "$FIRST" | sed 's/^/ 
 deleted="$(date +%s%3N)"
 ms="$(core delete "$FIRST")"
 wait_for 45 is "$FIRST" inactive || fail "1: still up 45 s after the delete: $(show "$FIRST")"
+[ "$(at Stopped "$FIRST")" != 0 ] || fail "1: the journal does not show the stop"
 [ "$(commands agent.stop "$FIRST")" -ge 1 ] && [ "$(last_stop "$FIRST")" -ge "$deleted" ] || fail "1: no stop command since the delete"
-ok "1: down $(secs "$(last_stop "$FIRST")" "$(at InactiveEnterTimestamp "$FIRST")") after the stop command: $(show "$FIRST"); the delete took $ms ms"
+ok "1: down $(secs "$(last_stop "$FIRST")" "$(at Stopped "$FIRST")") after the stop command: $(show "$FIRST"); the delete took $ms ms"
 left="$(processes "$FIRST")"
 [ -z "$left" ] || fail "1: processes are left: $left"
 ok "1: no process of the agent is left outside its user manager"
@@ -339,9 +342,9 @@ core delete "$A" >/dev/null
 is "$A" active || fail "5: the unit went down with no host connected"
 reboot 5
 stopped_after_join 5 "$A"
-up="$(at ActiveEnterTimestamp "$A")"
+up="$(at Started "$A")"
 [ "$up" != 0 ] || fail "5: the unit did not come up at boot, so this check shows nothing"
-ok "5: it had come up at boot, and ran for $(secs "$up" "$(at InactiveEnterTimestamp "$A")")"
+ok "5: it had come up at boot, and ran for $(secs "$up" "$(at Stopped "$A")")"
 bystanders "after the second reboot" rebooted
 sleep 60
 down 5 "$A" "60 s later"
