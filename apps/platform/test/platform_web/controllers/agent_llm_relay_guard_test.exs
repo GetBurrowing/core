@@ -381,6 +381,7 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
       assert guard_count(route.agent) == count, label
     end
   end
+
   # ── An agent that waits, after too many failed calls ──────────────────
 
   # `count` calls for the agent's own work, which tell nobody.
