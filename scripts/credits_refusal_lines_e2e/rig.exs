@@ -1327,9 +1327,7 @@ defmodule Rig do
     check("one line under Robin's", told(space_r) == [{second.id, ran_out("Cleo")}], told(space_r))
 
     with [pats_line] <- lines(space_p), [robins_line] <- lines(space_r), [begins | _] <- robins do
-      # While its first request ran: how long that takes is the machine's own time.
-      at = ms(pats_line.inserted_at)
-      check("Pat's came when Robin's turn began", at in begins.at..(begins.ended + 500), {at - begins.at, begins.ended - begins.at})
+      check("Pat's came when Robin's turn began", (ms(pats_line.inserted_at) - begins.at) in 0..1_500, ms(pats_line.inserted_at) - begins.at)
       check_after_cut(ms(robins_line.inserted_at), robins)
     end
 
