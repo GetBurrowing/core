@@ -1227,6 +1227,23 @@ defmodule PlatformWeb.MCPControllerTest do
       assert Repo.reload!(runtime).tools_listed_at == listed_at
     end
 
+    test "a one-shot Claude Code call is not the engine, and gets its tools all the same" do
+      {runtime, token} = native!()
+
+      list_as = fn user_agent ->
+        build_conn()
+        |> put_req_header("user-agent", user_agent)
+        |> mcp_post(token, rpc("tools/list", %{}))
+        |> json_response(200)
+      end
+
+      # `claude mcp list` and an engine, as 2.1.354 sends them.
+      assert list_as.("claude-code/2.1.354 (sdk-cli)")["result"]["tools"] != []
+      assert Repo.reload!(runtime).tools_listed_at == nil
+      assert list_as.("claude-code/2.1.354 (cli)")["result"]["tools"] != []
+      assert %DateTime{} = Repo.reload!(runtime).tools_listed_at
+    end
+
     test "a federated runtime is never written" do
       {runtime, token} = create_runtime()
       assert json_response(list(token, %{}), 200)["result"]["tools"] != []

@@ -43,7 +43,9 @@ defmodule PlatformWeb.MCPController do
         send_resp(conn, 204, "")
 
       id ->
-        respond(conn, id, dispatch(method, params, runtime))
+        answer = dispatch(method, params, runtime)
+        if method == "tools/list", do: record_listing(conn, params, runtime)
+        respond(conn, id, answer)
     end
   end
 
@@ -131,15 +133,27 @@ defmodule PlatformWeb.MCPController do
   # 01a29e5b). It records nothing and is told when an engine last listed them:
   # a string, or null for never. A core from before this leaves the key out,
   # and the reader keeps the three apart. Every other listing gets the plain
-  # result and is recorded.
+  # result.
   defp listing(result, %{"_meta" => %{"burrow/probe" => true}}, runtime) do
     listed_at = runtime.tools_listed_at && DateTime.to_iso8601(runtime.tools_listed_at)
     Map.put(result, :_meta, %{"burrow/toolsListedAt" => listed_at})
   end
 
-  defp listing(result, _params, runtime) do
-    :ok = Federation.record_tools_listed(runtime)
-    result
+  defp listing(result, _params, _runtime), do: result
+
+  defp record_listing(_conn, %{"_meta" => %{"burrow/probe" => true}}, _runtime), do: :ok
+
+  # `claude mcp list` and `claude -p` list the tools too, with the same token.
+  # burrow-cli runs the first one BEFORE an agent's engine starts, so taking it
+  # for the engine would hide an engine that got no tools. Claude Code names
+  # them `(sdk-cli)` in its user agent and an engine `(cli)`; checked for each
+  # pinned version by scripts/agent-start-outage-e2e.sh.
+  defp record_listing(conn, _params, runtime) do
+    user_agent = conn |> get_req_header("user-agent") |> Enum.join(" ")
+
+    if user_agent =~ ~r{^claude-code/\S+ \(sdk-},
+      do: :ok,
+      else: Federation.record_tools_listed(runtime)
   end
 
   # Telemetry-only projection of `ToolAuthorization.deny_reason/1` down to

@@ -103,7 +103,8 @@ was never acknowledged, so core delivers it again when the new channel joins.
 What core never delivers twice (a sentence of a meeting transcript, a scheduled
 dispatch) is covered by the checks too, but not in the last instant before the
 end, and a transcript sentence the channel server holds back to join it with
-the next one (1.5 s) is lost with it. Every restart of an agent loses those.
+the next one (1.5 s) is lost with it. Every restart of an agent loses those. Text somebody typed in the remote
+terminal and has not sent is lost in the restart as well.
 
 **An agent that stays `missing`.** No restart is better than a wrong one, so
 whatever cannot be read counts as work. An agent stays `missing`, and is not
