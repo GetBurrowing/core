@@ -377,6 +377,26 @@ defmodule Platform.Chat.ReplyFailureTest do
       assert ReplyFailure.cause_line(:unknown, "Ada") ==
                "Something went wrong before Ada could reply."
     end
+
+    # Task 01a29f4c. Mutant M12: `agent_cause_line/3` without its Codex clause.
+    test "T10 the line names ChatGPT for a Codex agent and Claude for a Claude Code agent" do
+      for {harness, line} <- [
+            {"codex", "Ada isn't signed in to ChatGPT."},
+            {"claude_code", "Ada's Claude login has expired."}
+          ] do
+        {space, user} = channel_with_user()
+        {:ok, ada, _rt} = NativeAgents.create(create_user().id, %{name: "Ada", harness: harness})
+        _ = seat_agent(space, ada)
+        message = say(space, user, "hello")
+
+        assert {:ok, notice} =
+                 ReplyFailure.notify(%{agent: ada, message: message}, :auth_rejected)
+
+        assert notice.metadata["cause"] == "needs_login"
+        assert notice.content == "Ada couldn't reply to this message.\n" <> line
+        assert ReplyFailure.agent_cause_line(:stopped, ada) == "Ada is stopped."
+      end
+    end
   end
 
   describe "metered usage causes (task 01a22e24 stage 3)" do
