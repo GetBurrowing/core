@@ -398,16 +398,12 @@ defmodule Platform.Agents.NativeLoginTest do
       Application.delete_env(:platform, :native_agent_login)
     end
 
-    # Task 01a29bbf. Literals, so a wrong table goes red. Only Fable 5.2 reads
-    # the table: its value is still being measured, and either one is right.
+    # Task 01a29bbf. Literals, so a wrong table goes red.
     test "the output cap follows the model, at every start", %{owner: owner} do
       link!()
 
       {:ok, agent, _} =
         NativeAgents.create(owner.id, %{name: "Meter", usage: :metered, model: "fake-claude"})
-
-      fable = NativeLogin.claude_max_output_tokens("claude-fable-5-2")
-      assert fable in [16_384, 32_000]
 
       # One agent, its model changed before each start: no value may stay
       # behind from the start before.
@@ -416,7 +412,7 @@ defmodule Platform.Agents.NativeLoginTest do
             {"claude-sonnet-5-5", "16384"},
             {"claude-opus-5-5", "32000"},
             {"claude-haiku-5-5", "16384"},
-            {"claude-fable-5-2", Integer.to_string(fable)},
+            {"claude-fable-5-2", "32000"},
             # Not in the table: the default.
             {"claude-opus-5-6", "32000"},
             {"claude-not-released-yet", "32000"},

@@ -84,14 +84,14 @@ defmodule Platform.Agents.NativeLogin do
   # model (task 01a29bbf). The usage gateway sizes each request's hold from
   # `max_tokens`, and Claude Code 2.1.354 asks for 128,000 when nothing is set.
   # Thinking counts towards the same limit as the answer.
-  # Why Opus 5.5 has more: see the @doc on `metered_env/1`.
+  # Why Opus 5.5 and Fable 5.2 have more: see the @doc on `metered_env/1`.
   # scripts/real-claude-channel-smoke.sh reads these lines: keep one
   # `"model" => number` a line.
   @claude_max_output_tokens %{
     "claude-haiku-5-5" => 16_384,
     "claude-sonnet-5-5" => 16_384,
     "claude-opus-5-5" => 32_000,
-    "claude-fable-5-2" => 16_384
+    "claude-fable-5-2" => 32_000
   }
   # A model not listed gets the higher value: too low a limit can cost the
   # whole answer and every request that was cut, while a hold that is too big
@@ -560,11 +560,15 @@ defmodule Platform.Agents.NativeLogin do
   after four cut answers in a row. A cut file write has no such stop: it is
   repeated for as long as it is cut (99 times in a row, when the test ended).
 
-  Measured with the real models, at Claude Code's default effort (medium), on
-  a hard problem to be solved by thinking alone: at 16,384 Opus 5.5 was cut
-  four times in a row and never replied, in both of two tries. At 32,000 it
-  replied, and its first request used 31,799 tokens, so 32,000 is only just
-  enough for that problem.
+  Measured with the real models, at Claude Code's default effort (medium):
+
+    * Opus 5.5, a hard problem to be solved by thinking alone: at 16,384 it
+      was cut four times in a row and never replied, in both of two tries. At
+      32,000 it replied, and its first request used 31,799 tokens, so 32,000
+      is only just enough for that problem.
+    * Fable 5.2, the same problem: 9 requests with 3 cuts at 16,384, against
+      2 with none at 32,000. A large file: 13 requests with 2 cuts, against 6
+      with none. Its largest answer at 32,000 was 28,258 tokens.
   """
   @spec metered_env(Agent.t()) :: %{optional(String.t()) => String.t()}
   def metered_env(%Agent{} = agent) do
