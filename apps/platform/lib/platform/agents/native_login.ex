@@ -80,10 +80,23 @@ defmodule Platform.Agents.NativeLogin do
   @env_name "ANTHROPIC_API_KEY"
   @endpoint_slug "openai-compatible-endpoint-key"
   @endpoint_env_name "OPENAI_COMPATIBLE_API_KEY"
-  # The most output one request of a credits agent on Claude may ask for (task
-  # 01a29bbf). The usage gateway sizes each request's hold from `max_tokens`,
-  # and Claude Code 2.1.354 asks for 128,000 when nothing is set.
-  @claude_max_output_tokens 16_384
+  # The most output one request of a credits agent on Claude may ask for, by
+  # model (task 01a29bbf). The usage gateway sizes each request's hold from
+  # `max_tokens`, and Claude Code 2.1.354 asks for 128,000 when nothing is set.
+  # Thinking counts towards the same limit as the answer.
+  # Why Opus 5.5 and Fable 5.2 have more: see the @doc on `metered_env/1`.
+  # scripts/real-claude-channel-smoke.sh reads these lines: keep one
+  # `"model" => number` a line.
+  @claude_max_output_tokens %{
+    "claude-haiku-5-5" => 16_384,
+    "claude-sonnet-5-5" => 16_384,
+    "claude-opus-5-5" => 32_000,
+    "claude-fable-5-2" => 32_000
+  }
+  # A model not listed gets the higher value: too low a limit can cost the
+  # whole answer and every request that was cut, while a hold that is too big
+  # is given back when the request ends.
+  @claude_max_output_tokens_default 32_000
 
   @modes [:api_key, :operator]
 
@@ -537,17 +550,27 @@ defmodule Platform.Agents.NativeLogin do
   With this set, it sends exactly this value on every request it makes: main
   turns, session titles, subagents and `/compact`. The value is a string,
   because the agent host refuses a start command whose env value is not one.
-  It is one value for every Claude model, and it reaches an agent only when
-  core next starts or restarts it. Only the minted-key branch carries it, as
-  with `ENABLE_TOOL_SEARCH`.
+  It depends on the agent's model (`claude_max_output_tokens/1`), read with the
+  model's name at every start, so the two always agree. A running agent keeps
+  the value it started with until core restarts it. Only the minted-key branch
+  carries it, as with `ENABLE_TOOL_SEARCH`.
 
   Measured with Claude Code 2.1.354 and a scripted gateway, at 32,000 and at
   16,384: after an answer cut at the limit, Claude Code goes on by itself, in
   text, in a thought and in a file write (nothing is written from a cut call),
-  and never raises the value. After four cut answers in a row it stops with an
-  error, but only while none of them holds a tool call: any `tool_use` block,
-  whole or cut, starts that count again, so cut file writes repeat without end.
-  Both values passed, so the lower one is set.
+  and never raises the value. In text and in a thought it stops with an error
+  after four cut answers in a row. A cut file write has no such stop: it is
+  repeated for as long as it is cut (99 times in a row, when the test ended).
+
+  Measured with the real models, at Claude Code's default effort (medium):
+
+    * Opus 5.5, a hard problem to be solved by thinking alone: at 16,384 it
+      was cut four times in a row and never replied, in both of two tries. At
+      32,000 it replied, and its first request used 31,799 tokens, so 32,000
+      is only just enough for that problem.
+    * Fable 5.2, the same problem: 9 requests with 3 cuts at 16,384, against
+      2 with none at 32,000. A large file: 13 requests with 2 cuts, against 6
+      with none. Its largest answer at 32,000 was 28,258 tokens.
   """
   @spec metered_env(Agent.t()) :: %{optional(String.t()) => String.t()}
   def metered_env(%Agent{} = agent) do
@@ -557,6 +580,15 @@ defmodule Platform.Agents.NativeLogin do
       _ -> claude_metered_env(agent)
     end
   end
+
+  @doc """
+  The most output one request of a metered Claude agent on `model` may ask
+  for. A model with no value of its own gets the default, 32,000. See
+  "Why `CLAUDE_CODE_MAX_OUTPUT_TOKENS`" on `metered_env/1`.
+  """
+  @spec claude_max_output_tokens(String.t()) :: pos_integer()
+  def claude_max_output_tokens(model) when is_binary(model),
+    do: Map.get(@claude_max_output_tokens, model, @claude_max_output_tokens_default)
 
   # A metered CODEX agent (task 01a22e45 stage 3): its own brk_ key, core's
   # OpenAI-shaped relay and the model, for the agent host's runner to log
@@ -612,7 +644,7 @@ defmodule Platform.Agents.NativeLogin do
           # Deferred MCP tool loading, see the @doc on `metered_env/1` (task 01a2951d).
           "ENABLE_TOOL_SEARCH" => "true",
           # A string, see the @doc on `metered_env/1` (task 01a29bbf).
-          "CLAUDE_CODE_MAX_OUTPUT_TOKENS" => Integer.to_string(@claude_max_output_tokens)
+          "CLAUDE_CODE_MAX_OUTPUT_TOKENS" => Integer.to_string(claude_max_output_tokens(model))
         }
 
       _ ->
