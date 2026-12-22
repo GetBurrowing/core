@@ -718,7 +718,11 @@ defmodule PlatformWeb.ConnectAiLive do
   defp refresh(socket) do
     agent = socket.assigns.agent
     observed = agent && AgentHost.status(agent)
-    running? = match?(%{state: :running}, observed)
+
+    # On ChatGPT, a running Codex may still have its old login from agent credits.
+    running? =
+      match?(%{state: :running}, observed) and
+        (socket.assigns.selected != :codex or codex_connection(observed) != :signing_in)
 
     socket
     |> assign(:observed, observed)
@@ -729,6 +733,22 @@ defmodule PlatformWeb.ConnectAiLive do
     |> assign(:failure, failure(agent, observed))
     |> maybe_getting_started(agent, running?)
   end
+
+  @doc false
+  # What a screen says about a Codex agent's login, from its observed entry
+  # (`Platform.AgentHost.State`) or nil (task 01a2a006):
+  #
+  #   * `:chatgpt`: it runs, and the host has seen a ChatGPT login;
+  #   * `:running`: it runs on another login, or the host is too old to say which.
+  #     Codex offers no sign-in while it has a login, so asking for one is a dead end;
+  #   * `:signing_in`: anything else, also running on its old agent credits login.
+  #
+  # Public: every page that signs a Codex agent in asks this one function.
+  @spec codex_connection(map() | nil) :: :chatgpt | :running | :signing_in
+  def codex_connection(%{state: :running, login_kind: :chatgpt}), do: :chatgpt
+  def codex_connection(%{state: :running, login_kind: :relay}), do: :signing_in
+  def codex_connection(%{state: :running}), do: :running
+  def codex_connection(_observed), do: :signing_in
 
   defp failure(nil, _observed), do: if(AgentHost.connected?(), do: nil, else: :host_offline)
 
@@ -828,7 +848,7 @@ defmodule PlatformWeb.ConnectAiLive do
             </span>
           </p>
           <p
-            :if={@selected == :codex}
+            :if={@selected == :codex and codex_connection(@observed) == :chatgpt}
             id="connect-ai-codex-connected"
             class="flex items-center gap-2 text-base"
           >
