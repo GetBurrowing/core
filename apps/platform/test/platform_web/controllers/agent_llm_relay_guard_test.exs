@@ -510,6 +510,18 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
     end
   end
 
+  test "a pause for too many requests keeps its reason in the notice", %{owner: owner} do
+    for route <- routes(owner) do
+      # The first call is over the limit: it pauses the agent and is refused.
+      guard!(max_requests_per_min: 0)
+      {space, message} = waiting_message!(route.agent)
+      call(route, channel_tag(message))
+
+      assert [%{metadata: %{"cause" => "agent_paused", "usage" => %{"reason" => "requests"}}}] =
+               notices(space)
+    end
+  end
+
   test "an agent both paused and waiting reads as paused", %{owner: owner} do
     for route <- routes(owner) do
       guard!(max_failed: 1)

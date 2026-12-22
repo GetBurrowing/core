@@ -241,7 +241,8 @@ defmodule PlatformWeb.AgentLlmRelayTest do
 
       assert msg =~ "paused"
       assert calls() == []
-      assert [%{metadata: %{"cause" => "agent_paused"}}] = notices(space)
+      assert [%{metadata: %{"cause" => "agent_paused", "usage" => %{"reason" => "spend"}}}] =
+               notices(space)
 
       # Positive control: once resumed, the same call reaches the gateway.
       {:ok, _} = AgentGuard.resume(Platform.TenancyFixtures.root_admin!(), Repo.reload!(agent))

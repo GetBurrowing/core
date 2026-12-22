@@ -103,6 +103,7 @@ defmodule PlatformWeb.AgentUsageCopyTest do
                "Ada can't reply: its model isn't available on this install. Contact Acme Hosting."
 
       assert Copy.refusal(:agent_paused, "Ada", :admin, %{
+               "reason" => "spend",
                "max_millicredits" => 5_000,
                "window_s" => 600
              }) ==
@@ -126,7 +127,7 @@ defmodule PlatformWeb.AgentUsageCopyTest do
       assert Copy.refusal(:price_not_configured, "Ada", :member, %{}).text ==
                "Ada can't reply: its model isn't available right now."
 
-      assert Copy.refusal(:agent_paused, "Ada", :member, %{"max_millicredits" => 5_000}).text ==
+      assert Copy.refusal(:agent_paused, "Ada", :member, %{"reason" => "spend"}).text ==
                "Ada is paused for spending too fast. Ask an admin to resume it."
 
       assert Copy.refusal(:gateway_provider_unavailable, "Ada", :member, %{}).text ==
@@ -139,7 +140,8 @@ defmodule PlatformWeb.AgentUsageCopyTest do
         "limit_millicredits" => 50_000,
         "at_ceiling" => true,
         "max_millicredits" => 5_000,
-        "window_s" => 600
+        "window_s" => 600,
+        "reason" => "spend"
       }
 
       for cause <- @causes, ctx <- [ctx, %{}] do
@@ -226,6 +228,22 @@ defmodule PlatformWeb.AgentUsageCopyTest do
              )
   end
 
+  test "only a pause for spend names credits or spending" do
+    ctx = %{"max_millicredits" => 5_000, "window_s" => 600}
+
+    for reason <- ["requests", nil], ctx = Map.put(ctx, "reason", reason) do
+      assert Copy.refusal(:agent_paused, "Ada", :admin, ctx).text == "Ada is paused."
+      assert Copy.refusal(:agent_paused, "Ada", :admin, ctx).action == :resume
+
+      assert Copy.refusal(:agent_paused, "Ada", :member, ctx).text ==
+               "Ada is paused. Ask an admin to resume it."
+    end
+
+    # Control: the same numbers with a pause for spend.
+    assert Copy.refusal(:agent_paused, "Ada", :admin, Map.put(ctx, "reason", "spend")).text ==
+             "Ada is paused: it used more than 5 credits in 10 minutes."
+  end
+
   test "no line says agent credits" do
     lines = every_line()
 
@@ -250,7 +268,9 @@ defmodule PlatformWeb.AgentUsageCopyTest do
     ctxs = [
       %{},
       %{"code" => "ai_usage_suspended", "limit_millicredits" => 50_000, "at_ceiling" => true},
-      %{"limit_millicredits" => 50_000, "at_ceiling" => false}
+      %{"limit_millicredits" => 50_000, "at_ceiling" => false},
+      %{"reason" => "spend"},
+      %{"reason" => "requests"}
     ]
 
     chat =

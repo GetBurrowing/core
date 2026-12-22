@@ -204,6 +204,20 @@ defmodule PlatformWeb.AdminAgentUsageTest do
     refute has_element?(view, "[data-role=agent-usage-paused]")
   end
 
+  # Mutant: always the credits sentence -> this goes red.
+  test "an agent paused for too many requests is not said to have used credits", %{admin: admin} do
+    state = link!(%{}, @postpaid)
+    gateway!(state, @postpaid)
+    {ada, _} = metered_agent!(user!("owner"), "Ada")
+    {:ok, _} = AgentGuard.trip(ada, "requests")
+
+    {:ok, view, _html} = live(authed(admin), "/admin")
+    paused = view |> element("[data-role=agent-usage-paused]") |> render()
+    assert paused =~ "Ada is paused."
+    refute paused =~ "credits"
+    refute paused =~ "used more than"
+  end
+
   describe "stage 5: the figure is spent_millicredits" do
     test "ledger spend 4770 of 50000 shows 4.77 credits", %{admin: admin} do
       balance = %{@postpaid | "spent_millicredits" => 4_770, "used_pct" => 9}
