@@ -113,6 +113,10 @@ defmodule PlatformWeb.AgentUsageCopy do
 
   def stopped(_), do: nil
 
+  @doc "The caption under the postpaid figure, for admins."
+  @spec monthly_limit_caption(integer()) :: String.t()
+  def monthly_limit_caption(limit), do: "used this month, of your #{credits(limit)} monthly limit"
+
   @doc "`:raise_limit` below the ceiling, `:ceiling` at it."
   @spec raise_or_ceiling(map()) :: :raise_limit | :ceiling
   def raise_or_ceiling(usage), do: if(at_ceiling?(usage), do: :ceiling, else: :raise_limit)

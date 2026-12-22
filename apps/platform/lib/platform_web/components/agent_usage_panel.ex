@@ -74,7 +74,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
         %{
           status: :ok,
           balance: balance,
-          by_agent: by_agent(usage),
+          by_agent: by_agent_rows(usage),
           paused: paused,
           at: DateTime.utc_now(),
           limit_open?: false,
@@ -109,28 +109,38 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
     )
   end
 
-  # `/usage`'s by_agent rows, named from this install's agents. The ref is
-  # a label the relay sent (an agent id); an unknown ref keeps a neutral
-  # name and never the raw value.
-  defp by_agent(%{"by_agent" => rows}) when is_list(rows) do
+  @doc """
+  `/usage`'s `by_agent` rows with this install's agents, highest first:
+  `%{agent, name, millicredits, calls}`. The ref is a label the relay sent (an
+  agent id). Refs of no agent here become ONE last row, "Removed agents", with
+  `agent: nil`; the raw value is never shown.
+  """
+  @spec by_agent_rows(map()) :: [map()]
+  def by_agent_rows(%{"by_agent" => rows}) when is_list(rows) do
+    rows = Enum.filter(rows, &is_integer(&1["millicredits"]))
     ids = rows |> Enum.map(& &1["agent_ref"]) |> Enum.filter(&Platform.UUID.valid?/1)
+    agents = Repo.all(from(a in Agent, where: a.id in ^ids)) |> Map.new(&{&1.id, &1})
+    {known, unknown} = Enum.split_with(rows, &Map.has_key?(agents, &1["agent_ref"]))
 
-    names =
-      Repo.all(from(a in Agent, where: a.id in ^ids, select: {a.id, a.name})) |> Map.new()
+    known =
+      for row <- known, agent = agents[row["agent_ref"]] do
+        row(agent, agent.name, [row])
+      end
 
-    rows
-    |> Enum.filter(&is_integer(&1["millicredits"]))
-    |> Enum.map(fn row ->
-      %{
-        name: Map.get(names, row["agent_ref"], "Removed agent"),
-        millicredits: row["millicredits"],
-        calls: row["calls"] || 0
-      }
-    end)
-    |> Enum.sort_by(& &1.millicredits, :desc)
+    removed = if unknown == [], do: [], else: [row(nil, "Removed agents", unknown)]
+    Enum.sort_by(known, & &1.millicredits, :desc) ++ removed
   end
 
-  defp by_agent(_), do: []
+  def by_agent_rows(_usage), do: []
+
+  defp row(agent, name, rows) do
+    %{
+      agent: agent,
+      name: name,
+      millicredits: Enum.sum_by(rows, & &1["millicredits"]),
+      calls: Enum.sum_by(rows, &(&1["calls"] || 0))
+    }
+  end
 
   defp paused_line(agent) do
     reason = %{"reason" => AgentGuard.paused_reason(agent)}
@@ -200,7 +210,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             {Copy.credits(Copy.spent(@balance))}
           </p>
           <p class="text-sm text-secondary" data-role="agent-usage-quiet">
-            used this month, of your {Copy.credits(@balance["monthly_limit_millicredits"])} monthly limit
+            {Copy.monthly_limit_caption(@balance["monthly_limit_millicredits"])}
           </p>
           <p class="text-sm text-secondary" data-role="agent-usage-quiet">
             Resets on {Copy.reset_date(@balance)} · updated {Calendar.strftime(@panel.at, "%H:%M")}

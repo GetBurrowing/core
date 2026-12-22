@@ -140,6 +140,20 @@ minute after relay calls (and after link polls once wired to step 2) and
 pushes each install admin one notice on the first crossing of 50% and of 90%
 in a period. Markers are rows in `agent_usage_notices`, not Vault entries.
 
+## The usage page
+
+`/control/usage` counts one thing per install, never two
+(`Platform.Hosting.UsageMode.mode/0`, task 01a29583):
+
+* `credits`: what is left, and what each agent and meeting transcription used
+  this month, from the gateway's `/balance` and `/usage`. No provider cost, and
+  nothing from `Platform.Analytics`. Members see no figure.
+* `api_key`: the calls on the install's own keys, from `Platform.Analytics`.
+
+`BURROW_USAGE_MODE` (`credits` or `api_key`) sets it. Unset, an install whose
+credits Burrow Cloud turned on shows credits, and every other install shows its
+own calls.
+
 ## Wiring to step 2
 
 The link and the gateway token are read through ONE seam,

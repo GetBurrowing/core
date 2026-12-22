@@ -3,7 +3,9 @@ defmodule PlatformWeb.UsageLive do
 
   alias Platform.Analytics
   alias Platform.Agents.Agent
+  alias Platform.Hosting.UsageMode
   alias Platform.Repo
+  alias PlatformWeb.UsageLive.Credits
 
   import Ecto.Query
 
@@ -11,17 +13,24 @@ defmodule PlatformWeb.UsageLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    agents = list_agents()
+    socket = assign(socket, page_title: "Usage", mode: UsageMode.mode())
 
-    socket =
-      socket
-      |> assign(:page_title, "Usage")
-      |> assign(:agents, agents)
-      |> assign(:selected_agent_id, nil)
-      |> assign(:date_range, @default_range)
-      |> load_data()
+    case socket.assigns.mode do
+      :credits -> {:ok, load_credits(socket)}
+      :api_key -> {:ok, mount_api_key(socket)}
+    end
+  end
 
-    {:ok, socket}
+  # An install on Burrow credits: credits alone (task 01a29583).
+  defp load_credits(socket),
+    do: assign(socket, :credits, Credits.load(socket.assigns[:current_user_record]))
+
+  defp mount_api_key(socket) do
+    socket
+    |> assign(:agents, list_agents())
+    |> assign(:selected_agent_id, nil)
+    |> assign(:date_range, @default_range)
+    |> load_data()
   end
 
   @impl true
@@ -30,7 +39,10 @@ defmodule PlatformWeb.UsageLive do
   end
 
   @impl true
-  def handle_event("filter_changed", params, socket) do
+  def handle_event("credits_retry", _params, %{assigns: %{mode: :credits}} = socket),
+    do: {:noreply, load_credits(socket)}
+
+  def handle_event("filter_changed", params, %{assigns: %{mode: :api_key}} = socket) do
     agent_id =
       case params["agent_id"] do
         "" -> nil
@@ -171,6 +183,8 @@ defmodule PlatformWeb.UsageLive do
   end
 
   @impl true
+  def render(%{mode: :credits} = assigns), do: ~H"<Credits.page credits={@credits} />"
+
   def render(assigns) do
     ~H"""
     <div class="flex flex-col h-full overflow-y-auto p-4 md:p-6 space-y-6 clears-tab-bar">
