@@ -169,7 +169,8 @@ describe("the sandboxed agent's start and env file", () => {
     if (typeof cmd === "string" || cmd.endpoint === null) throw new Error(String(cmd));
     const text = renderPiEnvFile({ ...cmd, endpoint: cmd.endpoint });
     const env = parseEnvFile(text);
-    expect(Object.keys(env)).toEqual([...PI_ENV_FILE_NAMES]);
+    // The wire is named only for an endpoint that names one (test/unit.test.ts).
+    expect(Object.keys(env)).toEqual(PI_ENV_FILE_NAMES.filter((n) => n !== "OPENAI_COMPATIBLE_API"));
     expect(env.BURROW_MCP_URL).toBe("https://burrow.example.test/mcp");
     expect(env.BURROW_MCP_URL).toBe(installMcpUrl(good.core_url));
     expect(env.BURROW_AGENT_HARNESS).toBe(SANDBOXED_HARNESS);

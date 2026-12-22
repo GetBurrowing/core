@@ -106,26 +106,33 @@ export interface StartCommand {
 export interface Endpoint {
   base_url: string;
   model: string;
+  /** The wire the engine speaks. Absent, burrow-cli's default (chat completions) applies. */
+  api?: EndpointApi;
 }
+
+/** The wires burrow-cli's `burrow pi` can speak (its `--api`), by the engine's own names. */
+export const ENDPOINT_APIS = ["openai-completions", "google-generative-ai"] as const;
+export type EndpointApi = (typeof ENDPOINT_APIS)[number];
 
 /** The env names core may send an `openai_compatible` agent: its endpoint key, and nothing else. */
 export const PI_KEY_ENV = "OPENAI_COMPATIBLE_API_KEY";
 export const PI_BASE_URL_ENV = "OPENAI_COMPATIBLE_BASE_URL";
 export const PI_MODEL_ENV = "OPENAI_COMPATIBLE_MODEL";
+export const PI_API_ENV = "OPENAI_COMPATIBLE_API";
 export const PI_CORE_ENV = new Set([PI_KEY_ENV]);
 /**
  * Every name an `openai_compatible` agent's env file may hold (core task
  * 01a2337d stage 3). The unit starts from a clean systemd environment
  * (EnvironmentFile + drop-in), so this file is all it inherits.
  */
-export const PI_ENV_FILE_NAMES = ["BURROW_AGENT_ID", "BURROW_AGENT_HARNESS", "BURROW_MCP_URL", PI_BASE_URL_ENV, PI_MODEL_ENV, PI_KEY_ENV] as const;
+export const PI_ENV_FILE_NAMES = ["BURROW_AGENT_ID", "BURROW_AGENT_HARNESS", "BURROW_MCP_URL", PI_BASE_URL_ENV, PI_MODEL_ENV, PI_API_ENV, PI_KEY_ENV] as const;
 
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/;
 
 /** The `endpoint` map of an `openai_compatible` start, or a reason it is refused. Pure. */
 export function parseEndpoint(raw: unknown): Endpoint | string {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return "endpoint is not an object";
-  const { base_url, model } = raw as Record<string, unknown>;
+  const { base_url, model, api } = raw as Record<string, unknown>;
   if (typeof base_url !== "string") return "endpoint.base_url missing";
   let u: URL;
   try {
@@ -137,7 +144,12 @@ export function parseEndpoint(raw: unknown): Endpoint | string {
   if (u.username !== "" || u.password !== "") return "endpoint.base_url must not carry a user or password";
   if (/[\n\r\0']/.test(base_url)) return "endpoint.base_url is not a single-line string";
   if (typeof model !== "string" || !MODEL_ID.test(model)) return "endpoint.model is not a model id";
-  return { base_url: base_url.trim().replace(/\/+$/, ""), model };
+  const endpoint = { base_url: base_url.trim().replace(/\/+$/, ""), model };
+  if (api === undefined) return endpoint;
+  // Refused, never ignored: the wrong wire fails every turn.
+  const known = ENDPOINT_APIS.find((a) => a === api);
+  if (known === undefined) return `endpoint.api is not ${ENDPOINT_APIS.join(" or ")}`;
+  return { ...endpoint, api: known };
 }
 
 export interface AgentsDeps {
@@ -238,8 +250,8 @@ export function installMcpUrl(coreUrl: string): string {
 const quote = (v: string): string => `'${v.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 
 /**
- * The `openai_compatible` env file: exactly {@link PI_ENV_FILE_NAMES}, in that
- * order, and never anything else. `BURROW_MCP_URL` is this install's own MCP
+ * The `openai_compatible` env file: {@link PI_ENV_FILE_NAMES}, in that order,
+ * and never anything else. The wire and the key are there only when core sent them. `BURROW_MCP_URL` is this install's own MCP
  * URL, so nothing the bridge or its children read can point elsewhere.
  */
 export function renderPiEnvFile(cmd: Pick<StartCommand, "agent_id" | "core_url" | "env"> & { endpoint: Endpoint }): string {
@@ -249,6 +261,7 @@ export function renderPiEnvFile(cmd: Pick<StartCommand, "agent_id" | "core_url" 
   lines.push(`BURROW_MCP_URL=${quote(installMcpUrl(cmd.core_url))}`);
   lines.push(`${PI_BASE_URL_ENV}=${quote(cmd.endpoint.base_url)}`);
   lines.push(`${PI_MODEL_ENV}=${quote(cmd.endpoint.model)}`);
+  if (cmd.endpoint.api !== undefined) lines.push(`${PI_API_ENV}=${quote(cmd.endpoint.api)}`);
   const key = cmd.env[PI_KEY_ENV];
   if (key !== undefined && key !== "") lines.push(`${PI_KEY_ENV}=${quote(key)}`);
   return `${lines.join("\n")}\n`;

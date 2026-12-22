@@ -134,9 +134,24 @@ endpoint the owner chose. It is the one native agent with a real boundary:
   failure is reported as `crashed` with detail `sandbox_unavailable: <why>`
   and the agent is not started.
 - Its env file holds only `BURROW_AGENT_ID`, `BURROW_AGENT_HARNESS`,
-  `BURROW_MCP_URL` (this install's own), the endpoint's URL and model, and
-  the key. `agent.check_auth` answers from the bridge's status file; "Recent
+  `BURROW_MCP_URL` (this install's own), the endpoint's URL and model, the
+  wire when core names one, and the key. `agent.check_auth` answers from the bridge's status file; "Recent
   output" is the bridge's journal, scrubbed with the endpoint rules (`src/pane.ts`).
+
+### Gemini on Burrow credits (core task 01a29ad3)
+
+A metered Gemini agent is this harness with core's own relay as its endpoint:
+the start's `endpoint.api` is `google-generative-ai`, written to the env file as
+`OPENAI_COMPATIBLE_API`, which burrow-cli's bridge reads. A start with no `api`
+writes no such name. Any other value refuses the start.
+
+A `full_machine` host lists `gemini_wire` in its hello features. Core offers no
+Gemini model, and starts no Gemini agent, on a host that does not: an older one
+would ignore `api` and run the wrong wire.
+
+Next to a Claude agent on credits it has, by this sandbox's design, no sudo, no
+network from its shell (Burrow's tools still work), no images, no meeting
+calls, and a restart starts a new conversation.
 
 bwrap needs user namespaces. In the `contained` profile that means the
 agent-host container must be able to create nested ones (see

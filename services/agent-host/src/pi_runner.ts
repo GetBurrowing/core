@@ -5,7 +5,8 @@
  *
  * 1. Status `starting` in the bridge's status file, so a stale
  *    `config_invalid` / `sandbox_unavailable` does not outlive a restart.
- * 2. The endpoint from the env file (OPENAI_COMPATIBLE_BASE_URL / _MODEL); a
+ * 2. The endpoint from the env file (OPENAI_COMPATIBLE_BASE_URL / _MODEL; the
+ *    bridge reads the wire, OPENAI_COMPATIBLE_API, from there itself); a
  *    missing one is `config_invalid`, exit 3, and the unit is not restarted.
  * 3. The sandbox for this start (sandbox.ts): a generated /etc/passwd and
  *    /etc/group and the `--sandbox-exec` script, in the agent's 0700 runtime

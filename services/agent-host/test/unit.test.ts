@@ -20,7 +20,8 @@ import {
   runDir,
   statusFile,
 } from "../src/ids.ts";
-import { loginScreenStatus, observe, parseShow, parseStart, renderEnvFile } from "../src/agents.ts";
+import { PI_ENV_FILE_NAMES, loginScreenStatus, observe, parseShow, parseStart, renderEnvFile, renderPiEnvFile, type StartCommand } from "../src/agents.ts";
+import { livePiRunnerIo } from "../src/pi_runner.ts";
 import { PACKAGED_RUNNER, dropIn, templateUnit } from "../src/units.ts";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -651,6 +652,77 @@ describe("recent output (pane.ts)", () => {
     await host.handlePane({ agent_id: A, lines: 50, ref: "r2" }, { statusSaysLogin: () => true });
     expect(seen).toHaveLength(0);
     expect(pushed).toEqual([["agent.pane", { ref: "r2", agent_id: A, lines: [], hidden: "login" }]]);
+  });
+});
+
+describe("the wire of an openai_compatible agent (core task 01a29ad3)", () => {
+  const KEY = "CANARY-relay-key-01a29ad3-xxxxxxxxxxxxxxxx";
+  const start = (endpoint: Record<string, unknown>) =>
+    parseStart({
+      agent_id: A,
+      runtime_id: "burrow-native-1a2b",
+      runtime_token: "t".repeat(43),
+      harness: "openai_compatible",
+      core_url: "http://core-platform:4000",
+      env: { OPENAI_COMPATIBLE_API_KEY: KEY },
+      endpoint,
+    });
+  const envText = (cmd: StartCommand | string) => {
+    if (typeof cmd === "string" || cmd.endpoint === null) throw new Error(String(cmd));
+    return renderPiEnvFile({ ...cmd, endpoint: cmd.endpoint });
+  };
+  const own = { base_url: "http://10.0.0.9:8080/v1", model: "qwen3:8b" };
+  const relay = { base_url: "http://core-platform:4000/api/agents/llm/google/v1beta", model: "gemini-4-carbon", api: "google-generative-ai" };
+
+  test("an endpoint with no api: the env file is the one written before there was a wire", () => {
+    expect(start(own)).toMatchObject({ endpoint: own });
+    expect(Object.keys((start(own) as StartCommand).endpoint!)).toEqual(["base_url", "model"]);
+    expect(envText(start(own))).toBe(
+      [
+        "# Managed by Burrow's agent host. This agent's values only (sandboxed harness).",
+        `BURROW_AGENT_ID=${A}`,
+        "BURROW_AGENT_HARNESS=openai_compatible",
+        "BURROW_MCP_URL='http://core-platform:4000/mcp'",
+        "OPENAI_COMPATIBLE_BASE_URL='http://10.0.0.9:8080/v1'",
+        "OPENAI_COMPATIBLE_MODEL='qwen3:8b'",
+        `OPENAI_COMPATIBLE_API_KEY='${KEY}'`,
+        "",
+      ].join("\n"),
+    );
+  });
+
+  test("google-generative-ai reaches the env file under the name burrow-cli reads", () => {
+    expect(start(relay)).toMatchObject({ endpoint: relay });
+    const env = parseEnvFile(envText(start(relay)));
+    expect(Object.keys(env)).toEqual([...PI_ENV_FILE_NAMES]);
+    expect(env.OPENAI_COMPATIBLE_API).toBe("google-generative-ai");
+    expect(env.OPENAI_COMPATIBLE_BASE_URL).toBe(relay.base_url);
+    expect(env.OPENAI_COMPATIBLE_MODEL).toBe(relay.model);
+    expect(parseEnvFile(envText(start({ ...own, api: "openai-completions" }))).OPENAI_COMPATIBLE_API).toBe("openai-completions");
+  });
+
+  test("any other api refuses the start instead of running the wrong wire", () => {
+    for (const api of ["google", "openai-responses", "GOOGLE-GENERATIVE-AI", "", null, 7, {}, "google-generative-ai\nX=1"]) {
+      expect(start({ ...relay, api })).toBe("endpoint.api is not openai-completions or google-generative-ai");
+    }
+  });
+
+  test("the runner starts the bridge with the wire from its own environment", async () => {
+    const out = resolve(mkdtempSync(resolve(tmpdir(), "agent-host-wire-")), "seen");
+    // A process of its own: a child gets the environment its parent STARTED with.
+    const code = `import { livePiRunnerIo } from ${JSON.stringify(resolve(import.meta.dir, "../src/pi_runner.ts"))};
+      process.exit(await livePiRunnerIo(${JSON.stringify(A)}, () => {}).runBridge(["sh", "-c", 'printf %s "$OPENAI_COMPATIBLE_API" > "$0"', ${JSON.stringify(out)}]));`;
+    const runner = Bun.spawn([process.execPath, "-e", code], { env: { ...process.env, OPENAI_COMPATIBLE_API: relay.api }, stdout: "inherit", stderr: "inherit" });
+    expect(await runner.exited).toBe(0);
+    expect(readFileSync(out, "utf8")).toBe(relay.api);
+  });
+
+  test("only a full_machine host says it can run a Gemini agent", () => {
+    const deps = { runner: { async run() { return { exitCode: 0, stdout: "", stderr: "" }; } } as Runner, secrets: new SecretRegistry(), runnerCommand: ["x"], log: () => {} };
+    const features = (profile: string) => new Host(deps, { push: async () => "ok" }, profile).hello().features;
+    expect(features("full_machine")).toEqual(["claude_login", "gemini_wire"]);
+    expect(features("contained")).toEqual(["claude_login"]);
+    expect(features("anything-else")).toEqual(["claude_login"]);
   });
 });
 

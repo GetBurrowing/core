@@ -14,7 +14,7 @@
  *        host.env_names               {agent_id?, ref}                    env NAMES only, never values
  *        host.admin                   {op, service, tag?, ref}            restart|deploy|rollback, full_root only
  *   join hello                        {profile, full_root, features, build}
- *                                     features: HOST_FEATURES; build: the services/agent-host
+ *                                     features: hostFeatures(profile); build: the services/agent-host
  *                                     git tree id this code was built from, or "unknown" (build.ts)
  *   out  host.inventory               {profile, agents: [observation]}   on every join
  *        agent.state                  observation                         on every change
@@ -105,6 +105,19 @@ export const WATCH_MS = 5_000;
  */
 export const HOST_FEATURES = ["claude_login"] as const;
 
+/**
+ * This host starts an `openai_compatible` agent on the wire its `endpoint.api`
+ * names (core task 01a29ad3). An older host ignores `api` and runs the wrong
+ * wire, so core starts no metered Gemini agent on a host that does not say
+ * this. Only on the full_machine profile: a contained host cannot create that
+ * agent's sandbox and refuses to start it.
+ */
+export const GEMINI_WIRE_FEATURE = "gemini_wire";
+
+export function hostFeatures(profile: string): string[] {
+  return profile === "full_machine" ? [...HOST_FEATURES, GEMINI_WIRE_FEATURE] : [...HOST_FEATURES];
+}
+
 export class Host {
   private readonly last = new Map<string, string>();
   private readonly queues = new Map<string, Promise<void>>();
@@ -148,11 +161,11 @@ export class Host {
 
   /**
    * The host's hello: its profile, whether full root is on, the commands it
-   * understands beyond the original set ({@link HOST_FEATURES}), and the
+   * understands beyond the original set ({@link hostFeatures}), and the
    * agent-host tree it was built from (`build`, "unknown" when not stamped).
    */
   hello(): Payload {
-    return { profile: this.profile, full_root: this.fullRoot, features: [...HOST_FEATURES], build: this.build };
+    return { profile: this.profile, full_root: this.fullRoot, features: hostFeatures(this.profile), build: this.build };
   }
 
   /** Env names (never values) of one agent's env file. Answered as `host.reply`. */
