@@ -41,6 +41,13 @@ defmodule Platform.AgentHost.Reconciler do
   An install has one agent host. A second host joining while one is connected
   is refused.
 
+  ## Stopping a deleted agent (task 01a29e24)
+
+  `request_stop/1` pushes `agent.stop` by id alone, whatever state was
+  observed. `converge/1` cannot do it: it finds an agent through its row, and
+  a deleted agent has none. `Platform.AgentHost.DeletedAgents.delete/2` sends
+  it once the delete has committed. With no host connected it does nothing.
+
   ## Claude subscription login: one pending login per agent (task 01a1b365)
 
   `claude_login_start/4` records a pending login for the agent, bound to the
@@ -175,6 +182,28 @@ defmodule Platform.AgentHost.Reconciler do
   @doc "Converge one agent (by id), or every native agent (`:all`)."
   @spec converge(binary() | :all) :: :ok | {:error, :not_connected}
   def converge(target), do: GenServer.call(server(), {:converge, target})
+
+  @doc """
+  Ask for a deleted agent's `agent.stop`, by id, without waiting.
+
+  A plain message, on purpose. Not a call: a busy reconciler would hold the
+  delete a person clicked. Not a cast: during a rolling release the full node
+  may still run a reconciler with no clause for it, and an unknown cast
+  crashes that process, while its catch-all `handle_info/2` ignores this.
+  Never connects to a node or waits for one, so the message can be lost.
+  """
+  @spec request_stop(binary()) :: :ok
+  def request_stop(agent_id) when is_binary(agent_id) do
+    # Always `{name, node}`: sending to a bare name nobody holds raises.
+    dest =
+      case server() do
+        {_name, _node} = remote -> remote
+        name -> {name, node()}
+      end
+
+    _ = Process.send(dest, {:stop_requested, agent_id}, [:noconnect, :nosuspend])
+    :ok
+  end
 
   @doc """
   Restart an agent: stop it and start it again with a fresh token. With a
@@ -500,6 +529,13 @@ defmodule Platform.AgentHost.Reconciler do
       {agent_id, _login} -> {:noreply, %{state | logins: Map.delete(state.logins, agent_id)}}
       nil -> {:noreply, state}
     end
+  end
+
+  def handle_info({:stop_requested, _agent_id}, %{host: nil} = state), do: {:noreply, state}
+
+  def handle_info({:stop_requested, agent_id}, state) do
+    send_stop(state.host, agent_id)
+    {:noreply, state}
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
