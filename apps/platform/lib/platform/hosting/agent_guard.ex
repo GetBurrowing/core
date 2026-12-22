@@ -81,9 +81,9 @@ defmodule Platform.Hosting.AgentGuard do
 
   Counters and charges live in ETS tables owned by this process, per node. A
   restart forgets them and the wait: the agent may make another `max_failed` free
-  calls first, and its spend starts at 0. With two nodes each counts for itself, so an agent may make twice as
-  many, and may wait on one node and not on the other. A pause is different: it
-  is in the database and holds everywhere.
+  calls first, and its spend starts at 0. With two nodes each counts for itself,
+  so an agent may make twice as many, and may wait on one node and not on the
+  other. A pause is different: it is in the database and holds everywhere.
   """
 
   use GenServer
