@@ -85,7 +85,6 @@ defmodule Platform.Chat.ReplyFailure do
   nobody (see "Not routed"). System authors (inbound email, a peer install)
   count as agents here, and so does a message whose participant is gone.
 
-  The state is ephemeral (`Platform.Chat.ReplyFailure.Dedupe`, ETS, per node).
   CLAIMED IS NOT TOLD (task 01a29c1b). A claim only says who may post. The
   window can hold the line back after the message was claimed, and a post can
   fail after it, so a claimed message may have no line. `notify/2` therefore
@@ -103,6 +102,7 @@ defmodule Platform.Chat.ReplyFailure do
   the mark, and `settle/2` is cast after the mark is written. This holds on
   one node, which is the scope of the dedupe state and the watches.
 
+  The state is ephemeral (`Platform.Chat.ReplyFailure.Dedupe`, ETS, per node).
   A restart may let one extra notice through for a message already told, and
   forgets which messages were waiting, so a message in flight may get no line
   from a refused call. Both are the cheaper failure.
