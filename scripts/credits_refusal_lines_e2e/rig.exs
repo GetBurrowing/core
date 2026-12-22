@@ -67,7 +67,7 @@ defmodule Rig.Cloud do
       for a real engine; `{:say, text}`, a plain answer;
     * `:reply`, a call of the reply tool, for the stand-in engine;
       `:reply_then_cut`, the same from a real one, then only cut thinking;
-    * `:summary`, plain text, for a compaction;
+    * `:summary`, for a compaction, which quotes the message; `:summary_without_tag`;
     * `{:after, ms, mode}`, that answer after `ms`;
       `{:trip, agent, mode}`, that answer once the guard has paused the agent.
   """
@@ -149,7 +149,7 @@ defmodule Rig.Cloud do
       in_loop?: match?([%{"type" => "tool_result"} | _], last["content"] |> List.wrap() |> Enum.reverse()),
       last_said: Enum.find_value(Enum.reverse(said), fn {role, text} -> role == "assistant" && text end),
       ending: said |> Enum.take(-4) |> Enum.map(fn {role, text} -> {role, ending(text, 160)} end),
-      summary?: Enum.any?(asked, &(&1 =~ Rig.Model.summary_text())),
+      summary?: Enum.any?(asked, &(&1 =~ Rig.Model.summary_starts())),
       stopped_text_from_user?: Enum.any?(asked, &(&1 =~ Rig.stopped()))
     }
   end
@@ -216,7 +216,7 @@ defmodule Rig.Cloud do
   # A side request, such as a session title.
   defp respond(conn, {:cut_off, _, _}, body), do: respond(conn, :real_answer, body)
 
-  defp respond(conn, mode, body) when mode in [:reply, :reply_then_cut, :summary, :tool, :helper],
+  defp respond(conn, mode, body) when mode in [:reply, :reply_then_cut, :summary, :summary_without_tag, :tool, :helper],
     do: apply(Rig.Model, mode, [conn, body])
 
   defp respond(conn, {:say, text}, body), do: Rig.Model.say(conn, body, text)
@@ -1417,10 +1417,11 @@ defmodule Rig do
     say("-- Robin writes while Pat's turn is being cut, and Robin's own turn is cut as well: Cleo (claude)")
     show("Pat's DM", space_p)
     show("Robin's DM", space_r)
-    tries = Rig.Engine.info(middle.engine).tries
+    # Without the hello that opened Robin's DM.
+    tries = Enum.filter(Rig.Engine.info(middle.engine).tries, &(first.id in &1.ids))
     {pats, robins} = Enum.split_with(tries, &(second.id not in &1.ids))
     say("  requests of Pat's turn: #{inspect(brief(pats))}; of Robin's: #{inspect(brief(robins))}")
-    check("Pat's turn: 4 requests; then Robin's: 4 more, with Pat's tag in them too", {length(pats), length(robins)} == {4, 4} and Enum.all?(robins, &(first.id in &1.ids)), {length(pats), length(robins)})
+    check("Pat's turn: 4 requests; then Robin's: 4 more, with Pat's tag in them too", {length(pats), length(robins)} == {4, 4}, {length(pats), length(robins)})
     check("one line under Pat's message, never a second", told(space_p) == [{first.id, ran_out("Cleo")}], told(space_p))
     check("one line under Robin's", told(space_r) == [{second.id, ran_out("Cleo")}], told(space_r))
 

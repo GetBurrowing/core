@@ -123,10 +123,22 @@ defmodule Rig.Model do
       else: answer(conn, "messages", body)
   end
 
-  @doc "What the stub's summary says: it is in the conversation after a compaction."
-  def summary_text, do: "Pat asked a question. It is not answered yet."
+  @doc "A compaction's summary. It quotes the newest channel message, tag and all, as a model does."
+  def summary(conn, body) do
+    texts =
+      for %{"content" => content} <- body["messages"],
+          text <- if(is_list(content), do: Enum.map(content, &(&1["text"] || "")), else: [content]),
+          do: text
 
-  def summary(conn, body), do: say(conn, body, "<summary>#{summary_text()}</summary>")
+    quoted = ~r{<channel .*?</channel>}s |> Regex.scan(Enum.join(texts, "\n")) |> List.last() |> List.wrap()
+    say(conn, body, "<summary>#{summary_starts()} #{quoted}</summary>")
+  end
+
+  @doc "One that quotes nothing, so the message's tag is lost."
+  def summary_without_tag(conn, body), do: say(conn, body, "<summary>#{summary_starts()} a question from Pat.</summary>")
+
+  @doc "It is in the conversation after a compaction."
+  def summary_starts, do: "Not answered yet:"
 
   @doc "A plain answer."
   def say(conn, body, text), do: give(conn, body, %{type: "text", text: text})
@@ -518,11 +530,16 @@ defmodule Rig.Real do
       check("Pat has the model's answer and no line", {told(space), mine(space, agent, message)} == {[], ["On it."]}, texts(space))
     end)
 
+    # The script waits for this line, and changes a setting for agents started from now on.
+    say()
+    say("the last check needs an early compaction")
+    Process.sleep(5_000)
+
     with_agent("Hal", :claude, "a compaction between cut answers, itself cut once, then a good answer", fn agent ->
       {:ok, seen} = Agent.start_link(fn -> {0, 0} end)
 
       # The first cut answer reports a full context, which makes Claude Code
-      # compact (the script lowers its threshold).
+      # compact (the script has lowered its threshold).
       Rig.Cloud.script(agent.id, fn _ids, call ->
         Agent.get_and_update(seen, fn {turns, compactions} ->
           cond do
@@ -544,7 +561,7 @@ defmodule Rig.Real do
       say("  requests of the turn: #{turns}; of the compaction: #{compactions}")
       check("it did compact, and that was cut too", compactions >= 2, compactions)
       check("4 answers without a tool call were cut", turns >= 4, turns)
-      check("the compaction's requests carried Pat's tag", Enum.all?(calls, &(not &1.compaction? or message.id in &1.ids)), calls)
+      check("every request carried Pat's tag, the compaction's and those after it too", Enum.all?(calls, &(message.id in &1.ids)), Enum.map(calls, & &1.ids))
       check("Pat has the model's answer and no line", {told(space), mine(space, agent, message)} == {[], ["On it."]}, texts(space))
     end)
 
@@ -631,10 +648,14 @@ defmodule Rig.Real do
 
     # {name, title, which cut write reports a full context, how the summaries of
     # that turn end}. A full context makes Claude Code compact before its next
-    # request (the script lowers its threshold).
+    # request (the script has lowered its threshold).
+    say()
+    say("what follows needs an early compaction")
+    Process.sleep(5_000)
+
     for {name, title, full, summaries} <- [
-          {"Cleo", "a compaction right after the sixth cut write, with a good summary", 6, [:good]},
-          {"Dina", "a compaction after the fifth, whose summary is cut once", 5, [:cut, :good]},
+          {"Cleo", "a compaction right after the sixth cut write, whose good summary loses Pat's tag", 6, [:summary_without_tag]},
+          {"Dina", "a compaction after the fifth, whose summary is cut once, then good", 5, [:cut, :summary]},
           {"Eve", "every summary of the turn is cut, so the next message's turn begins with a compaction", 6, [:cut]}
         ] do
       with_agent(name, :claude, title, fn agent ->
@@ -644,9 +665,9 @@ defmodule Rig.Real do
           Agent.get_and_update(seen, fn seen ->
             case {call.about.kind, seen} do
               {:compaction, %{second?: true}} -> {:summary, seen}
-              {:compaction, %{summaries: [:good | _]}} -> {:summary, seen}
               {:compaction, %{summaries: [:cut]}} -> {{:cut_off, :text}, seen}
               {:compaction, %{summaries: [:cut | rest]}} -> {{:cut_off, :text}, %{seen | summaries: rest}}
+              {:compaction, %{summaries: [good]}} -> {good, seen}
               {_, %{second?: true}} -> {:real_answer, seen}
               {_, %{writes: n}} when n + 1 == full -> {{:after, 2_000, {:cut_off, :write, 190_000}}, %{seen | writes: n + 1}}
               {_, %{writes: n}} -> {cut, %{seen | writes: n + 1}}
