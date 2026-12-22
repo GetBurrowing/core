@@ -144,6 +144,19 @@ defmodule Rig do
   def run("stop", [id]), do: %{ok: AgentHost.stop_agent(agent(id)) == :ok}
   def run("restart", [id]), do: %{ok: AgentHost.restart_agent(agent(id)) == :ok}
 
+  # Burrow's own sign-in, both halves from this one process, as the owner's
+  # screen makes them. The stub takes any code; the URL goes nowhere else.
+  def run("sign_in", [id, person]) do
+    with {:ok, url} <- AgentHost.claude_login_start(person, agent(id)),
+         %{"state" => state} <- URI.decode_query(URI.parse(url).query),
+         {:ok, code} <- Platform.AgentHost.LoginCode.new("stub##{state}"),
+         {:ok, %{plan: plan}} <- AgentHost.claude_login_submit(person, agent(id), code) do
+      %{ok: true, plan: plan}
+    else
+      {:error, reason} -> %{ok: false, reason: inspect(reason)}
+    end
+  end
+
   # What the reconciler's send_start/4 pushes, with NativeLogin's own env for a
   # credits agent; only the endpoint is another one, which answers 401.
   def run("start_credits", [id, base_url]) do

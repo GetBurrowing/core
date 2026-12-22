@@ -60,6 +60,7 @@ const access = new Map<string, number>(); // access token -> valid until
 let refusedAt = 0; // when the stub last refused a refresh
 const refreshes: { at: number; who: string; reused: boolean; ok: boolean }[] = [];
 const fromStatus: string[] = []; // every request `claude auth status` sent
+let signingIn = false; // the status call right after a sign-in keeps its network, on purpose
 let turns = 0;
 
 const EXPIRES_EARLY = 300; // Claude Code refreshes this many seconds before the expiry it was told
@@ -114,7 +115,8 @@ function decide(body: { messages?: Msg[]; tools?: { name?: string }[] }): { text
   const tagText = (results ? messages : fresh).filter((m) => m.role === "user").map((m) => textOf(m.content)).findLast((t) => t.match(TAG) !== null);
   const tag = [...(tagText ?? "").matchAll(TAG)].at(-1);
   if (tag === undefined) return { text: "ok", wait: 0 };
-  const order = /E2E-(\w+)-(\d+)-(\w+)/.exec(tag[2]!);
+  // The last one: after a restart core quotes the earlier messages first.
+  const order = [...tag[2]!.matchAll(/E2E-(\w+)-(\d+)-(\w+)/g)].at(-1);
   const kind = order?.[1] ?? "PLAIN";
   const reply = body.tools?.find((t) => /(burrow|suite)_reply$/.test(t.name ?? ""))?.name;
   const answered = messages.some((m) => m.role === "assistant" && JSON.stringify(m.content).includes(`pong ${order?.[3]}`));
@@ -159,14 +161,19 @@ Bun.serve({
   async fetch(req, server) {
     const u = new URL(req.url);
     const who = u.pathname === "/v1/messages" ? "session" : sender(server.requestIP(req)!.port);
-    if (who === "status") fromStatus.push(u.pathname);
+    if (who === "status" && !signingIn) fromStatus.push(u.pathname);
     const raw = await req.text();
     if (u.pathname.endsWith("/oauth/token")) {
-      let token = "";
+      let form: { grant_type?: string; refresh_token?: string } = {};
       try {
-        token = JSON.parse(raw).refresh_token ?? "";
+        form = JSON.parse(raw);
       } catch {
-        token = new URLSearchParams(raw).get("refresh_token") ?? "";
+        form = Object.fromEntries(new URLSearchParams(raw));
+      }
+      const token = form.refresh_token ?? "";
+      if (form.grant_type === "authorization_code") {
+        const { a, r } = mint(28_800);
+        return Response.json({ access_token: a, refresh_token: r, expires_in: 28_800, scope: "user:inference user:profile user:sessions:claude_code", token_type: "Bearer", account: { uuid: "00000000-0000-4000-8000-000000000000", email_address: "fake@example.invalid" }, organization: { uuid: "00000000-0000-4000-8000-000000000001", name: "Fake" } });
       }
       if (mode === "down") return new Response("", { status: 503 });
       const reused = spent.has(token);
@@ -214,7 +221,7 @@ async function core(...command: unknown[]): Promise<any> {
   return r.json();
 }
 async function until(what: string, seconds: number, fn: () => Promise<boolean> | boolean): Promise<boolean> {
-  for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(300)) if (await Promise.resolve(fn()).catch(() => false)) return true;
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(300)) if (await (async () => fn())().catch(() => false)) return true;
   if (what !== "") say(`     gave up after ${seconds} s waiting for ${what}`);
   return false;
 }
@@ -429,18 +436,20 @@ if (cases.includes(3)) {
   const two = await expire();
   check("it fails again", (await becomes(A, "needs_login", two.failedAt - 1000, 40)) !== undefined, show(await now(A)));
   mode = "ok";
-  await login(A);
   const at = Date.now();
-  await core("restart", A);
+  signingIn = true;
+  const signedIn = await core("sign_in", A, pat);
+  signingIn = false;
+  check("PRECONDITION a sign-in through Burrow works (any code; the stub takes it), and restarts the agent", signedIn.ok, signedIn.ok ? signedIn.plan : signedIn.reason);
   const up = await becomes(A, "running", at, 90);
-  check("a new login and a restart: running", up !== undefined && (await launched(A, at)), show(up ?? (await now(A))));
+  check("after it: running", up !== undefined && (await launched(A, at)), show(up ?? (await now(A))));
   const old = auth.paneAuthFailure((await pane(A))) !== null;
   check("PRECONDITION the old error is drawn again as the last turn", old);
   const s = await stays(A, "running", 180);
   check("it stays running for 3 minutes", s.ok, s.seen);
   check("PRECONDITION the old error was there all that time", auth.paneAuthFailure((await pane(A))) !== null);
   await chat("and answers a message", pat, A);
-  check("the admins have no notice", (await core("admin_notices", A)).admins === 0);
+  check("the admins' notice is gone", (await core("admin_notices", A)).admins === 0);
 }
 
 if (cases.includes(4)) {
