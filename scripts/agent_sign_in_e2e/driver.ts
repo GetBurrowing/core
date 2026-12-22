@@ -416,6 +416,14 @@ if (cases.includes(2)) {
   }
   const shown = [...(await core("space", two.space, A)).shown, ...(await core("space", three.space, A)).shown];
   check("no message is left at thinking or busy", shown.length === 0, shown.join(", "));
+
+  // Renewed, and expired again: core still remembers the line from above.
+  await working();
+  const again = await expire();
+  check("PRECONDITION it fails again less than 5 minutes after the first line", (await becomes(A, "needs_login", again.failedAt - 1000, 40)) !== undefined && Date.now() - one.failedAt < 280_000, secs(Date.now() - one.failedAt));
+  await sleep(100_000);
+  const told = (await core("space", again.space, A)).notices.filter((n: { of: string }) => n.of === again.id);
+  check("the message that met the second failure gets exactly one line too", told.length === 1 && told[0].text === line, `${told.length} lines`);
   await core("watchdog", 3600);
 }
 
