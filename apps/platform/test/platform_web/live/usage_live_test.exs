@@ -214,6 +214,233 @@ defmodule PlatformWeb.UsageLiveTest do
     assert html =~ "7 days"
   end
 
+  # ── On Burrow credits (task 01a29583 stage 2) ─────────────────────
+  #
+  # Mutants these name:
+  #   * the Cost tile in both modes -> T2;
+  #   * the summary computed anyway -> T3;
+  #   * one row per unknown ref -> T4;
+  #   * Total always shown -> T5;
+  #   * no role check -> T6;
+  #   * api_key on a failed read -> T7.
+  describe "on Burrow credits" do
+    import Platform.AgentUsageFixtures, only: [link!: 0, link!: 1]
+
+    alias Platform.Hosting.AgentUsage
+
+    @prepaid %{"mode" => "prepaid", "balance_millicredits" => 38_600}
+    @postpaid %{
+      "mode" => "postpaid",
+      "spent_millicredits" => 12_400,
+      "monthly_limit_millicredits" => 50_000
+    }
+    @only "This page shows Burrow credits only."
+
+    defp admin_conn do
+      admin = Platform.TenancyFixtures.root_admin!()
+      init_test_session(build_conn(), current_user_id: admin.id)
+    end
+
+    defp usage(by_agent, transcription, messages) do
+      %{
+        "by_agent" => by_agent,
+        "by_kind" => %{"transcription" => transcription, "messages" => messages}
+      }
+    end
+
+    defp used(ref, millicredits, calls),
+      do: %{"agent_ref" => ref, "millicredits" => millicredits, "calls" => calls}
+
+    defp gateway!(balance, usage) do
+      Req.Test.stub(AgentUsage, fn conn ->
+        case conn.request_path do
+          "/api/gateway/v1/balance" -> Req.Test.json(conn, balance)
+          "/api/gateway/v1/usage" -> Req.Test.json(conn, usage)
+        end
+      end)
+    end
+
+    # Two agents, two refs of no agent here, and transcription: 20 credits.
+    defp a_month! do
+      ada = create_agent(%{name: "Agent A"})
+      bo = create_agent(%{name: "Agent B"})
+
+      usage(
+        [
+          used(bo.id, 1_250, 3),
+          used(ada.id, 12_400, 31),
+          used(Ecto.UUID.generate(), 700, 2),
+          used("old-label", 650, 4)
+        ],
+        5_000,
+        15_000
+      )
+    end
+
+    defp rows(html) do
+      html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#credits-used tr")
+      |> Enum.map(fn tr ->
+        tr |> LazyHTML.query("th, td") |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
+      end)
+    end
+
+    # The page alone; the shell around it is not this page's.
+    defp page(view), do: view |> element("#credits-usage") |> render()
+
+    # Every query the process makes on the events table, while `fun` runs.
+    defp analytics_queries(fun) do
+      test_pid = self()
+      id = "usage-live-test-#{System.unique_integer([:positive])}"
+
+      :telemetry.attach(
+        id,
+        [:platform, :repo, :query],
+        fn _event, _measure, meta, _config ->
+          if meta.query =~ "agent_usage_events", do: send(test_pid, {id, meta.query})
+        end,
+        nil
+      )
+
+      fun.()
+      :telemetry.detach(id)
+      drain(id, [])
+    end
+
+    defp drain(id, acc) do
+      receive do
+        {^id, query} -> drain(id, [query | acc])
+      after
+        0 -> acc
+      end
+    end
+
+    test "T2: credits mode has no dollar sign and no Cost; api_key mode shows both" do
+      create_usage_event(%{cost_usd: 0.25})
+
+      {:ok, _view, html} = live(admin_conn(), ~p"/control/usage")
+      assert html =~ ">Cost<"
+      assert html =~ "$0.2500"
+
+      link!()
+      gateway!(@prepaid, a_month!())
+      {:ok, view, html} = live(admin_conn(), ~p"/control/usage")
+      refute html =~ "Cost"
+      refute html =~ "Usage Analytics"
+      refute page(view) =~ "$"
+    end
+
+    test "T3: credits mode asks Analytics nothing" do
+      create_usage_event()
+      open = fn -> {:ok, _view, _html} = live(admin_conn(), ~p"/control/usage") end
+
+      # The control: the same probe sees the dollar page's queries.
+      assert analytics_queries(open) != []
+
+      link!()
+      gateway!(@prepaid, a_month!())
+      assert analytics_queries(open) == []
+    end
+
+    test "T4: rows, transcription and removed agents add up to Total" do
+      link!()
+      gateway!(@prepaid, a_month!())
+      {:ok, view, html} = live(admin_conn(), ~p"/control/usage")
+
+      assert rows(html) == [
+               ["Used this month", "Credits", "Calls"],
+               ["Agent A", "12.40", "31"],
+               ["Agent B", "1.25", "3"],
+               ["Meeting transcription", "5.00", ""],
+               ["Removed agents", "1.35", "6"],
+               ["Total", "20.00", ""]
+             ]
+
+      assert view |> element("[data-role=credits-figure]") |> render() =~ "38.60 credits left"
+      assert has_element?(view, "#credits-updated[phx-hook=LocalTime]")
+      assert has_element?(view, "#credits-used tbody tr:first-child .ba-por")
+      assert page(view) =~ @only
+      refute html =~ "old-label"
+    end
+
+    test "T5: Total is dropped when they don't" do
+      link!()
+      gateway!(@prepaid, %{a_month!() | "by_kind" => %{"transcription" => 5_000, "messages" => 15_001}})
+      {:ok, view, html} = live(admin_conn(), ~p"/control/usage")
+
+      assert ["Agent A", "12.40", "31"] in rows(html)
+      refute page(view) =~ "Total"
+    end
+
+    test "T6: a member sees no figure", %{conn: conn} do
+      link!()
+      gateway!(@prepaid, a_month!())
+      {:ok, view, _html} = live(authenticated_conn(conn), ~p"/control/usage")
+
+      assert page(view) =~ "Ask an admin about credits."
+      assert page(view) =~ @only
+      refute page(view) =~ ~r/\d+\.\d\d/
+      refute has_element?(view, "[data-role=credits-figure]")
+      refute has_element?(view, "#credits-used")
+    end
+
+    test "T7: a failed read shows no figure, never the dollar page; Retry reads again" do
+      create_usage_event(%{cost_usd: 0.25})
+      month = a_month!()
+
+      no_token = fn -> link!(%{token: nil}) end
+      down = fn -> Req.Test.stub(AgentUsage, &Plug.Conn.send_resp(&1, 503, "{}")) end
+      no_balance = fn -> gateway!(%{"mode" => "prepaid"}, month) end
+      no_kinds = fn -> gateway!(@prepaid, Map.delete(month, "by_kind")) end
+
+      for break <- [no_token, down, no_balance, no_kinds] do
+        link!(%{billing_mode: "prepaid"})
+        break.()
+        {:ok, view, html} = live(admin_conn(), ~p"/control/usage")
+
+        assert view |> element("[data-role=credits-unavailable]") |> render() =~
+                 "Your balance can&#39;t be loaded right now."
+
+        assert page(view) =~ @only
+        refute has_element?(view, "[data-role=credits-figure]")
+        refute has_element?(view, "#credits-used")
+        refute html =~ "Usage Analytics"
+        refute page(view) =~ "$"
+      end
+
+      {:ok, view, _html} = live(admin_conn(), ~p"/control/usage")
+      gateway!(@prepaid, month)
+      view |> element("button", "Retry") |> render_click()
+      assert view |> element("[data-role=credits-figure]") |> render() =~ "38.60 credits left"
+      refute has_element?(view, "[data-role=credits-unavailable]")
+    end
+
+    test "nothing used: one line under the figure and no table" do
+      link!()
+      gateway!(%{@prepaid | "balance_millicredits" => 50_000}, usage([], 0, 0))
+      {:ok, view, _html} = live(admin_conn(), ~p"/control/usage")
+
+      assert view |> element("[data-role=credits-figure]") |> render() =~ "50 credits left"
+      assert page(view) =~ "No credits used this month."
+      assert page(view) =~ @only
+      refute has_element?(view, "#credits-used")
+    end
+
+    test "postpaid: the admin panel's figure and caption, not a balance" do
+      link!()
+      gateway!(@postpaid, a_month!())
+      {:ok, view, _html} = live(admin_conn(), ~p"/control/usage")
+
+      figure = view |> element("[data-role=credits-figure]") |> render()
+      assert figure =~ "12.40 credits"
+      refute figure =~ "left"
+
+      assert view |> element("[data-role=credits-caption]") |> render() =~
+               "used this month, of your 50 credits monthly limit"
+    end
+  end
+
   # `test "sidebar shows Usage nav item"` was deleted in task 019e389b Stage 3
   # — the icon-rail redesign intentionally drops Usage from primary nav. The
   # surface is still reachable directly at /control/usage; nav-discoverability
