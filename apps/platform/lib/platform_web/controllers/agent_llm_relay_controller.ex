@@ -42,12 +42,15 @@ defmodule PlatformWeb.AgentLlmRelayController do
     * counted (`AgentGuard.counted/1`): a 2xx as soon as it reported usage, or
       once it ended properly: `message_stop`, `response.completed`,
       `response.incomplete`, or the end of an answer that is not SSE;
-    * free too: a 2xx that broke, or an SSE one that just ended, with neither.
-      An outage at the provider often looks like that.
+    * free too: a stream that broke or just ended with neither. An outage at the
+      provider often looks like that.
 
-  Known and accepted: a stream that reported no usage and was charged later
-  (the gateway may look an OpenRouter cost up afterwards) is treated as free.
-  The monthly limit at the gateway still bounds it.
+  Known and accepted, as the monthly limit at the gateway bounds both:
+
+    * a stream that reported no usage and was charged later (the gateway may
+      look an OpenRouter cost up afterwards) does not count;
+    * a 2xx JSON answer that breaks off does not count either, although the
+      gateway may have charged it before the connection to core broke. Rare.
 
   An agent whose calls keep failing WAITS a few minutes (`AgentGuard`'s
   moduledoc). Its calls are then refused without a gateway call: with the code
