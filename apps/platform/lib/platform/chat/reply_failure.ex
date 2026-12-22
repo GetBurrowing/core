@@ -462,11 +462,21 @@ defmodule Platform.Chat.ReplyFailure do
   @doc """
   Note that a model call of `agent_id` carried `message_ids`, so what the
   agent posts from now on can answer them. Cheap: one ETS lookup per id. Ids
-  that are not waiting are ignored.
+  that are not waiting are ignored. Never raises: it runs on every model call,
+  and a call must not fail because its bookkeeping did (the table is gone
+  while its owner restarts, and absent on a web-role node).
   """
   @spec note_carried(binary(), [binary()]) :: :ok
-  def note_carried(agent_id, message_ids) when is_binary(agent_id) and is_list(message_ids),
-    do: Dedupe.mark_seen(agent_id, message_ids)
+  def note_carried(agent_id, message_ids) when is_binary(agent_id) and is_list(message_ids) do
+    Dedupe.mark_seen(agent_id, message_ids)
+  rescue
+    error ->
+      Logger.warning(
+        "[ReplyFailure] note_carried failed for agent=#{agent_id}: #{Exception.message(error)}"
+      )
+
+      :ok
+  end
 
   @doc """
   Post the notice for each waiting message that a refused model call of

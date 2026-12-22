@@ -805,6 +805,23 @@ defmodule Platform.Chat.ReplyFailureTest do
       assert refuse(ada) == []
     end
 
+    test "a missing table fails no model call" do
+      ada = online_agent("Ada")
+      {space, message} = dm(create_user(), ada, "one")
+      :ets.rename(:chat_reply_failure_notices, :chat_reply_failure_notices_gone)
+
+      try do
+        assert ReplyFailure.note_carried(ada.id, [message.id]) == :ok
+        assert refuse(ada) == []
+      after
+        :ets.rename(:chat_reply_failure_notices_gone, :chat_reply_failure_notices)
+      end
+
+      # Positive control: the record is still there once the table is.
+      assert [{:ok, _}] = refuse(ada)
+      assert told(space) == [message.id]
+    end
+
     test "a call refused more than ten minutes after the message still gives its line" do
       ada = online_agent("Ada")
       {space, message} = dm(create_user(), ada, "a long one")
