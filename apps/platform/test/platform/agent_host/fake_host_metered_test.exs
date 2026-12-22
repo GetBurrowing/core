@@ -66,7 +66,7 @@ defmodule Platform.AgentHost.FakeHostMeteredTest do
       # Task 01a2951d: the pushed env carries deferred tool loading, literal "true".
       assert env["ENABLE_TOOL_SEARCH"] == "true"
       # Task 01a29bbf: the output cap, as a string.
-      assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "16384"
+      assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32000"
 
       assert_eventually(fn -> match?(%{state: :running}, AgentHost.status(agent)) end)
     end
@@ -76,14 +76,14 @@ defmodule Platform.AgentHost.FakeHostMeteredTest do
       :ok = AgentHost.start_agent(agent)
       first_env = pushed_env(pid, agent.id)
       first = first_env["ANTHROPIC_API_KEY"]
-      assert first_env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "16384"
+      assert first_env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32000"
       assert_eventually(fn -> match?(%{state: :running}, AgentHost.status(agent)) end)
 
       :ok = AgentHost.restart_agent(agent)
       env = pushed_env(pid, agent.id)
       second = env["ANTHROPIC_API_KEY"]
       refute "ANTHROPIC_AUTH_TOKEN" in Map.keys(env)
-      assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "16384"
+      assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32000"
 
       assert is_binary(first) and is_binary(second)
       same? = first == second
@@ -91,6 +91,27 @@ defmodule Platform.AgentHost.FakeHostMeteredTest do
       assert RelayKey.verify(first) == :error, "the previous key still verifies"
       assert match?({:ok, _}, RelayKey.verify(second)), "the new key does not verify"
       assert_eventually(fn -> match?(%{state: :running}, AgentHost.status(agent)) end)
+    end
+
+    # Task 01a29bbf: the caller's struct still names the old model, as a page
+    # opened before the change would.
+    test "a restart after the model changed pushes the new model and its output cap",
+         %{agent: agent, pid: pid} do
+      old = set_model!(agent, "claude-sonnet-5-5")
+      :ok = AgentHost.start_agent(old)
+      env = pushed_env(pid, agent.id)
+
+      assert {env["ANTHROPIC_MODEL"], env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"]} ==
+               {"claude-sonnet-5-5", "16384"}
+
+      assert_eventually(fn -> match?(%{state: :running}, AgentHost.status(agent)) end)
+
+      set_model!(agent, "claude-opus-5-5")
+      :ok = AgentHost.restart_agent(old)
+      env = pushed_env(pid, agent.id)
+
+      assert {env["ANTHROPIC_MODEL"], env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"]} ==
+               {"claude-opus-5-5", "32000"}
     end
   end
 
@@ -125,6 +146,12 @@ defmodule Platform.AgentHost.FakeHostMeteredTest do
     test "no credential still reads needs_login at the login step" do
       assert start(%{})["detail"] == "login"
     end
+  end
+
+  defp set_model!(agent, model) do
+    agent = Repo.reload!(agent)
+    metadata = put_in(agent.metadata, ["usage", "model"], model)
+    agent |> Ecto.Changeset.change(metadata: metadata) |> Repo.update!()
   end
 
   # The env of the next agent.start / agent.restart this agent's host got.
