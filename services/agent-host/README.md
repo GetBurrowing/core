@@ -66,8 +66,13 @@ agent by itself. At every start the runner decides `--model`
 3. A `model` saved in a settings file is somebody's choice. The first of these
    that has one decides: `/etc/claude-code/managed-settings.json`,
    `<work dir>/.claude/settings.local.json`, `<work dir>/.claude/settings.json`,
-   `~/.claude/settings.json`. A full model id is left alone. An alias (`opus`,
-   `sonnet`, ...) is passed on, so it means today's release of that family.
+   `~/.claude/settings.json`. It is passed as `--model <that value>`, because a
+   resumed conversation otherwise stays on the model of its last turn and
+   ignores a choice nobody has used yet. An alias (`opus`, `sonnet`, ...) so
+   means today's release of that family. A full model id is passed only when
+   it is in `KNOWN_MODELS` (`src/claude_model.ts`): the ids the pinned Claude
+   Code knows and does not call retired or about to retire. Any other value is
+   not passed.
 4. Any of those files cannot be read or parsed: no argument.
 5. Otherwise `--model default`: the agent follows Claude Code's default. This
    includes an agent on the install's starter allowance.
@@ -77,10 +82,17 @@ saved choice keeps on an Opus 5.5 id:
 
     journalctl -u 'burrow-agent@*' -g 'left alone \(claude-opus-5-5'
 
-The line names the file, says when the model came from its `env` block, and
+A line that also says `passed at launch` means the agent was started on that
+model. The line names the file, says when the model came from its `env` block, and
 gives the model when it is a plain Claude model name. Any other value reads
 `unrecognised value`; nothing else in the file is printed.
 
+- **When `CLAUDE_CODE_VERSION` changes**, read `KNOWN_MODELS` again from the new
+  CLI and set `KNOWN_MODELS_VERSION`; a test fails until both match.
+- **A saved id that is not passed** (`not one this host passes`) is up to Claude
+  Code: a new conversation uses it, and a resumed one stays on the model of its
+  last turn. Passing an unknown or retired id would make every turn of a
+  resumed agent fail.
 - To follow the default again, type `/model default` in the agent's terminal.
   That removes the saved `model`. An `ANTHROPIC_MODEL` in an `env` block has to
   be removed from its file.

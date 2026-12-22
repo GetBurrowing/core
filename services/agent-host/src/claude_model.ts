@@ -12,6 +12,14 @@
  * resumed with no argument also stays on the old model, and is passed on as
  * itself.
  *
+ * A FULL MODEL ID IS PASSED TOO. A conversation resumes on the model of its
+ * last turn, so a choice nobody has used yet (`/model X` and then a restart,
+ * or a project file written after the conversation began) is ignored without
+ * the argument. Measured on 2.1.354 (2.1.295 does the same): with `--model X`
+ * the next request names X, and no settings file changes. Only an id in
+ * {@link KNOWN_MODELS} is passed: with an unknown or retired one a resumed
+ * agent that was answering on its last model fails every turn instead.
+ *
  * Read at every start, so the next change of default reaches agents too.
  * Nothing here writes a settings file.
  *
@@ -51,6 +59,40 @@ const ALIAS = /^(?:opus|sonnet|haiku|fable|opusplan)(?:\[1m\])?$/;
  * value that is not one of these is never printed. It decides nothing else.
  */
 const MODEL_ID = /^claude-(?:\d{1,2}-){0,2}(?:opus|sonnet|haiku|fable)(?:-\d{1,2}){0,2}(?:-\d{8})?(?:\[1m\])?$/;
+
+/** The Claude Code version {@link KNOWN_MODELS} was read from. A test fails when versions.env moves on. */
+export const KNOWN_MODELS_VERSION = "2.1.354";
+
+/**
+ * The model ids that version knows and does not call retired, retiring or
+ * renamed. Each was started with `--model` on the real CLI, which asked for
+ * exactly that id and left settings.json as it was. Left out: Opus 4 and 4.1
+ * (Claude Code rewrites the saved id to `opus`), Sonnet 4.5 and older
+ * (retired) and Opus 4.5 (retires on 22 January 2027).
+ */
+export const KNOWN_MODELS: ReadonlySet<string> = new Set([
+  "claude-opus-4-6",
+  "claude-opus-4-7",
+  "claude-opus-4-8",
+  "claude-opus-5",
+  "claude-opus-5-5",
+  "claude-opus-5-6",
+  "claude-sonnet-4-6",
+  "claude-sonnet-5",
+  "claude-sonnet-5-5",
+  "claude-sonnet-5-6",
+  "claude-haiku-4-5",
+  "claude-haiku-4-5-20251001",
+  "claude-haiku-5-5",
+  "claude-fable-5",
+  "claude-fable-5-1",
+  "claude-fable-5-2",
+]);
+
+/** May this saved value go on the command line? Exact names only, so no other text from a file ever does. */
+function passable(value: string): boolean {
+  return ALIAS.test(value) || KNOWN_MODELS.has(value.replace(/\[1m\]$/, ""));
+}
 
 /** A saved value, as the log may show it. */
 export function loggable(value: unknown): string {
@@ -93,8 +135,9 @@ function envModel(doc: Record<string, unknown>): { value: unknown } | null {
  *      file, higher ones included, and `--model` beats it, so an alias saved
  *      beside it must not be passed. An `env` that is not an object, or a value
  *      that is not a string, is unknown and treated as a choice;
- *   c. the first settings file that has a `model` decides: an alias is passed
- *      as itself, `default` is rule e, anything else is left alone;
+ *   c. the first settings file that has a `model` decides: an alias or a known
+ *      model id is passed as itself, `default` is rule e, anything else is
+ *      not passed;
  *   d. a file that cannot be read or parsed: none, whichever file it is, since
  *      it could hold either choice. Unknown is never overridden;
  *   e. otherwise `--model default`.
@@ -119,10 +162,12 @@ export function modelArgs({ env, files }: ModelInputs): ModelChoice {
   const saved = docs.find(({ doc }) => Object.hasOwn(doc, "model"));
   const model = saved?.doc.model;
   if (saved === undefined || model === "default") return unknown ?? FOLLOW;
-  if (typeof model === "string" && ALIAS.test(model)) {
-    return unknown ?? { args: ["--model", model], log: `model: alias set in ${saved.name}, passed at launch (${loggable(model)})` };
+  // Not passed: Claude Code decides, and a resumed conversation may stay on its last model.
+  if (typeof model !== "string" || !passable(model)) {
+    return { args: [], log: `model: set in ${saved.name}, not one this host passes, left alone (${loggable(model)})` };
   }
-  return { args: [], log: `model: set in ${saved.name}, left alone (${loggable(model)})` };
+  const how = ALIAS.test(model) ? `alias set in ${saved.name}, passed at launch` : `set in ${saved.name} and passed at launch, left alone`;
+  return unknown ?? { args: ["--model", model], log: `model: ${how} (${loggable(model)})` };
 }
 
 export const MANAGED_SETTINGS = "/etc/claude-code/managed-settings.json";
