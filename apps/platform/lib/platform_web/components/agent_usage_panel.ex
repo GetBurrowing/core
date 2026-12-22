@@ -38,7 +38,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
       contact line, since nothing can charge a card yet;
     * a HOSTED install with agent credits off shows two lines (not in
       canvas, proposed): transcription runs on each person's device, and
-      agent credits turn on server transcription. A self-hosted install shows
+      Burrow credits turn on server transcription. A self-hosted install shows
       nothing;
     * Raise limit and Save limit are outline buttons: orange is spent once,
       on Create agent (canvas 01a22e27 rev 9).
@@ -192,10 +192,10 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
       <% else %>
         <div :if={@mode == :postpaid} data-role="agent-usage-figure">
           <p class="mt-2 text-3xl font-semibold tabular-nums text-base-content">
-            {Copy.money(Copy.spent(@balance))}
+            {Copy.credits(Copy.spent(@balance))}
           </p>
           <p class="text-sm text-secondary" data-role="agent-usage-quiet">
-            used this month, of your {Copy.money(@balance["monthly_limit_millicredits"])} monthly limit
+            used this month, of your {Copy.credits(@balance["monthly_limit_millicredits"])} monthly limit
           </p>
           <p class="text-sm text-secondary" data-role="agent-usage-quiet">
             Resets on {Copy.reset_date(@balance)} · updated {Calendar.strftime(@panel.at, "%H:%M")}
@@ -203,10 +203,10 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
         </div>
         <div :if={@mode == :prepaid} data-role="agent-usage-figure">
           <p class="mt-2 text-3xl font-semibold tabular-nums text-base-content">
-            {Copy.money(max(@balance["balance_millicredits"] || 0, 0))}
+            {Copy.credits(max(@balance["balance_millicredits"] || 0, 0))} left
           </p>
           <p class="text-sm text-secondary" data-role="agent-usage-quiet">
-            in agent credits · updated {Calendar.strftime(@panel.at, "%H:%M")}
+            Updated {Calendar.strftime(@panel.at, "%H:%M")}
           </p>
           <p class="text-sm text-base-content">Agents and transcription stop when credits run out.</p>
         </div>
@@ -265,7 +265,6 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             <label class="form-control">
               <span class="mb-1 text-sm font-semibold text-base-content">Monthly limit</span>
               <span class="flex items-center gap-2">
-                <span class="text-sm text-base-content">{Copy.currency()}</span>
                 <input
                   type="number"
                   name="limit"
@@ -275,10 +274,11 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
                   value={div(@balance["monthly_limit_millicredits"] || 0, 1000)}
                   class="input input-bordered input-sm w-32 tabular-nums"
                 />
+                <span class="text-sm text-base-content">credits</span>
               </span>
             </label>
             <p class="text-xs text-subtle">
-              You can set up to {Copy.money(@balance["ceiling_millicredits"] || 0)}, the ceiling set by the install's owner.
+              You can set up to {Copy.credits(@balance["ceiling_millicredits"] || 0)}, the ceiling set by the install's owner.
             </p>
             <p class="text-xs text-subtle">
               Agents stop at this amount each month.
@@ -311,7 +311,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             >
               <span class="truncate">{row.name}</span>
               <span class="tabular-nums">
-                {Copy.money(row.millicredits)} · {row.calls} {if row.calls == 1,
+                {Copy.credits(row.millicredits)} · {row.calls} {if row.calls == 1,
                   do: "call",
                   else: "calls"}
               </span>

@@ -117,37 +117,39 @@ defmodule Platform.Hosting.UsageNotices do
   end
 
   @doc """
-  The notice text for `threshold`, verbatim from canvas 01a22e21 rev 11
-  ("Warnings before a stop", postpaid). At 90% the admin's fix follows:
+  The notice text for `threshold` (canvas 01a22e21 rev 11, "Warnings before a
+  stop", postpaid; in credits since task 01a29583). At 90% the admin's fix follows:
   the ceiling line when the limit is already at the owner's ceiling (Raise
   limit is otherwise the action the notice opens).
   """
   @spec line(50 | 90, map()) :: String.t()
   def line(50, %{"monthly_limit_millicredits" => limit}) when is_integer(limit),
-    do: "This install has used 50% of its #{money(limit)} monthly limit."
+    do: "This install has used 50% of its monthly limit of #{credits(limit)}."
 
   def line(90, %{"monthly_limit_millicredits" => limit} = answer) when is_integer(limit) do
-    "This install has used 90% of its #{money(limit)} monthly limit. " <>
-      "Agents stop at #{money(limit)}." <> ceiling_tail(answer)
+    "This install has used 90% of its monthly limit of #{credits(limit)}. " <>
+      "Agents stop at #{credits(limit)}." <> ceiling_tail(answer)
   end
 
   def line(threshold, _answer), do: "This install has used #{threshold}% of its monthly limit."
 
   defp ceiling_tail(%{"monthly_limit_millicredits" => limit, "ceiling_millicredits" => ceiling})
        when is_integer(ceiling) and limit >= ceiling do
-    " Your limit is at the #{money(ceiling)} ceiling set by the install's owner. Ask the owner " <>
+    " Your limit is at the ceiling of #{credits(ceiling)} set by the install's owner. Ask the owner " <>
       "to raise it on the install-status page; the link is in the email they got when the " <>
       "install was set up."
   end
 
   defp ceiling_tail(_answer), do: ""
 
-  defp money(millicredits) do
-    cur = Application.get_env(:platform, :agent_usage_currency, "$")
+  @doc "Millicredits as people read them: `50 credits`, `12.40 credits`, `1 credit`."
+  @spec credits(integer()) :: String.t()
+  def credits(1000), do: "1 credit"
 
+  def credits(millicredits) when is_integer(millicredits) do
     if rem(millicredits, 1000) == 0,
-      do: cur <> Integer.to_string(div(millicredits, 1000)),
-      else: cur <> :erlang.float_to_binary(millicredits / 1000, decimals: 2)
+      do: "#{div(millicredits, 1000)} credits",
+      else: "#{:erlang.float_to_binary(millicredits / 1000, decimals: 2)} credits"
   end
 
   defp claim(period, threshold, pct) do

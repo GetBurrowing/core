@@ -161,7 +161,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   @messages %{
     monthly_cap_reached: "This install reached its monthly agent usage limit.",
-    out_of_credits: "This install has no agent credits left.",
+    out_of_credits: "This install has no Burrow credits left.",
     price_not_configured: "This agent's model isn't available on this install.",
     gateway_provider_unavailable: "The model service is down.",
     agent_paused: "This agent is paused for spending too fast. An admin can resume it.",

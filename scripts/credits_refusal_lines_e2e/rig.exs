@@ -481,7 +481,7 @@ defmodule Rig do
   # Typed out here, never taken from the code under test.
   def headline(name), do: "#{name} couldn't reply to this message.\n"
   def out_of_credits(name),
-    do: headline(name) <> "#{name} can't reply: this install has no agent credits left. Ask an admin."
+    do: headline(name) <> "#{name} can't reply: this install has no Burrow credits left. Ask an admin."
 
   @refused {:refuse, 402, "out_of_credits", %{}}
 
@@ -491,7 +491,7 @@ defmodule Rig do
 
     causes = [
       {"out_of_credits", @refused, 402,
-       &"#{&1} can't reply: this install has no agent credits left. Ask an admin."},
+       &"#{&1} can't reply: this install has no Burrow credits left. Ask an admin."},
       {"monthly_cap_reached", {:refuse, 402, "monthly_cap_reached", %{mode: "prepaid"}}, 402,
        &"#{&1} can't reply: this install reached its monthly limit. Ask an admin to raise it."},
       {"price_not_configured", {:refuse, 404, "price_not_configured", %{}}, 404,
