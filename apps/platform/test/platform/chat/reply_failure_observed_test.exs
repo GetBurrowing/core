@@ -244,7 +244,7 @@ defmodule Platform.Chat.ReplyFailureObservedTest do
   # delivery's reason it used the per-agent window: the message was claimed, no
   # line was posted, and the watchdog's own claim was then a duplicate.
   # Mutant: drop the reason from the pending record, or do not pass it on →
-  # the first two tests find no line.
+  # the first three tests find no line.
   describe "a sign-in that expires less than five minutes after a failure line" do
     setup ctx do
       Application.put_env(:platform, :reply_failure_notice_dedupe_s, 300)
@@ -301,6 +301,25 @@ defmodule Platform.Chat.ReplyFailureObservedTest do
 
       message = delivered!(%{ctx | user: second}, "a question from someone else")
       report!(ctx.channel, ctx.agent, "needs_login", %{"detail" => "auth_error"})
+      watchdog_done!()
+
+      assert told(ctx.space) == [{ctx.first.id, "crashed"}, {message.id, "needs_login"}]
+    end
+
+    # A new daemon has forgotten its verdict: it reports the agent running, and
+    # needs_login again only after it has asked, some 10 s later.
+    test "a message sent just after a restart of the host's daemon gets exactly one line", ctx do
+      report!(ctx.channel, ctx.agent, "needs_login", %{"detail" => "auth_error"})
+      watchdog_done!()
+
+      Process.unlink(ctx.channel.channel_pid)
+      assert_reply leave(ctx.channel), :ok
+      channel = join_host!()
+      inventory!(channel, [%{"agent_id" => ctx.agent.id, "state" => "running"}])
+      assert %{state: :running} = AgentHost.status(ctx.agent)
+
+      message = delivered!(ctx, "are you back?")
+      report!(channel, ctx.agent, "needs_login", %{"detail" => "auth_error"})
       watchdog_done!()
 
       assert told(ctx.space) == [{ctx.first.id, "crashed"}, {message.id, "needs_login"}]

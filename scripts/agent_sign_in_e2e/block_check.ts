@@ -14,6 +14,7 @@ const blocker = [bun, "run", `${rig}/src/nonet.ts`];
 const HOSTS = ["api.anthropic.com", "platform.claude.com", "console.anthropic.com", "claude.ai", "claude.com"];
 
 let failed = 0;
+let skipped = 0;
 let started = Date.now();
 function check(name: string, ok: boolean, seen = ""): void {
   if (!ok) failed++;
@@ -171,8 +172,16 @@ if (process.env.INVOCATION_ID || existsSync("/run/systemd/system")) {
   try {
     ok = JSON.parse(r.text).loggedIn === true;
   } catch {}
-  check("from a systemd unit running as the agent's user: true, nothing sent", ok && nothing() && untouched());
+  // 200 to 243 are systemd's own codes: it gave up before starting the program.
+  // A container may not let it set up a unit's namespaces. On a real host that is a failure.
+  if (process.env.THROWAWAY_CONTAINER === "1" && r.code >= 200 && r.code <= 243) {
+    skipped++;
+    console.log(`--   from a systemd unit running as the agent's user: could not check here (systemd stopped before the program started, code ${r.code})`);
+  } else check("from a systemd unit running as the agent's user: true, nothing sent", ok && nothing() && untouched(), `code ${r.code}`);
+} else {
+  skipped++;
+  console.log("--   from a systemd unit running as the agent's user: could not check here (no systemd)");
 }
 appendFileSync(`${rig}/done`, "");
-console.log(failed === 0 ? "ALL PASSED" : `${failed} FAILED`);
+console.log(`${failed === 0 ? "ALL PASSED" : `${failed} FAILED`}${skipped === 0 ? "" : `, ${skipped} could not be checked here`}`);
 process.exit(failed === 0 ? 0 : 1);

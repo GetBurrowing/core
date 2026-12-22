@@ -424,6 +424,18 @@ if (cases.includes(2)) {
   await sleep(100_000);
   const told = (await core("space", again.space, A)).notices.filter((n: { of: string }) => n.of === again.id);
   check("the message that met the second failure gets exactly one line too", told.length === 1 && told[0].text === line, `${told.length} lines`);
+
+  // A new daemon has forgotten the verdict and reads running until it has asked.
+  const restarted = Date.now();
+  await restartDaemon();
+  const gap = await becomes(A, "running", restarted, 40);
+  const early = await dm(pat, A, words());
+  const sent = Date.now();
+  await sleep(100_000);
+  const then = await during(A, sent);
+  check("PRECONDITION a message sent right after a restart of the daemon finds it running, then needs_login", gap !== undefined && then[0]?.state === "running" && then.at(-1)?.state === "needs_login", then.map(show).join(", "));
+  const toldEarly = (await core("space", early.space, A)).notices.filter((n: { of: string }) => n.of === early.id);
+  check("and gets exactly one line", toldEarly.length === 1 && toldEarly[0].text === line, `${toldEarly.length} lines`);
   await core("watchdog", 3600);
 }
 

@@ -17,7 +17,8 @@
 # platform.claude.com, console.anthropic.com, claude.ai and claude.com are
 # 127.0.0.1: add --throwaway-container. That one appends to the CA bundle.
 #
-# One line per check; exit 1 when any failed. No token or JSON is printed.
+# One line per check; exit 1 when any failed. A check this container cannot run
+# is named as such ("could not check here"); on a real host it is a failure. No token or JSON is printed.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ "$(id -u)" = 0 ] || { echo "run it as root" >&2; exit 2; }
@@ -59,7 +60,7 @@ echo "commit $commit, nonet.ts $(sha256sum "$src/nonet.ts" | cut -c1-12), $(. /e
 run=("$rig/bun" run "$rig/block_check.ts" "$id" "$rig")
 if [ "${1:-}" = "--throwaway-container" ]; then
   cat "$rig/c.pem" >> /etc/ssl/certs/ca-certificates.crt
-  "${run[@]}"
+  THROWAWAY_CONTAINER=1 "${run[@]}"
 else
   systemd-run --quiet --pipe --wait --collect --unit="$unit" \
     -p PrivateNetwork=yes \

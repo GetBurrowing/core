@@ -21,7 +21,9 @@
 # THE CASES
 #   1. The login expires in a session; then only the daemon restarts; then the
 #      agent restarts. Nobody calls check_auth and core's watchdog is off.
-#   2. What two people who message the agent are told, with core's normal watchdog.
+#   2. What two people who message the agent are told, with core's normal watchdog;
+#      also at a second failure within five minutes, and right after a restart
+#      of the daemon, while the agent still reads running.
 #   3. A new login: without a restart, and with one that redraws the old error.
 #   4. A working agent that quotes the words, and the words unsent in its input box.
 #   5. A long turn, the API down, a check that hangs, and a credits agent whose
@@ -76,6 +78,20 @@ mkdir -p "$OUT" "$WORK/core" "$WORK/ah" "$WORK/rig" "$WORK/mix" "$WORK/hex" "$WO
 say() { echo "$(date -u +%H:%M:%S) $*"; }
 load() { cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || true; }
 
+# A stalled download prints nothing and never ends, so each step that downloads
+# gets a limit. `ended` says which it was: the limit (124, or 137) or an error.
+IMAGE_MIN=20 PLUGIN_MIN=5 COMPILE_MIN=20
+limited() { local min="$1"; shift; timeout --kill-after=20 "${min}m" "$@"; }
+ended() {
+  local rc="$1" min="$2" log="$3" what="$4"
+  tail -20 "$log"
+  case "$rc" in
+    124|137) say "RESULT: FAIL ($what did not finish in $min minutes; most likely a download stalled, see $log and run it again)" ;;
+    *) say "RESULT: FAIL ($what failed)" ;;
+  esac
+  exit 1
+}
+
 # Files a container wrote belong to its root: under rootless podman, a uid of the user's own range.
 as_container_root() { if [ "$(id -u)" = 0 ]; then "$@"; else podman unshare "$@"; fi; }
 
@@ -84,7 +100,7 @@ cleanup() {
   set +e
   podman logs "$ID-core" >"$OUT/core.log" 2>&1
   podman exec "$ID-ah" journalctl -u burrow-agent-host --no-pager -o short-iso >"$OUT/agent-host.log" 2>/dev/null
-  podman rm -f -t 5 "$ID-ah" "$ID-core" "$ID-pg" >/dev/null 2>&1
+  podman rm -f -t 5 "$ID-ah" "$ID-core" "$ID-pg" "$ID-plugin" "$ID-build" >/dev/null 2>&1
   podman network rm -f "$ID" >/dev/null 2>&1
   podman rmi "localhost/$ID-ah" >/dev/null 2>&1
   as_container_root rm -rf "$WORK"
@@ -110,18 +126,18 @@ if [ -n "$MIX_CACHE" ]; then cp -a "$MIX_CACHE/mix/." "$WORK/mix/"; cp -a "$MIX_
 for d in rustler_precompiled elixir_make; do [ -z "$MIX_CACHE" ] || [ ! -d "$MIX_CACHE/$d" ] || cp -a "$MIX_CACHE/$d" "$WORK/cache/"; done
 
 say "building the agent host's image"
-podman build --build-arg "AGENT_HOST_TREE=$AH_TREE" -t "localhost/$ID-ah" "$WORK/ah/services/agent-host" >"$OUT/build.log" 2>&1 ||
-  { tail -20 "$OUT/build.log"; say "RESULT: FAIL (the image did not build)"; exit 1; }
+limited "$IMAGE_MIN" podman build --build-arg "AGENT_HOST_TREE=$AH_TREE" -t "localhost/$ID-ah" "$WORK/ah/services/agent-host" >"$OUT/build.log" 2>&1 ||
+  ended "$?" "$IMAGE_MIN" "$OUT/build.log" "building the image"
 
 # burrow-cli clones the channel plugin at an agent's first launch. The run has no
 # way out, so fetch the commit this burrow-cli pins now, from its own source.
-podman run --rm --name "$ID-plugin" -v "$WORK/plugin:/out:z" --entrypoint sh "localhost/$ID-ah" -c '
+limited "$PLUGIN_MIN" podman run --rm --name "$ID-plugin" -v "$WORK/plugin:/out:z" --entrypoint sh "localhost/$ID-ah" -c '
   set -e
   ref="$(grep -rhoE "CLAUDE_CODE_CHANNEL_REF = \"[0-9a-f]{40}\"" /usr/local/share/burrow --include=init.ts | grep -oE "[0-9a-f]{40}" | head -1)"
   git clone -q https://github.com/GetBurrowing/burrow-channel-claude-code.git /out/p
   git -C /out/p checkout -q --detach "$ref"
   cd /out/p && bun install --frozen-lockfile --production' >"$OUT/plugin.log" 2>&1 ||
-  { tail -20 "$OUT/plugin.log"; say "RESULT: FAIL (the channel plugin did not install)"; exit 1; }
+  ended "$?" "$PLUGIN_MIN" "$OUT/plugin.log" "installing the channel plugin"
 
 core_args=(-v "$WORK/core:/app:z" -v "$WORK/rig:/rig:z" -v "$WORK/mix:/root/.mix:z" -v "$WORK/hex:/root/.hex:z" -v "$WORK/cache:/root/.cache:z"
   -w /app/apps/platform -e MIX_HOME=/root/.mix -e HEX_HOME=/root/.hex -e MIX_ENV=dev -e LANG=C.UTF-8)
@@ -129,10 +145,10 @@ if [ -n "$BUILT" ]; then
   say "core: compiled before, from $CORE_BUILD"
 else
   say "compiling core; load $(load)"
-  podman run --rm --name "$ID-build" "${core_args[@]}" "$ELIXIR_IMAGE" bash -c '
+  limited "$COMPILE_MIN" podman run --rm --name "$ID-build" "${core_args[@]}" "$ELIXIR_IMAGE" bash -c '
     set -e
     mix local.hex --force --if-missing; mix local.rebar --force --if-missing; mix deps.get; mix compile' >"$OUT/compile.log" 2>&1 ||
-    { tail -20 "$OUT/compile.log"; say "RESULT: FAIL (core did not compile)"; exit 1; }
+    ended "$?" "$COMPILE_MIN" "$OUT/compile.log" "compiling core"
   if [ -n "$CORE_BUILD" ]; then
     mkdir -p "$CORE_BUILD"
     as_container_root tar -c -C "$WORK" -f "$CORE_BUILD/$CORE_KEY.tar" core mix hex cache
