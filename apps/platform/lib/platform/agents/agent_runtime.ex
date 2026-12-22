@@ -56,6 +56,9 @@ defmodule Platform.Agents.AgentRuntime do
     field(:trust_level, :string, default: "participant")
     field(:auth_token_hash, :string)
     field(:last_connected_at, :utc_datetime_usec)
+    # When a native agent's ENGINE last listed its tools, nil for never.
+    # Written by `Platform.Federation.record_tools_listed/1` only.
+    field(:tools_listed_at, :utc_datetime_usec)
     field(:metadata, :map, default: %{})
     field(:managed_by, :string)
     field(:harness, :string)

@@ -21,6 +21,7 @@ defmodule PlatformWeb.MCPController do
 
   use PlatformWeb, :controller
 
+  alias Platform.Federation
   alias Platform.Federation.Jsonable
   alias Platform.Federation.McpContent
   alias Platform.Federation.ResultBound
@@ -78,13 +79,13 @@ defmodule PlatformWeb.MCPController do
 
   defp dispatch("notifications/initialized", _params, _runtime), do: {:ok, nil}
 
-  defp dispatch("tools/list", _params, runtime) do
+  defp dispatch("tools/list", params, runtime) do
     tools =
       runtime
       |> ToolAuthorization.listed_tools()
       |> Enum.map(&to_mcp_tool/1)
 
-    {:ok, %{tools: tools}}
+    {:ok, listing(%{tools: tools}, params, runtime)}
   end
 
   defp dispatch("tools/call", %{"name" => name, "arguments" => args}, runtime)
@@ -123,6 +124,22 @@ defmodule PlatformWeb.MCPController do
 
   defp dispatch(method, _params, _runtime) do
     {:error, -32601, "method not found: #{method}"}
+  end
+
+  # A listing with `_meta["burrow/probe"]` is burrow-cli or the agent host
+  # asking whether the tools can be loaded, not an engine loading them (task
+  # 01a29e5b). It records nothing and is told when an engine last listed them:
+  # a string, or null for never. A core from before this leaves the key out,
+  # and the reader keeps the three apart. Every other listing gets the plain
+  # result and is recorded.
+  defp listing(result, %{"_meta" => %{"burrow/probe" => true}}, runtime) do
+    listed_at = runtime.tools_listed_at && DateTime.to_iso8601(runtime.tools_listed_at)
+    Map.put(result, :_meta, %{"burrow/toolsListedAt" => listed_at})
+  end
+
+  defp listing(result, _params, runtime) do
+    :ok = Federation.record_tools_listed(runtime)
+    result
   end
 
   # Telemetry-only projection of `ToolAuthorization.deny_reason/1` down to

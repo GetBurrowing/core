@@ -2218,7 +2218,7 @@ class DiskFloorTest(UpdaterCase):
 # (UPDATER_VERSION, sha256 of burrow_update.py). An edit to the updater
 # without a version bump fails test_updater_version_is_bumped_with_every_change:
 # bump UPDATER_VERSION, then put the new pair here.
-UPDATER_PIN = (4, "e26afbe20e77522e3f8b059193a5fcfe0a733c6986a8b853f8089a6bac974c34")
+UPDATER_PIN = (5, "599d4b6859e3a15e38563ff5657d949344cadde41e25a017e4f4312c27a7eedd")
 
 
 class SelfUpdateTest(UpdaterCase):
@@ -3131,6 +3131,39 @@ class AgentRestartTest(UpdaterCase):
         self.save_world()
         self.run_updater(now=at(5, 10))
         self.assertEqual(self.agent_restarts(), AGENT_UNITS)
+
+    def health_calls(self):
+        return [c for c in self.calls(["inspect"]) if "{{if .State.Health}}" in " ".join(c["argv"])]
+
+    def test_an_unhealthy_core_defers_the_restart_and_keeps_pending(self):
+        for sick in ({"health": "unhealthy"}, {"health_ok": False}):
+            with self.subTest(sick=sick):
+                well = {key: self.world["images"]["id-old"][key] for key in sick}
+                self.world["images"]["id-old"].update(sick)
+                self.save_world()
+                ah = self.run_updater(now=at(4, 20))["agent_host"]
+                self.assertEqual(ah["agents_restart_pending"], T2)
+                self.assertEqual(ah["agents_restart_error"], "core is not healthy")
+                self.assertEqual(self.agent_restarts(), [])
+                self.assertEqual(self.list_calls(), [])
+                self.world["images"]["id-old"].update(well)
+                self.save_world()
+        ah = self.run_updater(now=at(5, 20))["agent_host"]
+        self.assertIsNone(ah["agents_restart_pending"])
+        self.assertIsNone(ah["agents_restart_error"])
+        self.run_updater(now=at(6, 20))
+        self.assertEqual(self.agent_restarts(), AGENT_UNITS)
+
+    def test_nothing_pending_asks_nothing_of_core(self):
+        # Outside the window too: the wait belongs to a restart that is due.
+        for now, pending in ((at(5), None), (at(13), T2)):
+            with self.subTest(now=now):
+                self.seed(agents_restart_pending=pending)
+                self.run_updater(now=now)
+                self.assertEqual(self.health_calls(), [])
+        self.seed(agents_restart_pending=T2)  # positive control: a due restart does ask
+        self.run_updater(now=at(5))
+        self.assertEqual(len(self.health_calls()), 1)
 
     def test_one_failed_unit_does_not_stop_the_others(self):
         units = ["burrow-agent@a1.service", "burrow-agent@b2.service", "burrow-agent@c3.service"]

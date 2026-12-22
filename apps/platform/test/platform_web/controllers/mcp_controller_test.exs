@@ -1187,4 +1187,88 @@ defmodule PlatformWeb.MCPControllerTest do
       assert conn.status == 405
     end
   end
+
+  describe "when an engine last listed its tools (task 01a29e5b)" do
+    @probe %{"_meta" => %{"burrow/probe" => true}}
+
+    defp native!(attrs \\ %{}),
+      do: create_runtime(Map.merge(%{managed_by: "install", harness: "claude_code"}, attrs))
+
+    defp list(token, params),
+      do: mcp_post(build_conn(), token, rpc("tools/list", params))
+
+    defp meta(token), do: json_response(list(token, @probe), 200)["result"]["_meta"]
+
+    test "an engine's listing is recorded, and updated_at stays as it was" do
+      {runtime, token} = native!()
+      before = Repo.reload!(runtime)
+      assert before.tools_listed_at == nil
+
+      # Claude Code sends a progress token of its own in `_meta`; that is no probe.
+      assert json_response(list(token, %{"_meta" => %{"progressToken" => 1}}), 200)
+      first = Repo.reload!(runtime)
+      assert %DateTime{} = first.tools_listed_at
+      assert first.updated_at == before.updated_at
+
+      # The next start's listing is told from this one.
+      assert json_response(list(token, %{}), 200)
+      assert DateTime.compare(Repo.reload!(runtime).tools_listed_at, first.tools_listed_at) == :gt
+    end
+
+    test "a probe records nothing and reads the value: null for never, then a string" do
+      {runtime, token} = native!()
+      assert meta(token) == %{"burrow/toolsListedAt" => nil}
+      assert meta(token) == %{"burrow/toolsListedAt" => nil}
+      assert Repo.reload!(runtime).tools_listed_at == nil
+
+      list(token, %{})
+      listed_at = Repo.reload!(runtime).tools_listed_at
+      assert meta(token) == %{"burrow/toolsListedAt" => DateTime.to_iso8601(listed_at)}
+      assert Repo.reload!(runtime).tools_listed_at == listed_at
+    end
+
+    test "a federated runtime is never written" do
+      {runtime, token} = create_runtime()
+      assert json_response(list(token, %{}), 200)["result"]["tools"] != []
+      assert Repo.reload!(runtime).tools_listed_at == nil
+      assert meta(token) == %{"burrow/toolsListedAt" => nil}
+    end
+
+    test "a failed write still lists the tools" do
+      {runtime, token} = native!()
+
+      Repo.query!(
+        "ALTER TABLE agent_runtimes ADD CONSTRAINT refuse_listing CHECK (tools_listed_at IS NULL)"
+      )
+
+      {conn, log} = ExUnit.CaptureLog.with_log(fn -> list(token, %{}) end)
+      assert json_response(conn, 200)["result"]["tools"] != []
+      assert log =~ "could not record a tool listing: "
+      refute log =~ "refuse_listing"
+      assert Repo.reload!(runtime).tools_listed_at == nil
+    end
+
+    test "the answer without the marker is unchanged, byte for byte" do
+      {_runtime, token} = native!()
+      plain = list(token, %{}).resp_body
+      marked = list(token, @probe).resp_body
+
+      # What main sends: an id, the protocol version and one result key.
+      assert %{"id" => 1, "jsonrpc" => "2.0", "result" => result} = Jason.decode!(plain)
+      assert Map.keys(result) == ["tools"]
+      assert plain =~ ~s({"id":1,"result":{"tools":[)
+      assert Map.delete(Jason.decode!(marked)["result"], "_meta") == result
+
+      # Only `true` under that exact key is a probe.
+      for params <- [
+            %{"_meta" => %{"burrow/probe" => false}},
+            %{"_meta" => %{"probe" => true}},
+            %{"burrow/probe" => true},
+            %{"_meta" => nil},
+            ["burrow/probe"]
+          ] do
+        assert list(token, params).resp_body == plain
+      end
+    end
+  end
 end

@@ -145,6 +145,78 @@ defmodule Platform.AgentHost.ConditionTest do
     end
   end
 
+  describe "a refused token and missing tools, on every harness (task 01a29e5b)" do
+    @harnesses ~w(claude_code codex openai_compatible)
+
+    test "each on its own state only, with or without a reason" do
+      assert Condition.of(%{state: :crashed, detail: "token_refused"}) == {:token_refused, nil}
+
+      assert Condition.of(%{state: :running, detail: "burrow_tools_missing"}) ==
+               {:burrow_tools_missing, nil}
+
+      assert Condition.of(%{state: :running, detail: "burrow_tools_missing: twice"}) ==
+               {:burrow_tools_missing, "twice"}
+
+      assert Condition.of(%{state: :running, detail: "token_refused"}) == nil
+      assert Condition.of(%{state: :crashed, detail: "burrow_tools_missing"}) == nil
+      assert Condition.of(%{state: :crashed, detail: "token_refusedish"}) == nil
+    end
+
+    test "the words" do
+      assert Condition.label(:token_refused) == "Burrow refused its token"
+
+      assert Condition.explanation(:token_refused, nil, "Wren") ==
+               "Wren was not started because Burrow refused its token."
+
+      assert Condition.fix(:token_refused) == "Restart the agent. That gives it a new token."
+      assert Condition.label(:burrow_tools_missing) == "No Burrow tools"
+
+      assert Condition.explanation(:burrow_tools_missing, nil, "Wren") ==
+               "Wren answers messages but could not load its Burrow tools, so it cannot work " <>
+                 "with tasks, plans, memory or canvases."
+
+      assert Condition.fix(:burrow_tools_missing) == "Restart the agent."
+    end
+
+    test "the row: Token refused is an error, No Burrow tools a warning; both offer Restart" do
+      for harness <- @harnesses do
+        refused =
+          NativeStatus.row(
+            entry(%{state: :crashed, detail: "token_refused"}, %{harness: harness})
+          )
+
+        assert refused.tag == {:error, "Token refused"}
+        assert refused.action == :restart
+        refute refused.running?
+
+        missing =
+          NativeStatus.row(
+            entry(%{state: :running, detail: "burrow_tools_missing"}, %{
+              harness: harness,
+              restart_to_apply?: true
+            })
+          )
+
+        assert missing.tag == {:warning, "No Burrow tools"}
+        assert missing.action == :restart
+        assert missing.running?
+        assert NativeStatus.header_buttons(missing, true, false).restart
+      end
+    end
+
+    test "waiting_for_burrow is Starting" do
+      observed = %{state: :starting, detail: "waiting_for_burrow"}
+      assert Condition.of(observed) == nil
+
+      for harness <- @harnesses do
+        assert NativeStatus.row(entry(observed, %{harness: harness})) ==
+                 NativeStatus.row(entry(%{state: :starting, detail: nil}, %{harness: harness}))
+
+        assert NativeStatus.row(entry(observed, %{harness: harness})).tag == {:muted, "Starting"}
+      end
+    end
+  end
+
   test "auth_result/1 maps the bridge's endpoint_unreachable" do
     assert AgentHost.auth_result("endpoint_unreachable") == :endpoint_unreachable
     assert AgentHost.auth_result("ok") == :ok

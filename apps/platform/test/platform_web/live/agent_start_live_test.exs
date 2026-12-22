@@ -26,6 +26,7 @@ defmodule PlatformWeb.AgentStartLiveTest do
   use PlatformWeb.ConnCase, async: false
 
   import Ecto.Query, only: [from: 2]
+  import Phoenix.ChannelTest, only: [socket: 3, subscribe_and_join: 4]
   import Phoenix.LiveViewTest
 
   alias Platform.AgentHost.Reconciler
@@ -470,6 +471,68 @@ defmodule PlatformWeb.AgentStartLiveTest do
       assert render(view) =~ "Only someone who can connect #{agent.name} can retry it."
       assert Repo.reload!(runtime).metadata == runtime.metadata
       assert StartState.of(agent) == :startfail
+    end
+  end
+
+  describe "a start that outlasts the start limit (task 01a29e5b)" do
+    defp observe!(agent, state, detail) do
+      :ok =
+        Reconciler.agent_state(self(), %{
+          "agent_id" => agent.id,
+          "state" => state,
+          "detail" => detail
+        })
+    end
+
+    # The runtime's own join through the real channel, as an engine that is up does it.
+    defp join!(runtime) do
+      {:ok, _reply, socket} =
+        PlatformWeb.RuntimeSocket
+        |> socket("runtime:#{runtime.runtime_id}", %{
+          runtime_id: runtime.runtime_id,
+          runtime_pk: runtime.id,
+          agent_id: runtime.agent_id
+        })
+        |> subscribe_and_join(
+          PlatformWeb.RuntimeChannel,
+          "runtime:#{runtime.runtime_id}",
+          %{}
+        )
+
+      socket
+    end
+
+    test "the open pages leave Didn't start by themselves once the agent is up", %{
+      conn: conn,
+      admin: a
+    } do
+      host!()
+      {agent, runtime} = native!(a)
+      observe!(agent, "starting", "waiting_for_burrow")
+
+      dm = dm(conn, a, agent)
+      {:ok, list, _html} = live(as(conn, a), ~p"/control/#{agent.slug}")
+      row = "#agent-row-#{agent.slug}"
+      assert text(dm, "#agent-start-status") == "#{agent.name} is starting…"
+      assert has_element?(list, "#{row} [data-role=row-tag]", "· Starting…")
+
+      # The limit passes while the start still waits: each page's own timer fires.
+      failed!(runtime)
+      for view <- [dm, list], do: send(view.pid, {:agent_start_limit, agent.id})
+      assert text(dm, "#agent-start-status") == "#{agent.name} didn't start."
+      assert has_element?(list, "#{row} [data-role=row-tag]", "· Didn't start")
+
+      # Burrow answers, the engine starts and joins. Nobody touches the pages.
+      observe!(agent, "running", nil)
+      join!(runtime)
+
+      assert text(dm, "#agent-start-status[role=status]") == "#{agent.name} is ready."
+      assert has_element?(dm, "#compose-form")
+      refute has_element?(dm, "#agent-start-retry")
+      assert has_element?(list, "#{row}[data-row-state=running] .bg-success")
+      refute has_element?(list, "#{row} [data-role=row-tag]")
+      refute has_element?(list, "#{row}-retry")
+      refute render(list) =~ "Didn&#39;t start"
     end
   end
 

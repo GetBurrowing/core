@@ -1211,7 +1211,7 @@ defmodule PlatformWeb.ConnectAiLive do
         <% end %>
       </p>
       <div
-        :if={match?({:endpoint_unreachable, _}, @condition)}
+        :if={match?({kind, _} when kind in [:endpoint_unreachable, :burrow_tools_missing], @condition)}
         id="connect-ai-endpoint-unreachable"
         class="space-y-1 rounded-box border border-warning/40 bg-warning/10 p-4 text-sm text-base-content"
       >

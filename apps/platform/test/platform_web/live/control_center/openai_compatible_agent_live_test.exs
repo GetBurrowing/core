@@ -194,4 +194,54 @@ defmodule PlatformWeb.ControlCenter.OpenaiCompatibleAgentLiveTest do
     refute html =~ "CANARY-ENV-0123456789"
     assert html =~ "[redacted]"
   end
+
+  describe "a refused token and missing tools, on every harness (task 01a29e5b)" do
+    for harness <- ~w(claude_code codex openai_compatible) do
+      test "#{harness}: the tag, the words and Restart", %{conn: conn} do
+        owner = member!()
+        conn = init_test_session(conn, current_user_id: owner.id)
+
+        {:ok, agent, runtime} =
+          NativeAgents.create(owner.id, %{name: "Wren", harness: unquote(harness)})
+
+        {:ok, _} = NativeAgents.set_desired_state(runtime, "running")
+        observe!(agent, "crashed", "token_refused")
+        {:ok, view, _html} = live(conn, ~p"/control/#{agent.slug}")
+        row = "#agent-row-#{agent.slug}"
+
+        assert has_element?(view, "#{row} [data-role=row-tag]", "Token refused")
+        assert has_element?(view, "#native-agent-condition[data-condition=token_refused]")
+        assert has_element?(view, "#native-agent-condition.border-error\\/40")
+
+        assert has_element?(
+                 view,
+                 "#native-agent-condition-explanation",
+                 "Wren was not started because Burrow refused its token."
+               )
+
+        assert has_element?(view, "#native-agent-condition-fix", "That gives it a new token.")
+
+        agent_id = agent.id
+        view |> element("#native-restart") |> render_click()
+        assert_receive {:agent_host_push, "agent.restart", %{"agent_id" => ^agent_id}}, 2_000
+
+        # The open page follows the host: waiting, then up without its tools, then well.
+        observe!(agent, "starting", "waiting_for_burrow")
+        assert has_element?(view, "#{row} [data-role=row-tag]", "Starting")
+        refute has_element?(view, "#native-agent-condition")
+
+        observe!(agent, "running", "burrow_tools_missing")
+        assert has_element?(view, "#{row} [data-role=row-tag].bg-warning", "No Burrow tools")
+        assert has_element?(view, "#{row} [data-role=row-action]", "Restart")
+        assert has_element?(view, "#native-agent-condition[data-condition=burrow_tools_missing]")
+        assert has_element?(view, "#native-agent-condition.border-warning\\/40")
+        assert has_element?(view, "#native-agent-condition-fix", "Restart the agent.")
+        assert has_element?(view, "#native-restart:not([disabled])")
+
+        observe!(agent, "running", nil)
+        refute has_element?(view, "#{row} [data-role=row-tag]")
+        refute has_element?(view, "#native-agent-condition")
+      end
+    end
+  end
 end

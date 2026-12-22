@@ -131,7 +131,9 @@ those files stayed as they were on install day whatever core ran.
 - **Agent restarts.** Running agents keep the old runner code until they
   restart. Timer runs restart every active `burrow-agent@` unit once per new
   tree, inside the window `[AGENT_RESTART_HOUR, AGENT_RESTART_HOUR + 3)` in
-  host local time, and only while no meeting is live. `AGENT_RESTART_HOUR`
+  host local time, and only while core is healthy (`UPDATER_VERSION` 5; it
+  waits up to `HEALTH_TIMEOUT_S` for that, then leaves the restart pending for
+  the next hourly run) and no meeting is live. `AGENT_RESTART_HOUR`
   (0-23, default 4) is an optional line in
   `/etc/burrow-updater/updater.env`; the render does not write it. An admin
   "Update now" never restarts agents outside the window.

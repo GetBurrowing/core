@@ -24,6 +24,12 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
   running agent whose detail says `endpoint_unreachable` is tagged "Endpoint
   unreachable" (warning).
 
+  Any native agent reports two more (task 01a29e5b): a crash whose detail says
+  `token_refused` is tagged "Token refused", and a running agent whose detail
+  says `burrow_tools_missing` is tagged "No Burrow tools" (warning) with a
+  Restart, which is what fixes it. A start that waits for Burrow
+  (`waiting_for_burrow`) reads "Starting" like any other.
+
   Tags appear on exceptions only, and at most one shows: the order above
   (needs login, crashed, stopped / starting, restart to apply) is the
   priority. Green is never the only signal: every state that is not running
@@ -108,6 +114,14 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
           # Up, and answering that it cannot reach its model (task 01a2337d).
           match?({:endpoint_unreachable, _}, Condition.of(observed)) ->
             %{quiet(:running, true) | tag: {:warning, Condition.tag(:endpoint_unreachable)}}
+
+          # Up, but its engine has no Burrow tools (task 01a29e5b).
+          match?({:burrow_tools_missing, _}, Condition.of(observed)) ->
+            %{
+              quiet(:running, true)
+              | tag: {:warning, Condition.tag(:burrow_tools_missing)},
+                action: :restart
+            }
 
           restart_to_apply?(entry) ->
             %{quiet(:running, true) | tag: {:muted, "Restart to apply"}, action: :restart}

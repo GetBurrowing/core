@@ -318,12 +318,13 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
   attr(:condition, :any, required: true)
   attr(:name, :string, required: true)
 
-  # An openai_compatible agent's sandbox / endpoint condition in words, with
-  # what would change it (task 01a2337d; `Platform.AgentHost.Condition`).
+  # A native agent's condition in words, with what would change it
+  # (`Platform.AgentHost.Condition`).
   defp native_condition(%{condition: {kind, reason}} = assigns) do
     assigns =
       assigns
       |> assign(:kind, kind)
+      |> assign(:warning?, Condition.warning?(kind))
       |> assign(:explanation, Condition.explanation(kind, reason, assigns.name))
       |> assign(:fix, Condition.fix(kind))
 
@@ -333,15 +334,15 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
       data-condition={@kind}
       class={[
         "mt-2 max-w-prose space-y-1 rounded-box border p-3 text-sm text-base-content",
-        @kind == :endpoint_unreachable && "border-warning/40 bg-warning/10",
-        @kind != :endpoint_unreachable && "border-error/40 bg-error/10"
+        @warning? && "border-warning/40 bg-warning/10",
+        !@warning? && "border-error/40 bg-error/10"
       ]}
     >
       <p class="flex items-start gap-2">
         <span class={[
           "mt-0.5 size-4 shrink-0",
-          @kind == :endpoint_unreachable && "hero-exclamation-triangle text-warning",
-          @kind != :endpoint_unreachable && "hero-exclamation-circle text-error"
+          @warning? && "hero-exclamation-triangle text-warning",
+          !@warning? && "hero-exclamation-circle text-error"
         ]} />
         <span id="native-agent-condition-explanation">{@explanation}</span>
       </p>
