@@ -26,7 +26,16 @@ defmodule Platform.AgentHost.DeletedAgents do
   The stop is one message, not a call, so a slow, busy or absent host does not
   hold the delete. If core dies between the commit and the stop, or the host
   is away, the stop is lost but the record is not: the check of the host's
-  inventory and the 30 s timer find the record and send the stop again.
+  reports and the 30 s timer find the record and send the stop again
+  (`Platform.AgentHost.Reconciler`).
+
+  ## Which agents a retry may stop
+
+  Only the ids `deleted_ids/1` answers: a record here AND no `agents` row. An
+  id core never knew is not among them, so an agent of another install is left
+  alone, and so is one whose row a restored database has again. A lookup that
+  fails answers an error, never ids. Never derive the list from "no such
+  agent" alone.
 
   ## Every path that deletes or retires an agent
 
@@ -55,12 +64,17 @@ defmodule Platform.AgentHost.DeletedAgents do
 
   use Ecto.Schema
 
+  require Logger
+
   import Ecto.Query, only: [from: 2]
 
   alias Ecto.Multi
   alias Platform.AgentHost.Reconciler
   alias Platform.Agents.{Agent, AgentRuntime}
   alias Platform.Repo
+
+  # A lookup runs in the host's channel process, so it must not hold it long.
+  @lookup_timeout_ms 2_000
 
   @primary_key {:agent_id, Ecto.UUID, autogenerate: false}
 
@@ -115,4 +129,38 @@ defmodule Platform.AgentHost.DeletedAgents do
   @spec recorded?(binary()) :: boolean()
   def recorded?(agent_id) when is_binary(agent_id),
     do: Repo.exists?(from(d in __MODULE__, where: d.agent_id == ^agent_id))
+
+  @doc """
+  Which of `ids` are deleted agents: recorded here, and with no `agents` row.
+
+  The ids are what an agent host reported, so malformed ones are dropped. A
+  database error is `{:error, :unavailable}`, logged by its name only: the
+  caller stops nothing and asks again later.
+  """
+  @spec deleted_ids([term()]) :: {:ok, [binary()]} | {:error, :unavailable}
+  def deleted_ids(ids) when is_list(ids) do
+    case Enum.filter(ids, &Platform.UUID.valid?/1) do
+      [] -> {:ok, []}
+      ids -> {:ok, lookup(ids)}
+    end
+  rescue
+    error -> unavailable(inspect(error.__struct__))
+  catch
+    :exit, _reason -> unavailable("exit")
+  end
+
+  defp lookup(ids) do
+    from(d in __MODULE__,
+      left_join: a in Agent,
+      on: a.id == d.agent_id,
+      where: d.agent_id in ^ids and is_nil(a.id),
+      select: d.agent_id
+    )
+    |> Repo.all(timeout: @lookup_timeout_ms)
+  end
+
+  defp unavailable(name) do
+    Logger.warning("[AgentHost] could not look up deleted agents: #{name}")
+    {:error, :unavailable}
+  end
 end
