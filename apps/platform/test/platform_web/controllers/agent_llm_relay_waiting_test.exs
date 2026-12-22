@@ -425,7 +425,9 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     end
   end
 
-  test "20 ambient messages share one line in the window; a mention gets its own", %{owner: owner} do
+  test "20 ambient messages share one line in the window; a mention gets its own", %{
+    owner: owner
+  } do
     for route <- routes(owner) do
       space = space!()
       people = [person!(space, "Alice"), person!(space, "Bob")]
