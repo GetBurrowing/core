@@ -55,7 +55,9 @@ the saved key starts with `brk_`, and Codex points at Burrow's relay.
 1. Press **Stop** on the agent's page.
 2. Save the script as `wayout.sh` where the agent host runs.
 3. `bash wayout.sh check <agent id>`. Go on only if it says `STUCK`.
-4. `bash wayout.sh fix <agent id>`. It must end with `DONE`.
+4. `bash wayout.sh fix <agent id>`. It must end with `DONE`. On `FAILED`, nobody
+   signs in yet: that login could go to Burrow's address. With a full disk nothing
+   was changed; make room and run `fix` again.
 5. Restart the agent. It now asks for its ChatGPT sign-in.
 
 `bash wayout.sh undo <agent id>` puts the old `config.toml` back. Don't leave it
@@ -68,8 +70,10 @@ conversation from its time on credits, stop it, move
 ```bash
 #!/usr/bin/env bash
 # usage: wayout.sh check|fix|undo <agent id>   (as root on the agent host; prints no login and no key)
-set -u; ID=$2; U=agent-${ID: -12}; H=/home/$U; C=$H/work/.codex; T=$C/config.toml; B=$C/config.toml.before-way-out; E=/etc/burrow-agents/$ID.env
+set -u; ID=$2; U=agent-${ID: -12}; H=/home/$U; C=$H/work/.codex; T=$C/config.toml; B=$C/config.toml.before-way-out; N=$C/config.toml.way-out-new; E=/etc/burrow-agents/$ID.env
 as() { runuser -u "$U" -- env HOME="$H" CODEX_HOME="$C" PATH="$PATH" "$@"; }
+relay() { as sed '/^[[:space:]]*\[/,$d' "$1" | grep -q '/api/agents/llm/openai/v1'; }
+clean() { as awk '/^[[:space:]]*\[/{t=1} !t&&/^openai_base_url = /{r=1;next} !t&&r&&/^model = /{r=0;next} {r=0;print}' "$T"; }
 check() {
   as test -f "$C/auth.json" && as test -f "$T" || { echo "STOP: no Codex login or no config, so this is not the stuck state"; return 1; }
   test -f "$E" || { echo "STOP: no environment file for this agent"; return 1; }
@@ -82,11 +86,17 @@ check() {
 case $1 in
 check) check ;;
 fix) check || exit 1
-  as cp -p "$T" "$B"
+  # Both copies must be complete before anything changes. A full disk stops it here.
+  if ! { as cp -p "$T" "$B" && as cmp -s "$T" "$B"; }; then as rm -f "$B"
+    echo "FAILED: the backup copy could not be written (is the disk full?). Nothing was changed. Don't sign in yet"; exit 1; fi
+  if ! { as cp -p "$T" "$N" && clean | as tee "$N" >/dev/null && clean | as cmp -s - "$N"; }; then as rm -f "$N" "$B"
+    echo "FAILED: the new config could not be written (is the disk full?). Nothing was changed. Don't sign in yet"; exit 1; fi
+  # The address goes before the login, so no new sign-in can ever be sent to it.
+  as mv -f "$N" "$T"
+  if relay "$T"; then echo "FAILED: Codex still points at Burrow. Don't sign in yet"; exit 1; fi
   as codex logout >/dev/null 2>&1
-  as sh -c 'awk "/^[[:space:]]*\\[/{t=1} !t&&/^openai_base_url = /{r=1;next} !t&&r&&/^model = /{r=0;next} {r=0;print}" "$1" > "$1.new" && chmod 600 "$1.new" && mv "$1.new" "$1"' _ "$T"
-  as codex login status >/dev/null 2>&1 && { echo "FAILED: Codex still says it is logged in"; exit 1; }
-  echo "DONE: Codex is logged out and no longer points at the relay; now restart the agent" ;;
-undo) as cp -p "$B" "$T" && echo "config restored" ;;
+  as codex login status >/dev/null 2>&1 && { echo "FAILED: Codex still says it is logged in. Don't sign in yet: run undo, then fix again"; exit 1; }
+  echo "DONE: Codex no longer points at Burrow and is logged out; now restart the agent" ;;
+undo) as cp -p "$B" "$T" && as cmp -s "$B" "$T" && echo "config restored" || { echo "FAILED: the old config was not restored"; exit 1; } ;;
 esac
 ```

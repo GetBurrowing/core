@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -289,6 +289,26 @@ describe("an agent that leaves credits", () => {
     expect(await full.leave()).toBeNull();
     expect(full.read(full.config)).toBe("");
     expect([...Object.keys(cases), refused].sort()).toEqual([...LEAVE_REFUSALS].sort());
+  });
+
+  test("H9 a write that really fails after the logout is never followed by ready or a sign-in", async () => {
+    const a = agent({ login: "relay", config: OURS });
+    // Something in the way of the new file: the write fails in the file system, after the logout.
+    const inTheWay = `${a.config}.tmp.${process.pid}`;
+    mkdirSync(inTheWay);
+    expect(await a.start()).toEqual({ code: 1, bridge: false });
+    expect(a.argvs).toContain("codex logout");
+    expect(a.read(a.config)).toBe(OURS);
+    expect(a.statuses).toEqual([{ state: "starting" }, { state: CREDITS_LOGIN_LEFT, reason: "config_not_written" }]);
+    // Again with the login already gone: still no sign-in, which would be sent to the relay.
+    a.statuses.length = 0;
+    expect((await a.start()).bridge).toBe(false);
+    expect(codeShown(a.statuses)).toBe(false);
+    expect(ready(a.statuses)).toEqual([]);
+    rmdirSync(inTheWay);
+    await a.start();
+    expect(a.read(a.config)).toBe("");
+    expect(ready(a.statuses)).toEqual([{ state: "ready", login_kind: "chatgpt" }]);
   });
 
   test("H10 conversations start new threads after leaving credits, and only then", async () => {

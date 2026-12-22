@@ -39,7 +39,7 @@
  * CODEX_HOME at the path burrow-cli's `codexHomeFor` resolves for the work
  * dir (`<work dir>/.codex`, burrow-cli 9a8ef75 src/commands/codex.ts).
  */
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 /** Status file shapes this module writes (the agent host reads them, agents.ts `observe`). */
@@ -495,8 +495,13 @@ export const liveLeaveFiles: LeaveFiles = {
   writeConfig(codexHome, text) {
     const path = join(codexHome, "config.toml");
     const tmp = `${path}.tmp.${process.pid}`;
-    writeFileSync(tmp, text, { mode: lstatSync(path).mode & 0o777 });
-    renameSync(tmp, path);
+    try {
+      writeFileSync(tmp, text, { mode: lstatSync(path).mode & 0o777 });
+      renameSync(tmp, path);
+    } catch (e) {
+      rmSync(tmp, { force: true }); // half a file on a full disk
+      throw e;
+    }
   },
   removeMarker(codexHome) {
     const path = join(codexHome, RELAY_MARKER);
