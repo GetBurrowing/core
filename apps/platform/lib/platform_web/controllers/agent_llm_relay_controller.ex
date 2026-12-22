@@ -112,10 +112,6 @@ defmodule PlatformWeb.AgentLlmRelayController do
   @max_tap 1024 * 1024
   @timeout_ms 600_000
   @anthropic_version "2023-06-01"
-  # conn.private keys: the key check's result, and the ids of the chat
-  # messages the request body carried.
-  @agent :agent_llm_relay_agent
-  @carried :agent_llm_relay_carried
 
   # gateway code -> {http status, anthropic error type, ReplyFailure cause}
   @refusals %{
@@ -138,6 +134,11 @@ defmodule PlatformWeb.AgentLlmRelayController do
     agent_paused: "This agent is paused for spending too fast. An admin can resume it.",
     agent_usage_off: "Agent usage is off for this install."
   }
+
+  # conn.private keys: the key check's result, and the ids of the chat
+  # messages the request body carried.
+  @agent :agent_llm_relay_agent
+  @carried :agent_llm_relay_carried
 
   plug(:verify_key)
 
