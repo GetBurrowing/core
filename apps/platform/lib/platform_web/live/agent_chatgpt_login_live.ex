@@ -98,7 +98,7 @@ defmodule PlatformWeb.AgentChatgptLoginLive do
     agent = Repo.get(Agent, socket.assigns.agent.id)
 
     case refusal(socket.assigns[:current_user_record], agent) do
-      nil -> {:ok, show(socket, agent)}
+      nil -> {:ok, render_agent(socket, agent)}
       reason -> {:gone, leave(socket, agent, reason)}
     end
   end
@@ -139,7 +139,7 @@ defmodule PlatformWeb.AgentChatgptLoginLive do
       {"#{agent.name} doesn't run Codex, so it has no ChatGPT sign-in.",
        ~p"/control/#{agent.slug}"}
 
-  defp show(socket, agent) do
+  defp render_agent(socket, agent) do
     observed = AgentHost.status(agent)
     login = if connected?(socket), do: device_login(agent)
     phase = phase(agent, observed, login, socket.assigns.past_code?)
