@@ -32,6 +32,8 @@ defmodule PlatformWeb.AgentUsageCopy do
   is `:unavailable`, and no figure is ever shown for it.
   """
 
+  alias Platform.Hosting.AgentGuard
+
   @ceiling_ask "Ask the install's owner to raise the ceiling."
 
   @doc """
@@ -381,36 +383,21 @@ defmodule PlatformWeb.AgentUsageCopy do
   def refusal(:price_not_configured, name, :member, _ctx),
     do: line("#{name} can't reply: its model isn't available right now.", nil)
 
-  # The guard pauses for spend or for too many requests. Only a pause that is
-  # known to be for spend may name credits.
   def refusal(:agent_paused, name, :admin, ctx) do
     %{
-      text: paused_line(name, ctx),
+      text: AgentGuard.paused_line(name, :admin, ctx),
       action: :resume,
       note: "If it keeps happening, check what #{name} is doing."
     }
   end
 
-  def refusal(:agent_paused, name, :member, %{"reason" => "spend"}),
-    do: line("#{name} is paused for spending too fast. Ask an admin to resume it.", nil)
-
-  def refusal(:agent_paused, name, :member, _ctx),
-    do: line("#{name} is paused. Ask an admin to resume it.", nil)
+  def refusal(:agent_paused, name, :member, ctx),
+    do: line(AgentGuard.paused_line(name, :member, ctx), nil)
 
   def refusal(_cause, name, _role, _ctx),
     do: line("Something went wrong before #{name} could reply.", nil)
 
   defp line(text, action), do: %{text: text, action: action, note: nil}
-
-  defp paused_line(name, %{"reason" => "spend"} = ctx) do
-    max = ctx["max_millicredits"] || guard(:max_millicredits)
-    minutes = div(ctx["window_s"] || guard(:window_s), 60)
-    "#{name} is paused: it used more than #{credits(max)} in #{minutes} minutes."
-  end
-
-  defp paused_line(name, _ctx), do: "#{name} is paused."
-
-  defp guard(key), do: Platform.Hosting.AgentGuard.config()[key]
 
   @doc "An action's button label."
   @spec action_label(atom()) :: String.t() | nil

@@ -502,7 +502,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
     %{
       "code" => "agent_paused",
       "max_millicredits" => cfg[:max_millicredits],
-      "window_s" => cfg[:window_s]
+      "window_s" => cfg[:window_s],
+      "max_requests_per_min" => cfg[:max_requests_per_min]
     }
   end
 

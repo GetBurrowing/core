@@ -121,6 +121,30 @@ defmodule Platform.Hosting.AgentGuard do
   def paused_reason(_agent), do: nil
 
   @doc """
+  The one sentence about a paused agent, by role: why, for an admin who can
+  resume it; never why, for a member. `ctx` has string keys: `reason`
+  (`paused_reason/1`), and the limits a notice recorded (`max_millicredits`,
+  `window_s`, `max_requests_per_min`), else the ones in `config/0`. A reason
+  that is missing or unknown is not guessed.
+  """
+  @spec paused_line(String.t(), :admin | :member, map()) :: String.t()
+  def paused_line(name, :admin, %{"reason" => "spend"} = ctx) do
+    credits = Platform.Hosting.UsageNotices.credits(limit(ctx, :max_millicredits))
+    minutes = div(limit(ctx, :window_s), 60)
+    "#{name} is paused: it used more than #{credits} in #{minutes} minutes."
+  end
+
+  def paused_line(name, :admin, %{"reason" => "requests"} = ctx) do
+    max = limit(ctx, :max_requests_per_min)
+    "#{name} is paused: it made more than #{max} requests to its model in one minute."
+  end
+
+  def paused_line(name, :admin, _ctx), do: "#{name} is paused."
+  def paused_line(name, :member, _ctx), do: "#{name} is paused. Ask an admin to resume it."
+
+  defp limit(ctx, key), do: ctx[Atom.to_string(key)] || config()[key]
+
+  @doc """
   Admit one relay call for `agent`, BEFORE any gateway call: `{:ok, call}`, or
   `{:error, :agent_paused}` when it is paused or this call takes it over
   `max_requests_per_min` (which pauses it), or `{:error, {:waiting, code}}` when
