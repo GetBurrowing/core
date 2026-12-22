@@ -50,6 +50,8 @@ const TOK_C = "tokC-01a2337d-SANDBOX-cccccccccccccccccccccccc";
 const KEY = "CANARY-KEY-01a2337d-isolation-kkkkkkkkkkkkkkkkkk";
 const STUB_PORT = 18990;
 const PRIVATE_PORT = 18991;
+const CORE_PORT = 18992;
+const SPACE = "01a29ad3-0000-7000-8000-00000000005a";
 
 const secrets = new SecretRegistry();
 const deps: AgentsDeps = {
@@ -105,6 +107,31 @@ function privateAddress(): string {
 let stubHits = 0;
 let stub: ReturnType<typeof Bun.serve> | null = null;
 let listener: Server | null = null;
+
+/** Core's runtime socket, as far as a bridge needs it: joins and pushes are acknowledged, `reply`s kept. */
+const core = {
+  server: null as ReturnType<typeof Bun.serve> | null,
+  joined: null as { send(frame: string): unknown; topic: string } | null,
+  replies: [] as { space_id?: unknown; content?: unknown }[],
+};
+function stubCore(): ReturnType<typeof Bun.serve> {
+  return Bun.serve({
+    hostname: "127.0.0.1",
+    port: CORE_PORT,
+    fetch: (req, server) => (server.upgrade(req, { data: undefined }) ? undefined : new Response("not found", { status: 404 })),
+    websocket: {
+      message(ws, raw) {
+        const [joinRef, ref, topic, event, payload] = JSON.parse(String(raw)) as [string | null, string, string, string, Record<string, unknown>];
+        if (event === "phx_join") core.joined = { send: (f) => ws.send(f), topic };
+        if (event === "reply") core.replies.push(payload);
+        ws.send(JSON.stringify([joinRef, ref, topic, "phx_reply", { status: "ok", response: {} }]));
+      },
+      close() {
+        core.joined = null;
+      },
+    },
+  });
+}
 const results: Record<string, string> = {};
 const record = (name: string, ok: boolean, detail: string) => {
   results[name] = `${ok ? "as expected" : "NOT as expected"}: ${detail}`;
@@ -114,6 +141,7 @@ afterAll(() => {
   if (!ENABLED) return;
   console.error(`SANDBOX_PROBES ${JSON.stringify(results)}`);
   stub?.stop(true);
+  core.server?.stop(true);
   listener?.close();
   for (const id of [P, C]) sh(["systemctl", "stop", unitName(id)]);
 });
@@ -139,7 +167,7 @@ const startP = () => {
     runtime_id: "iso-p-native-01a2337d",
     runtime_token: TOK_P,
     harness: SANDBOXED_HARNESS,
-    core_url: "http://127.0.0.1:1",
+    core_url: `http://127.0.0.1:${CORE_PORT}`,
     env: { OPENAI_COMPATIBLE_API_KEY: KEY },
     endpoint: { base_url: `http://127.0.0.1:${STUB_PORT}/v1`, model: "stub-model" },
   });
@@ -163,13 +191,20 @@ d("the sandboxed openai_compatible harness", () => {
     stub = Bun.serve({
       hostname: "127.0.0.1",
       port: STUB_PORT,
-      fetch(req) {
+      async fetch(req) {
         stubHits++;
         const url = new URL(req.url);
         if (url.pathname.endsWith("/models")) return Response.json({ object: "list", data: [{ id: "stub-model", object: "model" }] });
+        const body = (await req.json().catch(() => ({}))) as { stream?: boolean };
+        if (body.stream === true) {
+          const chunk = (choice: object) => `data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", model: "stub-model", choices: [{ index: 0, finish_reason: null, ...choice }] })}\n\n`;
+          const sse = chunk({ delta: { role: "assistant", content: "Two tasks are open." } }) + chunk({ delta: {}, finish_reason: "stop" }) + "data: [DONE]\n\n";
+          return new Response(sse, { headers: { "content-type": "text/event-stream" } });
+        }
         return Response.json({ id: "c1", object: "chat.completion", model: "stub-model", choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "ok" } }] });
       },
     });
+    core.server = stubCore();
     listener = createServer((s) => s.end("hello\n"));
     await new Promise<void>((r) => listener!.listen(PRIVATE_PORT, "0.0.0.0", () => r()));
 
@@ -196,6 +231,17 @@ d("the sandboxed openai_compatible harness", () => {
     expect(status.state).toBe("ok");
     expect(existsSync(`${workDir(P)}/.burrow-pi/agent/models.json`)).toBe(true);
   }, 150_000);
+
+  test("the agent answers a person's message: core's socket in, the engine in its sandbox, the owner's endpoint, one reply out", async () => {
+    await until("P to join core's socket", () => core.joined !== null);
+    const { send, topic } = core.joined!;
+    const attention = { signal: { space_id: SPACE, message_id: "01a29ad3-0000-7000-8000-00000000005b", reason: "directed" }, message: { content: "How many tasks are open?", author: "Pat" } };
+    send(JSON.stringify([null, null, topic, "attention", attention]));
+    await until("P's reply", () => core.replies.length > 0, 60_000);
+    await Bun.sleep(3_000);
+    record("answers", core.replies.length === 1, JSON.stringify(core.replies));
+    expect(core.replies).toEqual([{ space_id: SPACE, content: "Two tasks are open." }]);
+  }, 200_000);
 
   test("the engine runs inside: pi as P's uid, with neither the key nor the token in its env or argv", () => {
     const uid = text(sh(["id", "-u", userName(P)]).stdout).trim();
