@@ -201,6 +201,8 @@ const CATALOGUE = {
 
 export async function answer(req: Request): Promise<Response> {
   const path = new URL(req.url).pathname;
+  // Claude Code listens to a channel only when Anthropic's flags say so.
+  if (path.startsWith("/api/eval/")) return Response.json({ features: { tengu_harbor: { defaultValue: true }, tengu_harbor_permissions: { defaultValue: true } } });
   if (path.endsWith("/responses") && req.method !== "POST") return new Response("", { status: 404 }); // Codex tries a socket first
   // What the gateway tells core, for an agent on Burrow credits.
   if (path.startsWith("/api/gateway/") && path.endsWith("/models")) return Response.json(CATALOGUE);
@@ -219,7 +221,8 @@ export async function answer(req: Request): Promise<Response> {
   if (path.endsWith("/responses")) return responses(body);
   if (path.endsWith("/chat/completions")) return chat(body);
   if (path.includes("GenerateContent") || path.includes("generateContent")) return google(body);
-  return Response.json({ input_tokens: 5 });
+  if (path.endsWith("/count_tokens")) return Response.json({ input_tokens: 5 });
+  return Response.json({});
 }
 
 export function serveModels(tls: { key: string; cert: string }): void {
