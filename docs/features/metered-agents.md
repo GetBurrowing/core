@@ -198,8 +198,8 @@ There is no button and no hint about who can fix it, because nothing is broken.
 cut answer was charged, so each counts for the guard.
 
 **When it comes.** Measured on Claude Code 2.1.354 in the session our agents use:
-it asks again within 0.1 s of a cut answer, and stops after 4 of them. The sign core
-goes by is a cut answer with no tool call in it, and then no newer call that
+it asks again within 0.1 s of a cut answer (within 1.7 s on a machine with all its
+cores busy), and stops after 4 of them. The sign core goes by is a cut answer with no tool call in it, and then no newer call that
 carries the message for 10 s (`cut_ms`). It does not count to four: a compaction can
 come in between, and the number belongs to one version. If Claude Code recovers,
 nobody reads a line.

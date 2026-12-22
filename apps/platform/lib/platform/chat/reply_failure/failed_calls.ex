@@ -40,13 +40,14 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
 
   Measured on Claude Code 2.1.354, interactive, against a gateway that answers
   at once. When an answer is cut at the output limit, or for lack of context,
-  Claude Code asks again within 0.1 s. After 4 such answers in a row it stops,
-  without a word in chat. A `tool_use` block in the answer, whole or cut, starts
+  Claude Code asks again within 0.1 s, or within 1.7 s through core on a machine
+  with all its cores busy. After 4 such answers in a row it stops, without a word
+  in chat. A `tool_use` block in the answer, whole or cut, starts
   its count again; a whole call is run first, however long that takes.
 
   THE SIGN that it gave up is a cut answer WITHOUT a `tool_use` block (`CutAnswer`
   reads that) and then no newer call that carries the message for `cut_ms` (10 s,
-  a hundred times the longest pause seen). There is no tool to wait for, so that
+  six times the longest pause seen). There is no tool to wait for, so that
   silence cannot be work. The answers are NOT counted: compaction can come in
   between, whose own calls carry the tag and can be cut too, and the number
   belongs to one version. Measure the pause again when that version changes.
