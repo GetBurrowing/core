@@ -97,6 +97,9 @@ const topic = (id: string) => `runtime:stand-in-${id.slice(-4)}`;
 
 /** agent.start as core sends it; resolves with the first settled state after it. */
 async function start(id: string, env: Record<string, string>): Promise<Seen> {
+  // systemd refuses a unit's sixth start within five minutes (units.ts). Nobody
+  // switches an agent that often; this run does, so its count starts again here.
+  Bun.spawnSync(["systemctl", "reset-failed", `burrow-agent@${id}.service`]);
   runtimes.delete(topic(id));
   observed.set(id, []);
   push(host!, "agent_host:control", "agent.restart", {
@@ -178,7 +181,7 @@ const files = () => [auth, config(AGENT)].map((p) => sha(readFileSync(p))).join(
 const kept = files();
 for (const round of ["own login", "own login, started again"]) {
   const s = await start(AGENT, {});
-  check(`${round}: it runs, and the login is not called ChatGPT's`, s.state === "running" && s.kind === "api_key", `${s.state} ${s.kind}`);
+  check(`${round}: it runs, and the login is not called ChatGPT's`, s.state === "running" && s.kind === "api_key", `${s.state} ${s.kind} ${s.detail ?? ""}`);
   const m = await message(AGENT);
   check(`${round}: the old space is answered by the own service, not with the credits model`, m.finished && m.request?.path === `${OWN}/responses` && m.request.key === sha(ownKey) && m.request.model !== CREDITS_MODEL, String(m.request?.model));
   check(`${round}: login and config are byte for byte the same`, files() === kept);
