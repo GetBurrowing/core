@@ -103,6 +103,10 @@ defmodule Platform.Chat.ReplyFailure do
   else: a reply to message 1 can land after message 2 arrived. A message no
   call has carried is unanswered.
 
+  A REACTION ANSWERS TOO, on this path only: an agent often acknowledges a
+  message with an emoji and no post. Its own live reaction on that very
+  message counts; one it removed, or anybody else's, does not.
+
   ## Declined chat (task 01a1b20f)
 
   An agent with `accepts_chat: false` is single-purpose: it answers
@@ -175,7 +179,7 @@ defmodule Platform.Chat.ReplyFailure do
   @addressed_reasons [:mention, :directed, :multi_mention, :reply]
   # Metered agent usage refusals (task 01a22e24 stage 3): the relay
   # (`PlatformWeb.AgentLlmRelayController`) reports these through
-  # `notify_pending/2`. `ai_usage_suspended` and credits switched off both
+  # `notify_refused/4`. `ai_usage_suspended` and credits switched off both
   # read as `agent_usage_off`.
   @usage_causes ~w(monthly_cap_reached out_of_credits price_not_configured
                    gateway_provider_unavailable agent_paused agent_usage_off)a
@@ -199,7 +203,7 @@ defmodule Platform.Chat.ReplyFailure do
   @spec causes() :: [cause()]
   def causes, do: @causes
 
-  @doc "The metered usage causes (`notify_pending/2`)."
+  @doc "The metered usage causes (`notify_refused/4`)."
   @spec usage_causes() :: [cause()]
   def usage_causes, do: @usage_causes
 
@@ -411,55 +415,6 @@ defmodule Platform.Chat.ReplyFailure do
   def notify_pending(_agent_id), do: :none
 
   @doc """
-  Post the notice for the message last delivered to `agent_id`'s runtime
-  because core's LLM relay refused the agent's model call with a metered
-  usage `cause` (`usage_causes/0`, task 01a22e24 stage 3). Unlike
-  `notify_pending/1` it does not ask the agent host: the relay itself saw
-  the refusal. The pending delivery is consumed, so the agent's retries
-  post nothing more; dedupe is `notify/2`'s. The message is not re-sent.
-
-  `details` (string keys; or a zero-arity function returning them, read
-  only when a notice is posted) is stored on the notice as `metadata["usage"]`,
-  so the line each viewer reads is rendered for THEIR role later
-  (`PlatformWeb.AgentUsageCopy.refusal/4`): the gateway `code`, and for
-  `monthly_cap_reached` the `limit_millicredits` and `at_ceiling` read when
-  it was posted. Never a secret.
-
-  Returns what `notify/2` returns, or `:none` (no pending delivery, the
-  agent already answered, or an unknown cause).
-  """
-  @spec notify_pending(binary(), cause(), map()) ::
-          {:ok, Message.t()} | :deduped | :skipped | :none | {:error, term()}
-  def notify_pending(agent_id, cause, details \\ %{})
-
-  def notify_pending(agent_id, cause, details)
-      when is_binary(agent_id) and cause in @usage_causes and
-             (is_map(details) or is_function(details, 0)) do
-    with %{message_id: message_id} = pending <- Dedupe.take_pending(agent_id),
-         {:ok, agent, message} <- unanswered(agent_id, message_id) do
-      # A function is read only now, once a notice will really be posted, so
-      # an agent's retries do not each pay for it.
-      details = if is_function(details, 0), do: details.(), else: details
-
-      notify(
-        %{agent: agent, message: message, agent_participant_id: pending[:agent_participant_id]},
-        {:usage, cause, details}
-      )
-    else
-      _ -> :none
-    end
-  rescue
-    error ->
-      Logger.warning(
-        "[ReplyFailure] notify_pending usage failed for agent=#{agent_id}: #{Exception.message(error)}"
-      )
-
-      {:error, error}
-  end
-
-  def notify_pending(_agent_id, _cause, _details), do: :none
-
-  @doc """
   Note that a model call of `agent_id` carried `message_ids`, so what the
   agent posts from now on can answer them. Cheap: one ETS lookup per id. Ids
   that are not waiting are ignored. Never raises: it runs on every model call,
@@ -536,7 +491,9 @@ defmodule Platform.Chat.ReplyFailure do
 
   # One message whose lookup fails must not lose the others their line.
   defp still_waiting(agent_id, %{message_id: message_id, seen_at: seen_at}) do
-    unanswered(agent_id, message_id, seen_at)
+    with {:ok, _agent, message} = waiting <- unanswered(agent_id, message_id, seen_at) do
+      if reacted?(agent_id, message), do: :none, else: waiting
+    end
   rescue
     error ->
       Logger.warning(
@@ -544,6 +501,20 @@ defmodule Platform.Chat.ReplyFailure do
       )
 
       :none
+  end
+
+  # `Chat.list_reactions/1` leaves removed reactions out.
+  defp reacted?(agent_id, %Message{} = message) do
+    case Chat.list_reactions(message.id) do
+      [] ->
+        false
+
+      reactions ->
+        case Chat.get_agent_participant(message.space_id, agent_id) do
+          %Participant{id: id} -> Enum.any?(reactions, &(&1.participant_id == id))
+          _ -> false
+        end
+    end
   end
 
   # The details only refine the line, so people are told without them too.

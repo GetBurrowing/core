@@ -396,7 +396,7 @@ defmodule Platform.Chat.ReplyFailureTest do
                             gateway_provider_unavailable agent_paused agent_usage_off)a)
     end
 
-    test "notify_pending/2 posts ONE line for the pending delivery, whatever the host observes" do
+    test "notify_refused/4 posts ONE line for a native agent's waiting message, whatever the host observes" do
       {space, user} = channel_with_user()
 
       {:ok, ada, _rt} =
@@ -406,10 +406,16 @@ defmodule Platform.Chat.ReplyFailureTest do
       message = say(space, user, "hello")
       Dedupe.reset()
 
-      assert ReplyFailure.notify_pending(ada.id, :monthly_cap_reached) == :none
+      refuse = &ReplyFailure.notify_refused(ada.id, &1, %{}, :all)
 
-      :ok = Dedupe.put_pending(ada.id, %{message_id: message.id, agent_participant_id: nil})
-      assert {:ok, notice} = ReplyFailure.notify_pending(ada.id, :monthly_cap_reached)
+      deliver = fn ->
+        :ok = ReplyFailure.remember_delivery(%{agent: ada, message: message, reason: :mention})
+      end
+
+      assert refuse.(:monthly_cap_reached) == []
+
+      deliver.()
+      assert [{:ok, notice}] = refuse.(:monthly_cap_reached)
       assert notice.metadata["cause"] == "monthly_cap_reached"
       assert notice.metadata["detail"] == "llm_relay"
       assert notice.metadata["message_id"] == message.id
@@ -418,13 +424,13 @@ defmodule Platform.Chat.ReplyFailureTest do
                "Ada couldn't reply to this message.\n" <>
                  ReplyFailure.cause_line(:monthly_cap_reached, "Ada")
 
-      # The delivery was consumed: the harness's retries post nothing more.
-      assert ReplyFailure.notify_pending(ada.id, :monthly_cap_reached) == :none
+      # The record was consumed: the harness's retries post nothing more.
+      assert refuse.(:monthly_cap_reached) == []
       assert [_] = notices(space)
 
       # An unknown cause is never posted.
-      :ok = Dedupe.put_pending(ada.id, %{message_id: message.id, agent_participant_id: nil})
-      assert ReplyFailure.notify_pending(ada.id, :something_else) == :none
+      deliver.()
+      assert refuse.(:something_else) == []
     end
   end
 

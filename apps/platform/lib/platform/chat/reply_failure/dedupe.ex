@@ -21,7 +21,7 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
 
   A third key, `{:pending, agent_id}`, holds the LAST chat message delivered
   to an agent's runtime that has not yet been accounted for (stage 7, see
-  `Platform.Chat.ReplyFailure.notify_pending/2`). It expires after
+  `Platform.Chat.ReplyFailure.notify_pending/1`). It expires after
   `pending_ttl_ms/0` and is consumed by `take_pending/2`.
 
   `{:waiting, agent_id, message_id}` holds EVERY delivered message the agent
