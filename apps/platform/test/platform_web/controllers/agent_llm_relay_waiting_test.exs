@@ -54,6 +54,24 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     * track the Codex route -> "a cut answer on the Codex route" goes red;
     * post the headline, or the `unknown` words -> "four cut thinking answers"
       goes red.
+
+  And when core ends a turn of cut answers itself (task 01a29e24;
+  `Platform.Hosting.CutAnswerLimit` and its own tests):
+
+    * count every answer -> "a long job" goes red;
+    * never start the row again -> "a good tool call after five" goes red;
+    * leave out answers with a tool call -> "six cut file writes" goes red;
+    * let any good answer start it again -> "compaction between cut answers" goes
+      red;
+    * end a compaction too -> "a compaction is let through at 6" goes red;
+    * keep the row after the end -> "the next call with the same ids" goes red;
+    * one row per agent -> "a sub-agent's row" goes red;
+    * tell the request's ids -> "a lost tag" goes red;
+    * count the ended call for the guard -> "the ended call is free" goes red;
+    * end after broken streams -> "11 broken streams" goes red;
+    * 5 instead of 6 -> "with five it goes through" goes red;
+    * a new id changes nothing -> "a new message in the middle" goes red;
+    * drop the total -> "a cut write and a good call in turn" goes red.
   """
   use PlatformWeb.ConnCase, async: false
 
@@ -1175,8 +1193,6 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
   } do
     route = claude(owner)
     cut_after!(500)
-    {space, message} = waiting_message!(route.agent)
-
     json = %{type: "message", content: [@file_write], stop_reason: "max_tokens"}
 
     for answer <- [
@@ -1185,6 +1201,8 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
           stream(sse_answer([@file_write, @text])),
           answer_json(200, json)
         ] do
+      # A message each, so that `CutAnswerLimit` has nothing to end.
+      {space, message} = waiting_message!(route.agent)
       # Cut answers before it are over with it, too.
       gateway_cuts()
       main_call(route, [message])
@@ -1406,5 +1424,506 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     Process.sleep(80)
     assert stopped?(main_call(route, [second]))
     assert told(space) == [second.id]
+  end
+
+  # ── Turns of cut answers that core ends (task 01a29e24) ───────────────
+
+  @stopped "My last answers were each cut off at the output limit, so I stopped here. " <>
+             "I will not send the same long call again. " <>
+             "Long content goes in several smaller parts, one call each."
+
+  # Neither a timer of `FailedCalls` nor the guard ends anything here.
+  defp only_the_limit! do
+    cut_after!(60_000)
+    guard!(max_requests_per_min: 10_000, max_millicredits: 1_000_000_000)
+  end
+
+  # What the gateway does, by letter.
+  defp gateway(?U), do: stream(sse_answer([@file_write]))
+  defp gateway(?M), do: stream(sse_answer([@file_write, @text]))
+  defp gateway(?T), do: stream(sse_answer([@thinking]))
+  defp gateway(?B), do: stream(sse_answer([@file_write], "tool_use"))
+  defp gateway(?G), do: stream(sse_answer([@text], "end_turn"))
+  defp gateway(?V), do: stream(@message_start)
+  defp gateway(?F), do: provider_error(502)
+
+  # One main call per letter, all reaching the gateway. `opts` as in `loop_call/3`.
+  defp answers(route, messages, letters, opts \\ []) do
+    assert gateway_calls() == 0
+
+    for letter <- String.to_charlist(letters) do
+      gateway_answers(gateway(letter))
+      conn = loop_call(route, messages, opts)
+      assert gateway_calls() == 1, "ended at #{<<letter>>} of #{letters}"
+      conn
+    end
+  end
+
+  # A main call of Claude Code. `last` is how its messages end: in the tool loop
+  # with a result (`:result`), or that and a hook's system message (`:hook`), or
+  # with a text, as a compaction or a note of the engine does (`:text`).
+  defp loop_call(route, messages, opts \\ []) do
+    result = %{role: "user", content: [%{type: "tool_result", tool_use_id: "t", content: "x"}]}
+    text = %{role: "user", content: [%{type: "text", text: "Write a <summary>."}]}
+    hook = %{role: "system", content: [%{type: "text", text: "a hook's note"}]}
+
+    last =
+      case opts[:last] || :result do
+        :result -> [result]
+        :hook -> [result, hook, %{role: "system", content: "and another"}]
+        :text -> [result, text]
+        :result_then_text -> [%{result | content: result.content ++ text.content}]
+      end
+
+    turns = for m <- messages, do: %{role: "user", content: channel_tag(m)}
+
+    body = %{
+      model: "x",
+      stream: Keyword.get(opts, :stream, true),
+      tools: [%{name: "Write"}],
+      messages: turns ++ last
+    }
+
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> route.key)
+      |> put_req_header("content-type", "application/json")
+
+    conn =
+      if id = opts[:sub_agent],
+        do: put_req_header(conn, "x-claude-code-agent-id", id),
+        else: conn
+
+    conn = post(conn, @root <> (opts[:path] || "/v1/messages"), Jason.encode!(body))
+    assert :sys.get_state(FailedCalls).calls == %{}
+    conn
+  end
+
+  # The turn is ended by core: no gateway call, the text as a normal answer.
+  defp assert_ended(conn) do
+    assert gateway_calls() == 0
+    assert {conn.status, stopped?(conn)} == {200, false}
+    assert conn.resp_body =~ @stopped
+    assert conn.resp_body =~ ~s("end_turn")
+  end
+
+  test "six cut file writes: the next call in the tool loop is ended, with exactly the line", %{
+    owner: owner
+  } do
+    route = claude(owner)
+    only_the_limit!()
+    {space, message} = waiting_message!(route.agent)
+
+    for conn <- answers(route, [message], "UUUUUU"),
+        do: assert(conn.resp_body == sse_answer([@file_write]))
+
+    assert told(space) == []
+
+    log = capture_log(fn -> assert_ended(loop_call(route, [message])) end)
+
+    assert [notice] = notices(space)
+    assert notice.content == @cut_line
+    assert notice.content_type == "system"
+
+    assert notice.metadata == %{
+             "kind" => "reply_failure",
+             "agent_id" => route.agent.id,
+             "message_id" => message.id,
+             "cause" => "answer_cut_off",
+             "detail" => "llm_relay"
+           }
+
+    if Logger.level() in [:debug, :info], do: assert(log =~ "row=6 total=6 lines=1")
+    refute log =~ message.id
+    # Core's sentence is for the engine alone.
+    texts = for %{content: content} <- Chat.list_messages(space.id, limit: 100), do: content
+    refute Enum.any?(texts, &(&1 =~ "smaller parts"))
+  end
+
+  test "with five it goes through: the answer arrives and there is no line", %{owner: owner} do
+    route = claude(owner)
+    only_the_limit!()
+    {space, message} = waiting_message!(route.agent)
+    assert %{resp_body: body} = List.last(answers(route, [message], "UUUUUG"))
+    assert body == sse_answer([@text], "end_turn")
+    assert told(space) == []
+
+    # Control: the good answer without a tool call left the five as they were.
+    answers(route, [message], "U")
+    assert_ended(loop_call(route, [message]))
+    assert told(space) == [message.id]
+  end
+
+  test "a good tool call after five starts the row again", %{owner: owner} do
+    route = claude(owner)
+    only_the_limit!()
+    {space, message} = waiting_message!(route.agent)
+    answers(route, [message], "UUUUUBUUUUUBUUUUUU")
+    assert told(space) == []
+    assert_ended(loop_call(route, [message]))
+    assert told(space) == [message.id]
+  end
+
+  test "a long job of 300 good tool calls with 12 cut ones is never ended", %{owner: owner} do
+    route = claude(owner)
+    only_the_limit!()
+    {space, message} = waiting_message!(route.agent)
+    answers(route, [message], String.duplicate(String.duplicate("B", 25) <> "U", 12) <> "G")
+    assert told(space) == []
+  end
+
+  test "a cut write and a good call in turn: ended at the 20th cut answer, with one line", %{
+    owner: owner
+  } do
+    route = claude(owner)
+    only_the_limit!()
+    {space, message} = waiting_message!(route.agent)
+
+    # 19 of them, and a new message: its own 20.
+    answers(route, [message], String.duplicate("UB", 19))
+    {other_space, second} = waiting_message!(route.agent, :mention)
+    answers(route, [message, second], String.duplicate("UB", 19) <> "U")
+    assert told(space) ++ told(other_space) == []
+
+    assert_ended(loop_call(route, [message, second]))
+    assert [%{content: @cut_line}] = notices(space)
+    assert [%{content: @cut_line}] = notices(other_space)
+
+    # The total starts again too.
+    answers(route, [message, second], "UBUB")
+    assert [_one] = notices(space)
+  end
+
+  test "two cut writes, three cut thinking answers, then a good one: it arrives", %{owner: owner} do
+    route = claude(owner)
+    only_the_limit!()
+    {space, message} = waiting_message!(route.agent)
+    answers(route, [message], "UU")
+    answers(route, [message], "T")
+    # After an answer without a tool call the engine's own note comes last.
+    answers(route, [message], "TTG", last: :text)
+    assert told(space) == []
+  end
+
+  test "a cut answer with a whole tool call counts", %{owner: owner} do
+    route = claude(owner)
+    only_the_limit!()
+    {space, message} = waiting_message!(route.agent)
+    answers(route, [message], "MMMMMM")
+    assert_ended(loop_call(route, [message]))
+    assert told(space) == [message.id]
+  end
+
+  test "a new message in the middle starts the row again, and both people are told", %{
+    owner: owner
+  } do
+    route = claude(owner)
+    only_the_limit!()
+    space = space!()
+    first = deliver!(route.agent, post!(space, person!(space, "Alice")), :mention)
+    second = deliver!(route.agent, post!(space, person!(space, "Bob")), :mention)
+
+    answers(route, [first], "UUUUU")
+    answers(route, [first, second], "UUUUUU")
+    assert told(space) == []
+    # The same ids again are not new.
+    assert_ended(loop_call(route, [first, second]))
+    assert told(space) == Enum.sort([first.id, second.id])
+    assert [%{content: @cut_line}, %{content: @cut_line}] = notices(space)
+  end
+
+  test "compaction between cut answers: its good answer does not start the row again", %{
+    owner: owner
+  } do
+    route = claude(owner)
+    only_the_limit!()
+
+    # A good summary, and a cut one, which counts.
+    for {summary, more} <- [{"G", "UUU"}, {"T", "UU"}] do
+      {space, message} = waiting_message!(route.agent)
+      answers(route, [message], "UUU")
+      answers(route, [message], summary, last: :text)
+      answers(route, [message], more)
+      assert_ended(loop_call(route, [message]))
+      assert told(space) == [message.id]
+    end
+  end
+
+  test "a lost tag: the person is told all the same", %{owner: owner} do
+    route = claude(owner)
+    only_the_limit!()
+    {space, message} = waiting_message!(route.agent)
+    answers(route, [message], "UUU")
+    answers(route, [message], "G", last: :text)
+    answers(route, [], "UUU")
+    assert told(space) == []
+    assert_ended(loop_call(route, []))
+    assert told(space) == [message.id]
+  end
+
+  test "a compaction is let through at 6, also as the first request of the next message", %{
+    owner: owner
+  } do
+    route = claude(owner)
+    only_the_limit!()
+    {space, first} = waiting_message!(route.agent)
+    answers(route, [first], "UUUUUU")
+    [summary] = answers(route, [first], "G", last: :text)
+    refute summary.resp_body =~ @stopped
+    assert told(space) == []
+    assert_ended(loop_call(route, [first]))
+    assert told(space) == [first.id]
+
+    # The next message's turn begins with a compaction that carries the old id only.
+    {other_space, second} = waiting_message!(route.agent, :mention)
+    answers(route, [first], "G", last: :text)
+    answers(route, [second], "G", last: :text)
+    assert told(other_space) == []
+    assert [_one] = notices(space)
+  end
+
+  test "a hook's system message after the result is in the tool loop, a text is not", %{
+    owner: owner
+  } do
+    route = claude(owner)
+    only_the_limit!()
+
+    for last <- [:text, :result_then_text] do
+      {space, message} = waiting_message!(route.agent)
+      answers(route, [message], "UUUUUU")
+      answers(route, [message], "G", last: last)
+      assert told(space) == []
+      assert_ended(loop_call(route, [message], last: :hook))
+      assert told(space) == [message.id]
+    end
+  end
+
+  test "the hard limit: after 12 in a row any request is ended, with an error", %{owner: owner} do
+    route = claude(owner)
+    only_the_limit!()
+    {space, message} = waiting_message!(route.agent)
+    answers(route, [message], String.duplicate("T", 12), last: :text)
+    assert told(space) == []
+
+    conn = loop_call(route, [message], last: :text)
+    assert gateway_calls() == 0
+    assert stopped?(conn)
+    assert %{"type" => "error", "error" => %{"type" => "api_error"}} = json_response(conn, 503)
+    assert [%{content: @cut_line}] = notices(space)
+
+    # It starts again after that end, too.
+    answers(route, [message], "G", last: :text)
+  end
+
+  test "11 broken streams, then a good answer: it arrives", %{owner: owner} do
+    route = claude(owner)
+    only_the_limit!()
+    {space, message} = waiting_message!(route.agent)
+    answers(route, [message], String.duplicate("V", 11) <> "G")
+    assert told(space) == []
+
+    # Control, and that they count in the row: with one cut answer more it is over.
+    answers(route, [message], "U")
+    assert_ended(loop_call(route, [message]))
+    assert told(space) == [message.id]
+  end
+
+  test "five cut and one broken: let through; one more cut: ended", %{owner: owner} do
+    route = claude(owner)
+    only_the_limit!()
+    {space, message} = waiting_message!(route.agent)
+    answers(route, [message], "UUUUUVU")
+    assert told(space) == []
+    assert_ended(loop_call(route, [message]))
+    assert told(space) == [message.id]
+  end
+
+  # Nothing was written to a conn whose answer broke at once.
+  defp by_core?(conn), do: (conn.resp_body || "") =~ @stopped
+
+  # Over a real socket: `Req.Test` cannot break an answer off.
+  test "a connection that breaks: before the answer's end it is broken, after it no more", %{
+    owner: owner
+  } do
+    route = claude(owner)
+    only_the_limit!()
+
+    # Cut answers that came whole, and then the connection broke.
+    {space, message} = waiting_message!(route.agent)
+    socket_gateway!("text/event-stream", sse_answer([@file_write]), :cut)
+    for _ <- 1..6, do: refute(by_core?(loop_call(route, [message])))
+    assert by_core?(loop_call(route, [message]))
+    assert told(space) == [message.id]
+
+    # Broken ones count, but end nothing before a cut one.
+    {space, message} = waiting_message!(route.agent)
+    socket_gateway!("text/event-stream", @message_start, :cut)
+    for _ <- 1..7, do: refute(by_core?(loop_call(route, [message])))
+    socket_gateway!("text/event-stream", sse_answer([@file_write]), :complete)
+    refute by_core?(loop_call(route, [message]))
+    assert by_core?(loop_call(route, [message]))
+    assert told(space) == [message.id]
+  end
+
+  test "a 502 in between changes nothing", %{owner: owner} do
+    route = claude(owner)
+    only_the_limit!()
+    {space, message} = waiting_message!(route.agent)
+    # Neither one more, nor a new start.
+    answers(route, [message], "UUUUUFFU")
+    assert told(space) == []
+    assert_ended(loop_call(route, [message]))
+    assert told(space) == [message.id]
+  end
+
+  test "own work and a sub-agent are ended without a line", %{owner: owner} do
+    route = claude(owner)
+    only_the_limit!()
+    {space, message} = waiting_message!(route.agent)
+
+    answers(route, [], "UUUUUU")
+    assert_ended(loop_call(route, []))
+
+    # A sub-agent tells nobody, even with the tag in its prompt: the main agent
+    # goes on.
+    for messages <- [[], [message]] do
+      answers(route, messages, "UUUUUU", sub_agent: "a1")
+      assert_ended(loop_call(route, messages, sub_agent: "a1"))
+    end
+
+    assert told(space) == []
+
+    # Control: the main agent's own turn.
+    answers(route, [message], "UUUUUU")
+    assert_ended(loop_call(route, [message]))
+    assert told(space) == [message.id]
+  end
+
+  test "a sub-agent's row does not touch the main one's, nor another's", %{owner: owner} do
+    route = claude(owner)
+    only_the_limit!()
+    {space, message} = waiting_message!(route.agent)
+    answers(route, [message], "UUUUU")
+    answers(route, [], "UUUUU", sub_agent: "a1")
+    answers(route, [], "BUUUUU", sub_agent: "a2")
+    answers(route, [message], "U")
+    assert told(space) == []
+    assert_ended(loop_call(route, [message]))
+    assert told(space) == [message.id]
+    # Five each, still.
+    answers(route, [], "U", sub_agent: "a1")
+    assert_ended(loop_call(route, [], sub_agent: "a1"))
+  end
+
+  test "the ended call is free for the guard, whose own refusals come first", %{owner: owner} do
+    route = claude(owner)
+    only_the_limit!()
+    {space, message} = waiting_message!(route.agent)
+    answers(route, [message], "UUUUUU")
+    assert_ended(loop_call(route, [message]))
+    # Six were charged.
+    assert guard_count(route.agent) == 6
+    assert told(space) == [message.id]
+
+    # A waiting agent at 6 gets the wait's refusal and line.
+    guard!(max_requests_per_min: 10_000, max_millicredits: 1_000_000_000, max_failed: 1)
+    route = claude(owner)
+    {space, message} = waiting_message!(route.agent)
+    answers(route, [message], "UUUUUUF", last: :text)
+    assert_refused(route, loop_call(route, [message]), 503)
+    assert [%{metadata: %{"cause" => "gateway_provider_unavailable"}}] = notices(space)
+
+    # So does a paused one.
+    route = claude(owner)
+    {space, message} = waiting_message!(route.agent)
+    answers(route, [message], "UUUUUU")
+    {:ok, _} = AgentGuard.trip(route.agent, "spend")
+    assert_refused(route, loop_call(route, [message]), 403)
+    assert [%{metadata: %{"cause" => "agent_paused"}}] = notices(space)
+  end
+
+  test "after the end the next call with the same ids goes through", %{owner: owner} do
+    route = claude(owner)
+    only_the_limit!()
+    {space, message} = waiting_message!(route.agent)
+    answers(route, [message], "UUUUUU")
+    assert_ended(loop_call(route, [message]))
+
+    # Six more, and no second line.
+    answers(route, [message], "UUUUUU")
+    assert_ended(loop_call(route, [message]))
+    assert told(space) == [message.id]
+  end
+
+  test "the answer that ends a turn, streamed and as JSON", %{owner: owner} do
+    route = claude(owner)
+    only_the_limit!()
+    model = get_in(route.agent.metadata, ["usage", "model"])
+
+    answers(route, [], "UUUUUU")
+    conn = loop_call(route, [])
+    assert ["text/event-stream" <> _] = get_resp_header(conn, "content-type")
+
+    events =
+      for part <- String.split(conn.resp_body, "\n\n", trim: true) do
+        ["event: " <> name, "data: " <> json] = String.split(part, "\n")
+        assert %{"type" => ^name} = event = Jason.decode!(json)
+        event
+      end
+
+    assert [
+             %{"type" => "message_start", "message" => started},
+             %{"index" => 0, "content_block" => %{"type" => "text", "text" => ""}},
+             %{"index" => 0, "delta" => %{"type" => "text_delta", "text" => @stopped}},
+             %{"type" => "content_block_stop", "index" => 0},
+             %{"delta" => %{"stop_reason" => "end_turn"}, "usage" => %{"output_tokens" => 0}},
+             %{"type" => "message_stop"}
+           ] = events
+
+    assert %{"model" => ^model, "role" => "assistant", "content" => []} = started
+    assert %{"stop_reason" => nil, "usage" => usage} = started
+    assert usage == %{"input_tokens" => 0, "output_tokens" => 0}
+
+    # The same, not streamed, after answers that were not either.
+    json = %{type: "message", content: [@file_write], stop_reason: "max_tokens"}
+    gateway_answers(answer_json(200, json))
+    times(6, fn -> loop_call(route, [], stream: false) end)
+    assert gateway_calls() == 6
+    answer = json_response(loop_call(route, [], stream: false), 200)
+    assert gateway_calls() == 0
+
+    assert %{"type" => "message", "role" => "assistant", "model" => ^model} = answer
+    assert %{"stop_reason" => "end_turn", "usage" => ^usage} = answer
+    assert answer["content"] == [%{"type" => "text", "text" => @stopped}]
+  end
+
+  test "count_tokens, side requests and the Codex route are neither counted nor ended", %{
+    owner: owner
+  } do
+    route = claude(owner)
+    only_the_limit!()
+    {space, message} = waiting_message!(route.agent)
+    answers(route, [message], "UUUUU")
+    # None of these is the sixth.
+    answers(route, [message], "UU", path: "/v1/messages/count_tokens")
+    gateway_answers(gateway(?U))
+    times(2, fn -> call(route, [channel_tag(message)], ["x"]) end)
+    assert gateway_calls() == 2
+    answers(route, [message], "U")
+
+    # At six they still go through.
+    answers(route, [message], "U", path: "/v1/messages/count_tokens")
+    refute call(route, [channel_tag(message)], ["x"]).resp_body =~ @stopped
+    assert gateway_calls() == 1
+    assert told(space) == []
+    assert_ended(loop_call(route, [message]))
+    assert told(space) == [message.id]
+
+    codex = codex(owner)
+    {space, message} = waiting_message!(codex.agent)
+    gateway_answers(gateway(?U))
+    times(14, fn -> main_call(codex, [message]) end)
+    assert gateway_calls() == 14
+    assert told(space) == []
   end
 end
