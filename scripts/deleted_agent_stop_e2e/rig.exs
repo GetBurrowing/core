@@ -76,20 +76,20 @@ defmodule Rig do
 
   # Every command the reconciler sends the host, as "<ms> <event> <agent id>".
   # The payload is not written: a start carries the agent's token.
-  def write_commands(file) do
+  def write_commands do
     receive do
       {:trace, _pid, :call, {_module, :push, [_host, event, payload]}} ->
-        IO.puts(file, "#{System.os_time(:millisecond)} #{event} #{payload["agent_id"]}")
+        line = "#{System.os_time(:millisecond)} #{event} #{payload["agent_id"]}\n"
+        File.write!("/rig/commands.log", line, [:append])
     end
 
-    write_commands(file)
+    write_commands()
   end
 end
 
 # Set before core starts, so the first command after a restart is seen too.
 {:module, reconciler} = Code.ensure_loaded(Platform.AgentHost.Reconciler)
-file = File.open!("/rig/commands.log", [:append])
-tracer = spawn(fn -> Rig.write_commands(file) end)
+tracer = spawn(&Rig.write_commands/0)
 1 = :erlang.trace_pattern({reconciler, :push, 3}, true, [:local])
 :erlang.trace(:new_processes, true, [:call, {:tracer, tracer}])
 
