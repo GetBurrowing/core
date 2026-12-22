@@ -322,10 +322,10 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
           <ul class="mt-1 space-y-1">
             <li
               :for={row <- @panel.by_agent}
-              class="flex justify-between gap-4 text-sm text-base-content"
+              class="flex flex-wrap justify-between gap-x-4 text-sm text-base-content"
             >
               <span class="min-w-0 break-words">{row.name}</span>
-              <span class="shrink-0 whitespace-nowrap tabular-nums">
+              <span class="ml-auto whitespace-nowrap tabular-nums">
                 {Copy.credits(row.millicredits)} · {row.calls} {if row.calls == 1,
                   do: "call",
                   else: "calls"}
