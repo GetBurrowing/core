@@ -21,8 +21,14 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
 
   A third key, `{:pending, agent_id}`, holds the LAST chat message delivered
   to an agent's runtime that has not yet been accounted for (stage 7, see
-  `Platform.Chat.ReplyFailure.notify_pending/2`). It expires after
+  `Platform.Chat.ReplyFailure.notify_pending/1`). It expires after
   `pending_ttl_ms/0` and is consumed by `take_pending/2`.
+
+  `{:waiting, agent_id, message_id}` holds EVERY delivered message the agent
+  may still owe an answer (task 01a29c15), so a refused model call can tell
+  each person who is waiting and not only the last one. `put_waiting/3` writes
+  it, `mark_seen/3` stamps when the model was first given the message, and
+  `take_waiting/3` consumes it. It lives for `waiting_ttl_ms/0`.
 
   ## The bound, stated as scope
 
@@ -34,10 +40,13 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
 
   use GenServer
 
+  alias Platform.Chat.ReplyFailure.Watchdog
+
   @table :chat_reply_failure_notices
   @message_ttl_ms 24 * 60 * 60 * 1000
   @sweep_interval_ms 60_000
   @pending_ttl_ms 10 * 60 * 1000
+  @waiting_margin_ms 5 * 60 * 1000
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
@@ -113,6 +122,107 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
       do: :ok,
       else: :duplicate
   end
+
+  @typedoc """
+  One waiting message. `reason` is the routing reason it was delivered with;
+  `seen_at` is when a model call first carried it, nil until then.
+  """
+  @type waiting :: %{
+          message_id: binary(),
+          agent_participant_id: binary() | nil,
+          reason: atom() | nil,
+          seen_at: DateTime.t() | nil
+        }
+
+  @doc """
+  How long a waiting message is kept: the watchdog's busy limit
+  (`Watchdog.busy_max_ms/0`) plus 5 minutes. By then the watchdog has told an
+  addressed person itself. `pending_ttl_ms/0` is too short for this: a
+  message can queue behind a turn that runs longer than 10 minutes.
+  """
+  @spec waiting_ttl_ms() :: pos_integer()
+  def waiting_ttl_ms, do: Watchdog.busy_max_ms() + @waiting_margin_ms
+
+  @doc """
+  Remember that `info.message_id` was delivered to `agent_id`'s runtime and
+  waits for an answer. A live record for the same message is kept as it is,
+  so a redelivery does not clear its `seen_at`; an expired one is replaced.
+  """
+  @spec put_waiting(binary(), map(), integer()) :: :ok
+  def put_waiting(
+        agent_id,
+        %{message_id: message_id} = info,
+        now_ms \\ System.monotonic_time(:millisecond)
+      )
+      when is_binary(agent_id) and is_binary(message_id) do
+    key = {:waiting, agent_id, message_id}
+
+    info = %{
+      message_id: message_id,
+      agent_participant_id: info[:agent_participant_id],
+      reason: info[:reason],
+      seen_at: nil
+    }
+
+    row = {key, now_ms + waiting_ttl_ms(), info}
+
+    if not :ets.insert_new(@table, row) do
+      # Only an expired row goes, so of two concurrent callers one inserts.
+      _ = :ets.select_delete(@table, [{{key, :"$1", :_}, [{:"=<", :"$1", now_ms}], [true]}])
+      :ets.insert_new(@table, row)
+    end
+
+    :ok
+  end
+
+  @doc """
+  Note that a model call of `agent_id` carried `message_ids`: each one's live
+  waiting record gets `seen_at`, the first time only. Ids with no record are
+  ignored. One keyed lookup per id and never a table scan, because this runs
+  on every model call.
+  """
+  @spec mark_seen(binary(), [binary()], integer()) :: :ok
+  def mark_seen(agent_id, message_ids, now_ms \\ System.monotonic_time(:millisecond))
+      when is_binary(agent_id) and is_list(message_ids) do
+    for message_id <- message_ids do
+      case :ets.lookup(@table, {:waiting, agent_id, message_id}) do
+        [{key, expires_at, %{seen_at: nil} = info} = row] when expires_at > now_ms ->
+          seen = {key, expires_at, %{info | seen_at: DateTime.utc_now()}}
+          # Compare and swap: a record taken since the lookup must not come
+          # back, and a concurrent call's earlier stamp must not move.
+          :ets.select_replace(@table, [{row, [], [{:const, seen}]}])
+
+        _ ->
+          0
+      end
+    end
+
+    :ok
+  end
+
+  @doc """
+  Remove and return `agent_id`'s live waiting records, newest message first:
+  those of `{:carried, message_ids}`, or `:all` of them (which scans the
+  table). Each record is removed with `:ets.take/2`, so of two concurrent
+  callers only one gets it.
+  """
+  @spec take_waiting(binary(), {:carried, [binary()]} | :all, integer()) :: [waiting()]
+  def take_waiting(agent_id, scope, now_ms \\ System.monotonic_time(:millisecond))
+      when is_binary(agent_id) do
+    records =
+      for message_id <- waiting_ids(agent_id, scope),
+          {_key, expires_at, info} <- :ets.take(@table, {:waiting, agent_id, message_id}),
+          expires_at > now_ms,
+          do: info
+
+    # Message ids are UUIDv7: their order is the order of the messages.
+    Enum.sort_by(records, & &1.message_id, :desc)
+  end
+
+  defp waiting_ids(_agent_id, {:carried, message_ids}), do: message_ids
+
+  defp waiting_ids(agent_id, :all),
+    do: :ets.select(@table, [{{{:waiting, agent_id, :"$1"}, :_, :_}, [], [:"$1"]}])
 
   @doc """
   Claim the right to ask the agent host about `agent_id`'s sign-in on a busy
