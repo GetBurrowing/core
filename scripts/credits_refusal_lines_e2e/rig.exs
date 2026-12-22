@@ -3,7 +3,7 @@
 # and drives ONE pass, named in E2E_PASS. Lines starting `E2E ` are the result;
 # everything else is core's own log. Exits non-zero when a check failed.
 #
-# Cases 8, 9 and 11, with the real engines, are in real_engines.exs.
+# Cases 8, 9, 11 and 13, with the real engines, are in real_engines.exs.
 #
 # It uses only functions main also has, so it runs against main as the control.
 if Mix.env() != :dev, do: raise("dev only")
@@ -56,11 +56,15 @@ defmodule Rig.Cloud do
     * `{:refuse, status, code, extra}`, one of the gateway's own codes;
     * `{:raw, status, body}`; `{:own_error, status}`, the provider's own error;
       `{:provider_error, status}`, the gateway's word for a provider that failed;
-    * `:cut`, a stream that breaks off partway;
+    * `:cut`, a stream that breaks off partway; `:cut_in_call`, one that breaks
+      inside a tool call;
     * `{:cut_off, kind}`, an answer that ENDS properly but was cut at the output
       limit (`Rig.Model.cut_off/5`): `:thinking`, `:text`, or `:write`, half a
-      call of the file tool. `{:cut_off, kind, input_tokens}` reports a full
+      call of the file tool, or `:whole_call`, a whole tool call and then half a
+      text. `{:cut_off, kind, input_tokens}` reports a full
       context as well. A call without tools gets a normal answer instead;
+    * `:tool`, a good call of the shell tool; `:helper`, one that starts a sub-agent,
+      for a real engine; `{:say, text}`, a plain answer;
     * `:reply`, a call of the reply tool, for the stand-in engine;
       `:reply_then_cut`, the same from a real one, then only cut thinking;
     * `:summary`, plain text, for a compaction;
@@ -111,6 +115,7 @@ defmodule Rig.Cloud do
         at: System.os_time(:millisecond),
         main?: match?([_ | _], body["tools"]),
         compaction?: raw =~ "Do NOT call any tools",
+        about: about(body),
         ids:
           ~r/<channel [^>]*message_id=\\*"([0-9a-f-]{36})/
           |> Regex.scan(raw)
@@ -121,6 +126,50 @@ defmodule Rig.Cloud do
       respond(conn, Agent.get_and_update(__MODULE__, &next(&1, call)), body)
     end
   end
+
+  # What a request on the Claude route asks for, read from its conversation:
+  # `:compaction`, `:suggestion` (of a next question, after a turn), `:helper` (a
+  # sub-agent's) or `:turn`; and how the conversation ends.
+  defp about(%{"messages" => [_ | _] = messages}) do
+    last = messages |> Enum.reverse() |> Enum.find(&(&1["role"] != "system"))
+    tail = last |> words() |> ending(400)
+    said = for %{"role" => role} = m <- messages, do: {role, words(m)}
+    asked = for {"user", text} <- said, do: text
+
+    kind =
+      cond do
+        tail =~ ~r/<summary> block|how to write this summary|instructions ask to keep/ -> :compaction
+        tail =~ "Reply with ONLY the suggestion" -> :suggestion
+        Enum.any?(asked, &(&1 =~ Rig.Model.helper_prompt())) -> :helper
+        true -> :turn
+      end
+
+    %{
+      kind: kind,
+      in_loop?: match?([%{"type" => "tool_result"} | _], last["content"] |> List.wrap() |> Enum.reverse()),
+      last_said: Enum.find_value(Enum.reverse(said), fn {role, text} -> role == "assistant" && text end),
+      ending: said |> Enum.take(-4) |> Enum.map(fn {role, text} -> {role, ending(text, 160)} end),
+      summary?: Enum.any?(asked, &(&1 =~ Rig.Model.summary_text())),
+      stopped_text_from_user?: Enum.any?(asked, &(&1 =~ Rig.stopped()))
+    }
+  end
+
+  defp about(_body), do: %{kind: :turn, in_loop?: false, last_said: nil, ending: [], summary?: false, stopped_text_from_user?: false}
+
+  defp ending(text, length), do: String.slice(text, max(String.length(text) - length, 0), length)
+
+  # A message's own words, without what its tool calls and results hold.
+  defp words(%{"content" => text}) when is_binary(text), do: text
+
+  defp words(%{"content" => blocks}) when is_list(blocks) do
+    Enum.map_join(blocks, "\n", fn
+      %{"type" => "text", "text" => text} -> text
+      %{"type" => type} -> "[#{type}]"
+      _ -> ""
+    end)
+  end
+
+  defp words(_message), do: ""
 
   defp next(state, call) do
     state = %{state | calls: [call | state.calls]}
@@ -167,15 +216,20 @@ defmodule Rig.Cloud do
   # A side request, such as a session title.
   defp respond(conn, {:cut_off, _, _}, body), do: respond(conn, :real_answer, body)
 
-  defp respond(conn, mode, body) when mode in [:reply, :reply_then_cut, :summary],
+  defp respond(conn, mode, body) when mode in [:reply, :reply_then_cut, :summary, :tool, :helper],
     do: apply(Rig.Model, mode, [conn, body])
 
-  defp respond(conn, :cut, _body) do
+  defp respond(conn, {:say, text}, body), do: Rig.Model.say(conn, body, text)
+
+  defp respond(conn, mode, _body) when mode in [:cut, :cut_in_call] do
+    route = List.last(conn.path_info)
+    half = if mode == :cut, do: Rig.Model.half(route), else: Rig.Model.half_call()
+
     {:ok, _conn} =
       conn
       |> put_resp_content_type("text/event-stream", nil)
       |> send_chunked(200)
-      |> chunk(Rig.Model.half(List.last(conn.path_info)))
+      |> chunk(half)
 
     # How Bandit is told to close the connection without the last chunk.
     raise Bandit.TransportError, message: "cut", error: :closed
@@ -236,9 +290,11 @@ defmodule Rig.Engine do
   or 5xx is tried 11 times over 18 s, a 400 four times at once, a 404 twice, all
   others once; an answer with `x-should-retry: false` is the last. An answer that
   was cut off, with no tool call in it, is asked for again at once, 4 times in
-  all, and then it stops; half a tool call starts that count again. As burrow-cli
-  0.33.0 with Codex: a few tries, of an answer that was cut off as well, then one
-  line posted as the agent. Messages
+  all, and then it stops. A tool call in an answer, whole or cut, starts that
+  count again: the next request carries its result, and the messages that arrived
+  meanwhile. An answer that breaks off is tried 11 times, as a 502 is. As
+  burrow-cli 0.33.0 with Codex: a few tries, of an answer that was cut off as well,
+  then one line posted as the agent. Else messages
   that arrive meanwhile wait and go out together in one request.
   """
   use GenServer
@@ -274,7 +330,9 @@ defmodule Rig.Engine do
       done: MapSet.new(),
       answers: [],
       turn: nil,
-      tries: []
+      tries: [],
+      server: nil,
+      in_loop?: false
     }
 
     {:ok, pid} = GenServer.start_link(__MODULE__, state)
@@ -299,7 +357,7 @@ defmodule Rig.Engine do
     :ok = PlatformWeb.Endpoint.subscribe(AttentionDispatch.topic(state.runtime_id))
     RuntimePresence.track(state.runtime_id)
     :timer.send_interval(10_000, :heartbeat)
-    {:ok, state}
+    {:ok, %{state | server: self()}}
   end
 
   @impl true
@@ -355,6 +413,14 @@ defmodule Rig.Engine do
      }, state}
   end
 
+  # The turn that runs takes in what arrived meanwhile.
+  def handle_call(:join, _from, %{held: []} = state), do: {:reply, {state.turns, []}, state}
+
+  def handle_call(:join, _from, %{turn: {ref, payloads}, held: held} = state) do
+    turns = state.turns ++ [text(held)]
+    {:reply, {turns, held}, %{state | turns: turns, held: [], turn: {ref, payloads ++ held}}}
+  end
+
   def handle_call({:release, :auto}, _from, state),
     do: {:reply, :ok, turn(%{state | held: [], mode: :auto}, state.held)}
 
@@ -397,49 +463,52 @@ defmodule Rig.Engine do
     %{state | turn: {ref, payloads}}
   end
 
-  # The model may use the reply tool in the middle of a turn.
   defp tries(state, payloads) do
-    case one_try(state) do
-      %{answer: {:tool, :reply}} = first ->
-        Enum.each(payloads, &answer(state, &1))
-        [first | tries(state, payloads)]
-
-      first ->
-        over = System.monotonic_time(:millisecond)
-        more_tries(state, [first], over, if(state.route == :codex, do: tl(@codex_tries), else: tl(@tries)))
-    end
+    first = one_try(state)
+    over = System.monotonic_time(:millisecond)
+    later = if state.route == :codex, do: tl(@codex_tries), else: tl(@tries)
+    more_tries(state, payloads, [first], over, later)
   end
 
-  # `tries` newest first. `later`: when the next ones may start.
-  defp more_tries(state, [%{answer: {:cut_off, _}} | _] = tries, over, later) do
+  # `tries` newest first. `later`: when the next ones may start. After a tool
+  # call, whole or cut, the turn goes on with its result.
+  defp more_tries(state, payloads, [%{answer: {_, tool}} = last | _] = tries, _over, _later)
+       when tool in [:reply, :other, :tool] do
+    if last.answer == {:tool, :reply}, do: Enum.each(payloads, &answer(state, &1))
+    Process.sleep(20)
+    {turns, joined} = GenServer.call(state.server, :join)
+    state = %{state | turns: turns, in_loop?: true}
+    Enum.reverse(tries) ++ tries(state, payloads ++ joined)
+  end
+
+  defp more_tries(state, payloads, [%{answer: {:cut_off, _}} | _] = tries, over, later) do
     if cuts_in_a_row(tries) < 4 do
       Process.sleep(20)
-      more_tries(state, [one_try(state) | tries], over, later)
+      # Its own note comes last then, not a tool's result.
+      state = %{state | in_loop?: false}
+      more_tries(state, payloads, [one_try(state) | tries], over, later)
     else
       Enum.reverse(tries)
     end
   end
 
-  defp more_tries(state, [last | _] = tries, over, later) do
+  defp more_tries(state, payloads, [last | _] = tries, over, later) do
     if again?(state.route, last, length(tries)) and later != [] do
       # A 400 or 404 is tried again at once.
       unless last.status in [400, 404] and state.route == :claude,
         do: Process.sleep(max(0, over + hd(later) - System.monotonic_time(:millisecond)))
 
-      more_tries(state, [one_try(state) | tries], over, tl(later))
+      more_tries(state, payloads, [one_try(state) | tries], over, tl(later))
     else
       Enum.reverse(tries)
     end
   end
 
-  defp cuts_in_a_row(tries) do
-    tries
-    |> Enum.take_while(&(&1.answer != {:cut_off, :tool}))
-    |> Enum.count(&(&1.answer == {:cut_off, :no_tool}))
-  end
+  # `tries` holds no tool call but the last one's: see above.
+  defp cuts_in_a_row(tries), do: Enum.count(tries, &(&1.answer == {:cut_off, :no_tool}))
 
   defp again?(_route, %{answer: :answered}, _made), do: false
-  defp again?(:codex, %{answer: :incomplete}, _made), do: true
+  defp again?(_route, %{answer: answer}, _made) when answer in [:incomplete, :broken], do: true
   defp again?(_route, %{status: 200}, _made), do: false
   defp again?(_route, %{stop?: true}, _made), do: false
   defp again?(:codex, _last, _made), do: true
@@ -461,7 +530,7 @@ defmodule Rig.Engine do
     }
   end
 
-  defp failed?(:answered), do: false
+  defp failed?(answer) when answer in [:answered, :ended], do: false
   defp failed?({200, _}), do: false
   defp failed?({:cut_off, _}), do: false
   defp failed?(_), do: true
@@ -506,6 +575,15 @@ defmodule Rig.Engine do
   defp exchange(%{route: :claude} = state) do
     messages = for text <- state.turns, do: %{role: "user", content: [%{type: "text", text: text}]}
 
+    messages =
+      if state.in_loop? do
+        call = %{type: "tool_use", id: "toolu_1", name: "Write", input: %{}}
+        result = %{type: "tool_result", tool_use_id: "toolu_1", content: "done"}
+        messages ++ [%{role: "assistant", content: [call]}, %{role: "user", content: [result]}]
+      else
+        messages
+      end
+
     body = %{
       model: "x",
       max_tokens: 1024,
@@ -515,6 +593,7 @@ defmodule Rig.Engine do
     }
 
     case send_to("/v1/messages", [{"x-api-key", state.key}], body) do
+      :broken -> {%Req.Response{status: 200}, :broken}
       %{status: 200, body: body} = response -> {response, whole(body)}
       %{status: status, body: body} = response -> {response, {status, Jason.decode!(body)["error"]["type"]}}
     end
@@ -530,6 +609,9 @@ defmodule Rig.Engine do
     body = %{model: "x", stream: true, input: input, tools: tools}
 
     case send_to("/openai/v1/responses", headers, body) do
+      :broken ->
+        {%Req.Response{status: 200}, :broken}
+
       %{status: 200, body: "event: response.created\n" <> _ = sse} = response ->
         if sse =~ ~s("output":[]) and sse =~ "event: response.completed\n",
           do: {response, {200, "empty turn"}},
@@ -546,25 +628,34 @@ defmodule Rig.Engine do
     end
   end
 
-  # What a whole answer on the Claude route is to the engine.
+  # What a whole answer on the Claude route is to the engine. `:ended`: core's own
+  # words, which end the turn as any answer does; the model posted nothing.
   defp whole(body) do
     tool? = body =~ ~s("type":"tool_use")
 
     cond do
+      body =~ Rig.stopped() -> :ended
       body =~ ~s("stop_reason":"max_tokens") -> {:cut_off, if(tool?, do: :tool, else: :no_tool)}
-      tool? -> {:tool, :reply}
+      tool? -> {:tool, if(body =~ ~s("name":"burrow_reply"), do: :reply, else: :other)}
       true -> :answered
     end
   end
 
+  # `:broken` when core closed the connection before the answer's end.
   defp send_to(path, headers, body) do
-    Req.post!("http://127.0.0.1:4000/api/agents/llm" <> path,
-      headers: [{"content-type", "application/json"} | headers],
-      body: Jason.encode!(body),
-      decode_body: false,
-      retry: false,
-      receive_timeout: 60_000
-    )
+    answer =
+      Req.post("http://127.0.0.1:4000/api/agents/llm" <> path,
+        headers: [{"content-type", "application/json"} | headers],
+        body: Jason.encode!(body),
+        decode_body: false,
+        retry: false,
+        receive_timeout: 60_000
+      )
+
+    case answer do
+      {:ok, response} -> response
+      {:error, _exception} -> :broken
+    end
   end
 
   # The gateway answered, so the agent does what its instructions say.
@@ -1241,6 +1332,13 @@ defmodule Rig do
   def ran_out(name),
     do: "#{name} ran out of room before finishing an answer. Try asking for one part at a time."
 
+  @doc "The words with which core ends a turn, towards the engine only."
+  def stopped,
+    do:
+      "My last answers were each cut off at the output limit, so I stopped here. " <>
+        "I will not send the same long call again. " <>
+        "Long content goes in several smaller parts, one call each."
+
   def pass("10") do
     say("Case 10. Answers that were cut off. Once the engine has given up, everyone the turn")
     say("         was for reads one line. The scale of case 6: #{inspect(@scaled)}.")
@@ -1262,7 +1360,8 @@ defmodule Rig do
                  fn _ -> [thinking, thinking, thinking, {:after, slow, :answer}] end, nil, ["On it."], 4},
                 {"a reply already posted, then four cut answers", :claude, fn _ -> [:reply, thinking] end, nil, ["On it."], 5},
                 # Slow enough for the guard to stay out of it.
-                {"half a file write, again and again", :claude, fn _ -> [{:after, 1_500, {:cut_off, :write}}] end, :watchdog, [], :many},
+                # Core ends that one itself (task 01a29e24; case 12): 6 and the ended one.
+                {"half a file write, again and again", :claude, fn _ -> [{:after, 1_500, {:cut_off, :write}}] end, :ended, [], 7},
                 {"a cut answer, then a refusal by the guard", :claude, fn row -> [{:trip, row, thinking}] end, :paused, [], 2},
                 {"cut answers on the Codex route", :codex, fn _ -> [thinking] end, nil, [Rig.Engine.bridge()], 6}
               ],
@@ -1341,7 +1440,177 @@ defmodule Rig do
     check("no line", told(own_space) == [], told(own_space))
   end
 
-  # Everything case 10 asks of one DM.
+  def pass("12") do
+    say("Case 12. Turns that core ends itself: after 6 cut-off answers in a row, or 20 for one")
+    say("         message, the next request gets core's own answer and no gateway call. The scale")
+    say("         of case 6: #{inspect(@scaled)}.")
+    say("         Watchdog #{Watchdog.window_ms()} ms, its limit #{Watchdog.busy_max_ms()} ms.")
+    Application.put_env(:platform, :reply_failure_engine_retry, @scaled)
+    Rig.Cloud.set(:answer)
+    [pat, robin] = for name <- ["Pat", "Robin"], do: person(name)
+    # Slow enough for the guard's 60 requests a minute to stay out of it.
+    cut = {:after, 1_500, {:cut_off, :write}}
+    thinking = {:after, 1_000, {:cut_off, :thinking}}
+    in_turn = [{:after, 900, {:cut_off, :write}}, {:after, 200, :tool}]
+    until_all_is_over = Watchdog.busy_max_ms() + 2 * Watchdog.window_ms() + 3_000
+
+    # {what, route, script, the line, the agent's own posts, requests, gateway calls}
+    chats =
+      for {{what, route, script, line, posts, count, calls}, i} <-
+            Enum.with_index(
+              [
+                {"cut file writes", :claude, [cut], :ended, [], 7, 6},
+                {"cut answers with a whole tool call in each", :claude, [{:after, 1_500, {:cut_off, :whole_call}}], :ended, [], 7, 6},
+                {"five cut file writes and then a good answer", :claude, List.duplicate(cut, 5) ++ [:answer], nil, ["On it."], 6, 6},
+                {"a cut file write and a good tool call in turn", :claude, List.flatten(List.duplicate(in_turn, 50)), :ended, [], 40, 39},
+                # Where this limit meets the silence rule of case 10, from both sides.
+                {"three cut thinking answers, then cut file writes", :claude, List.duplicate(thinking, 3) ++ [cut], :ended, [], 7, 6},
+                {"five cut file writes, then cut thinking answers", :claude, List.duplicate(cut, 5) ++ [thinking], :ran_out, [], 9, 9},
+                {"streams that break in a text", :claude, [:cut], :broke, [], 11, 11},
+                {"streams that break in a tool call", :claude, [:cut_in_call], :broke, [], 11, 11},
+                {"cut answers on the Codex route", :codex, [cut], nil, [Rig.Engine.bridge()], 6, 6}
+              ],
+              1
+            ) do
+        agent = agent(pat, "Ada #{i}", route)
+        space = opened(pat, agent)
+        Rig.Cloud.script(agent.id, script)
+        %{what: what, agent: agent, space: space, line: line, posts: posts, count: count, calls: calls, watch: Rig.Watch.start(space)}
+      end
+
+    both = agent(pat, "Bea", :claude)
+    both_space = channel("Rig one turn", [pat, robin], [both])
+    both_watch = Rig.Watch.start(both_space)
+    Rig.Cloud.script(both.id, [cut])
+    Rig.Engine.set(both.engine, mode: :hold)
+
+    middle = agent(pat, "Cleo", :claude)
+    [space_p, space_r] = for person <- [pat, robin], do: opened(person, middle)
+    [watch_p, watch_r] = Enum.map([space_p, space_r], &Rig.Watch.start/1)
+    Rig.Cloud.script(middle.id, [cut])
+
+    own = agent(pat, "Dina", :claude)
+    own_space = opened(pat, own)
+    Rig.Cloud.script(own.id, [cut])
+    own_before = Rig.Cloud.calls(own.id)
+
+    restarted = agent(pat, "Eve", :claude)
+    restarted_space = opened(pat, restarted)
+    Rig.Cloud.script(restarted.id, [cut])
+
+    # All at once: each has an agent of its own.
+    chats = for chat <- chats, do: Map.put(chat, :message, pat |> dm(chat.agent, "a question") |> elem(1))
+    in_body = Rig.Engine.own_work(own.engine)
+
+    asked = for person <- [pat, robin], do: post(both_space, person, "@#{both.slug} a question from #{person.name}")
+    for message <- asked, do: held(both, message)
+    :ok = Rig.Engine.release(both.engine, :retry)
+
+    {_, first} = dm(pat, middle, "a question from Pat")
+    Process.sleep(4_000)
+    {_, second} = dm(robin, middle, "a question from Robin")
+
+    Process.sleep(until_all_is_over)
+    Enum.each(chats, &judge_cut/1)
+
+    say()
+    say("-- two people waiting on the same turn: Bea (claude)")
+    show("the channel", both_space)
+    tries = Rig.Engine.info(both.engine).tries
+    say("  requests (ms, status, told to stop): #{inspect(brief(tries))}")
+    check("6 gateway calls, each with both messages", Enum.map(asked, &made(both, &1)) == [6, 6], Enum.map(asked, &made(both, &1)))
+    check("one line under each message", told(both_space) == (for m <- asked, do: {m.id, ran_out("Bea")}), told(both_space))
+    check_ended(told_at(both_space), tries)
+    quiet_after(both_space, both_watch)
+
+    say()
+    say("-- Robin writes in the middle of Pat's turn and joins it: Cleo (claude)")
+    show("Pat's DM", space_p)
+    show("Robin's DM", space_r)
+    {pats, joined} = Enum.split_with(Rig.Cloud.log(middle.id), &(second.id not in &1.ids))
+    pats = Enum.filter(pats, &(first.id in &1.ids))
+    say("  gateway calls before Robin's message was in the turn: #{length(pats)}; with it: #{length(joined)}")
+    check("Robin wrote while Pat's turn ran", length(pats) in 1..5, length(pats))
+    check("the new message starts the count again: 6 more, and the end", length(joined) == 6 and Enum.all?(joined, &(first.id in &1.ids)), length(joined))
+    check("one line under Pat's message", told(space_p) == [{first.id, ran_out("Cleo")}], told(space_p))
+    check("one line under Robin's", told(space_r) == [{second.id, ran_out("Cleo")}], told(space_r))
+    check_ended(told_at(space_r), Rig.Engine.info(middle.engine).tries)
+    quiet_after(space_p, watch_p)
+    quiet_after(space_r, watch_r)
+
+    say()
+    say("-- the agent's own work while nobody waits: Dina (claude)")
+    show("Pat's DM", own_space)
+    calls = Rig.Cloud.calls(own.id) - own_before
+    tries = Rig.Engine.info(own.engine).tries
+    check("6 gateway calls, which still carried the answered DM's tag", calls == 6 and in_body != [], {calls, in_body})
+    check("core ended it", tries != [] and List.last(tries).answer == :ended, brief(tries))
+    check("no line", told(own_space) == [], told(own_space))
+
+    say()
+    say("-- the limit's process is restarted in the middle: Eve (claude)")
+    {_, message} = dm(pat, restarted, "a question")
+    poll("3 cut answers", fn -> made(restarted, message) >= 3 end)
+    # Not there on a commit before this limit.
+    if limit = Process.whereis(Platform.Hosting.CutAnswerLimit), do: Process.exit(limit, :kill)
+    at_restart = made(restarted, message)
+
+    # Meanwhile, with the first agent: what comes after a turn that was ended.
+    %{agent: ada, space: space, message: ended, watch: watch} = hd(chats)
+    Rig.Cloud.script(ada.id, [:answer])
+    {_, next} = dm(pat, ada, "another question")
+    poll("its answer", fn -> mine(space, ada, next) != [] end)
+    Process.sleep(1_000)
+    answered = {made(ada, next), mine(space, ada, next)}
+    Rig.Cloud.script(ada.id, [cut])
+    {_, third} = dm(pat, ada, "a third question")
+
+    # And a long job. It makes more than 60 requests in a minute here.
+    guard = Application.get_env(:platform, Platform.Hosting.AgentGuard)
+    Application.put_env(:platform, Platform.Hosting.AgentGuard, max_requests_per_min: 10_000)
+    six = List.duplicate({:after, 100, :tool}, 5) ++ [{:after, 500, {:cut_off, :write}}]
+    long = agent(pat, "Fay", :claude)
+    long_space = opened(pat, long)
+    Rig.Cloud.script(long.id, List.flatten(List.duplicate(six, 12)) ++ [:answer])
+    {_, job} = dm(pat, long, "a long job")
+
+    Process.sleep(until_all_is_over)
+
+    show("Pat's DM", restarted_space)
+    more = made(restarted, message) - at_restart
+    check("at most 6 more gateway calls after the restart (one may have been running)", at_restart >= 3 and more in 1..7, {at_restart, more})
+    check("one line", told(restarted_space) == [{message.id, ran_out("Eve")}], told(restarted_space))
+
+    say()
+    say("-- after a turn that was ended: a message that is answered, and one that is cut again: #{ada.name} (claude)")
+    show("Pat's DM", space)
+    check("the next message: one gateway call, and its own answer", answered == {1, ["On it."]}, answered)
+    calls = made(ada, third)
+    check("the one after it: 6 gateway calls of its own", calls == 6, calls)
+    check("and one line of its own", told(space) == [{ended.id, ran_out(ada.name)}, {third.id, ran_out(ada.name)}], told(space))
+    quiet_after(space, watch)
+
+    say()
+    say("-- a long job, 60 good tool calls with a cut answer after every fifth: Fay (claude)")
+    show("Pat's DM", long_space)
+    check("73 gateway calls: it was never ended", made(long, job) == 73, made(long, job))
+    check("Pat has the answer and no line", {told(long_space), mine(long_space, long, job)} == {[], ["On it."]}, texts(long_space))
+    if guard, do: Application.put_env(:platform, Platform.Hosting.AgentGuard, guard), else: Application.delete_env(:platform, Platform.Hosting.AgentGuard)
+  end
+
+  # When the first line of `space` came, in ms.
+  defp told_at(space), do: List.first(for line <- lines(space), do: ms(line.inserted_at))
+
+  # As `wait/3`, but a check that fails instead of the end of the run.
+  defp poll(what, fun, ms \\ 30_000) do
+    cond do
+      fun.() -> :ok
+      ms <= 0 -> check("#{what} came in time", false)
+      true -> Process.sleep(50) && poll(what, fun, ms - 50)
+    end
+  end
+
+  # Everything cases 10 and 12 ask of one DM.
   defp judge_cut(%{agent: agent, space: space, message: message} = chat) do
     tries = Rig.Engine.info(agent.engine).tries ++ running(agent, message)
     posts = mine(space, agent, message)
@@ -1355,9 +1624,9 @@ defmodule Rig do
     words =
       case chat.line do
         nil -> nil
-        :ran_out -> ran_out(agent.name)
+        ran_out when ran_out in [:ran_out, :ended] -> ran_out(agent.name)
+        :broke -> headline(agent.name) <> "Something went wrong before #{agent.name} could reply."
         :paused -> headline(agent.name) <> "#{agent.name} is paused for spending too fast. Ask an admin to resume it."
-        :watchdog -> headline(agent.name) <> "Something went wrong before #{agent.name} could reply."
       end
 
     if words,
@@ -1366,9 +1635,8 @@ defmodule Rig do
 
     check("the agent posted #{inspect(chat.posts)}", posts == chat.posts, posts)
 
-    if chat.count == :many,
-      do: check("it went on past the watchdog's limit", length(tries) > 10, length(tries)),
-      else: check("#{chat.count} requests", length(tries) == chat.count, length(tries))
+    check("#{chat.count} requests", length(tries) == chat.count, length(tries))
+    if chat[:calls], do: check("#{chat.calls} gateway calls", made(agent, message) == chat.calls, made(agent, message))
 
     told_to_stop = if chat.line == :paused, do: [false, true], else: List.duplicate(false, length(tries))
     check("the engine was told to stop only by a refusal", Enum.map(tries, & &1.stop?) == told_to_stop, brief(tries))
@@ -1380,16 +1648,29 @@ defmodule Rig do
         events = Rig.Watch.events(chat.watch)
         check("before the line the agent was called busy, so this hears it", at != nil and Enum.any?(events, fn {t, e} -> e == :busy and t < at end), events)
 
-      :watchdog ->
-        limit = Watchdog.busy_max_ms()
-        waited = at && at - ms(message.inserted_at)
-        check("it is the watchdog's, at its limit", waited != nil and waited in (limit - 500)..(limit + 2 * Watchdog.window_ms() + 2_000), waited)
+      :ended ->
+        check_ended(at, tries)
+
+      :broke ->
+        late = at && at - List.last(tries).ended
+        quiet = @scaled[:quiet_ms]
+        check("it came #{quiet} ms after the last try, not before", late != nil and late in (quiet - 200)..(quiet + 1_500), late)
 
       _ ->
         :ok
     end
 
     quiet_after(space, chat.watch)
+  end
+
+  # The model calls that reached the gateway for `message`.
+  defp made(agent, message), do: Enum.count(Rig.Cloud.log(agent.id), &(message.id in &1.ids))
+
+  # `at`: when the line came: with the request that core answered itself.
+  defp check_ended(at, tries) do
+    last = List.last(tries)
+    check("core answered the last request itself, and that was the end", last != nil and last[:answer] == :ended, last)
+    check("the line came with it", at != nil and last != nil and (at - last.at) in 0..1_500, at && last && at - last.at)
   end
 
   # `at`: when the line came. It must come `cut_ms` after the last answer.
@@ -1525,7 +1806,7 @@ defmodule Rig do
   end
 end
 
-# Rig.Model, the stub's answers to the real engines, and Rig.Real, cases 8, 9 and 11.
+# Rig.Model, the stub's answers to the real engines, and Rig.Real, cases 8, 9, 11 and 13.
 Code.require_file("real_engines.exs", __DIR__)
 
 # ── Start ────────────────────────────────────────────────────────────────
@@ -1549,7 +1830,7 @@ true = Platform.Hosting.AgentUsage.metered_available?()
 Rig.say("")
 Rig.say("notice window: #{Platform.Chat.ReplyFailure.dedupe_window_ms()} ms")
 case System.fetch_env!("E2E_PASS") do
-  pass when pass in ["8", "9", "11"] -> Rig.Real.pass(pass)
+  pass when pass in ["8", "9", "11", "13"] -> Rig.Real.pass(pass)
   pass -> Rig.pass(pass)
 end
 

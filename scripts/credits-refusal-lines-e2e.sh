@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # credits-refusal-lines-e2e.sh: who reads a line when a credits agent's model
 # call is refused (task 01a29c15) or fails (task 01a29c1b), or its answers are cut
-# off (task 01a29e0c). Manual check, never in CI. No real provider and no money: the gateway is a stub and every credential is
-# fake.
+# off (tasks 01a29e0c and 01a29e24). Manual check, never in CI. No real provider and
+# no money: the gateway is a stub and every credential is fake.
 #
 #   scripts/credits-refusal-lines-e2e.sh [--case N]... [--ref REF]
 #       [--elixir-image IMAGE] [--mix-cache DIR] [--out DIR]
 #
-#   --case N              1 to 11, repeatable; default 1 to 7 and 10
+#   --case N              1 to 13, repeatable; default 1 to 7, 10 and 12
 #   --ref REF             test core at this commit instead of HEAD, with this
 #                         checkout's copy of the rig (for the control on main)
 #   --elixir-image IMAGE  Elixir 1.20 / OTP 28 with git, CA certificates and a C
@@ -74,8 +74,26 @@
 #      three and a good one, a reply first, file writes, and a compaction. Prints the
 #      longest pause after a cut answer. About 15 min:
 #        scripts/credits-refusal-lines-e2e.sh --case 11
+#  12. Turns that core ENDS ITSELF (task 01a29e24): after 6 cut answers in a row, or
+#      20 for one message. File writes, whole tool calls, a good answer after five,
+#      cut and good calls in turn, a long job that is never ended, two people, a
+#      message in the middle, the agent's own work, the messages after the end, a
+#      restart of the limit, where it meets the silence rule of case 10, broken
+#      streams and the Codex route. NATIVE_REPLY_WATCHDOG_S=2 and
+#      NATIVE_REPLY_BUSY_MAX_S=40. About 3 min:
+#        scripts/credits-refusal-lines-e2e.sh --case 12
+#      The control on the commit before that task ends in RESULT: FAIL: core ends no
+#      turn, and only the watchdog posts, at its limit:
+#        scripts/credits-refusal-lines-e2e.sh --case 12 --ref <that commit>
+#  13. REAL Claude Code and turns that core ends, at core's real limits: file writes
+#      and the two messages after them; a second person in the middle; a compaction in
+#      the row, with a good and with a cut summary, and one that begins the next turn; a
+#      sub-agent; both rules meeting; the 20 for one message. Prints every request and
+#      how each turn ended. About 25 min:
+#        scripts/credits-refusal-lines-e2e.sh --case 13
 #
-# RUN 8, 9 AND 11 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF in
+# RUN 12 AGAIN when CODEX_VERSION or BURROW_CLI_REF changes, as Codex ends such a turn
+# itself, and RUN 8, 9, 11 AND 13 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF in
 # services/agent-host/versions.env changes. When core's line comes rests on how
 # Claude Code retries, on it obeying `x-should-retry: false`, and on it asking again
 # at once after a cut-off answer.
@@ -91,15 +109,15 @@
 # gateway (a stub on 127.0.0.1 that counts calls and answers what the case says)
 # and the engines (a stand-in that renders the channel tag from the broadcast the
 # way burrow-cli's bridge does and calls the relay on the Claude or Codex route).
-# In cases 8, 9 and 11 the engines are real too: the agent host's own image, with the
+# In cases 8, 9, 11 and 13 the engines are real too: the agent host's own image, with the
 # pinned burrow-cli, Claude Code and Codex, started by core. There the providers'
 # names lead to 127.0.0.1, where a small stand-in tells Claude Code that channels
 # are switched on (scripts/agent_guard_outage_e2e/anthropic_flags.ts).
 # The notice window is the default, 300 s, except in the second half of case 3.
 #
 # Everything runs in containers on a network of its own with a throwaway
-# Postgres, and all of it is removed at the end. Needs podman, and for cases 8, 9
-# and 11 the network, for the image's tools and the agents' channel plugin.
+# Postgres, and all of it is removed at the end. Needs podman, and for cases 8, 9, 11
+# and 13 the network, for the image's tools and the agents' channel plugin.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -119,15 +137,15 @@ while [ $# -gt 0 ]; do
     *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
-[ ${#CASES[@]} -gt 0 ] || CASES=(1 2 3 4 5 6 7 10)
+[ ${#CASES[@]} -gt 0 ] || CASES=(1 2 3 4 5 6 7 10 12)
 PASSES=()
 for c in "${CASES[@]}"; do
   case "$c" in
     3) PASSES+=(3 3-short-window) ;;
-    1|2|4|5|6|7|10) PASSES+=("$c") ;;
+    1|2|4|5|6|7|10|12) PASSES+=("$c") ;;
     8|9) PASSES+=("$c"); REAL=1 ;;
-    11) PASSES+=("$c"); REAL=1 COMPACT=1 ;;
-    *) echo "--case is 1 to 11" >&2; exit 2 ;;
+    11|13) PASSES+=("$c"); REAL=1 COMPACT=1 ;;
+    *) echo "--case is 1 to 13" >&2; exit 2 ;;
   esac
 done
 command -v podman >/dev/null || { echo "podman is required" >&2; exit 2; }
@@ -185,7 +203,7 @@ start_agents() {
   podman run -d --name "$ID-ah" --network "$ID" --systemd=always "${hosts[@]}" \
     -e "AGENT_HOST_TOKEN=$TOKEN" -e BURROW_CORE_URL=http://core-platform:4000 "localhost/$ID-ah" >/dev/null
   podman cp "$ROOT/scripts/agent_guard_outage_e2e/anthropic_flags.ts" "$ID-ah:/opt/burrow/anthropic_flags.ts"
-  # Claude Code compacts at a tenth of its context, which only one check fills.
+  # Claude Code compacts at a tenth of its context, which only the compaction checks fill.
   [ -z "$COMPACT" ] || podman exec "$ID-ah" sh -c 'mkdir -p /etc/claude-code &&
     echo "{\"env\":{\"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE\":\"10\"}}" >/etc/claude-code/managed-settings.json'
   podman exec -d "$ID-ah" bun run /opt/burrow/anthropic_flags.ts >/dev/null
@@ -215,6 +233,7 @@ podman run --name "$ID-core" --network "$ID" --network-alias core-platform "${CO
         3-short-window) settings=(REPLY_FAILURE_NOTICE_DEDUPE_S=4) ;;
         4) settings=(NATIVE_REPLY_WATCHDOG_S=5 NATIVE_REPLY_BUSY_MAX_S=15) ;;
         6|7|10) settings=(NATIVE_REPLY_WATCHDOG_S=2 NATIVE_REPLY_BUSY_MAX_S=25) ;;
+        12) settings=(NATIVE_REPLY_WATCHDOG_S=2 NATIVE_REPLY_BUSY_MAX_S=40) ;;
       esac
       env E2E_PASS="$pass" "${settings[@]}" mix run --no-start /rig/rig.exs || failed="$failed $pass"
     done

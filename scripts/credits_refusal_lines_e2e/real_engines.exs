@@ -1,4 +1,4 @@
-# Cases 8 and 9 (task 01a29c1b) and 11 (task 01a29e0c) of
+# Cases 8 and 9 (task 01a29c1b), 11 (task 01a29e0c) and 13 (task 01a29e24) of
 # scripts/credits-refusal-lines-e2e.sh: the same
 # relay and stub gateway as rig.exs, with a REAL Claude Code and a REAL Codex. They
 # run in the agent host's own image, started by core as every hosted agent is, so
@@ -31,6 +31,13 @@ defmodule Rig.Model do
   def half("messages"),
     do: %{type: "text", text: "HALF"} |> message() |> Enum.take(3) |> events()
 
+  @doc "The same inside a tool call."
+  def half_call do
+    [start, block, _whole | _] = message(use_tool("Write", %{}))
+    delta = %{index: 0, delta: %{type: "input_json_delta", partial_json: ~s({"content":"HALF)}}
+    events([start, block, {"content_block_delta", delta}])
+  end
+
   @doc """
   A whole answer that was cut at the output limit the request asked for: it ends
   as every answer does, with `message_stop`. The numbers in it are the request's.
@@ -47,6 +54,24 @@ defmodule Rig.Model do
     }
 
     sse(conn, [{"response.incomplete", %{response: response}}])
+  end
+
+  # A whole tool call, and the text after it is cut.
+  def cut_off(conn, "messages", body, :whole_call, _input) do
+    [{_, start}, {_, block}, {_, delta}, stop | _] = message(shell())
+
+    sse(conn, [
+      {"message_start", start},
+      {"content_block_start", block},
+      {"content_block_delta", delta},
+      stop,
+      {"content_block_start", %{index: 1, content_block: %{type: "text", text: ""}}},
+      {"content_block_delta", %{index: 1, delta: %{type: "text_delta", text: "Half a sentence that is"}}},
+      {"content_block_stop", %{index: 1}},
+      {"message_delta",
+       %{delta: %{stop_reason: "max_tokens", stop_sequence: nil}, usage: %{output_tokens: body["max_tokens"]}}},
+      {"message_stop", %{}}
+    ])
   end
 
   def cut_off(conn, "messages", body, kind, input) do
@@ -98,9 +123,39 @@ defmodule Rig.Model do
       else: answer(conn, "messages", body)
   end
 
-  def summary(conn, body) do
-    block = %{type: "text", text: "<summary>Pat asked a question. It is not answered yet.</summary>"}
-    if body["stream"], do: sse(conn, message(block)), else: json(conn, whole(block))
+  @doc "What the stub's summary says: it is in the conversation after a compaction."
+  def summary_text, do: "Pat asked a question. It is not answered yet."
+
+  def summary(conn, body), do: say(conn, body, "<summary>#{summary_text()}</summary>")
+
+  @doc "A plain answer."
+  def say(conn, body, text), do: give(conn, body, %{type: "text", text: text})
+
+  @doc "A good call of the shell tool."
+  def tool(conn, body), do: give(conn, body, shell())
+
+  @doc "A call that starts a sub-agent, whose requests hold `helper_prompt/0`."
+  def helper(conn, body) do
+    input = %{
+      description: "write the file",
+      prompt: helper_prompt(),
+      subagent_type: "general-purpose",
+      run_in_background: false
+    }
+
+    give(conn, body, use_tool("Agent", input))
+  end
+
+  def helper_prompt, do: "HELPER-TASK write the whole file"
+
+  defp shell, do: use_tool("Bash", %{command: "true", description: "Do nothing"})
+
+  defp give(%{path_info: path} = conn, body, block) do
+    cond do
+      List.last(path) == "responses" -> answer(conn, "responses", body)
+      body["stream"] -> sse(conn, message(block))
+      true -> json(conn, whole(block))
+    end
   end
 
   def answer(conn, "responses", body) do
@@ -244,7 +299,7 @@ defmodule Rig.Model do
 end
 
 defmodule Rig.Real do
-  @moduledoc "Cases 8, 9 and 11. See the header of the script."
+  @moduledoc "Cases 8, 9, 11 and 13. See the header of the script."
   import Rig, except: [wait: 2, wait: 3, agent: 3, pass: 1]
 
   alias Platform.AgentHost
@@ -452,13 +507,14 @@ defmodule Rig.Real do
       note_pauses(agent, Enum.take(calls, -4))
     end)
 
-    with_agent("Gus", :claude, "eight cut file writes, then a good answer", fn agent ->
-      Rig.Cloud.script(agent.id, List.duplicate({:cut_off, :write}, 8) ++ [:real_answer])
+    with_agent("Gus", :claude, "five cut file writes, then a good answer", fn agent ->
+      # After a sixth core ends the turn (case 13).
+      Rig.Cloud.script(agent.id, List.duplicate({:cut_off, :write}, 5) ++ [:real_answer])
       {space, message, _watch, since} = ask(pat, agent)
       wait(120, fn -> mine(space, agent, message) != [] end)
       Process.sleep(60_000)
       calls = timeline(agent, since, %{message.id => "Pat"}, [space])
-      check("it went on after each of the eight", length(calls) >= 9, length(calls))
+      check("it went on after each of the five", length(calls) >= 6, length(calls))
       check("Pat has the model's answer and no line", {told(space), mine(space, agent, message)} == {[], ["On it."]}, texts(space))
     end)
 
@@ -496,6 +552,270 @@ defmodule Rig.Real do
     say()
     say("the longest pause after a cut answer without a tool call: #{longest} ms")
     check("it is nowhere near core's 10 s", longest != nil and longest < 2_500, longest)
+  end
+
+  # Core ends a turn after 6 cut answers in a row. The relay hands an answer on
+  # before it reads it, so a request of the engine can overtake the count once.
+  @row 6..7
+
+  def pass("13") do
+    say("Case 13. Real Claude Code, turns that core ends itself, core's real limits: #{limits()}.")
+    begin()
+    [pat, robin] = for name <- ["Pat", "Robin"], do: person(name)
+    cut = {:after, 2_000, {:cut_off, :write}}
+
+    with_agent("Ada", :claude, "file writes that are all cut; then a message that is answered; then one that is cut again", fn agent ->
+      {:ok, second_id} = Agent.start_link(fn -> nil end)
+
+      script(agent, fn ids, _call ->
+        # The newest message decides.
+        if Agent.get(second_id, & &1) == List.last(ids), do: :real_answer, else: cut
+      end)
+
+      {space, first, watch, since} = ask(pat, agent)
+      wait(90, fn -> lines(space) != [] end)
+      Process.sleep(60_000)
+      calls = timeline(agent, since, %{first.id => "Pat"}, [space])
+      pane(agent)
+      check_row("Pat's turn", turn_calls(calls))
+      check("core ended it once, and no call of that turn came after it, a minute later too", length(ended_by_core(agent, since)) == 1 and after_the_end(agent, since, calls) == [], {ended_by_core(agent, since), after_the_end(agent, since, calls)})
+      check("at most one other request followed, the short suggestion", length(calls) - length(turn_calls(calls)) <= 1, Enum.map(calls, & &1.about.kind))
+      check("exactly one line", told(space) == [{first.id, ran_out(agent.name)}], told(space))
+      check("the agent posted nothing", mine(space, agent, first) == [], texts(space))
+      not_busy(space, watch)
+
+      say()
+      say("  the next message:")
+      since = now()
+      {:ok, _, second} = Platform.Chat.post_to_agent_dm(pat.id, agent.id, "Another question from Pat")
+      Agent.update(second_id, fn _ -> second.id end)
+      wait(60, fn -> mine(space, agent, second) != [] end)
+      Process.sleep(20_000)
+      calls = timeline(agent, since, %{first.id => "Pat, first", second.id => "Pat, second"}, [space])
+      check_next(calls, second)
+      check("it is answered, and has no line", {Enum.count(told(space)), mine(space, agent, second)} == {1, ["On it."]}, texts(space))
+
+      say()
+      say("  and one more, whose writes are all cut again:")
+      since = now()
+      {_, third} = dm(pat, agent, "A third question from Pat")
+      wait(90, fn -> length(lines(space)) == 2 end)
+      Process.sleep(30_000)
+      calls = timeline(agent, since, %{third.id => "Pat, third"}, [space])
+      check_row("its turn", turn_calls(calls))
+      check("one line of its own", told(space) == [{first.id, ran_out(agent.name)}, {third.id, ran_out(agent.name)}], told(space))
+    end)
+
+    with_agent("Bea", :claude, "file writes that are all cut, and Robin writes in the middle", fn agent ->
+      script(agent, fn _ids, _call -> cut end)
+      {space_p, first, watch_p, since} = ask(pat, agent)
+      {:ok, space_r} = Platform.Chat.find_or_create_dm(robin.id, "agent", agent.id)
+      watch_r = Rig.Watch.start(space_r)
+      # Robin's message must come during the turn.
+      wait(60, fn -> Enum.count(Rig.Cloud.log(agent.id), &(first.id in &1.ids)) >= 3 end)
+      {_, second} = dm(robin, agent, "Question from Robin")
+      wait(120, fn -> lines(space_p) != [] and lines(space_r) != [] end)
+      Process.sleep(60_000)
+      calls = timeline(agent, since, %{first.id => "Pat", second.id => "Robin"}, [space_p, space_r])
+      {alone, both} = calls |> turn_calls() |> Enum.split_with(&(second.id not in &1.ids))
+      say("  calls before Robin's message was in the turn: #{length(alone)}; with it: #{length(both)}")
+      check("Robin's message joined Pat's turn", length(alone) in 3..6 and both != [] and Enum.all?(both, &(first.id in &1.ids)), {length(alone), length(both)})
+      check_row("it starts the count again", both)
+      check("core ended the turn once", length(ended_by_core(agent, since)) == 1, ended_by_core(agent, since))
+      check("no call of that turn came after it", after_the_end(agent, since, calls) == [], after_the_end(agent, since, calls))
+      check("exactly one line under Pat's message", told(space_p) == [{first.id, ran_out(agent.name)}], told(space_p))
+      check("exactly one line under Robin's", told(space_r) == [{second.id, ran_out(agent.name)}], told(space_r))
+      not_busy(space_p, watch_p)
+      not_busy(space_r, watch_r)
+    end)
+
+    # {name, title, which cut write reports a full context, how the summaries of
+    # that turn end}. A full context makes Claude Code compact before its next
+    # request (the script lowers its threshold).
+    for {name, title, full, summaries} <- [
+          {"Cleo", "a compaction right after the sixth cut write, with a good summary", 6, [:good]},
+          {"Dina", "a compaction after the fifth, whose summary is cut once", 5, [:cut, :good]},
+          {"Eve", "every summary of the turn is cut, so the next message's turn begins with a compaction", 6, [:cut]}
+        ] do
+      with_agent(name, :claude, title, fn agent ->
+        {:ok, seen} = Agent.start_link(fn -> %{writes: 0, summaries: summaries, second?: false} end)
+
+        script(agent, fn _ids, call ->
+          Agent.get_and_update(seen, fn seen ->
+            case {call.about.kind, seen} do
+              {:compaction, %{second?: true}} -> {:summary, seen}
+              {:compaction, %{summaries: [:good | _]}} -> {:summary, seen}
+              {:compaction, %{summaries: [:cut]}} -> {{:cut_off, :text}, seen}
+              {:compaction, %{summaries: [:cut | rest]}} -> {{:cut_off, :text}, %{seen | summaries: rest}}
+              {_, %{second?: true}} -> {:real_answer, seen}
+              {_, %{writes: n}} when n + 1 == full -> {{:after, 2_000, {:cut_off, :write, 190_000}}, %{seen | writes: n + 1}}
+              {_, %{writes: n}} -> {cut, %{seen | writes: n + 1}}
+            end
+          end)
+        end)
+
+        {space, first, watch, since} = ask(pat, agent)
+        wait(120, fn -> lines(space) != [] end)
+        Process.sleep(45_000)
+        calls = timeline(agent, since, %{first.id => "Pat"}, [space])
+        pane(agent)
+        compactions = Enum.filter(calls, &(&1.about.kind == :compaction))
+        writes = turn_calls(calls)
+        cut_summaries = min(length(compactions), Enum.count(summaries, &(&1 == :cut)))
+        check("it compacted in the middle of the turn, at the gateway like every compaction", compactions != [], Enum.map(calls, & &1.about.kind))
+        check("the turn ended: #{length(writes)} cut writes, #{length(compactions)} compaction calls", length(writes) in (6 - cut_summaries)..8, length(writes))
+        check("core ended it once", length(ended_by_core(agent, since)) == 1, ended_by_core(agent, since))
+        check("no call of that turn came after it", after_the_end(agent, since, calls) == [], after_the_end(agent, since, calls))
+        tagged = Enum.count(writes, &(first.id in &1.ids))
+        say("  #{length(writes) - tagged} of the writes' calls had lost Pat's tag")
+        check("exactly one line, also when the tag was lost", told(space) == [{first.id, ran_out(agent.name)}], told(space))
+        not_busy(space, watch)
+
+        say()
+        say("  the next message:")
+        since = now()
+        Agent.update(seen, &%{&1 | second?: true})
+        {:ok, _, second} = Platform.Chat.post_to_agent_dm(pat.id, agent.id, "Another question from Pat")
+        wait(90, fn -> mine(space, agent, second) != [] end)
+        Process.sleep(20_000)
+        calls = timeline(agent, since, %{first.id => "Pat, first", second.id => "Pat, second"}, [space])
+        pane(agent)
+
+        if summaries == [:cut] do
+          begins = List.first(calls)
+          check("its turn begins with a compaction, which goes through", begins != nil and begins.about.kind == :compaction and ended_by_core(agent, since) == [], begins && begins.about)
+          say("  that call carried #{if second.id in begins.ids, do: "the new message", else: "only the old one"}")
+        else
+          check_next(calls, second)
+        end
+
+        carries = Enum.filter(turn_calls(calls), &(second.id in &1.ids))
+        check("the conversation survived: it holds the summary", carries != [] and Enum.all?(carries, & &1.about.summary?), Enum.map(carries, & &1.about.ending))
+        check("and core's sentence was never taken for one", not Enum.any?(calls, & &1.about.stopped_text_from_user?), Enum.map(calls, & &1.about.ending))
+        check("it is answered, and has no line", {Enum.count(told(space)), mine(space, agent, second)} == {1, ["On it."]}, texts(space))
+      end)
+    end
+
+    with_agent("Fay", :claude, "a sub-agent whose file writes are all cut", fn agent ->
+      {:ok, started} = Agent.start_link(fn -> false end)
+
+      script(agent, fn _ids, call ->
+        cond do
+          call.about.kind == :helper -> cut
+          Agent.get_and_update(started, &{&1, true}) -> :real_answer
+          true -> :helper
+        end
+      end)
+
+      {space, message, _watch, since} = ask(pat, agent)
+      wait(120, fn -> mine(space, agent, message) != [] or lines(space) != [] end)
+      Process.sleep(60_000)
+      calls = timeline(agent, since, %{message.id => "Pat"}, [space])
+      check_row("the sub-agent", Enum.filter(calls, &(&1.about.kind == :helper)))
+      ended = ended_by_core(agent, since)
+      check("core ended the sub-agent once, and nothing else", match?([%{thread: thread}] when is_binary(thread), ended), ended)
+      check("the main agent went on and answered; nobody has a line", {told(space), mine(space, agent, message)} == {[], ["On it."]}, texts(space))
+    end)
+
+    thinking = {:after, 1_000, {:cut_off, :thinking}}
+
+    # Where this limit meets the silence rule of case 11, from both sides.
+    for {name, title, first, then, ends} <- [
+          {"Gus", "three cut thinking answers, then cut file writes: the limit ends it", {3, thinking}, cut, :core},
+          {"Hal", "five cut file writes, then cut thinking answers: Claude Code gives up", {5, cut}, thinking, :silence}
+        ] do
+      with_agent(name, :claude, title, fn agent ->
+        {count, mode} = first
+        {:ok, made} = Agent.start_link(fn -> 0 end)
+        script(agent, fn _ids, _call -> if Agent.get_and_update(made, &{&1, &1 + 1}) < count, do: mode, else: then end)
+        {space, message, watch, since} = ask(pat, agent)
+        wait(120, fn -> lines(space) != [] end)
+        Process.sleep(60_000)
+        calls = timeline(agent, since, %{message.id => "Pat"}, [space])
+        ended = length(ended_by_core(agent, since))
+
+        if ends == :core do
+          check_row("the turn", turn_calls(calls))
+          check("core ended it once", ended == 1, ended)
+        else
+          check("9 calls, and core did not end it", {length(turn_calls(calls)), ended} == {9, 0}, {length(turn_calls(calls)), ended})
+          check_line(agent, space, turn_calls(calls))
+        end
+
+        check("exactly one line, a minute later too", told(space) == [{message.id, ran_out(agent.name)}], told(space))
+        not_busy(space, watch)
+      end)
+    end
+
+    with_agent("Ivy", :claude, "a cut file write and a good tool call in turn: 20 for one message", fn agent ->
+      {:ok, made} = Agent.start_link(fn -> 0 end)
+
+      script(agent, fn _ids, _call ->
+        if rem(Agent.get_and_update(made, &{&1, &1 + 1}), 2) == 0, do: {:after, 2_000, {:cut_off, :write}}, else: {:after, 500, :tool}
+      end)
+
+      {space, message, watch, since} = ask(pat, agent)
+      wait(180, fn -> lines(space) != [] end)
+      Process.sleep(30_000)
+      calls = timeline(agent, since, %{message.id => "Pat"}, [space])
+      check("39 calls, 20 of them cut (one or two more if a request overtook the count)", length(turn_calls(calls)) in 39..41, length(turn_calls(calls)))
+      check("core ended it once", length(ended_by_core(agent, since)) == 1, ended_by_core(agent, since))
+      check("exactly one line", told(space) == [{message.id, ran_out(agent.name)}], told(space))
+      not_busy(space, watch)
+    end)
+
+    # As in case 11: this limit changes nothing there.
+    with_agent("Jon", :claude, "four cut thinking answers", fn agent ->
+      script(agent, fn _ids, _call -> {:cut_off, :thinking} end)
+      {space, message, watch, since} = ask(pat, agent)
+      wait(60, fn -> lines(space) != [] end)
+      Process.sleep(30_000)
+      calls = timeline(agent, since, %{message.id => "Pat"}, [space])
+      check("4 calls, and core did not end it", {length(calls), ended_by_core(agent, since)} == {4, []}, {length(calls), ended_by_core(agent, since)})
+      check("one line", told(space) == [{message.id, ran_out(agent.name)}], told(space))
+      check_line(agent, space, calls)
+      not_busy(space, watch)
+    end)
+
+    with_agent("Kim", :claude, "three cut thinking answers and then a good one", fn agent ->
+      {:ok, made} = Agent.start_link(fn -> 0 end)
+      script(agent, fn _ids, _call -> if Agent.get_and_update(made, &{&1, &1 + 1}) < 3, do: {:cut_off, :thinking}, else: :real_answer end)
+      {space, message, _watch, since} = ask(pat, agent)
+      wait(60, fn -> mine(space, agent, message) != [] end)
+      Process.sleep(30_000)
+      timeline(agent, since, %{message.id => "Pat"}, [space])
+      check("Pat has the model's answer and no line", {told(space), mine(space, agent, message)} == {[], ["On it."]}, texts(space))
+    end)
+  end
+
+  # The agent's main calls get what `fun` says of the ids and the call. What Claude
+  # Code asks besides, a title or a suggestion after a turn, gets a plain answer.
+  defp script(agent, fun) do
+    Rig.Cloud.script(agent.id, fn ids, call ->
+      if call.main? and call.about.kind != :suggestion, do: fun.(ids, call), else: {:say, "Thanks"}
+    end)
+  end
+
+  defp turn_calls(calls), do: Enum.filter(calls, &(&1.about.kind == :turn))
+
+  defp check_row(what, calls),
+    do: check("#{what}: 6 gateway calls (7 if one overtook the count): #{length(calls)}", length(calls) in @row, length(calls))
+
+  # Calls of the same turn, after core ended it.
+  defp after_the_end(agent, since, calls) do
+    case ended_by_core(agent, since) do
+      [] -> []
+      ended -> for call <- calls, call.at > List.last(ended).over, call.about.kind != :suggestion, do: {call.at - since, call.about.kind}
+    end
+  end
+
+  # The first request of the message after a turn that core ended.
+  defp check_next(calls, message) do
+    first = calls |> turn_calls() |> Enum.find(&(message.id in &1.ids))
+    say("  the end of the conversation in its first request:")
+    for {role, text} <- (first && first.about.ending) || [], do: say("    #{role}: #{inspect(text)}")
+    check("the agent's last words in it are core's sentence", first != nil and first.about.last_said == Rig.stopped(), first && first.about.last_said)
+    check("it ends with the new message, not with a tool's result: nothing was sent again", first != nil and not first.about.in_loop? and first == List.first(turn_calls(calls)), first && first.about.ending)
   end
 
   # The line's time, from the end of the last answer.
@@ -608,6 +928,7 @@ defmodule Rig.Real do
         who = for {id, name} <- names, id in call.ids, do: name
         kind = if call.main?, do: "main call", else: "side request, no tools"
         kind = if call.main? and call.compaction?, do: "compaction", else: kind
+        kind = if call.main?, do: %{suggestion: "suggestion of a next question", helper: "a sub-agent's call"}[call.about.kind] || kind, else: kind
         got = if row, do: "#{row.status}#{if row.should_retry == "false", do: ", told to stop"}", else: "?"
         {call.at, "#{kind}, carries #{inspect(Enum.sort(who))}: #{got}"}
       end
@@ -617,7 +938,11 @@ defmodule Rig.Real do
         {ms(m.inserted_at), "#{if m.content_type == "system", do: "LINE", else: "#{agent.name} posts"}: #{inspect(m.content)}"}
       end
 
-    for {at, what} <- Enum.sort(requests ++ posts), do: say("  +#{secs(at - since)}  #{what}")
+    ended =
+      for row <- ended_by_core(agent, since),
+          do: {row.at, "#{if row.thread, do: "a sub-agent's", else: "main"} call: core ended the turn itself with a #{row.status}, no gateway call"}
+
+    for {at, what} <- Enum.sort(requests ++ ended ++ posts), do: say("  +#{secs(at - since)}  #{what}")
     Enum.filter(calls, & &1.main?)
   end
 
@@ -627,6 +952,16 @@ defmodule Rig.Real do
     |> Rig.Relay.rows()
     |> Enum.filter(&(&1.at <= call.at and call.at <= &1.over))
     |> Enum.max_by(& &1.at, fn -> nil end)
+  end
+
+  # Requests that core answered itself: the relay had them, the gateway did not.
+  defp ended_by_core(agent, since) do
+    calls = Rig.Cloud.log(agent.id)
+
+    for row <- Rig.Relay.rows(agent.id),
+        row.at >= since and String.ends_with?(row.path, "/v1/messages") and is_integer(row.status),
+        not Enum.any?(calls, &(row.at <= &1.at and &1.at <= row.over)),
+        do: row
   end
 
   # Requests the relay ended by closing the connection.
@@ -697,6 +1032,8 @@ defmodule Rig.Relay do
 
       row = %{
         agent: agent_id,
+        path: conn.request_path,
+        thread: List.first(Plug.Conn.get_req_header(conn, "x-claude-code-agent-id")),
         at: over - System.convert_time_unit(duration, :native, :millisecond) - 1,
         over: over,
         status: if(last == :exception, do: "broken off, connection closed", else: conn.status),
