@@ -345,7 +345,9 @@ const CASES: Record<string, () => Promise<void>> = {
     check("a quiet child process runs in the turn", (await processes(a)).some((p) => /^sleep 240$/.test(p.cmd)));
     check("core shows the missing tools while it works", await until(90, async () => show(await now(a)) === "running burrow_tools_missing"), show(await now(a)));
     const r = await answer(said, 330);
-    check("the turn is not interrupted: it ends, in the same engine", r.times === 1 && r.ms > 239_000 && (await engine(a)).join() === before.join(), `${shown(r)}, after ${secs(r.ms)}`);
+    // The resumed conversation still names the tools it once loaded; a call of one fails.
+    check("a tool call does not arrive at core from this engine", !r.called);
+    check("the turn is not interrupted: it ends, in the same engine", r.times === 1 && r.ms > 239_000 && (await engine(a)).join() === before.join(), `answered ${r.times} time after ${secs(r.ms)}`);
     const over = Date.now();
     check("then, idle, it is started again", await until(150, () => listings(a, over).length > 0), listings(a, over).length > 0 ? `${secs(listings(a, over)[0]!.at - over)} after the turn` : "no");
     await sleep(8_000);
@@ -357,7 +359,7 @@ const CASES: Record<string, () => Promise<void>> = {
     title("Case 5. Core answers, /mcp alone does not");
     await calm();
     const codex = by("codex");
-    const thread = codex === undefined ? "" : await threads(codex);
+    const before = codex === undefined ? {} : await threads(codex);
     const from = Date.now();
     await set("no_mcp");
     const others = agents.filter((a) => a.kind !== "codex");
@@ -366,6 +368,7 @@ const CASES: Record<string, () => Promise<void>> = {
     // person's message needs a new one, and that has to wait.
     const open = codex === undefined ? null : await answer(await tell(codex), 60);
     if (open !== null) check("Codex: an open conversation goes on, and still has its tools", open.times === 1 && open.tools === codex!.tools && !open.called, shown(open));
+    await sleep(5_000); // that turn's last words
     const asked = Date.now();
     const said = codex === undefined ? null : await tell(codex, "PLAIN", 0, (await core("other")).id);
     await sleep(60_000);
@@ -387,7 +390,8 @@ const CASES: Record<string, () => Promise<void>> = {
       const up = Date.now();
       await set("up");
       await works(codex, "tools once /mcp is back", 150, up);
-      check("Codex: the same conversation as before, resumed", thread !== "" && (await threads(codex)) === thread, thread === "" ? "no thread was saved" : "");
+      const after = await threads(codex);
+      check("Codex: the same conversation as before, resumed", Object.keys(before).length > 0 && Object.entries(before).every(([space, id]) => after[space] === id), `${Object.keys(before).length} conversations before, ${Object.keys(after).length} now`);
       check("Codex: one start of the engine", listings(codex, again).length === 1, `${listings(codex, again).length} listings`);
     }
     const loops = await together(agents, async (a) => Number((await unit(a)).NRestarts));
@@ -505,10 +509,10 @@ esac
   control: async () => {},
 };
 
-/** The Codex conversation saved for the space, as burrow-cli keeps it: ids only. */
-async function threads(a: Agent): Promise<string> {
-  const files = (await sh("find", homeDir(a.id), "-path", "*burrow*", "-name", "*thread*.json")).trim().split("\n").filter((f) => f !== "");
-  return files.map((f) => JSON.stringify(JSON.parse(readFileSync(f, "utf8")).threads ?? JSON.parse(readFileSync(f, "utf8")))).join();
+/** The Codex conversations burrow-cli saved, by space: ids only. */
+async function threads(a: Agent): Promise<Record<string, string>> {
+  const file = (await sh("find", homeDir(a.id), "-path", "*burrow*", "-name", "threads.json")).trim().split("\n")[0] ?? "";
+  return file === "" ? {} : (JSON.parse(readFileSync(file, "utf8")).threads ?? {});
 }
 /** The agent's page, as its owner gets it. */
 async function page(a: Agent): Promise<string> {
