@@ -46,6 +46,11 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
     responses: @openai_unreachable
   ]
 
+  defmodule BreakingClient do
+    @moduledoc "A Req adapter that ends as the calling test process says."
+    def run(_request), do: Process.get(__MODULE__).()
+  end
+
   setup do
     on_exit(fn ->
       UsageNotices.reset_throttle()
@@ -227,6 +232,7 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
     Enum.each(held, &release!/1)
   end
 
+  @tag :capture_log
   test "transcription and the link poll are answered while the agents hold all 50", %{
     owner: owner
   } do
@@ -335,28 +341,29 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
   test "an exit of the checkout is free; any other way the HTTP client breaks counts", %{
     owner: owner
   } do
-    adapter = fn fun -> put_env!(:agent_llm_relay_req_options, adapter: fun) end
+    put_env!(:agent_llm_relay_req_options, adapter: BreakingClient)
+    ends = &Process.put(BreakingClient, &1)
 
     for {name, error} <- @unreachable do
       route = route(name, owner)
 
       for reason <- [:noproc, :shutdown, {:nodedown, :nowhere}] do
-        adapter.(fn _ -> exit({reason, {NimblePool, :checkout, [self()]}}) end)
+        ends.(fn -> exit({reason, {NimblePool, :checkout, [self()]}}) end)
         conn = call(route)
         assert {conn.status, Jason.decode!(conn.resp_body)} == {502, error}
       end
 
       assert {guard_count(route.agent), failed_count(route.agent)} == {0, 3}
 
-      adapter.(fn _ -> raise "something new" end)
+      ends.(fn -> raise "something new" end)
       assert_raise RuntimeError, "something new", fn -> call(route) end
       assert guard_count(route.agent) == 1
 
-      adapter.(fn _ -> exit({:shutdown, {GenServer, :call, []}}) end)
+      ends.(fn -> exit({:shutdown, {GenServer, :call, []}}) end)
       assert {:shutdown, {GenServer, :call, []}} = catch_exit(call(route))
       assert guard_count(route.agent) == 2
 
-      adapter.(fn _ -> throw(:something_new) end)
+      ends.(fn -> throw(:something_new) end)
       assert catch_throw(call(route)) == :something_new
       assert {guard_count(route.agent), failed_count(route.agent)} == {3, 3}
     end

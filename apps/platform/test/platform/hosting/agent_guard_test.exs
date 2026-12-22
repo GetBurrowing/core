@@ -412,6 +412,7 @@ defmodule Platform.Hosting.AgentGuardTest do
       refute AgentGuard.paused?(Repo.reload!(agent))
     end
 
+    @tag :capture_log
     test "the last of the charges that pass the limit together pauses the agent", %{agent: agent} do
       for count <- [60, 200], _run <- 1..10 do
         amounts = Enum.to_list(1..count)
