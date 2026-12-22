@@ -333,7 +333,7 @@ for model <- String.split(System.fetch_env!("E2E_MODELS")) do
     say.("#{name}: provider requests #{length(plan)}, charged #{inspect(deltas)}, held meanwhile #{inspect(held)}")
     check.("#{name}: no more requests than that", fake_get.("/_calls")["calls"] == before.calls + length(plan), fake_get.("/_calls"))
     check.("#{name}: each line is the charge for the usage THAT call reported", deltas == want, deltas)
-    check.("#{name}: and far from the amount held for it", Enum.zip(held, want) |> Enum.all?(fn {h, w} -> h > 10 * -w end), {held, want})
+    check.("#{name}: and far from the amount held for it", Enum.zip(held, want) |> Enum.all?(fn {h, w} -> is_integer(h) and h > 10 * -w end), {held, want})
     check.("#{name}: no hold left open, no model disabled", {after_["holds"], after_["disabled"]} == {0, []}, after_["holds"])
     check.("#{name}: the bridge says so, once", posted.(m.id) == [{:agent, "I can't reach my model right now."}], posted.(m.id))
     fake.(%{delay_ms: 0})
