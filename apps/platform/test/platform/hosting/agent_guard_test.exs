@@ -84,7 +84,7 @@ defmodule Platform.Hosting.AgentGuardTest do
   #   * `clear/1` leaves the call rows -> "resume/2 while a call is running"
   #     goes red.
   describe "a call's verdict" do
-    test "61 counted calls in a minute pause the agent; failed ones do not add up", %{
+    test "61 counted calls in a minute pause the agent; the refused one is not counted", %{
       agent: agent
     } do
       guard!()
