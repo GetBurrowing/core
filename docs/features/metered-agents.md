@@ -62,9 +62,29 @@ runaway-loop guard, not a security bound.
 | `gateway_provider_unavailable` | 503 `api_error` | `gateway_provider_unavailable` |
 | guard paused | 403 `permission_error` | `agent_paused` |
 
-`reload_card_declined` is a notice only, never a refusal. Each refusal posts
-ONE system line for the message the agent was answering
-(`ReplyFailure.notify_pending/2`); the message is not re-sent.
+`reload_card_declined` is a notice only, never a refusal.
+
+Each refusal posts one system line under every message the call belongs to
+(`ReplyFailure.notify_refused/4`, task 01a29c15). No message is re-sent.
+
+* The call belongs to the messages whose `<channel ... message_id="...">` tags
+  its body carries and that still wait for this agent. The rule is the same on
+  every route. A call that carries none is the agent's own work and tells
+  nobody.
+* A paused agent, or usage switched off, is refused before the body is read.
+  Then every message waiting for the agent is told, since none of its calls can
+  succeed until someone acts.
+* Every person who addressed the agent (a DM, a mention, a reply) gets a line
+  under their own message, however soon after another. Messages nobody
+  addressed to it, and messages written by agents, share at most one line per
+  agent per `REPLY_FAILURE_NOTICE_DEDUPE_S` (300 s).
+* A message is not told once the agent has posted in its space after a call
+  carried it, or has reacted to it.
+* When an engine compacts its conversation in the middle of a turn and the tag
+  is lost, the message is left to the no-reply watchdog.
+
+`scripts/credits-refusal-lines-e2e.sh` runs the whole path, post to line,
+against a stub gateway.
 
 ## Gemini (task 01a29ad3)
 
