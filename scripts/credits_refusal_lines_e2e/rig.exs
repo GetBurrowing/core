@@ -3,7 +3,8 @@
 # and drives ONE pass, named in E2E_PASS. Lines starting `E2E ` are the result;
 # everything else is core's own log. Exits non-zero when a check failed.
 #
-# It uses only functions main also has, so it runs against main as the control.
+# It runs against an older core as the control: a core without the Gemini route
+# (task 01a29ad3) is driven on the other two only.
 if Mix.env() != :dev, do: raise("dev only")
 
 defmodule Rig.Cloud do
@@ -73,11 +74,24 @@ defmodule Rig.Cloud do
     conn |> put_resp_content_type("application/json") |> send_resp(status, Jason.encode!(body))
   end
 
+  # `<model>:streamGenerateContent`
+  defp answer(conn, _model_action) do
+    chunk = %{
+      candidates: [%{content: %{role: "model", parts: [%{text: "On it."}]}, finishReason: "STOP"}],
+      usageMetadata: %{promptTokenCount: 10, candidatesTokenCount: 2}
+    }
+
+    conn
+    |> put_resp_content_type("text/event-stream")
+    |> send_resp(200, "data: #{Jason.encode!(chunk)}\n\n")
+  end
+
   # Made-up models and prices.
   defp models do
     for {provider, label, wire, model} <- [
           {"anthropic", "Anthropic", "anthropic_messages", "stub-claude"},
-          {"openai", "OpenAI", "openai_responses", "stub-gpt"}
+          {"openai", "OpenAI", "openai_responses", "stub-gpt"},
+          {"google", "Google", "gemini_generate_content", "stub-gemini"}
         ] do
       %{
         provider: provider,
@@ -269,6 +283,23 @@ defmodule Rig.Engine do
     end
   end
 
+  defp post(%{route: :gemini} = state) do
+    contents = for text <- state.turns, do: %{role: "user", parts: [%{text: text}]}
+    headers = [{"authorization", "Bearer " <> state.key}]
+    path = "/google/v1beta/models/stub-gemini:streamGenerateContent?alt=sse"
+
+    case send_to(path, headers, %{contents: contents}) do
+      %{status: 200, body: "data: " <> json} ->
+        [%{"content" => %{"parts" => parts}, "finishReason" => "STOP"}] =
+          Jason.decode!(json)["candidates"]
+
+        if parts == [%{"text" => ""}], do: {200, "empty turn"}, else: :answered
+
+      %{status: status, body: body} ->
+        {status, Jason.decode!(body)["error"]["code"]}
+    end
+  end
+
   defp send_to(path, headers, body) do
     Req.post!("http://127.0.0.1:4000/api/agents/llm" <> path,
       headers: [{"content-type", "application/json"} | headers],
@@ -348,15 +379,48 @@ defmodule Rig do
     })
   end
 
+  @models %{claude: "stub-claude", codex: "stub-gpt", gemini: "stub-gemini"}
+
+  @doc "`{name, route}` for every route the core under test has."
+  def routes do
+    gemini? = function_exported?(Platform.Hosting.AgentUsage, :gemini_wire?, 1)
+    [{"Ada", :claude}, {"Cody", :codex}] ++ if(gemini?, do: [{"Gem", :gemini}], else: [])
+  end
+
+  # A Gemini agent can be created only while an agent host that runs Google's
+  # wire is connected. It is gone again before any call is made: the relay must
+  # not need it, and the watchdog would wait for its answers.
+  defp with_agent_host(:gemini, fun) do
+    rig = self()
+
+    host =
+      spawn(fn ->
+        hello = %{"profile" => "full_machine", "features" => ["claude_login", "gemini_wire"]}
+        :ok = Platform.AgentHost.Reconciler.host_joined(self(), hello)
+        send(rig, {:host_up, self()})
+        Process.sleep(:infinity)
+      end)
+
+    receive do: ({:host_up, ^host} -> :ok)
+    result = fun.()
+    Process.exit(host, :kill)
+    wait("the agent host to go", fn -> not Platform.AgentHost.connected?() end)
+    result
+  end
+
+  defp with_agent_host(_route, fun), do: fun.()
+
   @doc "A metered agent on `route`, online through its stand-in engine."
   def agent(owner, name, route) do
-    model = if route == :claude, do: "stub-claude", else: "stub-gpt"
+    model = Map.fetch!(@models, route)
 
     # Slugs are unique across the passes' one database; the name is what people read.
     unique = "#{name} #{System.os_time(:millisecond)}#{System.unique_integer([:positive])}"
 
     {:ok, agent, runtime} =
-      NativeAgents.create(owner.id, %{name: unique, usage: :metered, model: model})
+      with_agent_host(route, fn ->
+        NativeAgents.create(owner.id, %{name: unique, usage: :metered, model: model})
+      end)
 
     agent = agent |> Platform.Agents.Agent.changeset(%{name: name}) |> Repo.update!()
     {:ok, key, agent} = RelayKey.mint(agent)
@@ -487,7 +551,7 @@ defmodule Rig do
 
   def pass("1") do
     say("Case 1. Two DMs from one person, back to back, each refused: a line under each,")
-    say("        on both routes, for every code.")
+    say("        on every route, for every code.")
 
     causes = [
       {"out_of_credits", @refused, 402,
@@ -509,7 +573,7 @@ defmodule Rig do
       say("-- #{cause}")
       link()
       person = person("Pat")
-      agents = [agent(person, "Ada #{n}", :claude), agent(person, "Cody #{n}", :codex)]
+      agents = for {name, route} <- routes(), do: agent(person, "#{name} #{n}", route)
 
       case how do
         :paused ->
@@ -537,8 +601,8 @@ defmodule Rig do
 
         answers = Rig.Engine.info(agent.engine).answers
 
-        if agent.route == :codex do
-          check("Codex got two HTTP 200 empty turns", answers == [{200, "empty turn"}, {200, "empty turn"}], answers)
+        if agent.route in [:codex, :gemini] do
+          check("#{agent.route} got two HTTP 200 empty turns", answers == [{200, "empty turn"}, {200, "empty turn"}], answers)
         else
           check("Claude got HTTP #{status} twice", match?([{^status, _}, {^status, _}], answers), answers)
         end
@@ -558,8 +622,9 @@ defmodule Rig do
     {a, b} = {person("Pat"), person("Robin")}
     ada = agent(a, "Ada", :claude)
     cody = agent(a, "Cody", :codex)
+    rest = for {name, :gemini} <- routes(), do: agent(a, name, :gemini)
 
-    for agent <- [ada, cody] do
+    for agent <- [ada, cody | rest] do
       say()
       say("-- both DM #{agent.name} (#{agent.route}) back to back")
       {space_a, first} = dm(a, agent, "a question from Pat")
@@ -585,7 +650,7 @@ defmodule Rig do
     want = for m <- [first, second], do: {m.id, out_of_credits("Cody")}
     check("one line under Pat's message and one under Robin's", told(space) == want, told(space))
 
-    for agent <- [ada, cody] do
+    for agent <- [ada, cody | rest] do
       say()
       say("-- #{agent.name}'s own work is refused while a new DM from Pat waits")
       Rig.Engine.set(agent.engine, mode: :hold)
@@ -608,7 +673,7 @@ defmodule Rig do
     say("        mention inside the same window (300 s) gets its own.")
     {a, b} = {person("Pat"), person("Robin")}
 
-    for {name, route} <- [{"Ada", :claude}, {"Cody", :codex}] do
+    for {name, route} <- routes() do
       {agent, space, opener} = held_channel(a, b, name, route)
       ambient = for n <- 1..10, p <- [a, b], do: post(space, p, "chatter #{n} from #{p.name}")
       for message <- ambient, do: handled(agent, message)
@@ -630,7 +695,7 @@ defmodule Rig do
     say("Case 3, part 2. The limit still expires (window #{window} ms for this pass).")
     {a, b} = {person("Pat"), person("Robin")}
 
-    for {name, route} <- [{"Ada", :claude}, {"Cody", :codex}] do
+    for {name, route} <- routes() do
       {agent, space, _opener} = held_channel(a, b, name, route)
       first = post(space, a, "chatter, first")
       handled(agent, first)
@@ -653,7 +718,7 @@ defmodule Rig do
     Application.put_env(:platform, Platform.Hosting.AgentGuard, max_requests_per_min: 10_000)
     [a, b, c] = Enum.map(["Pat", "Robin", "Sam"], &person/1)
 
-    for {name, route} <- [{"Ada", :claude}, {"Cody", :codex}] do
+    for {name, route} <- routes() do
       say()
       say("-- #{name} (#{route})")
       Rig.Cloud.set({:refuse, 503, "gateway_provider_unavailable", outage})
@@ -727,7 +792,7 @@ defmodule Rig do
 
     check("the person's DM has its own line, inside the window", told(dm_space) == [{dm.id, out_of_credits("Cody")}], told(dm_space))
 
-    for {name, route} <- [{"Bea", :claude}, {"Dex", :codex}], reply <- [:post, :react] do
+    for {name, route} <- routes(), reply <- [:post, :react] do
       say()
       how = if reply == :post, do: "answers a DM", else: "answers a DM with a reaction only"
       say("Case 5, part 2. #{name} (#{route}) #{how}, then its own work is refused.")
@@ -769,7 +834,7 @@ defmodule Rig do
           {"the gateway cannot be reached",
            fn -> link(%{gateway: %{base_url: "http://127.0.0.1:9/api/gateway/v1", token: @token}}) end}
         ],
-        {name, route} <- [{"Ada", :claude}, {"Cody", :codex}] do
+        {name, route} <- routes() do
       link()
       agent = agent(person, name, route)
       prepare.()

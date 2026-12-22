@@ -17,7 +17,7 @@
 # THE FIVE CASES, each run on its own. The first run compiles core once, which
 # takes most of the time; naming several cases in one run shares that.
 #
-#   1. Two DMs back to back, both routes, every code:
+#   1. Two DMs back to back, every route, every code:
 #        scripts/credits-refusal-lines-e2e.sh --case 1
 #      The control on main, where only the first message of each DM gets a line
 #      (the run ends in RESULT: FAIL, which is what the control must show):
@@ -48,7 +48,8 @@
 # attention broadcast, the relay over HTTP, the line. WHAT IS NOT: Burrow Cloud's
 # gateway (a stub on 127.0.0.1 that counts calls and answers what the case says)
 # and the engines (a stand-in that renders the channel tag from the broadcast the
-# way burrow-cli's bridge does and calls the relay on the Claude or Codex route).
+# way burrow-cli's bridge does and calls the relay on the Claude, Codex or Gemini
+# route; the Gemini one with real pieces is scripts/gemini-credits-e2e.sh).
 # The notice window is the default, 300 s, except in the second half of case 3.
 #
 # Everything runs in containers on a network of its own with a throwaway

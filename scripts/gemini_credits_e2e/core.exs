@@ -62,8 +62,8 @@ token = File.read!("/rig/secret.gateway-token")
 Application.put_env(:platform, :burrow_cloud_link, url: "http://cloud:4123", token: "blt_unused")
 true = Platform.Hosting.AgentUsage.metered_available?()
 
-# One notice per agent in five minutes would hide all but the first case.
-Application.put_env(:platform, :reply_failure_notice_dedupe_s, 0)
+# The real limit on notices: every refused DM below must still get its line.
+300_000 = ReplyFailure.dedupe_window_ms()
 
 Req.get!("http://localhost:4000/dev/login?as=e2e", redirect: false)
 person = Repo.get_by!(Platform.Accounts.User, email: "e2e@localhost")
@@ -268,15 +268,37 @@ for model <- String.split(System.fetch_env!("E2E_MODELS")) do
   fake.(%{answer: "text", text: "Back again."})
   billed.("after the failures", turn.("four"), 1, "Back again.")
 
-  # The default: at most one notice per agent in five minutes.
-  Application.put_env(:platform, :reply_failure_notice_dedupe_s, 300)
+  # Three messages at once, while the provider is down: the bridge runs one
+  # turn after the other, and each message gets its own line.
   fake.(%{answer: "503"})
-  Platform.Chat.ReplyFailure.Dedupe.reset()
-  _first = turn.("five")
-  {:ok, m} = Chat.post_message(%{space_id: space.id, participant_id: me.id, content_type: "text", content: "six"})
-  Process.sleep(12_000)
-  say.("note  a second failure inside the five-minute notice window posts: #{inspect(posted.(m.id))}")
-  Application.put_env(:platform, :reply_failure_notice_dedupe_s, 0)
+  before = fake_get.("/_calls")["calls"]
+
+  sent =
+    for text <- ["five", "six", "seven"] do
+      {:ok, m} =
+        Chat.post_message(%{
+          space_id: space.id,
+          participant_id: me.id,
+          content_type: "text",
+          content: text
+        })
+
+      m.id
+    end
+
+  told = fn ->
+    Repo.all(from(m in Message, where: m.space_id == ^space.id and m.id > ^hd(sent), order_by: m.id))
+    |> Enum.filter(&ReplyFailure.notice?/1)
+    |> Enum.map(& &1.metadata["message_id"])
+  end
+
+  wait.(wait, "a line for each of three", fn -> length(told.()) >= 3 end, 60_000)
+  Process.sleep(8_000)
+  check.("three at once: one line under each, in order", told.() == sent, {told.(), sent})
+  calls = fake_get.("/_calls")["calls"] - before
+  check.("three at once: 3 provider requests each", calls == 9, calls)
+  check.("three at once: nothing from the agent", not Enum.any?(posted.(hd(sent)), &match?({:agent, _}, &1)), posted.(hd(sent)))
+  check.("three at once: no hold left open", books.()["holds"] == 0, books.()["holds"])
 
   :ok = Platform.AgentHost.stop_agent(agent)
 end
