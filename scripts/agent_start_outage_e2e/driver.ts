@@ -213,14 +213,19 @@ for (const [i, kind] of wanted.entries()) agents.push(await create(person, ["Ada
 for (const a of agents) check(`${LABEL[a.kind]} starts and runs`, await settled(a), show(await now(a)));
 await sleep(5_000);
 await together(agents, async (a) => {
-  const r = await answer(await tell(a), 120);
+  let r = await answer(await tell(a), 120);
+  check(`${LABEL[a.kind]}: control: the engine has Burrow tools in its first turn and uses one`, r.tools > 0 && r.called && r.times === 1, shown(r));
+  for (let i = 0; i < 2 && !(r.tools > 0 && r.called); i++) {
+    await sleep(5_000);
+    r = await answer(await tell(a), 120);
+    say(`     ${LABEL[a.kind]}: asked again: ${shown(r)}`);
+  }
   a.tools = r.tools;
-  check(`${LABEL[a.kind]}: control: the engine has Burrow tools and uses one`, r.tools > 0 && r.called && r.times === 1, shown(r));
 });
 say(`     model requests in compressed form that were read: ${modelRequests.filter((r) => r.encoding !== "").length} of ${modelRequests.length}`);
-if (failed > 0) {
+if (agents.some((a) => a.tools < 1)) {
   say(`     offered to the last models: ${JSON.stringify(Object.fromEntries(modelRequests.map((r) => [r.path, r.offered.slice(0, 40)])))}`);
-  if (!cases.includes("control")) stop("the control failed, so no case would prove anything");
+  stop("the control failed, so no case would prove anything");
 }
 const by = (kind: Kind) => agents.find((a) => a.kind === kind);
 
@@ -513,7 +518,6 @@ esac
     await together(agents, (a) => works(a, "tools afterwards", 200, back));
     for (const a of more) await core("stop", a.id);
   },
-  control: async () => {},
 };
 
 /** The Codex conversations burrow-cli saved, by space: ids only. */
