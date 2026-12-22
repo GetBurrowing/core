@@ -23,9 +23,10 @@ import {
 import { loginScreenStatus, observe, parseShow, parseStart, renderEnvFile } from "../src/agents.ts";
 import { PACKAGED_RUNNER, dropIn, templateUnit } from "../src/units.ts";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { PhoenixChannel, agentHostUrl, backoffMs, type SocketLike } from "../src/phoenix.ts";
-import { alive, runAgent, type ClaudeRunnerIo } from "../src/runner.ts";
+import { writeRelayConfig } from "../src/codex_login.ts";
+import { CODEX_BRIDGE, alive, runAgent, type ClaudeRunnerIo } from "../src/runner.ts";
 import { KNOWN_MODELS, KNOWN_MODELS_VERSION, MANAGED_SETTINGS, loggable, modelArgs, readSettingsFiles, type SettingsFile } from "../src/claude_model.ts";
 import { READ_SCRIPT, detectDrift, isFileKey, parseFiles, redactForRead, sha256Hex, writeAgentFiles } from "../src/files.ts";
 import type { Runner } from "../src/exec.ts";
@@ -651,6 +652,24 @@ describe("recent output (pane.ts)", () => {
     await host.handlePane({ agent_id: A, lines: 50, ref: "r2" }, { statusSaysLogin: () => true });
     expect(seen).toHaveLength(0);
     expect(pushed).toEqual([["agent.pane", { ref: "r2", agent_id: A, lines: [], hidden: "login" }]]);
+  });
+});
+
+describe("a Codex agent's mode (core task 01a29beb)", () => {
+  test("is named on the bridge's command line, not left to burrow-cli's default", () => {
+    expect(CODEX_BRIDGE).toEqual(["burrow", "codex", "--no-session", "--sandbox", "danger-full-access", "--approvals", "accept"]);
+  });
+});
+
+describe("a Codex relay agent's config (core task 01a29beb)", () => {
+  // Codex 0.162.0 refuses to load a config with a [model_providers.openai]
+  // entry, retry keys included: every relay agent would go offline.
+  test("the config.toml written for a fresh agent is openai_base_url and model, two lines and nothing else", () => {
+    const home = join(mkdtempSync(join(tmpdir(), "agent-host-codex-")), ".codex");
+    writeRelayConfig(home, { key: "TESTONLY-relay-key", baseUrl: "https://core.example/api/agents/llm/openai/v1", model: "fake-gpt" });
+    expect(readFileSync(join(home, "config.toml"), "utf8")).toBe(
+      'openai_base_url = "https://core.example/api/agents/llm/openai/v1"\nmodel = "fake-gpt"\n',
+    );
   });
 });
 
