@@ -51,6 +51,110 @@ Runs a Burrow install's native agents (core task 01a10322). TypeScript on bun.
   terminal is core's decision alone (TerminalViewChannel, on the runtime's
   current owner).
 
+## How a start waits for Burrow (core task 01a29e5b)
+
+An engine asks Burrow for its tools once, as it starts. One that starts while
+core is down gets none, works on without them, and nothing asks again. So the
+runner starts no engine, on any harness, before `burrow tools-ready --wait`
+says Burrow lists this agent's tools (`src/burrow_ready.ts`). There is no time
+limit. What ends the wait:
+
+- Burrow answers: the engine starts.
+- Burrow refuses the agent's token (three times over 30 s): the engine does not
+  start, the runner exits 1, and systemd tries again within its start limit
+  (5 starts in 300 s).
+- A stop, at once.
+- A burrow-cli without the verb: the engine starts as it did before.
+
+The runner keeps one small file about it in the agent's home,
+`~/.local/state/burrow/sessions/suite-agent.burrow-tools.json`, and the daemon
+lays it over what the harness reports:
+
+| State file | Burrow shows | Meaning |
+| --- | --- | --- |
+| `waiting` | `starting`, `waiting_for_burrow` | The start waits, as above. |
+| `refused` | `crashed`, `token_refused` | Burrow refuses the token. |
+| `missing` | `running`, `burrow_tools_missing` | The engine runs without Burrow's tools. |
+
+While core is away it cannot be told, so the daemon also logs it on the host:
+`agent <id>: waiting for Burrow for 2 minutes`, then every 10 minutes, then
+once when it is over. That check does not need the connection to core.
+
+### One more look after a Claude start
+
+Core can still go away in the seconds between the wait and Claude's question.
+For Claude Code only, the runner asks `burrow tools-ready` after the launch
+whether the tools were listed since, and stops asking once they were
+(`src/second_look.ts`). If Burrow has answered for 30 s, the input box is up
+and nothing listed the tools, the agent is `missing`, and the runner restarts
+Claude ONCE, inside the same unit start, and only while it is idle:
+
+- the screen has not changed for 40 s, captured every second;
+- nothing runs under Claude but the processes noted in its first 30 s. Shells,
+  and whatever runs below one, are never noted: they are always work;
+- the channel server is then stopped for 10 s, and nothing shows up on the
+  screen and nothing lies unread for it.
+
+The last point is what keeps a message from getting lost. The channel server
+tells core a message has arrived as soon as Claude has it, and core forgets it
+then. With the channel server stopped first, a message is either on the screen
+or unread, and both cancel the restart; one that arrives after the last check
+was never acknowledged, so core delivers it again when the new channel joins.
+What core never delivers twice (a sentence of a meeting transcript, a scheduled
+dispatch) is covered by the checks too, but not in the last instant before the
+end, and a transcript sentence the channel server holds back to join it with
+the next one (1.5 s) is lost with it. Every restart of an agent loses those.
+
+**An agent that stays `missing`.** No restart is better than a wrong one, so
+whatever cannot be read counts as work. An agent stays `missing`, and is not
+restarted, while it works, while a background shell runs, when its processes
+cannot be read, and FOR GOOD when Claude has restarted one of its own processes
+by itself (an MCP server that crashed) or runs an MCP server through a shell.
+It also stays `missing` when the one restart did not help. Burrow's Doctor does
+not restart it either: it reports it to a person, who restarts it from its
+page. The state goes away by itself if the tools are listed later.
+
+**Known limit.** If core lists the tools but cannot save that it did, an idle
+agent gets one restart it did not need.
+
+### When a pinned engine changes
+
+- **`CLAUDE_CODE_VERSION`:** run the measurement again. The 40 s above are more
+  than twice the longest time a WORKING Claude's screen stood still. It starts
+  the real Claude Code against a stand-in for its API, needs no login and no
+  network, and refuses to run where a Claude config exists. In a throwaway
+  container of the new image:
+
+      docker build -t agent-host-measure .
+      docker run --rm -v "$PWD/test:/opt/burrow/agent-host/test:ro" --entrypoint sh agent-host-measure -c '
+        useradd -m measure
+        exec runuser -u measure -- env HOME=/home/measure LANG=C.UTF-8 \
+          bun /opt/burrow/agent-host/test/live/claude_idle.ts'
+
+  It takes about 40 minutes. Name cases to run only those (`FIRSTTOKEN
+  OVERLOADED`), run `FIRSTTOKEN` several times, and set `HOLD` for another
+  length. Exit 1, or a line that starts with `LONG`: raise `QUIET_MS` to more
+  than twice that time.
+
+  Measured with 2.1.354 and reduced motion set, which is the quietest it gets:
+
+  | What Claude was doing | Screen unchanged for at most |
+  | --- | --- |
+  | Waiting for a first token, up to 4 minutes (28 runs) | 16 s |
+  | Waiting between retries, 529 and 503, with and without `retry-after` | under 1 s |
+  | Thinking, or a long call to an MCP tool | 1 s |
+  | A silent shell command, or a sub-agent running one | under 1 s |
+  | Nothing: the turn is over, a background shell runs | without end |
+
+  The first row is most often 5 s; the 16 s are the time before Claude Code
+  starts to show a clock. Without reduced motion that row is under 1 s too.
+  The last row is why processes are looked at. Not measured: a conversation
+  being compacted.
+
+- **`CODEX_VERSION`:** run burrow-cli's `test/codex_live.test.ts` against the
+  new Codex. A Codex agent's bridge waits for Burrow and restarts Codex by
+  itself, and only that test asks a real one.
+
 ## Which model a Claude agent runs on (core task 01a29a85)
 
 A resumed Claude Code session keeps the model it was on, so a new
