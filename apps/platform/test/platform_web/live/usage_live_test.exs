@@ -368,7 +368,12 @@ defmodule PlatformWeb.UsageLiveTest do
     test "T4: tiny amounts add up to Total by their exact values" do
       [ada, bo] = for name <- ["Agent A", "Agent B"], do: create_agent(%{name: name})
       link!()
-      gateway!(%{@prepaid | "balance_millicredits" => 4}, usage([used(ada.id, 6, 1), used(bo.id, 5, 1)], 4, 11))
+
+      gateway!(
+        %{@prepaid | "balance_millicredits" => 4},
+        usage([used(ada.id, 6, 1), used(bo.id, 5, 1)], 4, 11)
+      )
+
       {:ok, view, html} = live(admin_conn(), ~p"/control/usage")
 
       assert rows(html) == [

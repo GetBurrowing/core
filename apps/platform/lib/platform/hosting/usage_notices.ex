@@ -171,7 +171,7 @@ defmodule Platform.Hosting.UsageNotices do
   end
 
   # 1234567 -> "1,234,567"
-  defp thousands(n), do: n |> Integer.to_string() |> String.replace(~r/\B(?=(\d{3})+$)/, ",")
+  defp thousands(n), do: n |> Integer.to_string() |> String.replace(~r/\B(?=(\d{3})+\z)/, ",")
 
   defp claim(period, threshold, pct) do
     now = DateTime.utc_now()

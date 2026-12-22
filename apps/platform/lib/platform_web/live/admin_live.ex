@@ -91,8 +91,7 @@ defmodule PlatformWeb.AdminLive do
   defp usage_card(:credits), do: {"Usage", "Credits used this month, by agent."}
 
   defp usage_card(:api_key) do
-    {"Usage / Cost Metering",
-     "Per-task and per-agent usage events, latency, and cost rollups."}
+    {"Usage / Cost Metering", "Per-task and per-agent usage events, latency, and cost rollups."}
   end
 
   defp notice_count(n) when is_integer(n) and n > 0, do: n
