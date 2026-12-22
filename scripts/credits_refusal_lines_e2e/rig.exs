@@ -1146,7 +1146,7 @@ defmodule Rig do
       tries = Enum.drop(Rig.Engine.info(agent.engine).tries, before)
       say("  #{what}: #{inspect(brief(tries))}")
       check("the request still carried the answered DM's tag", in_body != [], in_body)
-      check("#{count} tries", length(tries) == count, length(tries))
+      check("#{count} #{if count == 1, do: "try", else: "tries"}", length(tries) == count, length(tries))
       check(if(header, do: "told to stop: no retry repairs our account", else: "never told to stop"), Enum.map(tries, & &1.stop?) == List.duplicate(header, count), brief(tries))
     end
 
@@ -1207,7 +1207,7 @@ defmodule Rig do
 
     if agent.route == :claude do
       {least, most} = %{decide: {4, 4}, once: {1, 1}, retry: {7, 9}}[kind]
-      check("Claude Code made #{least}#{if most > least, do: " to #{most}"} tries", length(tries) in least..most, length(tries))
+      check("Claude Code made #{least}#{if most > least, do: " to #{most}"} tr#{if most == 1, do: "y", else: "ies"}", length(tries) in least..most, length(tries))
       check(if(kind == :decide, do: "none was told to stop", else: "only the last was told to stop"), Enum.map(tries, & &1.stop?) == List.duplicate(false, length(tries) - 1) ++ [kind != :decide], brief(tries))
       if kind == :retry, do: check("before the line the agent was called busy, so this hears it", Enum.any?(events, fn {t, e} -> e == :busy and at != nil and t < at end), events)
     end
