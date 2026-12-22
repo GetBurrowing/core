@@ -646,17 +646,18 @@ defmodule Rig.Real do
       not_busy(space_r, watch_r)
     end)
 
-    # {name, title, which cut write reports a full context, how the summaries of
-    # that turn end}. A full context makes Claude Code compact before its next
+    # {name, title, which cut writes report a full context, how the summaries of
+    # that turn end}. Claude Code takes half a text for a summary; half a tool call
+    # makes the compaction fail, and the turn goes on with the context still full. A full context makes Claude Code compact before its next
     # request (the script has lowered its threshold).
     say()
     say("what follows needs an early compaction")
     Process.sleep(5_000)
 
     for {name, title, full, summaries} <- [
-          {"Cleo", "a compaction right after the sixth cut write, whose good summary loses Pat's tag", 6, [:summary_without_tag]},
-          {"Dina", "a compaction after the fifth, whose summary is cut once, then good", 5, [:cut, :summary]},
-          {"Eve", "every summary of the turn is cut, so the next message's turn begins with a compaction", 6, [:cut]}
+          {"Cleo", "a compaction right after the sixth cut write, whose good summary loses Pat's tag", 6..6, [:summary_without_tag]},
+          {"Dina", "a compaction after the fifth, whose summary is cut once, then good", 5..5, [{:cut_off, :text}, :summary]},
+          {"Eve", "the compactions of the turn fail, so the next message's turn begins with one", 1..99, [{:cut_off, :write}]}
         ] do
       with_agent(name, :claude, title, fn agent ->
         {:ok, seen} = Agent.start_link(fn -> %{writes: 0, summaries: summaries, second?: false} end)
@@ -665,11 +666,10 @@ defmodule Rig.Real do
           Agent.get_and_update(seen, fn seen ->
             case {call.about.kind, seen} do
               {:compaction, %{second?: true}} -> {:summary, seen}
-              {:compaction, %{summaries: [:cut]}} -> {{:cut_off, :text}, seen}
-              {:compaction, %{summaries: [:cut | rest]}} -> {{:cut_off, :text}, %{seen | summaries: rest}}
-              {:compaction, %{summaries: [good]}} -> {good, seen}
+              {:compaction, %{summaries: [last]}} -> {last, seen}
+              {:compaction, %{summaries: [first | rest]}} -> {first, %{seen | summaries: rest}}
               {_, %{second?: true}} -> {:real_answer, seen}
-              {_, %{writes: n}} when n + 1 == full -> {{:after, 2_000, {:cut_off, :write, 190_000}}, %{seen | writes: n + 1}}
+              {_, %{writes: n}} when (n + 1) in full -> {{:after, 2_000, {:cut_off, :write, 190_000}}, %{seen | writes: n + 1}}
               {_, %{writes: n}} -> {cut, %{seen | writes: n + 1}}
             end
           end)
@@ -682,9 +682,9 @@ defmodule Rig.Real do
         pane(agent)
         compactions = Enum.filter(calls, &(&1.about.kind == :compaction))
         writes = turn_calls(calls)
-        cut_summaries = min(length(compactions), Enum.count(summaries, &(&1 == :cut)))
+        cut_summaries = if name == "Eve", do: length(compactions), else: Enum.count(summaries, &is_tuple/1)
         check("it compacted in the middle of the turn, at the gateway like every compaction", compactions != [], Enum.map(calls, & &1.about.kind))
-        check("the turn ended: #{length(writes)} cut writes, #{length(compactions)} compaction calls", length(writes) in (6 - cut_summaries)..8, length(writes))
+        check("the turn ended: #{length(writes)} cut writes, #{length(compactions)} compaction calls", length(writes) in max(6 - cut_summaries, 1)..8, length(writes))
         check("core ended it once", length(ended_by_core(agent, since)) == 1, ended_by_core(agent, since))
         check("no call of that turn came after it", after_the_end(agent, since, calls) == [], after_the_end(agent, since, calls))
         tagged = Enum.count(writes, &(first.id in &1.ids))
@@ -702,7 +702,7 @@ defmodule Rig.Real do
         calls = timeline(agent, since, %{first.id => "Pat, first", second.id => "Pat, second"}, [space])
         pane(agent)
 
-        if summaries == [:cut] do
+        if name == "Eve" do
           begins = List.first(calls)
           check("its turn begins with a compaction, which goes through", begins != nil and begins.about.kind == :compaction and ended_by_core(agent, since) == [], begins && begins.about)
           say("  that call carried #{if second.id in begins.ids, do: "the new message", else: "only the old one"}")

@@ -115,7 +115,7 @@ defmodule Rig.Cloud do
         at: System.os_time(:millisecond),
         main?: match?([_ | _], body["tools"]),
         compaction?: raw =~ "Do NOT call any tools",
-        about: about(body),
+        about: about(body, raw =~ "Do NOT call any tools"),
         ids:
           ~r/<channel [^>]*message_id=\\*"([0-9a-f-]{36})/
           |> Regex.scan(raw)
@@ -130,7 +130,7 @@ defmodule Rig.Cloud do
   # What a request on the Claude route asks for, read from its conversation:
   # `:compaction`, `:suggestion` (of a next question, after a turn), `:helper` (a
   # sub-agent's) or `:turn`; and how the conversation ends.
-  defp about(%{"messages" => [_ | _] = messages}) do
+  defp about(%{"messages" => [_ | _] = messages}, compaction?) do
     last = messages |> Enum.reverse() |> Enum.find(&(&1["role"] != "system"))
     tail = last |> words() |> ending(400)
     said = for %{"role" => role} = m <- messages, do: {role, words(m)}
@@ -138,7 +138,7 @@ defmodule Rig.Cloud do
 
     kind =
       cond do
-        tail =~ ~r/<summary> block|how to write this summary|instructions ask to keep/ -> :compaction
+        compaction? -> :compaction
         tail =~ "Reply with ONLY the suggestion" -> :suggestion
         Enum.any?(asked, &(&1 =~ Rig.Model.helper_prompt())) -> :helper
         true -> :turn
@@ -154,7 +154,7 @@ defmodule Rig.Cloud do
     }
   end
 
-  defp about(_body), do: %{kind: :turn, in_loop?: false, last_said: nil, ending: [], summary?: false, stopped_text_from_user?: false}
+  defp about(_body, _compaction?), do: %{kind: :turn, in_loop?: false, last_said: nil, ending: [], summary?: false, stopped_text_from_user?: false}
 
   defp ending(text, length), do: String.slice(text, max(String.length(text) - length, 0), length)
 
