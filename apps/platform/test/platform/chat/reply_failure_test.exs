@@ -692,8 +692,9 @@ defmodule Platform.Chat.ReplyFailureTest do
           |> Task.await_many(10_000)
         end
 
-      assert length(List.flatten(results)) == 1
       assert told(space) == [message.id]
+      # And only one call got the message to tell at all.
+      assert [{:ok, _}] = List.flatten(results)
     end
 
     test "two waiting messages in one call: a line under each, newest told first" do
