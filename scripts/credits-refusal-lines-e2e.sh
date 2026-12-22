@@ -185,10 +185,13 @@ start_agents() {
   podman run -d --name "$ID-ah" --network "$ID" --systemd=always "${hosts[@]}" \
     -e "AGENT_HOST_TOKEN=$TOKEN" -e BURROW_CORE_URL=http://core-platform:4000 "localhost/$ID-ah" >/dev/null
   podman cp "$ROOT/scripts/agent_guard_outage_e2e/anthropic_flags.ts" "$ID-ah:/opt/burrow/anthropic_flags.ts"
-  # Claude Code compacts at a tenth of its context, which only one check fills.
-  [ -z "$COMPACT" ] || podman exec "$ID-ah" sh -c 'mkdir -p /etc/claude-code &&
-    echo "{\"env\":{\"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE\":\"10\"}}" >/etc/claude-code/managed-settings.json'
   podman exec -d "$ID-ah" bun run /opt/burrow/anthropic_flags.ts >/dev/null
+  [ -n "$COMPACT" ] || return 0
+  # For case 11's last agent only: Claude Code compacts at a tenth of its context.
+  # With a file of managed settings it wants channels allowed there as well.
+  until grep -q '^E2E the last check needs an early compaction' "$OUT/core.log" 2>/dev/null; do sleep 1; done
+  podman exec "$ID-ah" sh -c 'mkdir -p /etc/claude-code &&
+    echo "{\"channelsEnabled\":true,\"env\":{\"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE\":\"10\"}}" >/etc/claude-code/managed-settings.json'
 }
 
 podman network create "$ID" >/dev/null

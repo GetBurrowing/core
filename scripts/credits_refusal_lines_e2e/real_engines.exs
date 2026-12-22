@@ -462,11 +462,16 @@ defmodule Rig.Real do
       check("Pat has the model's answer and no line", {told(space), mine(space, agent, message)} == {[], ["On it."]}, texts(space))
     end)
 
+    # The script waits for this line, and changes a setting for agents started from now on.
+    say()
+    say("the last check needs an early compaction")
+    Process.sleep(5_000)
+
     with_agent("Hal", :claude, "a compaction between cut answers, itself cut once, then a good answer", fn agent ->
       {:ok, seen} = Agent.start_link(fn -> {0, 0} end)
 
       # The first cut answer reports a full context, which makes Claude Code
-      # compact (the script lowers its threshold).
+      # compact (the script has lowered its threshold).
       Rig.Cloud.script(agent.id, fn _ids, call ->
         Agent.get_and_update(seen, fn {turns, compactions} ->
           cond do
