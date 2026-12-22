@@ -116,6 +116,8 @@ defmodule Rig.Cloud do
         main?: match?([_ | _], body["tools"]),
         compaction?: raw =~ "Do NOT call any tools",
         about: about(body, raw =~ "Do NOT call any tools"),
+        # Also in a tool's result, or in what a sub-agent brought back.
+        holds_stopped?: raw =~ Rig.stopped(),
         ids:
           ~r/<channel [^>]*message_id=\\*"([0-9a-f-]{36})/
           |> Regex.scan(raw)

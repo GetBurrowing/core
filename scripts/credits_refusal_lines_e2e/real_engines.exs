@@ -723,8 +723,10 @@ defmodule Rig.Real do
       script(agent, fn _ids, call ->
         cond do
           call.about.kind == :helper -> cut
-          Agent.get_and_update(started, &{&1, true}) -> :real_answer
-          true -> :helper
+          not Agent.get_and_update(started, &{&1, true}) -> :helper
+          # The sub-agent may run in the background. Pat gets the answer once it is over.
+          call.holds_stopped? -> :real_answer
+          true -> {:say, "I wait for it."}
         end
       end)
 
@@ -735,7 +737,9 @@ defmodule Rig.Real do
       check_row("the sub-agent", Enum.filter(calls, &(&1.about.kind == :helper)))
       ended = ended_by_core(agent, since)
       check("core ended the sub-agent once, and nothing else", match?([%{thread: thread}] when is_binary(thread), ended), ended)
-      check("the main agent went on and answered; nobody has a line", {told(space), mine(space, agent, message)} == {[], ["On it."]}, texts(space))
+      after_it = for %{over: over} <- ended, call <- calls, call.at >= over, call.holds_stopped?, do: call.at - over
+      check("the main agent got the sub-agent's last words, core's, and went on", after_it != [], after_it)
+      check("it answered; nobody has a line", {told(space), mine(space, agent, message)} == {[], ["On it."]}, texts(space))
     end)
 
     thinking = {:after, 1_000, {:cut_off, :thinking}}
