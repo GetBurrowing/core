@@ -352,6 +352,7 @@ describe("the sandbox script (sandbox_exec.ts)", () => {
     expect(noexecMount(sandboxExecFile(A), mounts)).toBeNull();
     expect(cannotExecute("/run/x/s", "EACCES", mounts)).toBe("cannot execute /run/x/s: /run is mounted noexec");
     expect(cannotExecute("/etc/s", "EACCES", mounts)).toBe("cannot execute /etc/s (EACCES)");
+    expect(cannotExecute("/etc/s", "EACCES", mounts, "/run/s")).toBe("cannot execute /etc/s: /run is mounted noexec");
   });
 
   test("one the agent could have written, or that is not a file, is refused", () => {
