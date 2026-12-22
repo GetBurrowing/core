@@ -9,8 +9,10 @@
  *    bridge reads the wire, OPENAI_COMPATIBLE_API, from there itself); a
  *    missing one is `config_invalid`, exit 3, and the unit is not restarted.
  * 3. The sandbox for this start (sandbox.ts): a generated /etc/passwd and
- *    /etc/group and the `--sandbox-exec` script, in the agent's 0700 runtime
- *    dir; the bridge's 0700 socket dir under it. A work-dir `.burrow-pi` the
+ *    /etc/group in the agent's 0700 runtime dir, and the bridge's 0700 socket
+ *    dir under it. The `--sandbox-exec` script is the daemon's, not this
+ *    process's (sandbox_exec.ts): it is only checked here. A missing one is
+ *    exit 1, so systemd tries again while the daemon writes it. A work-dir `.burrow-pi` the
  *    engine replaced with a symlink is removed, so the bridge (outside) never
  *    writes through it.
  * 4. FAIL CLOSED: the self-test, in that sandbox. If it fails, status
@@ -21,15 +23,18 @@
  *    Its exit code is the runner's: 1 (the engine exited) is restarted by
  *    systemd; 2, 3 and 4 are permanent (units.ts PERMANENT_EXIT_CODES).
  */
-import { chmodSync, lstatSync, mkdirSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { lookup } from "node:dns/promises";
 import { userInfo } from "node:os";
-import { SANDBOX_GROUP, SANDBOX_SOCKET_DIR, SANDBOXED_HARNESS, runDir } from "./ids.ts";
+import { SANDBOX_GROUP, SANDBOX_SOCKET_DIR, SANDBOXED_HARNESS, piSocketDir, sandboxExecFile } from "./ids.ts";
 import { scrubEndpointText } from "./pane.ts";
-import { passwdFor, sandboxArgv, sandboxScript, selfTestArgv, selfTestProbes, selfTestVerdict, type PathKind, type SandboxMutation } from "./sandbox.ts";
+import { passwdFor, selfTestArgv, selfTestProbes, selfTestVerdict } from "./sandbox.ts";
+import { cannotExecute, liveExecStat, sandboxExecProblem, sandboxGroupFile, sandboxPasswdFile, type ExecStat } from "./sandbox_exec.ts";
 
 export const CONFIG_INVALID_EXIT = 3;
 export const SANDBOX_UNAVAILABLE_EXIT = 5;
+/** Not permanent (units.ts): systemd restarts the unit, and by then the daemon may have written the script. */
+export const SCRIPT_MISSING_EXIT = 1;
 
 export type PiRunnerState = "starting" | "config_invalid" | "sandbox_unavailable";
 
@@ -38,16 +43,15 @@ export interface PiRunnerIo {
   agentId: string;
   workDir: string;
   home: string;
-  runDir: string;
   user: { name: string; uid: number; gid: number };
   /** Write the status file (`<work>/.burrow-pi/status.json`) in the bridge's shape. */
   writeStatus(state: PiRunnerState, detail: string): void;
-  /** Write a file this start generates, mode 0600 or 0700. */
+  /** Write a file this start generates, mode 0600. */
   writeFile(path: string, content: string, mode: number): void;
   /** Create a 0700 dir. */
   mkdir(path: string): void;
-  /** How a system path looks (sandbox.ts PathKind). */
-  probe(path: string): PathKind;
+  /** The sandbox script's type, owner and mode, or null when it is not there. */
+  statScript(path: string): ExecStat | null;
   /** Remove `<work>/.burrow-pi` when it is anything but a real directory. */
   clearForgedStateDir(): void;
   /** The endpoint host's address, resolved outside the sandbox, or null. */
@@ -57,8 +61,6 @@ export interface PiRunnerIo {
   /** Run the bridge in this process's place; resolves with its exit code. */
   runBridge(argv: string[]): Promise<number>;
   log(line: string): void;
-  /** Mutation tests only. */
-  mutation?: SandboxMutation;
 }
 
 /** The env the self-test runs with: no value from the env file, so no secret. */
@@ -91,19 +93,17 @@ export async function runPiAgent(io: PiRunnerIo): Promise<number> {
   }
 
   const files = passwdFor(io.user.name, io.user.uid, io.user.gid, SANDBOX_GROUP, io.home);
-  const passwd = `${io.runDir}/sandbox-passwd`;
-  const group = `${io.runDir}/sandbox-group`;
-  const script = `${io.runDir}/sandbox-exec`;
-  const socketDir = `${io.runDir}/pi`;
+  const script = sandboxExecFile(io.agentId);
+  const socketDir = piSocketDir(io.agentId);
   io.mkdir(socketDir);
-  io.writeFile(passwd, files.passwd, 0o600);
-  io.writeFile(group, files.group, 0o600);
-  const argv = sandboxArgv(
-    { workDir: io.workDir, home: io.home, socketDir, passwd, group, statusFile: `${io.workDir}/.burrow-pi/status.json` },
-    io.probe,
-    io.mutation,
-  );
-  io.writeFile(script, sandboxScript(argv), 0o700);
+  io.writeFile(sandboxPasswdFile(io.agentId), files.passwd, 0o600);
+  io.writeFile(sandboxGroupFile(io.agentId), files.group, 0o600);
+  const problem = sandboxExecProblem(script, io.statScript(script));
+  if (problem !== null) {
+    status("sandbox_unavailable", problem.reason);
+    io.log(`${SANDBOXED_HARNESS}: no sandbox, not starting: ${problem.reason}`);
+    return problem.kind === "missing" ? SCRIPT_MISSING_EXIT : SANDBOX_UNAVAILABLE_EXIT;
+  }
 
   const port = endpoint.port !== "" ? Number(endpoint.port) : endpoint.protocol === "https:" ? 443 : 80;
   const host = endpoint.hostname.replace(/^\[|\]$/g, "");
@@ -131,7 +131,6 @@ export function livePiRunnerIo(agentId: string, log: (line: string) => void): Pi
     agentId,
     workDir,
     home,
-    runDir: runDir(agentId),
     user: { name: me.username, uid: me.uid, gid: me.gid },
     writeStatus(state, detail) {
       mkdirSync(stateDir, { recursive: true, mode: 0o700 });
@@ -151,17 +150,7 @@ export function livePiRunnerIo(agentId: string, log: (line: string) => void): Pi
       mkdirSync(path, { recursive: true, mode: 0o700 });
       chmodSync(path, 0o700);
     },
-    probe(path) {
-      try {
-        const st = lstatSync(path);
-        if (st.isSymbolicLink()) return { kind: "symlink", target: readlinkSync(path) };
-        if (st.isDirectory()) return { kind: "dir" };
-        if (st.isFile()) return { kind: "file" };
-        return { kind: "absent" };
-      } catch {
-        return { kind: "absent" };
-      }
-    },
+    statScript: liveExecStat,
     clearForgedStateDir() {
       try {
         if (!lstatSync(stateDir).isDirectory()) rmSync(stateDir, { force: true });
@@ -178,7 +167,14 @@ export function livePiRunnerIo(agentId: string, log: (line: string) => void): Pi
       }
     },
     async capture(argv, childEnv) {
-      const p = Bun.spawn(argv, { env: childEnv, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      let p;
+      try {
+        p = Bun.spawn(argv, { env: childEnv, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      } catch (e) {
+        // Not a crash: the self-test fails, and says why.
+        const code = (e as { code?: unknown }).code;
+        return { exitCode: 126, stdout: "", stderr: cannotExecute(argv[0] ?? "", typeof code === "string" ? code : "unknown error", readMounts()) };
+      }
       const [stdout, stderr, exitCode] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
       return { exitCode, stdout, stderr };
     },
@@ -188,4 +184,12 @@ export function livePiRunnerIo(agentId: string, log: (line: string) => void): Pi
     },
     log,
   };
+}
+
+function readMounts(): string {
+  try {
+    return readFileSync("/proc/self/mounts", "utf8");
+  } catch {
+    return "";
+  }
 }
