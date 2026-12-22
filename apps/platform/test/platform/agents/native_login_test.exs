@@ -363,7 +363,7 @@ defmodule Platform.Agents.NativeLoginTest do
         assert env["ENABLE_TOOL_SEARCH"] == "true"
 
         # Task 01a29bbf: a string, the agent host refuses any other env value.
-        assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32000"
+        assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "16384"
 
         assert leaks(env, link.token) == 0
         assert leaks(env, @key) == 0
@@ -415,7 +415,7 @@ defmodule Platform.Agents.NativeLoginTest do
         env = NativeLogin.start_env(agent)
 
         assert env["ANTHROPIC_MODEL"] == model
-        assert {model, env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"]} == {model, "32000"}
+        assert {model, env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"]} == {model, "16384"}
       end
     end
 
