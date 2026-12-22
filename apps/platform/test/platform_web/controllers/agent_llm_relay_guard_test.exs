@@ -248,7 +248,7 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
     for route <- routes(owner) do
       gateway_holds()
       running = for _ <- 1..3, do: Task.async(fn -> call(route) end)
-      held = for _ <- 1..3, do: assert_receive({:held, pid}, 5_000) && pid
+      held = for _ <- 1..3, do: elem(assert_receive({:held, _}, 5_000), 1)
 
       # In a process of its own: should it reach the gateway, it would hang.
       fourth = Task.async(fn -> call(route) end)
