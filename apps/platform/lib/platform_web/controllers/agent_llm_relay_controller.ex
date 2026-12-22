@@ -126,8 +126,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   ## Turns of cut-off answers (task 01a29e24)
 
-  A file write that is cut off is tried again by Claude Code without end, and
-  every try is charged. `Platform.Hosting.CutAnswerLimit` counts the cut answers
+  A cut answer is charged, and the engine tries again.
+  `Platform.Hosting.CutAnswerLimit` bounds that: it counts the cut answers
   of each main call here and says when to end the turn: after 6 in a row, or 20
   for one message, for a request in the tool loop. It is asked after the guard and
   before anything is sent, so the call that is ended is free for the guard too

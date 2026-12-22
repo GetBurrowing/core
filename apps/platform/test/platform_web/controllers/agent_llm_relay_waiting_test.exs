@@ -71,7 +71,9 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     * end after broken streams -> "11 broken streams" goes red;
     * 5 instead of 6 -> "with five it goes through" goes red;
     * a new id changes nothing -> "a new message in the middle" goes red;
-    * drop the total -> "a cut write and a good call in turn" goes red.
+    * drop the total -> "a cut write and a good call in turn" goes red;
+    * another cause than the silence rule's -> "six cut file writes" and "the
+      silence rule and the limit meet" go red.
   """
   use PlatformWeb.ConnCase, async: false
 
@@ -1853,6 +1855,39 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     answers(route, [message], "UUUUUU")
     assert_ended(loop_call(route, [message]))
     assert told(space) == [message.id]
+  end
+
+  test "the silence rule and the limit meet: one line between them, in the same words", %{
+    owner: owner
+  } do
+    route = claude(owner)
+    only_the_limit!()
+
+    # The sixth cut answer has no tool call, so the silence rule's time runs.
+    six = fn ->
+      cut_after!(500)
+      {space, message} = waiting_message!(route.agent)
+      answers(route, [message], "UUUUUT")
+      {space, message}
+    end
+
+    # The limit comes first, for a request with the tag and for one that lost it:
+    # `FailedCalls` cannot know the latter, and its timer goes on.
+    for tag? <- [true, false] do
+      {space, message} = six.()
+      assert told(space) == []
+      assert_ended(loop_call(route, if(tag?, do: [message], else: [])))
+      assert told(space) == [message.id]
+      settle_cut()
+      assert [%{content: @cut_line}] = notices(space)
+    end
+
+    # The silence comes first, and then the engine goes on after all.
+    {space, message} = six.()
+    assert_eventually(fn -> told(space) == [message.id] end)
+    assert_ended(loop_call(route, [message]))
+    settle_cut()
+    assert [%{content: @cut_line}] = notices(space)
   end
 
   test "the answer that ends a turn, streamed and as JSON", %{owner: owner} do

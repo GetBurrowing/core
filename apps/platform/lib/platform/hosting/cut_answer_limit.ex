@@ -2,8 +2,8 @@ defmodule Platform.Hosting.CutAnswerLimit do
   @moduledoc """
   Ends a Claude Code turn whose answers keep being cut off (task 01a29e24).
 
-  Claude Code repeats a file write that was cut at the output limit without end,
-  and every try is charged. So core's LLM relay
+  An answer that is cut at the output limit is charged like any other, and the
+  engine tries again. So that one message has a bound, core's LLM relay
   (`PlatformWeb.AgentLlmRelayController`) asks `check/4` before it sends a main
   call to the gateway, and reports how each answer ended with `ended/2`. After
   `max` cut answers in a row, or `max_total` for one message, the relay answers
@@ -16,8 +16,7 @@ defmodule Platform.Hosting.CutAnswerLimit do
     * `max` (6): cut answers in a row. Models change their approach after one or
       two, and Claude Code itself allows a row of 5 before a good answer;
     * `max_total` (20): cut answers of one message, good tool calls between them
-      or not. Without it a cut write and a look at the folder in turn would never
-      end.
+      or not, so that good calls in between don't take the bound away.
 
   Token numbers are never read: the limit differs per model and changes.
 
