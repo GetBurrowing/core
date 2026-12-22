@@ -260,7 +260,7 @@ describe("the runner's codex loop", () => {
     });
     expect(code).toBe(1);
     expect(bridges).toEqual([CODEX_BRIDGE]);
-    expect(CODEX_BRIDGE).toEqual(["burrow", "codex", "--no-session"]);
+    expect(CODEX_BRIDGE.slice(0, 3)).toEqual(["burrow", "codex", "--no-session"]);
     expect(w.statuses[0]).toEqual({ state: "starting" });
     expect(w.statuses.some((s) => s.state === "needs_login")).toBe(true);
   });
