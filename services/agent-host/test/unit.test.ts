@@ -25,7 +25,7 @@ import { PACKAGED_RUNNER, dropIn, templateUnit } from "../src/units.ts";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { PhoenixChannel, agentHostUrl, backoffMs, type SocketLike } from "../src/phoenix.ts";
-import { alive, runAgent, type ClaudeRunnerIo } from "../src/runner.ts";
+import { CODEX_BRIDGE, alive, runAgent, type ClaudeRunnerIo } from "../src/runner.ts";
 import { KNOWN_MODELS, KNOWN_MODELS_VERSION, MANAGED_SETTINGS, loggable, modelArgs, readSettingsFiles, type SettingsFile } from "../src/claude_model.ts";
 import { READ_SCRIPT, detectDrift, isFileKey, parseFiles, redactForRead, sha256Hex, writeAgentFiles } from "../src/files.ts";
 import type { Runner } from "../src/exec.ts";
@@ -651,6 +651,12 @@ describe("recent output (pane.ts)", () => {
     await host.handlePane({ agent_id: A, lines: 50, ref: "r2" }, { statusSaysLogin: () => true });
     expect(seen).toHaveLength(0);
     expect(pushed).toEqual([["agent.pane", { ref: "r2", agent_id: A, lines: [], hidden: "login" }]]);
+  });
+});
+
+describe("a Codex agent's mode (core task 01a29beb)", () => {
+  test("is named on the bridge's command line, not left to burrow-cli's default", () => {
+    expect(CODEX_BRIDGE).toEqual(["burrow", "codex", "--no-session", "--sandbox", "danger-full-access", "--approvals", "accept"]);
   });
 });
 
