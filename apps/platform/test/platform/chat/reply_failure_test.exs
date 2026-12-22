@@ -13,7 +13,7 @@ defmodule Platform.Chat.ReplyFailureTest do
 
   alias Ecto.Adapters.SQL.Sandbox
   alias Platform.Accounts.User
-  alias Platform.Agents.{Agent, NativeAgents}
+  alias Platform.Agents.{Agent, AgentRuntime, NativeAgents}
   alias Platform.Chat
   alias Platform.Chat.{AttentionRouter, Message, ReplyFailure}
   alias Platform.Federation.RuntimePresence
@@ -425,6 +425,55 @@ defmodule Platform.Chat.ReplyFailureTest do
       # An unknown cause is never posted.
       :ok = Dedupe.put_pending(ada.id, %{message_id: message.id, agent_participant_id: nil})
       assert ReplyFailure.notify_pending(ada.id, :something_else) == :none
+    end
+  end
+
+  # An agent whose runtime is connected, so the router really delivers to it
+  # and `AgentResponder` records the delivery with the reason it routed.
+  defp online_agent(name) do
+    n = System.unique_integer([:positive])
+
+    runtime =
+      Repo.insert!(%AgentRuntime{
+        owner_user_id: create_user().id,
+        status: "active",
+        runtime_id: "rt-refused-#{n}",
+        display_name: "refused-#{n}"
+      })
+
+    RuntimePresence.track(runtime.runtime_id)
+    on_exit(fn -> RuntimePresence.untrack(runtime.runtime_id) end)
+
+    %Agent{}
+    |> Agent.changeset(%{
+      slug: "#{String.downcase(name)}-#{n}",
+      name: name,
+      status: "active",
+      runtime_type: "external",
+      runtime_id: runtime.id
+    })
+    |> Repo.insert!()
+  end
+
+  defp dm(user, agent, content) do
+    {:ok, space, message} = Chat.post_to_agent_dm(user.id, agent.id, content)
+    :ok = GenServer.call(AttentionRouter, :__drain__)
+    {space, message}
+  end
+
+  defp told(space), do: space |> notices() |> Enum.map(& &1.metadata["message_id"])
+
+  describe "refused model calls (task 01a29c15)" do
+    test "two addressed messages from one person inside the window get a line each" do
+      ada = online_agent("Ada")
+      person = create_user()
+
+      {space, first} = dm(person, ada, "one")
+      ReplyFailure.notify_pending(ada.id, :out_of_credits)
+      {^space, second} = dm(person, ada, "two")
+      ReplyFailure.notify_pending(ada.id, :out_of_credits)
+
+      assert Enum.sort(told(space)) == [first.id, second.id]
     end
   end
 end
