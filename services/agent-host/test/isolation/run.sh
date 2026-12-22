@@ -8,7 +8,10 @@
 #           With a mutant only test/isolation_sandbox.test.ts runs, against the
 #           mutated copy; the matching probes must fail.
 # /run is noexec, as on Ubuntu 24.04.
-# Extra podman run flags: ISO_PODMAN_FLAGS. Names: ISO_ID (default the task id).
+# Extra podman run flags: ISO_PODMAN_FLAGS. On an SELinux host the sandbox tests
+# need "--security-opt label=disable --security-opt unmask=/proc/*", or bwrap
+# cannot mount /proc in this container. For this throwaway container only.
+# Names: ISO_ID (default the task id).
 # Every container and image name carries the id; all are removed on exit.
 set -euo pipefail
 SRC="$(cd "$1" && pwd)"
