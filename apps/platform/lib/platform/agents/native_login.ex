@@ -538,6 +538,12 @@ defmodule Platform.Agents.NativeLogin do
   It is one value for every Claude model, and it reaches an agent only when
   core next starts or restarts it. Only the minted-key branch carries it, as
   with `ENABLE_TOOL_SEARCH`.
+
+  Measured with Claude Code 2.1.354 and a scripted gateway, at 32,000 and at
+  16,384: after an answer cut at the limit, Claude Code goes on by itself, in
+  text, in a thought and in a file write (nothing is written from a cut call),
+  and never raises the value. It stops with an error after four cut answers in
+  a row. Both values passed, so the lower one is set.
   """
   @spec metered_env(Agent.t()) :: %{optional(String.t()) => String.t()}
   def metered_env(%Agent{} = agent) do
