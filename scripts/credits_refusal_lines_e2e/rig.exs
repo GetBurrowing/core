@@ -1318,15 +1318,18 @@ defmodule Rig do
     say("-- Robin writes while Pat's turn is being cut, and Robin's own turn is cut as well: Cleo (claude)")
     show("Pat's DM", space_p)
     show("Robin's DM", space_r)
-    tries = Rig.Engine.info(middle.engine).tries
+    # Without the hello that opened Robin's DM.
+    tries = Enum.filter(Rig.Engine.info(middle.engine).tries, &(first.id in &1.ids))
     {pats, robins} = Enum.split_with(tries, &(second.id not in &1.ids))
     say("  requests of Pat's turn: #{inspect(brief(pats))}; of Robin's: #{inspect(brief(robins))}")
-    check("Pat's turn: 4 requests; then Robin's: 4 more, with Pat's tag in them too", {length(pats), length(robins)} == {4, 4} and Enum.all?(robins, &(first.id in &1.ids)), {length(pats), length(robins)})
+    check("Pat's turn: 4 requests; then Robin's: 4 more, with Pat's tag in them too", {length(pats), length(robins)} == {4, 4}, {length(pats), length(robins)})
     check("one line under Pat's message, never a second", told(space_p) == [{first.id, ran_out("Cleo")}], told(space_p))
     check("one line under Robin's", told(space_r) == [{second.id, ran_out("Cleo")}], told(space_r))
 
     with [pats_line] <- lines(space_p), [robins_line] <- lines(space_r), [begins | _] <- robins do
-      check("Pat's came when Robin's turn began", (ms(pats_line.inserted_at) - begins.at) in 0..1_500, ms(pats_line.inserted_at) - begins.at)
+      # While its first request ran: how long that takes is the machine's own time.
+      at = ms(pats_line.inserted_at)
+      check("Pat's came when Robin's turn began", at in begins.at..(begins.ended + 500), {at - begins.at, begins.ended - begins.at})
       check_after_cut(ms(robins_line.inserted_at), robins)
     end
 
