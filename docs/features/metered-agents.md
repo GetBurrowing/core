@@ -29,6 +29,31 @@ Claude Code (agent, ANTHROPIC_BASE_URL=<core>/api/agents/llm, brk_ key)
 * The relay rewrites the request's `model` to the agent's chosen model, so
   cost is pinned to what the picker showed.
 
+## Leaving credits
+
+How an agent runs and who pays for it are one choice (task 01a29eec). Replacing
+how an existing agent runs takes it off agent credits, and choosing credits
+writes the setting again. `NativeAgents.leave_credits/1` does it in one
+transaction on the locked agent row: it drops the whole `metadata["usage"]` map
+and revokes the relay key. It never asks the gateway, so it also works while
+credits are off or suspended, or the install is unlinked.
+
+* `Federation.provision_agent_runtime/3` calls it for every existing agent it
+  gives a runtime: the owner's own login, and "Connect an agent you run".
+  `NativeAgents.connect/3` then writes the setting and mints a key only when
+  credits were chosen.
+* `NativeLogin.metered?/1` is the one question asked by the start environment,
+  by the relay's key check, and by whatever writes to the setting. A mint or a
+  guard pause that began before the switch writes nothing after it.
+* From the commit on, every new relay call with the old key gets the usual 401
+  and makes no gateway call. A call admitted before the commit finishes and is
+  charged once.
+* A restart, a retry, a stop and start, and an agent host that reconnects are
+  not a new choice: a credits agent stays on credits.
+
+Agents that an earlier release left on credits are not changed: a person has to
+choose.
+
 ## Token rule
 
 The `bgw_` token is never exposed through any Burrow surface; if an agent

@@ -50,8 +50,9 @@ defmodule Platform.Agents.NativeAgents do
 
   require Logger
 
-  alias Platform.Agents.{Agent, AgentRuntime, Manners, MemoryContext, WorkspaceFile}
+  alias Platform.Agents.{Agent, AgentRuntime, Manners, MemoryContext, NativeLogin, WorkspaceFile}
   alias Platform.Federation
+  alias Platform.Hosting.AgentUsage.RelayKey
   alias Platform.Repo
   alias Platform.Tenancy
 
@@ -252,6 +253,9 @@ defmodule Platform.Agents.NativeAgents do
   stored IDENTITY and SOUL inlined. `attrs` takes `harness` (default
   `"claude_code"`) or `usage: :metered` with `model`, as `create/3`.
 
+  No `usage` means the owner's own login: provisioning has already taken the
+  agent off agent credits (`leave_credits/1`), whatever it ran on before.
+
   Returns `{:ok, agent, runtime}` or `{:error, reason}`; nothing persists
   on an error.
   """
@@ -278,7 +282,7 @@ defmodule Platform.Agents.NativeAgents do
                  agent,
                  runtime_attrs
                ),
-             {:ok, agent} <- put_usage(agent, usage),
+             {:ok, agent} <- if(usage, do: put_usage(agent, usage), else: {:ok, agent}),
              :ok <- seed_runtime_files(agent, harness, stored_character_files(agent)),
              {:ok, agent} <- mint_relay_key(agent, usage),
              {:ok, _event} <- record_created(agent, runtime, actor_id, "character") do
@@ -310,13 +314,69 @@ defmodule Platform.Agents.NativeAgents do
        else: :ok
   end
 
-  defp put_usage(agent, nil), do: {:ok, agent}
-
   defp put_usage(agent, usage) do
     agent
     |> Agent.changeset(%{metadata: Map.put(agent.metadata || %{}, "usage", usage)})
     |> Repo.update()
   end
+
+  @doc """
+  Take `agent` off agent credits (task 01a29eec): drop the whole
+  `metadata["usage"]` map and revoke its relay key, in one transaction. From
+  the commit on, the next start runs on the owner's own login and the relay
+  refuses the key the agent held.
+
+  How an agent runs and who pays for it are one choice, so whatever replaces
+  how an existing agent runs calls this first, and choosing credits writes the
+  setting again. `Platform.Federation.provision_agent_runtime/3` does so for
+  every way to connect an agent.
+
+  Works from the locked row, never from the struct passed in; use the agent it
+  returns, because the old struct still carries the setting. Never asks whether
+  credits are available: leaving them must also work while they are off,
+  suspended, or the install is unlinked.
+
+  `:left` when the row was on credits, `:not_on_credits` when it was not (a
+  leftover without a mode is removed all the same). On `{:error, reason}`
+  nothing changed.
+  """
+  @spec leave_credits(Agent.t()) ::
+          {:ok, :left | :not_on_credits, Agent.t()} | {:error, term()}
+  def leave_credits(%Agent{} = agent) do
+    Repo.transaction(fn ->
+      with %Agent{} = row <- lock_row(agent) || {:error, :not_found},
+           {:ok, agent} <- drop_usage(row),
+           :ok <- RelayKey.revoke(agent) do
+        {if(NativeLogin.metered?(row), do: :left, else: :not_on_credits), agent}
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+    |> case do
+      {:ok, {left, agent}} -> {:ok, left, agent}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # `change/2`, not `Agent.changeset/2`: a field that no longer validates must
+  # not keep an agent on credits.
+  defp drop_usage(%Agent{metadata: %{"usage" => _} = metadata} = agent) do
+    agent
+    |> Ecto.Changeset.change(metadata: Map.delete(metadata, "usage"))
+    |> Repo.update()
+  end
+
+  defp drop_usage(agent), do: {:ok, agent}
+
+  @doc """
+  `agent`'s row as it is now, locked until the caller's transaction ends, or
+  nil when it is gone. Everything that writes `metadata["usage"]` onto an
+  existing agent reads it through this, so a struct loaded before the agent
+  left credits cannot write the setting back.
+  """
+  @spec lock_row(Agent.t()) :: Agent.t() | nil
+  def lock_row(%Agent{id: id}),
+    do: Repo.one(from(a in Agent, where: a.id == ^id, lock: "FOR UPDATE"))
 
   @doc """
   Re-inline a character agent's IDENTITY and SOUL into the instructions
@@ -364,7 +424,7 @@ defmodule Platform.Agents.NativeAgents do
   defp mint_relay_key(agent, nil), do: {:ok, agent}
 
   defp mint_relay_key(agent, _usage) do
-    case Platform.Hosting.AgentUsage.RelayKey.mint(agent) do
+    case RelayKey.mint(agent) do
       {:ok, _key, agent} -> {:ok, agent}
       {:error, reason} -> {:error, reason}
     end
