@@ -53,12 +53,55 @@ defmodule Platform.Chat.ReplyFailure do
 
   ## Dedupe
 
-  At most one notice per `(agent_id, message_id)`, and at most one per agent
-  inside the dedupe window (`REPLY_FAILURE_NOTICE_DEDUPE_S`, default 300 s,
-  read per call). A Voice turn (`voice_turn?/1`) skips the agent window:
-  its waiters end the turn only on the notice (task 01a2239d stage 6). The state is ephemeral (`Platform.Chat.ReplyFailure.Dedupe`,
-  ETS, per node): a restart may let one extra notice through, which is the
-  cheaper failure.
+  At most one notice per `(agent_id, message_id)`, always, whichever path
+  posts it: a refused model call, the watchdog and the agent host all claim
+  the same key.
+
+  By default there is also at most one per agent inside the dedupe window
+  (`REPLY_FAILURE_NOTICE_DEDUPE_S`, default 300 s, read per call), across all
+  people and spaces. THE REASON FOR THAT LIMIT: without it an agent that is
+  down posts a notice under every message in a busy channel, including the
+  many that nobody addressed to it.
+
+  Three kinds of notice skip the window and are claimed per message only,
+  because each has a person waiting for that answer:
+
+    * a Voice turn (`voice_turn?/1`): its waiters end the turn only on the
+      notice (task 01a2239d stage 6);
+    * `needs_login` for an addressed delivery (task 01a27560 stage 2, below);
+    * a refused model call (`usage_causes/0`) for an addressed delivery of a
+      message A PERSON WROTE (task 01a29c15). Everyone who addressed the agent
+      gets the line under their own message, however soon after another.
+
+  "Addressed" is the routing reason (`addressed_reason?/1`), not the kind of
+  space: a DM, an @-mention, a reply to the agent, a post in a thread it
+  started, or a channel whose policy picked it. One message naming several
+  agents gets one line per agent. Ambient deliveries keep the window.
+
+  AGENTS ADDRESSING AGENTS keep the window too. Who wrote the message is read
+  from its participant row, never from the author snapshot, which callers can
+  set. So two failing agents that message each other cause at most one line
+  per agent per window, however many messages they send, and a line wakes
+  nobody (see "Not routed"). System authors (inbound email, a peer install)
+  count as agents here, and so does a message whose participant is gone.
+
+  The state is ephemeral (`Platform.Chat.ReplyFailure.Dedupe`, ETS, per node).
+  A restart may let one extra notice through for a message already told, and
+  forgets which messages were waiting, so a message in flight may get no line
+  from a refused call. Both are the cheaper failure.
+
+  ## A refused model call (task 01a29c15)
+
+  Every delivery is kept as a waiting record with its routing reason
+  (`remember_delivery/1`), not only the agent's last one. `note_carried/2`
+  stamps the records of the messages a model call carried, and
+  `notify_refused/4` posts the line for each waiting message a refused call
+  belongs to.
+
+  For this path a message is ANSWERED when the agent posted in its space after
+  a model call first carried it. A post made before that answers something
+  else: a reply to message 1 can land after message 2 arrived. A message no
+  call has carried is unanswered.
 
   ## Declined chat (task 01a1b20f)
 
@@ -109,7 +152,7 @@ defmodule Platform.Chat.ReplyFailure do
   alias Platform.AgentHost
   alias Platform.Agents.{Agent, AgentRuntime}
   alias Platform.Chat
-  alias Platform.Chat.{Message, Space}
+  alias Platform.Chat.{Message, Participant, Space}
   alias Platform.Chat.ReplyFailure.{Dedupe, Watchdog}
   alias Platform.Chat.PubSub, as: ChatPubSub
   alias Platform.Federation
@@ -201,20 +244,25 @@ defmodule Platform.Chat.ReplyFailure do
 
   def notify(_context, _reason), do: {:error, :invalid_context}
 
-  # A Voice turn is claimed per message: the Voice tab, the native poll and
-  # the front door's hop waiter end a failed turn only on this notice, so the
-  # per-agent window would leave a second person's turn waiting 45-60 s, or
-  # forever on the native poll (task 01a2239d stage 6, review finding 2).
-  # An expired sign-in addressed by a person is claimed per message too: it
-  # is a standing state, and a second person addressing the agent inside the
-  # window must still be told (task 01a27560 stage 2). Other chat, ambient
-  # deliveries included, keeps the window, which stops a down agent from
-  # posting a notice under every message in a busy channel.
+  # Per message, or per agent window: the moduledoc's Dedupe section has the
+  # rule and its reasons.
   defp claim(%Agent{id: agent_id}, %Message{id: message_id} = message, cause, context) do
-    if voice_turn?(message) or (cause == :needs_login and addressed_reason?(context[:reason])),
-      do: Dedupe.claim_per_message(agent_id, message_id),
-      else: Dedupe.claim(agent_id, message_id, dedupe_window_ms())
+    if voice_turn?(message) or
+         (addressed_reason?(context[:reason]) and per_message_cause?(cause, message)),
+       do: Dedupe.claim_per_message(agent_id, message_id),
+       else: Dedupe.claim(agent_id, message_id, dedupe_window_ms())
   end
+
+  defp per_message_cause?(:needs_login, _message), do: true
+  defp per_message_cause?(cause, message) when cause in @usage_causes, do: from_person?(message)
+  defp per_message_cause?(_cause, _message), do: false
+
+  # The participant ROW, never the message's author snapshot, which callers
+  # can set.
+  defp from_person?(%Message{participant_id: participant_id}) when is_binary(participant_id),
+    do: match?(%Participant{participant_type: "user"}, Chat.get_participant(participant_id))
+
+  defp from_person?(_message), do: false
 
   @doc """
   True for a Voice turn: a message spoken on the device (`input:
@@ -304,9 +352,11 @@ defmodule Platform.Chat.ReplyFailure do
 
   @doc """
   Remember that `context`'s message was delivered to the agent's runtime, so
-  a failure the agent host observes afterwards can still be reported for it
-  (`notify_pending/1`). Only the last delivery per agent is kept, for
-  `Dedupe.pending_ttl_ms/0`.
+  a failure observed afterwards can still be reported for it. Two records:
+  the agent's last delivery, for what the agent host observes
+  (`notify_pending/1`, `Dedupe.pending_ttl_ms/0`), and one per message, with
+  `context.reason`, for refused model calls (`notify_refused/4`,
+  `Dedupe.waiting_ttl_ms/0`).
 
   The no-reply watchdog is armed only when `context.reason` says a person
   addressed the agent (`addressed_reason?/1`); an ambient delivery is
@@ -314,11 +364,10 @@ defmodule Platform.Chat.ReplyFailure do
   """
   @spec remember_delivery(map()) :: :ok
   def remember_delivery(%{agent: %Agent{id: agent_id}, message: %Message{} = message} = context) do
-    :ok =
-      Dedupe.put_pending(agent_id, %{
-        message_id: message.id,
-        agent_participant_id: context_participant(context)
-      })
+    delivery = %{message_id: message.id, agent_participant_id: context_participant(context)}
+
+    :ok = Dedupe.put_pending(agent_id, delivery)
+    :ok = Dedupe.put_waiting(agent_id, Map.put(delivery, :reason, context[:reason]))
 
     _ = Watchdog.arm(context)
     :ok
@@ -409,6 +458,97 @@ defmodule Platform.Chat.ReplyFailure do
   end
 
   def notify_pending(_agent_id, _cause, _details), do: :none
+
+  @doc """
+  Note that a model call of `agent_id` carried `message_ids`, so what the
+  agent posts from now on can answer them. Cheap: one ETS lookup per id. Ids
+  that are not waiting are ignored.
+  """
+  @spec note_carried(binary(), [binary()]) :: :ok
+  def note_carried(agent_id, message_ids) when is_binary(agent_id) and is_list(message_ids),
+    do: Dedupe.mark_seen(agent_id, message_ids)
+
+  @doc """
+  Post the notice for each waiting message that a refused model call of
+  `agent_id` belongs to, newest first. `cause` is one of `usage_causes/0`.
+
+  `scope` is `{:carried, message_ids}` for the messages the call carried (none
+  when the list is empty: the call was the agent's own work), or `:all` when
+  no call of this agent can succeed, so the refusal is true for every waiting
+  message. The records in scope are consumed, so the harness's retries post
+  nothing more; answered ones get no line (see the moduledoc). Who gets a line
+  inside the dedupe window is `notify/2`'s rule. No message is re-sent.
+
+  `details` is what `metadata["usage"]` stores, so the line each viewer reads
+  is rendered for THEIR role later (`PlatformWeb.AgentUsageCopy.refusal/4`);
+  never a secret. It may be a zero-arity function, called at most once and
+  only when an unanswered message is left to tell.
+
+  Returns `notify/2`'s results. Never raises, and one message that fails does
+  not stop the others.
+  """
+  @spec notify_refused(
+          binary(),
+          cause(),
+          map() | (-> map()),
+          {:carried, [binary()]} | :all
+        ) :: [{:ok, Message.t()} | :deduped | :skipped | {:error, term()}]
+  def notify_refused(agent_id, cause, details, scope)
+      when is_binary(agent_id) and cause in @usage_causes and
+             (is_map(details) or is_function(details, 0)) do
+    waiting =
+      for record <- Dedupe.take_waiting(agent_id, scope),
+          {:ok, agent, message} <- [still_waiting(agent_id, record)] do
+        %{
+          agent: agent,
+          message: message,
+          agent_participant_id: record.agent_participant_id,
+          reason: record.reason
+        }
+      end
+
+    if waiting == [] do
+      []
+    else
+      details = refusal_details(agent_id, details)
+      Enum.map(waiting, &notify(&1, {:usage, cause, details}))
+    end
+  rescue
+    error ->
+      Logger.warning(
+        "[ReplyFailure] notify_refused failed for agent=#{agent_id}: #{Exception.message(error)}"
+      )
+
+      []
+  end
+
+  def notify_refused(_agent_id, _cause, _details, _scope), do: []
+
+  # One message whose lookup fails must not lose the others their line.
+  defp still_waiting(agent_id, %{message_id: message_id, seen_at: seen_at}) do
+    unanswered(agent_id, message_id, seen_at)
+  rescue
+    error ->
+      Logger.warning(
+        "[ReplyFailure] could not read waiting message=#{message_id} for agent=#{agent_id}: #{Exception.message(error)}"
+      )
+
+      :none
+  end
+
+  # The details only refine the line, so people are told without them too.
+  defp refusal_details(_agent_id, details) when is_map(details), do: details
+
+  defp refusal_details(agent_id, details) do
+    details.()
+  rescue
+    error ->
+      Logger.warning(
+        "[ReplyFailure] could not read refusal details for agent=#{agent_id}: #{Exception.message(error)}"
+      )
+
+      %{}
+  end
 
   @doc """
   The no-reply watchdog's verdict for one delivered message
@@ -672,20 +812,32 @@ defmodule Platform.Chat.ReplyFailure do
   # `agent_id` may come off the agent host's channel payload, so it is checked
   # before it reaches Agent's strict UUIDv7 PK; `message_id` is always read
   # back from a delivery `remember_delivery/1` recorded off a loaded message.
-  defp unanswered(agent_id, message_id) when is_binary(agent_id) and is_binary(message_id) do
+  #
+  # `since` is the time after which a post by the agent counts as the answer:
+  # by default when the message was sent; for a refused model call when a call
+  # first carried it, or nil when none did and so nothing answers it.
+  defp unanswered(agent_id, message_id, since \\ :sent)
+
+  defp unanswered(agent_id, message_id, since)
+       when is_binary(agent_id) and is_binary(message_id) do
     with true <- Platform.UUID.valid?(agent_id),
          %Agent{} = agent <- Repo.get(Agent, agent_id),
          %Message{} = message <- Repo.get(Message, message_id),
-         false <- answered?(agent, message) do
+         false <- answered?(agent, message, since) do
       {:ok, agent, message}
     else
       _ -> :none
     end
   end
 
-  defp unanswered(_agent_id, _message_id), do: :none
+  defp unanswered(_agent_id, _message_id, _since), do: :none
 
-  defp answered?(%Agent{id: agent_id}, %Message{space_id: space_id, inserted_at: at}) do
+  defp answered?(_agent, _message, nil), do: false
+
+  defp answered?(agent, %Message{inserted_at: sent_at} = message, :sent),
+    do: answered?(agent, message, sent_at)
+
+  defp answered?(%Agent{id: agent_id}, %Message{space_id: space_id}, at) do
     Repo.exists?(
       from(m in Message,
         where:

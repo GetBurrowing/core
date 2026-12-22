@@ -1193,7 +1193,7 @@ defmodule Platform.RepoLookupBoundaryTest do
     {"platform/chat/reply_failure.ex", :get, "Agent", 1, :must_cast,
      "task 01a10322 stage 7. `unanswered/2`'s `agent_id` is, via `notify_pending/1`, the `agent_id` of the agent host's `agent.state` channel payload (and, via `no_response/1`, a watchdog entry built off a loaded `%Agent{}`). Guarded with `Platform.UUID.valid?/1` at the head of the same `with`, falling into its `:none` return instead of raising"},
     {"platform/chat/reply_failure.ex", :get, "Message", 1, :safe_internal,
-     "task 01a10322 stage 7. `message_id` is read back from `Dedupe.take_pending/1` or a `Watchdog` entry, whose only writer, `remember_delivery/1`, stores `message.id` off a loaded `%Message{}`"},
+     "task 01a10322 stage 7. `message_id` is read back from `Dedupe.take_pending/1`, `Dedupe.take_waiting/2` (task 01a29c15) or a `Watchdog` entry, whose only writer, `remember_delivery/1`, stores `message.id` off a loaded `%Message{}`. The ids a caller passes to `notify_refused/4` only select among those stored records"},
     {"platform/chat/reply_failure.ex", :get, "Platform.Tasks.Task", 1, :must_cast,
      "the busy line's activity (`task_title/1`): `task_id` is the `task_id` argument of an agent's tool call, recorded by `Watchdog.activity/2` from a runtime `tool_call` frame or an MCP `tools/call`, so agent-supplied. Guarded with `Platform.UUID.valid?/1` in the same function, returning nil (the line falls back to the tool name) instead of raising"},
     {"platform/chat/reply_failure.ex", :platform_uuid_guard, "-", 2, :safe_internal,
