@@ -348,7 +348,6 @@ defmodule Platform.Agents.NativeLoginTest do
           name: "Anthropic API key"
         )
 
-
       for mode <- ["api_key", "operator"] do
         Application.put_env(:platform, :native_agent_login, mode)
         env = NativeLogin.start_env(Repo.reload!(agent))
