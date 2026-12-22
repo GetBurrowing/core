@@ -11,11 +11,11 @@ defmodule PlatformWeb.ControlCenter.LeaveCreditsLiveTest do
 
   Mutants these name:
 
-    * M1 leave `metadata["usage"]` in place -> T1;
+    * M1 leave `metadata["usage"]` in place -> T1, T2;
     * M2 do not revoke the relay key -> T1, T3;
     * M3 leave credits in `NativeAgents.connect/3` instead of in
       `Federation.provision_agent_runtime/3` -> T3;
-    * M4 link the caller's agent, not the one that left credits -> T3;
+    * M4 link the caller's agent, not the one that left credits -> T3, T5;
     * M5 ask whether credits are available before leaving them -> T1;
     * M6 let `RelayKey.verify/1` skip the credits check -> T6;
     * M7 mint without the credits check -> T7;
@@ -109,8 +109,11 @@ defmodule PlatformWeb.ControlCenter.LeaveCreditsLiveTest do
     connect_on_page(conn, admin, agent, "install")
     assert_refused_everywhere(old_key)
 
+    # Nor does it hold another one: any key it was started with counts.
+    started_with = pushed_env("agent.start", agent)["ANTHROPIC_API_KEY"]
+
     credits_on!()
-    assert_refused_everywhere(old_key)
+    for key <- [old_key, started_with], key, do: assert_refused_everywhere(key)
     assert AgentGuard.window_spend(agent.id) == 0
   end
 
