@@ -9,7 +9,7 @@ defmodule Platform.Chat.ReplyFailure do
   into the space, authored by the space's system participant, with metadata
 
       %{"kind" => "reply_failure", "agent_id" => ..., "message_id" => ...,
-        "cause" => "needs_login" | "stopped" | "crashed" | "unknown"}
+        "cause" => "needs_login" | "stopped" | "crashed" | "unknown" | ...}
 
   and the two lines of copy from the design canvas
   (01a10325-8f2d-7001-b858-b92639451ceb), verbatim:
@@ -71,7 +71,8 @@ defmodule Platform.Chat.ReplyFailure do
     * `needs_login` for an addressed delivery (task 01a27560 stage 2, below);
     * a refused model call (`usage_causes/0`) for an addressed delivery of a
       message A PERSON WROTE (task 01a29c15). Everyone who addressed the agent
-      gets the line under their own message, however soon after another.
+      gets the line under their own message, however soon after another. The
+      same holds for a FAILED model call (task 01a29c1b), whatever its cause.
 
   "Addressed" is the routing reason (`addressed_reason?/1`), not the kind of
   space: a DM, an @-mention, a reply to the agent, a post in a thread it
@@ -84,6 +85,23 @@ defmodule Platform.Chat.ReplyFailure do
   per agent per window, however many messages they send, and a line wakes
   nobody (see "Not routed"). System authors (inbound email, a peer install)
   count as agents here, and so does a message whose participant is gone.
+
+  CLAIMED IS NOT TOLD (task 01a29c1b). A claim only says who may post. The
+  window can hold the line back after the message was claimed, and a post can
+  fail after it, so a claimed message may have no line. `notify/2` therefore
+  marks a message TOLD (`Dedupe.mark_told/3`) once its line is posted, and
+  only that ends "is busy" for it: its watch is dropped, and no later check or
+  running verdict says busy because of it. Someone whose line was held back
+  still reads busy, which is all they see.
+
+  THE ORDER THAT MAKES THIS SAFE. `notify/2` posts, marks told, drops the
+  watch, and THEN broadcasts `busy: nil`. `busy/3` broadcasts busy and THEN
+  reads the mark. If that read finds the mark, `busy/3` broadcasts nil itself.
+  If it does not, the mark was written after the read, so `notify/2`'s nil
+  comes after the busy broadcast. Either way nil is the last word. The
+  watchdog's own entry follows the same rule: its `{:busy, ...}` cast reads
+  the mark, and `settle/2` is cast after the mark is written. This holds on
+  one node, which is the scope of the dedupe state and the watches.
 
   The state is ephemeral (`Platform.Chat.ReplyFailure.Dedupe`, ETS, per node).
   A restart may let one extra notice through for a message already told, and
@@ -106,6 +124,27 @@ defmodule Platform.Chat.ReplyFailure do
   A REACTION ANSWERS TOO, on this path only: an agent often acknowledges a
   message with an emoji and no post. Its own live reaction on that very
   message counts; one it removed, or anybody else's, does not.
+
+  ## A failed model call (task 01a29c1b)
+
+  A refusal is final at the first try. A failure is not: Claude Code retries it,
+  and `Platform.Chat.ReplyFailure.FailedCalls` finds out when that is over.
+  `notify_failed_call/4` then posts the line, with the same records, the same
+  idea of ANSWERED and the same one claim per message as a refused call. Two
+  causes, both with their existing words: `gateway_provider_unavailable` when
+  the model service is at fault, else `unknown`. The provider's own text never
+  gets here.
+
+  ## An answer that was cut off (task 01a29e0c)
+
+  The model ran out of room before it finished, several times, and Claude Code
+  gave up. `FailedCalls` finds that out too. The cause is `answer_cut_off` and
+  the notice is ONE line, `answer_cut_off_line/1`, without the headline: nothing
+  is broken, and "couldn't reply, something went wrong" makes people send the
+  same message again, at the same cost. It is not one of `usage_causes/0`.
+
+  Known and accepted: ANSWERED is the rule above here too. An agent that first
+  posts "On it" and then runs out of room has replied, so there is no line.
 
   ## Declined chat (task 01a1b20f)
 
@@ -183,7 +222,7 @@ defmodule Platform.Chat.ReplyFailure do
   # read as `agent_usage_off`.
   @usage_causes ~w(monthly_cap_reached out_of_credits price_not_configured
                    gateway_provider_unavailable agent_paused agent_usage_off)a
-  @causes ~w(needs_login stopped crashed unknown)a ++ @usage_causes
+  @causes ~w(needs_login stopped crashed unknown answer_cut_off)a ++ @usage_causes
   @default_dedupe_s 300
   @default_auth_recheck_s 300
 
@@ -192,6 +231,7 @@ defmodule Platform.Chat.ReplyFailure do
           | :stopped
           | :crashed
           | :unknown
+          | :answer_cut_off
           | :monthly_cap_reached
           | :out_of_credits
           | :price_not_configured
@@ -227,11 +267,17 @@ defmodule Platform.Chat.ReplyFailure do
       else
         cause = cause_for(agent, reason)
 
-        case claim(agent, message, cause, context) do
+        case claim(agent, message, cause, context, reason) do
           :ok -> post(agent, message, cause, detail(reason), usage_details(reason))
           :duplicate -> :deduped
         end
       end
+
+    # Told, not claimed, and marked before `stop_typing/2` clears busy: the
+    # moduledoc's Dedupe section has the reason for both. A duplicate of a
+    # told message settles its watch too: a redelivery arms a new one.
+    if match?({:ok, _notice}, result), do: Dedupe.mark_told(agent.id, message.id)
+    if Dedupe.told?(agent.id, message.id), do: Watchdog.settle(agent.id, message.id)
 
     # Whatever happened to the notice, this agent is not replying to this
     # message, so its typing indicator goes.
@@ -250,12 +296,15 @@ defmodule Platform.Chat.ReplyFailure do
 
   # Per message, or per agent window: the moduledoc's Dedupe section has the
   # rule and its reasons.
-  defp claim(%Agent{id: agent_id}, %Message{id: message_id} = message, cause, context) do
+  defp claim(%Agent{id: agent_id}, %Message{id: message_id} = message, cause, context, reason) do
     if voice_turn?(message) or
-         (addressed_reason?(context[:reason]) and per_message_cause?(cause, message)),
+         (addressed_reason?(context[:reason]) and per_message?(reason, cause, message)),
        do: Dedupe.claim_per_message(agent_id, message_id),
        else: Dedupe.claim(agent_id, message_id, dedupe_window_ms())
   end
+
+  defp per_message?({:failed_call, _, _}, _cause, message), do: from_person?(message)
+  defp per_message?(_reason, cause, message), do: per_message_cause?(cause, message)
 
   defp per_message_cause?(:needs_login, _message), do: true
   defp per_message_cause?(cause, message) when cause in @usage_causes, do: from_person?(message)
@@ -313,6 +362,11 @@ defmodule Platform.Chat.ReplyFailure do
   @doc "The text of the declined-chat notice."
   @spec chat_declined_line(String.t()) :: String.t()
   def chat_declined_line(name), do: "#{name} doesn't take chat messages."
+
+  @doc "The whole text of the notice for an answer that was cut off."
+  @spec answer_cut_off_line(String.t()) :: String.t()
+  def answer_cut_off_line(name),
+    do: "#{name} ran out of room before finishing an answer. Try asking for one part at a time."
 
   @doc "True for a declined-chat notice (see `chat_declined/1`)."
   @spec chat_declined?(Message.t() | map()) :: boolean()
@@ -461,16 +515,7 @@ defmodule Platform.Chat.ReplyFailure do
   def notify_refused(agent_id, cause, details, scope)
       when is_binary(agent_id) and cause in @usage_causes and
              (is_map(details) or is_function(details, 0)) do
-    waiting =
-      for record <- Dedupe.take_waiting(agent_id, scope),
-          {:ok, agent, message} <- [still_waiting(agent_id, record)] do
-        %{
-          agent: agent,
-          message: message,
-          agent_participant_id: record.agent_participant_id,
-          reason: record.reason
-        }
-      end
+    waiting = take_unanswered(agent_id, scope)
 
     if waiting == [] do
       []
@@ -488,6 +533,54 @@ defmodule Platform.Chat.ReplyFailure do
   end
 
   def notify_refused(_agent_id, _cause, _details, _scope), do: []
+
+  @doc """
+  Post the notice for each of `message_ids` that still waits for `agent_id`,
+  whose model call failed for good (`Platform.Chat.ReplyFailure.FailedCalls`).
+  Consumes the records, as `notify_refused/4` does. `details` holds our own code
+  and the provider's name, never the provider's text. Never raises.
+  """
+  @spec notify_failed_call(binary(), cause(), map(), [binary()]) ::
+          [{:ok, Message.t()} | :deduped | :skipped | {:error, term()}]
+  def notify_failed_call(agent_id, cause, details, message_ids)
+      when is_binary(agent_id) and cause in @causes and is_map(details) and is_list(message_ids) do
+    for context <- take_unanswered(agent_id, {:carried, message_ids}),
+        do: notify(context, {:failed_call, cause, details})
+  rescue
+    error ->
+      Logger.warning(
+        "[ReplyFailure] notify_failed_call failed for agent=#{agent_id}: #{Exception.message(error)}"
+      )
+
+      []
+  end
+
+  @doc """
+  Those of `message_ids` that wait for `agent_id` and that it has not answered,
+  by the rule for model calls (see the moduledoc). Consumes nothing, never raises.
+  """
+  @spec still_waiting_ids(binary(), [binary()]) :: [binary()]
+  def still_waiting_ids(agent_id, message_ids) when is_binary(agent_id) do
+    for record <- Dedupe.waiting(agent_id, message_ids),
+        {:ok, _agent, _message} <- [still_waiting(agent_id, record)],
+        do: record.message_id
+  rescue
+    # The table is gone while its owner restarts.
+    ArgumentError -> []
+  end
+
+  # The contexts for `notify/2`. The records are consumed, answered or not.
+  defp take_unanswered(agent_id, scope) do
+    for record <- Dedupe.take_waiting(agent_id, scope),
+        {:ok, agent, message} <- [still_waiting(agent_id, record)] do
+      %{
+        agent: agent,
+        message: message,
+        agent_participant_id: record.agent_participant_id,
+        reason: record.reason
+      }
+    end
+  end
 
   # One message whose lookup fails must not lose the others their line.
   defp still_waiting(agent_id, %{message_id: message_id, seen_at: seen_at}) do
@@ -556,8 +649,11 @@ defmodule Platform.Chat.ReplyFailure do
   (`{:busy, busy}`, see `busy_info/2`) and the watchdog keeps watching. A
   watch with `final: true` (the busy cap) posts the notice regardless.
 
+  A message that already has its failure line (`Dedupe.told?/3`) is over: busy
+  is cleared for the agent and the host is not asked anything.
+
   Returns what `notify/2` returns, `{:busy, busy}`, or `:none` when the
-  message was answered (or is gone).
+  message was answered, has its failure line, or is gone.
   """
   @spec no_response(map()) ::
           {:ok, Message.t()}
@@ -567,7 +663,16 @@ defmodule Platform.Chat.ReplyFailure do
           | :none
           | {:error, term()}
   def no_response(%{agent_id: agent_id, message_id: message_id} = watch) do
-    case unanswered(agent_id, message_id) do
+    waiting =
+      if Dedupe.told?(agent_id, message_id),
+        do: :told,
+        else: unanswered(agent_id, message_id)
+
+    case waiting do
+      :told ->
+        clear_busy(watch[:agent_participant_id], watch[:space_id])
+        :none
+
       {:ok, agent, message} ->
         context = %{
           agent: agent,
@@ -728,11 +833,18 @@ defmodule Platform.Chat.ReplyFailure do
       _ = ChatPubSub.broadcast_agent_busy(message.space_id, participant_id, busy)
     end
 
-    Logger.info(
-      "[ReplyFailure] native agent=#{agent.id} is busy (runtime connected); message=#{message.id} waits"
-    )
+    # Read again AFTER the broadcast: a line posted while this verdict ran has
+    # cleared busy already, and the broadcast above just brought it back.
+    if Dedupe.told?(agent.id, message.id) do
+      clear_busy(participant_id, message.space_id)
+      :none
+    else
+      Logger.info(
+        "[ReplyFailure] native agent=#{agent.id} is busy (runtime connected); message=#{message.id} waits"
+      )
 
-    {:busy, busy}
+      {:busy, busy}
+    end
   end
 
   defp clear_busy(participant_id, space_id)
@@ -859,6 +971,9 @@ defmodule Platform.Chat.ReplyFailure do
   # host observes (the agent itself is running fine).
   def cause_for(%Agent{}, {:usage, cause, _details}) when cause in @usage_causes, do: cause
 
+  # The same for a failed one, `:unknown` included.
+  def cause_for(%Agent{}, {:failed_call, cause, _details}) when cause in @causes, do: cause
+
   def cause_for(%Agent{} = agent, reason) do
     case observed_cause(agent) do
       nil -> fallback_cause(agent, reason)
@@ -893,6 +1008,7 @@ defmodule Platform.Chat.ReplyFailure do
   def cause_line(:needs_login, name), do: "#{name}'s Claude login has expired."
   def cause_line(:stopped, name), do: "#{name} is stopped."
   def cause_line(:crashed, name), do: "#{name} stopped unexpectedly while replying."
+  def cause_line(:answer_cut_off, name), do: answer_cut_off_line(name)
 
   # Metered usage (task 01a22e24 stage 3). Role-neutral lines, no amounts;
   # stage 4 renders the canvas's role-split copy.
@@ -957,17 +1073,19 @@ defmodule Platform.Chat.ReplyFailure do
   defp detail(:no_response), do: "no_response"
   defp detail(:auth_rejected), do: "auth_rejected"
   defp detail({:usage, _cause, _details}), do: "llm_relay"
+  defp detail({:failed_call, _cause, _details}), do: "llm_relay"
   defp detail(_reason), do: nil
 
-  defp usage_details({:usage, _cause, details}) when is_map(details) and details != %{},
-    do: details
+  defp usage_details({kind, _cause, details})
+       when kind in [:usage, :failed_call] and is_map(details) and details != %{},
+       do: details
 
   defp usage_details(_reason), do: nil
 
   defp post(%Agent{} = agent, %Message{} = message, cause, detail, usage) do
     post_system_line(
       message,
-      headline(agent.name) <> "\n" <> cause_line(cause, agent.name, usage),
+      notice_text(cause, agent.name, usage),
       %{
         "kind" => @kind,
         "agent_id" => agent.id,
@@ -978,6 +1096,11 @@ defmodule Platform.Chat.ReplyFailure do
       |> maybe_put("usage", usage)
     )
   end
+
+  defp notice_text(:answer_cut_off, name, _usage), do: answer_cut_off_line(name)
+
+  defp notice_text(cause, name, usage),
+    do: headline(name) <> "\n" <> cause_line(cause, name, usage)
 
   # Every notice is a `system` message from the space's system participant,
   # in the thread of the message it answers.

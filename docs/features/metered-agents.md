@@ -91,9 +91,10 @@ paused line are not sent again: people write again.
 | `price_not_configured` | 404 `not_found_error` | `price_not_configured` |
 | `gateway_provider_unavailable` | 503 `api_error` | `gateway_provider_unavailable` |
 | guard paused | 403 `permission_error` | `agent_paused` |
-| waiting after too many failed calls | the last call's own refusal from this table, else 503 `api_error`; always with `x-should-retry: false` | the same code's, else `gateway_provider_unavailable` |
+| waiting after too many failed calls | the last call's own refusal from this table, else 503 `api_error` | the same code's, else `gateway_provider_unavailable` |
 
-That is what Claude Code gets. Codex gets an empty, finished turn (HTTP 200) for
+That is what Claude Code gets, always with `x-should-retry: false`: the line is
+posted at the first try, so no later one may answer after it. Codex gets an empty, finished turn (HTTP 200) for
 every row, so it does not retry and burrow-cli posts nothing beside core's line.
 
 `reload_card_declined` is a notice only, never a refusal.
@@ -127,8 +128,65 @@ Each refusal posts one system line under every message the call belongs to
   before <Agent> could reply." under one message; a second person had read nothing
   after 35. Core waits 600 s for each try.
 
+### Failed calls (task 01a29c1b)
+
+A refusal is Burrow's word. A FAILED call is anything else that goes wrong: the
+gateway cannot be reached, a provider answers with an error, or an answer breaks
+off. Then a person reads one of two existing lines under their message:
+
+* "<Agent> can't reply right now: the model service is down." (or "<Provider>'s
+  model service", when the gateway names it): for an unreachable gateway, for
+  `provider_error` whatever its status, and for a provider's own 401, 402, 403,
+  408, 409, 429 or 5xx. A provider's 402 is about Burrow's account there. It
+  never reads as this install being out of credits.
+* "Something went wrong before <Agent> could reply.": for a provider's own 400,
+  404, 413 or 422, and for an answer that broke off.
+
+The provider's own words reach neither the chat, nor the line's metadata, nor
+core's log.
+
+**When it comes.** Claude Code tries again by itself, so a line at the first
+failure could stand above an answer. Measured on Claude Code 2.1.354 in the
+session our agents use: 11 tries over about 3 minutes for a 401, 429 or 5xx, at
+most 40 s apart; four at once for a 400; one for a 402 or 403. It stops at once on
+an answer with `x-should-retry: false`. So core's relay ends the tries itself
+(`Platform.Chat.ReplyFailure.FailedCalls`), and posts the line at that moment:
+
+| What the provider or gateway says | The line comes |
+| --- | --- |
+| 401, 402, 403: our key or account | at the first try |
+| 408, 409, 429, 5xx, unreachable | with the first try that fails 60 s or more after the outage began for this agent; or 60 s after the last try, if no more come |
+| a 200 that breaks off | 60 s after the last try: no header can follow the first bytes |
+| 400 and any other 4xx | 5 s after the last try: Claude Code changes the request and may succeed |
+
+* The minute belongs to the agent, not to the message. Messages that waited in
+  Claude Code's queue go out together when the failing turn ends, and get their
+  line at once. It begins with a failure of the service, never with a 400, and is
+  over after a success or a quiet minute.
+* The header goes only on the call that ends a turn somebody waits for. The
+  agent's own work keeps all its tries and gets no line. One exception: a 401, 402
+  or 403 from the provider always carries it, since no retry repairs our account.
+  Claude Code gets those three as a 502, because after a 401 its screen reads
+  "Please run /login" and the agent would be taken for one that must sign in.
+* Only calls with `tools` count. Claude Code's side requests (session titles) fail
+  on their own schedule.
+* Codex: core posts no line for a failed call. burrow-cli posts one itself, as the
+  agent, when the turn fails (since 0.33.0). A second one from core would be too
+  many.
+* The times are `config :platform, :reply_failure_engine_retry`.
+* Once a message has its line, "<Agent> is busy" is not said again because of it.
+  A message whose line was held back by the notice window still reads busy.
+
+**Known limits.** An unrelated post by the agent in the same space, after the
+model was given the message, still counts as the answer and hides a later
+failure. A message whose tag was lost in a compaction is left to the no-reply
+watchdog. If a future Claude Code ignores the header, an answer could follow the
+line: run cases 8 and 9 of the script below when the Claude Code or Codex pin
+changes.
+
 `scripts/credits-refusal-lines-e2e.sh` runs the whole path, post to line,
-against a stub gateway. `scripts/agent-guard-outage-e2e.sh` does it for an
+against a stub gateway; its cases 8 and 9 with the real Claude Code and Codex.
+`scripts/agent-guard-outage-e2e.sh` does it for an
 outage, with the real Codex, Claude Code and burrow-cli. Run it again when one of
 their versions in `services/agent-host/versions.env` changes: the limit's size and
 what people read rest on how those retry and what they post.
