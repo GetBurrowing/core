@@ -544,8 +544,10 @@ defmodule Platform.Agents.NativeLogin do
   Measured with Claude Code 2.1.354 and a scripted gateway, at 32,000 and at
   16,384: after an answer cut at the limit, Claude Code goes on by itself, in
   text, in a thought and in a file write (nothing is written from a cut call),
-  and never raises the value. It stops with an error after four cut answers in
-  a row. Both values passed, so the lower one is set.
+  and never raises the value. After four cut answers in a row it stops with an
+  error, but only while none of them holds a tool call: any `tool_use` block,
+  whole or cut, starts that count again, so cut file writes repeat without end.
+  Both values passed, so the lower one is set.
   """
   @spec metered_env(Agent.t()) :: %{optional(String.t()) => String.t()}
   def metered_env(%Agent{} = agent) do
