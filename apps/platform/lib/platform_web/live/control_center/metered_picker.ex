@@ -350,7 +350,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
       data-role="metered-picker"
     >
       <input type="hidden" name="native[usage]" value="metered" />
-      <label class="form-control">
+      <label class="form-control block">
         <span class="mb-1 text-sm font-semibold text-base-content">Name</span>
         <input
           type="text"
@@ -389,7 +389,9 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
         </p>
         <p :if={@picker.status == :failed} data-role="models-failed" class="text-sm text-base-content">
           Couldn't load models.
-          <button type="button" phx-click="metered_retry" class="btn btn-ghost btn-xs">Retry</button>
+          <button type="button" phx-click="metered_retry" class="btn btn-ghost btn-xs min-h-11">
+            Retry
+          </button>
         </p>
         <p :if={@picker.status == :none} data-role="models-none" class="text-sm text-base-content">
           {blocked_reason(@picker)}
@@ -421,16 +423,18 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
         type="button"
         phx-click="metered_own_login"
         data-role="own-login-link"
-        class="link text-xs text-subtle"
+        class="link min-h-11 text-xs text-subtle"
       >
         Use your own model subscription instead
       </button>
 
       <div class="flex justify-end gap-2">
-        <button type="button" phx-click="close_onboarding" class="btn btn-ghost">Cancel</button>
+        <button type="button" phx-click="close_onboarding" class="btn btn-ghost min-h-11">
+          Cancel
+        </button>
         <button
           type="submit"
-          class="btn btn-primary"
+          class="btn btn-primary min-h-11"
           data-role="create-agent"
           aria-disabled={@blocked && "true"}
           aria-describedby={@blocked && "metered-blocked"}

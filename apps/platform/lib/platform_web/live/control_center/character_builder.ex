@@ -594,7 +594,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
             <form
               :if={@phase == :pick_model}
               id="ba-models"
-              class="ba-fbody ba-ways"
+              class="ba-fbody ba-ways space-y-4"
               phx-change="pick_model"
               phx-submit="models_submit"
               phx-target={@myself}

@@ -190,7 +190,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
       <%= if @panel.status == :unavailable or (@mode == :postpaid and is_nil(Copy.spent(@balance))) do %>
         <p class="mt-2 text-sm text-base-content" data-role="agent-usage-unavailable">
           {Copy.unavailable_line(@mode || Map.get(@panel, :billing_mode, :unknown))}
-          <button type="button" phx-click="agent_usage_retry" class="btn btn-ghost btn-xs">
+          <button type="button" phx-click="agent_usage_retry" class="btn btn-ghost btn-xs min-h-11">
             Retry
           </button>
         </p>
@@ -257,7 +257,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             type="button"
             phx-click="agent_usage_open_limit"
             data-role="agent-usage-raise-limit"
-            class="btn btn-outline btn-sm"
+            class="btn btn-outline btn-sm min-h-11"
           >
             Raise limit
           </button>
@@ -267,7 +267,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             phx-submit="agent_usage_set_limit"
             class="space-y-2"
           >
-            <label class="form-control">
+            <label class="form-control block">
               <span class="mb-1 text-sm font-semibold text-base-content">Monthly limit</span>
               <span class="flex items-center gap-2">
                 <input
@@ -295,7 +295,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             >
               {@panel.limit_error}
             </p>
-            <button type="submit" class="btn btn-outline btn-sm">Save limit</button>
+            <button type="submit" class="btn btn-outline btn-sm min-h-11">Save limit</button>
           </form>
         </div>
 
@@ -337,7 +337,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
               type="button"
               phx-click="agent_usage_resume"
               phx-value-agent_id={agent.id}
-              class="btn btn-outline btn-xs"
+              class="btn btn-outline btn-xs min-h-11"
             >
               Resume
             </button>
