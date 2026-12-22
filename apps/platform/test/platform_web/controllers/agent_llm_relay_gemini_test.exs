@@ -20,14 +20,15 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
     * recognise the agent through `harness_for/1` -> "a host that is away does
       not cut a running agent off";
     * log the forwarded headers -> "no key or token is logged";
-    * wait less than the bridge does -> "the real limits".
+    * wait less than the bridge does -> "the real limits";
+    * lose the ids the request carried -> "each waiting person gets one line".
   """
   use PlatformWeb.ConnCase, async: false
 
   import ExUnit.CaptureLog
   import Platform.AgentUsageFixtures
+  import Platform.WaitingMessageFixtures
 
-  alias Platform.Chat
   alias Platform.Chat.ReplyFailure
   alias Platform.Chat.ReplyFailure.Dedupe
   alias Platform.Hosting.{AgentGuard, AgentUsage, UsageNotices}
@@ -59,6 +60,7 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
 
       Application.delete_env(:platform, :gemini_relay_limits)
       UsageNotices.reset_throttle()
+      Dedupe.reset()
     end)
 
     limits!(retry_delays_ms: [0, 0])
@@ -106,9 +108,9 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
     answer(502, if(status, do: Map.put(error, :provider_status, status), else: error))
   end
 
-  defp body do
+  defp body(text \\ "hi") do
     %{
-      "contents" => [%{"role" => "user", "parts" => [%{"text" => "hi"}]}],
+      "contents" => [%{"role" => "user", "parts" => [%{"text" => text}]}],
       "generationConfig" => %{"maxOutputTokens" => 16_384}
     }
   end
@@ -123,6 +125,10 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
     |> post(path, raw || Jason.encode!(body()))
   end
 
+  # The turn the bridge runs for `message`: its tag is in the request.
+  defp ask_about(key, message, path \\ @stream),
+    do: ask(key, path, message |> channel_tag() |> body() |> Jason.encode!())
+
   defp calls do
     receive do
       {:gateway_call, call} -> [call | calls()]
@@ -131,44 +137,8 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
     end
   end
 
-  defp pending_message!(agent) do
-    {:ok, space} =
-      Chat.create_space(%{
-        name: "Relay",
-        slug: "relay-#{System.unique_integer([:positive])}",
-        kind: "channel"
-      })
-
-    {:ok, person} =
-      Chat.add_participant(space.id, %{
-        participant_type: "user",
-        participant_id: Ecto.UUID.generate(),
-        display_name: "Alice",
-        joined_at: DateTime.utc_now()
-      })
-
-    {:ok, message} =
-      Chat.post_message(%{
-        space_id: space.id,
-        participant_id: person.id,
-        content_type: "text",
-        content: "hello there"
-      })
-
-    Dedupe.reset()
-    :ok = Dedupe.put_pending(agent.id, %{message_id: message.id, agent_participant_id: nil})
-    space
-  end
-
-  defp causes(space) do
-    for m <- Chat.list_messages(space.id, limit: 100), ReplyFailure.notice?(m) do
-      m.metadata["cause"]
-    end
-  end
-
-  defp lines(space) do
-    for m <- Chat.list_messages(space.id, limit: 100), ReplyFailure.notice?(m), do: m.content
-  end
+  defp causes(space), do: for(m <- notices(space), do: m.metadata["cause"])
+  defp lines(space), do: for(m <- notices(space), do: m.content)
 
   # One chunk: empty text, STOP, every count 0.
   defp empty_answer?(%{} = answer) do
@@ -252,10 +222,10 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
 
     test "a stream that stops after its first byte just ends, with no system line",
          %{agent: agent, key: key} do
-      space = pending_message!(agent)
+      {space, message} = waiting_message!(agent)
       cut = ~s(data: {"candidates":[{"content":{"parts":[{"text":"half"}]}}]}\r\n\r\n)
       gateway_answers(&sse(&1, cut))
-      conn = ask(key)
+      conn = ask_about(key, message)
       assert conn.status == 200
       assert conn.resp_body == cut
       assert [_] = calls()
@@ -276,13 +246,13 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
             {"price_not_configured", 503, "price_not_configured"},
             {"gateway_provider_unavailable", 503, "gateway_provider_unavailable"}
           ] do
-        space = pending_message!(agent)
+        {space, message} = waiting_message!(agent)
 
         gateway_answers(
           answer(status, %{code: code, provider: "google", provider_label: "Google"})
         )
 
-        assert_empty_turn(ask(key))
+        assert_empty_turn(ask_about(key, message))
         assert {code, length(calls())} == {code, 1}
         assert {code, causes(space)} == {code, [cause]}
       end
@@ -291,29 +261,52 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
     end
 
     test "core's own refusals make no gateway call, and say why once", %{agent: agent, key: key} do
-      space = pending_message!(agent)
+      {space, message} = waiting_message!(agent)
       {:ok, _} = AgentGuard.trip(agent, "spend")
-      assert_empty_turn(ask(key))
+      assert_empty_turn(ask_about(key, message))
       assert calls() == []
       assert causes(space) == ["agent_paused"]
 
       {:ok, _} = AgentGuard.resume(Platform.TenancyFixtures.root_admin!(), Repo.reload!(agent))
-      assert ask(key).resp_body == @sse
+      assert ask_about(key, message).resp_body == @sse
       assert [_] = calls()
 
       for state <- [%{linked: false}, %{ai_usage_suspended: true}, %{agent_credits: false}] do
         GatewayStub.set(Map.merge(GatewayStub.linked(), state))
-        space = pending_message!(agent)
-        assert_empty_turn(ask(key))
+        {space, message} = waiting_message!(agent)
+        assert_empty_turn(ask_about(key, message))
         assert calls() == []
         assert causes(space) == ["agent_usage_off"]
       end
     end
 
+    test "each waiting person gets one line under their own message, from their own turn",
+         %{agent: agent, key: key} do
+      assert ReplyFailure.dedupe_window_ms() == 300_000
+      space = space!()
+      [alice, bob] = [person!(space, "Alice"), person!(space, "Bob")]
+      # All three wait at once; the bridge runs one turn after the other, each
+      # with the whole conversation so far.
+      messages = for p <- [alice, bob, alice], do: deliver!(agent, post!(space, p), :mention)
+      gateway_answers(provider_error(503))
+
+      for n <- 1..3 do
+        turns = messages |> Enum.take(n) |> Enum.map_join("\n", &channel_tag(&1, :mention))
+        assert_empty_turn(ask(key, @stream, Jason.encode!(body(turns))))
+        assert told(space) == messages |> Enum.take(n) |> Enum.map(& &1.id)
+      end
+
+      assert length(calls()) == 9
+    end
+
     test "a refused whole answer is the same, as JSON", %{agent: agent, key: key} do
-      space = pending_message!(agent)
+      {space, message} = waiting_message!(agent)
       gateway_answers(answer(402, %{code: "out_of_credits"}))
-      ask(key, @base <> "x:generateContent") |> json_response(200) |> empty_answer?()
+
+      ask_about(key, message, @base <> "x:generateContent")
+      |> json_response(200)
+      |> empty_answer?()
+
       assert causes(space) == ["out_of_credits"]
     end
   end
@@ -322,11 +315,11 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
     test "a provider 429 or 5xx is exactly 3 gateway requests, one line, and an empty turn the engine does not retry",
          %{agent: agent, key: key} do
       for n <- [429, 500, 503, 504] do
-        space = pending_message!(agent)
+        {space, message} = waiting_message!(agent)
         gateway_answers(provider_error(n))
         # Never a 429 or a 5xx to the engine: it would ask three more times,
         # and each of those would be three requests here.
-        assert_empty_turn(ask(key))
+        assert_empty_turn(ask_about(key, message))
         assert {n, length(calls())} == {n, 3}
         assert [line] = lines(space)
         assert line =~ "can't reply right now: Google's model service is down."
@@ -334,7 +327,7 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
     end
 
     test "a retry that works is an ordinary answer, and nobody is told", %{agent: agent, key: key} do
-      space = pending_message!(agent)
+      {space, message} = waiting_message!(agent)
       {:ok, count} = Agent.start_link(fn -> 0 end)
 
       gateway_answers(fn conn ->
@@ -344,7 +337,7 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
         end
       end)
 
-      assert ask(key).resp_body == @sse
+      assert ask_about(key, message).resp_body == @sse
       assert length(calls()) == 3
       assert causes(space) == []
       assert AgentGuard.window_spend(agent.id) == 18
@@ -354,9 +347,9 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
       # 400, 401 and 403: Burrow's key was refused. None: no readable answer
       # came, so the request may have been billed.
       for n <- [400, 401, 403, 302, nil] do
-        space = pending_message!(agent)
+        {space, message} = waiting_message!(agent)
         gateway_answers(provider_error(n))
-        assert_empty_turn(ask(key))
+        assert_empty_turn(ask_about(key, message))
         assert {n, length(calls())} == {n, 1}
         assert {n, causes(space)} == {n, ["gateway_provider_unavailable"]}
       end
@@ -376,9 +369,9 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
             {"no connection", &Req.Test.transport_error(&1, :econnrefused)},
             {"no answer in time", &Req.Test.transport_error(&1, :timeout)}
           ] do
-        space = pending_message!(agent)
+        {space, message} = waiting_message!(agent)
         gateway_answers(answer)
-        assert_empty_turn(ask(key))
+        assert_empty_turn(ask_about(key, message))
         assert {name, length(calls())} == {name, 1}
         assert {name, causes(space)} == {name, ["gateway_provider_unavailable"]}
       end
@@ -391,12 +384,12 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
             {404, %{code: 404, status: "NOT_FOUND", message: "RAW-PROVIDER-TEXT overloaded"}},
             {400, %{code: "invalid_request", field: "tools[0].googleSearch"}}
           ] do
-        space = pending_message!(agent)
+        {space, message} = waiting_message!(agent)
         gateway_answers(answer(status, error))
 
         log =
           capture_log(fn ->
-            conn = ask(key)
+            conn = ask_about(key, message)
             # The engine asks once for a 400, and the bridge posts its line.
             assert %{"error" => %{"code" => "invalid_request"}} = json_response(conn, 400)
             refute conn.resp_body =~ "RAW-PROVIDER-TEXT"
@@ -445,7 +438,7 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
     test "an answer that never comes: one request, one line, an empty turn on the open response",
          %{agent: agent, key: key} do
       limits!(open_after_ms: 50, first_byte_ms: 250)
-      space = pending_message!(agent)
+      {space, message} = waiting_message!(agent)
 
       gateway_answers(fn conn ->
         Process.sleep(2_000)
@@ -453,7 +446,7 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
       end)
 
       started = System.monotonic_time(:millisecond)
-      conn = ask(key)
+      conn = ask_about(key, message)
       assert System.monotonic_time(:millisecond) - started < 1_500
       assert conn.state == :chunked
       assert_empty_turn(conn)
@@ -466,14 +459,14 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
       limits!(open_after_ms: 20, first_byte_ms: 5_000)
 
       for error <- [%{code: "out_of_credits"}, %{code: 400, message: "RAW-PROVIDER-TEXT"}] do
-        space = pending_message!(agent)
+        {space, message} = waiting_message!(agent)
 
         gateway_answers(fn conn ->
           Process.sleep(150)
           answer(400, error).(conn)
         end)
 
-        assert_empty_turn(ask(key))
+        assert_empty_turn(ask_about(key, message))
         assert length(calls()) == 1
         assert length(causes(space)) == 1
       end
@@ -491,17 +484,30 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
       assert length(calls()) == 1
     end
 
-    test "opening early keeps the waiting message tellable" do
-      agent_id = Ecto.UUID.generate()
-      now = System.monotonic_time(:millisecond)
-      ttl = Dedupe.pending_ttl_ms()
-      Dedupe.put_pending(agent_id, %{message_id: "m"}, now)
-      Dedupe.renew_pending(agent_id, now + ttl - 60_000)
-      assert %{message_id: "m"} = Dedupe.take_pending(agent_id, now + ttl + 10_000)
-      # An expired one is not brought back.
-      Dedupe.put_pending(agent_id, %{message_id: "m"}, now)
-      Dedupe.renew_pending(agent_id, now + ttl + 1)
-      assert Dedupe.take_pending(agent_id, now + ttl + 2) == nil
+    test "a call that fails more than ten minutes after its message still posts its line",
+         %{agent: agent, key: key} do
+      limits!(open_after_ms: 20, first_byte_ms: 100)
+      space = space!()
+      message = post!(space, person!(space))
+      # Delivered 11 minutes ago: it queued, or its own calls took that long.
+      then_ms = System.monotonic_time(:millisecond) - 11 * 60_000
+      info = %{message_id: message.id, agent_participant_id: nil, reason: :directed}
+      :ok = Dedupe.put_waiting(agent.id, info, then_ms)
+      :ok = Dedupe.put_pending(agent.id, info, then_ms)
+
+      gateway_answers(fn conn ->
+        Process.sleep(1_000)
+        sse(conn, @sse)
+      end)
+
+      conn = ask_about(key, message)
+      assert conn.state == :chunked
+      assert_empty_turn(conn)
+      assert length(calls()) == 1
+      assert told(space) == [message.id]
+      assert causes(space) == ["gateway_provider_unavailable"]
+      # The control: the one older record of a delivery is gone by then.
+      assert Dedupe.take_pending(agent.id) == nil
     end
   end
 
@@ -537,7 +543,7 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
 
     test "a connection lost after the first byte ends the stream; it is not asked for again",
          %{agent: agent, key: key, link: link} do
-      space = pending_message!(agent)
+      {space, message} = waiting_message!(agent)
       part = ~s(data: {"candidates":[{"content":{"parts":[{"text":"half"}]}}]}\r\n\r\n)
 
       server!(link, [
@@ -545,7 +551,7 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
         [Integer.to_string(byte_size(part), 16), "\r\n", part, "\r\n"]
       ])
 
-      conn = ask(key)
+      conn = ask_about(key, message)
       assert conn.status == 200
       assert conn.resp_body == part
       assert_received {:head, head}
@@ -558,9 +564,9 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
          %{agent: agent, key: key, link: link} do
       for reply <- ["", nil] do
         limits!(retry_delays_ms: [0, 0], open_after_ms: 100, first_byte_ms: 400)
-        space = pending_message!(agent)
+        {space, message} = waiting_message!(agent)
         server!(link, reply)
-        assert_empty_turn(ask(key))
+        assert_empty_turn(ask_about(key, message))
         assert_received {:head, _}
         refute_receive {:head, _}, 200
         assert causes(space) == ["gateway_provider_unavailable"]
@@ -603,8 +609,8 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
 
       put_model!(agent, "gemini-withdrawn")
       gateway_answers(answer(503, %{code: "price_not_configured"}))
-      space = pending_message!(agent)
-      assert_empty_turn(ask(key))
+      {space, message} = waiting_message!(agent)
+      assert_empty_turn(ask_about(key, message))
       assert [%{path: path}] = calls()
       assert path =~ "/models/gemini-withdrawn:streamGenerateContent"
       assert causes(space) == ["price_not_configured"]

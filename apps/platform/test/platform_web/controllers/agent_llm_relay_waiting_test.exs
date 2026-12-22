@@ -4,7 +4,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
   01a29c15): every person whose message the call belongs to, on every route.
 
   One table of routes (`routes/1`) runs every test on the Messages route
-  (Claude Code) and the Responses route (Codex). The notice window stays at its
+  (Claude Code), the Responses route (Codex) and the Gemini route. The notice window stays at its
   default of 300 s and messages are sent back to back.
 
   Mutants these name:
@@ -17,7 +17,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
       goes red;
     * skip `note_carried/2` -> "an answered message" goes red;
     * collect the ids for the Claude route only -> the code table goes red on
-      the Responses route;
+      the Responses and Gemini routes;
     * drop the reaction check -> "a reaction by the agent" goes red.
   """
   use PlatformWeb.ConnCase, async: false
@@ -110,7 +110,9 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     Application.put_env(:platform, AgentGuard, max_requests_per_min: 10_000)
     UsageNotices.reset_throttle()
     Dedupe.reset()
-    link_codex!()
+    link_gemini!()
+    # Only so that a Gemini agent can be created; the relay never asks it.
+    agent_host!()
     refuse_with("out_of_credits", 402)
     %{owner: user!("owner")}
   end
@@ -120,7 +122,11 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
 
   # A fresh agent called Ada for each route.
   defp routes(owner) do
-    for {name, create} <- [messages: &metered_agent!/2, responses: &metered_codex_agent!/2],
+    for {name, create} <- [
+          messages: &metered_agent!/2,
+          responses: &metered_codex_agent!/2,
+          gemini: &metered_gemini_agent!/2
+        ],
         do: route(name, create.(owner, unique("Ada")))
   end
 
@@ -171,6 +177,19 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     {"/openai/v1/responses", Jason.encode!(%{model: "x", stream: true, input: turns ++ results})}
   end
 
+  defp body(:gemini, texts, tool_results) do
+    turns = for text <- texts, do: %{role: "user", parts: [%{text: text}]}
+
+    results =
+      for text <- tool_results do
+        part = %{functionResponse: %{name: "tool", response: %{output: text}}}
+        %{role: "user", parts: [part]}
+      end
+
+    {"/google/v1beta/models/x:streamGenerateContent?alt=sse",
+     Jason.encode!(%{contents: turns ++ results})}
+  end
+
   # What the route's engine must be given for a refusal: never changed here.
   defp assert_refused(%{name: :messages}, conn, status) do
     assert %{"type" => "error", "error" => %{"type" => _, "message" => _}} =
@@ -184,6 +203,17 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     assert "event: response.created\n" <> _ = created
     assert "event: response.completed\ndata: " <> json = completed
     assert %{"response" => %{"output" => [], "status" => "completed"}} = Jason.decode!(json)
+  end
+
+  defp assert_refused(%{name: :gemini}, conn, _status) do
+    assert conn.status == 200
+    assert ["text/event-stream" <> _] = get_resp_header(conn, "content-type")
+    assert "data: " <> json = conn.resp_body
+
+    assert %{"candidates" => [%{"finishReason" => "STOP", "content" => content}]} =
+             Jason.decode!(json)
+
+    assert content["parts"] == [%{"text" => ""}]
   end
 
   defp gateway_answers(answer) do
@@ -455,7 +485,8 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
   end
 
   test "two failing agents addressing each other: one line per agent", %{owner: owner} do
-    routes = [ada, bea] = routes(owner)
+    # Two are enough to go back and forth, one of them on the Gemini route.
+    routes = [ada, bea] = owner |> routes() |> Enum.reject(&(&1.name == :responses))
 
     # Each writes in a space of its own, so nothing is routed for real.
     seats =
@@ -486,7 +517,12 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     [%{agent: agent} | _] = routes(owner)
     {space, message} = waiting_message!(agent)
 
-    for path <- ["/v1/messages", "/v1/messages/count_tokens", "/openai/v1/responses"] do
+    for path <- [
+          "/v1/messages",
+          "/v1/messages/count_tokens",
+          "/openai/v1/responses",
+          "/google/v1beta/models/x:streamGenerateContent"
+        ] do
       assert build_conn()
              |> put_req_header("content-type", "application/json")
              |> post(@root <> path, Jason.encode!(%{input: channel_tag(message)}))

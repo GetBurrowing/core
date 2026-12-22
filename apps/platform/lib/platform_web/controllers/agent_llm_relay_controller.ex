@@ -112,10 +112,11 @@ defmodule PlatformWeb.AgentLlmRelayController do
   model the gateway no longer lists is let through, for the gateway to refuse
   in its own words.
 
-  What the engine and the person get, so that a person reads one line, never
-  two and never none:
+  What the engine and the person get, so that a person reads one line under
+  their message, never two and never none (WHICH MESSAGES above holds here too:
+  the engine's bridge puts the same tag in its request):
 
-    * a usage refusal (`refusals/0`): the ONE system line, and an empty,
+    * a usage refusal (`refusals/0`): the system line, and an empty,
       finished turn (HTTP 200, one chunk). The engine makes no second request
       and its bridge posts nothing;
     * `provider_error` with `provider_status` 429 or 5xx: two retries
@@ -609,8 +610,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
       ],
       body: body,
       stream?: stream?,
-      agent_id: agent.id,
-      on_open: fn -> ReplyFailure.renew_pending(agent.id) end
+      agent_id: agent.id
     }
 
     dialect = if stream?, do: :gemini, else: :gemini_json

@@ -57,8 +57,7 @@ defmodule PlatformWeb.GeminiRelayCall do
           headers: [{String.t(), String.t()}],
           body: String.t(),
           stream?: boolean(),
-          agent_id: String.t(),
-          on_open: (-> any())
+          agent_id: String.t()
         }
 
   @doc "The limits in force: the defaults above, less what a test overrides."
@@ -180,7 +179,9 @@ defmodule PlatformWeb.GeminiRelayCall do
         finish(acc, result)
     after
       wait_ms(acc) ->
-        if open_due?(acc), do: loop(open_early(acc)), else: finish(acc, :error)
+        if open_due?(acc),
+          do: loop(%{acc | conn: open(acc.conn)}),
+          else: finish(acc, :error)
     end
   end
 
@@ -197,11 +198,6 @@ defmodule PlatformWeb.GeminiRelayCall do
   defp open_due?(acc) do
     acc.last_at == nil and acc.call.stream? and not opened?(acc) and
       now() - acc.started_at < acc.limits.first_byte_ms
-  end
-
-  defp open_early(acc) do
-    _ = acc.call.on_open.()
-    %{acc | conn: open(acc.conn)}
   end
 
   defp on_data(%{status: status, call: %{stream?: true}} = acc, data) when status in 200..299 do

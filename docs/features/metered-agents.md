@@ -102,7 +102,8 @@ It is offered, and started, only with an agent host that lists `gemini_wire`.
 The relay itself never asks the host: a host that is away for a moment must not
 cut a running agent off.
 
-What a failure becomes. The engine retries a 429 or a 5xx three times by
+What a failure becomes. Whose message gets the line is the same rule as above,
+from the tags in the request. The engine retries a 429 or a 5xx three times by
 itself, any other 4xx never (measured, pi 1.7.0), so it is never shown a 5xx:
 
 | What happened | Gateway requests | Engine gets | Person reads |
