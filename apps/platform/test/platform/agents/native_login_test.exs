@@ -363,7 +363,8 @@ defmodule Platform.Agents.NativeLoginTest do
         assert env["ENABLE_TOOL_SEARCH"] == "true"
 
         # Task 01a29bbf: a string, the agent host refuses any other env value.
-        assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "16384"
+        # "fake-claude" is not in the table, so it gets the default.
+        assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32000"
 
         assert leaks(env, link.token) == 0
         assert leaks(env, @key) == 0
@@ -397,17 +398,29 @@ defmodule Platform.Agents.NativeLoginTest do
       Application.delete_env(:platform, :native_agent_login)
     end
 
-    test "every Claude model on credits gets the same output cap", %{owner: owner} do
+    # Task 01a29bbf. Literals, so a wrong table goes red. Only Fable 5.2 reads
+    # the table: its value is still being measured, and either one is right.
+    test "the output cap follows the model, at every start", %{owner: owner} do
       link!()
 
       {:ok, agent, _} =
         NativeAgents.create(owner.id, %{name: "Meter", usage: :metered, model: "fake-claude"})
 
-      for model <- [
-            "claude-sonnet-5-5",
-            "claude-opus-5-5",
-            "claude-opus-5-6",
-            "claude-fable-5-2"
+      fable = NativeLogin.claude_max_output_tokens("claude-fable-5-2")
+      assert fable in [16_384, 32_000]
+
+      # One agent, its model changed before each start: no value may stay
+      # behind from the start before.
+      for {model, cap} <- [
+            {"claude-opus-5-5", "32000"},
+            {"claude-sonnet-5-5", "16384"},
+            {"claude-opus-5-5", "32000"},
+            {"claude-haiku-5-5", "16384"},
+            {"claude-fable-5-2", Integer.to_string(fable)},
+            # Not in the table: the default.
+            {"claude-opus-5-6", "32000"},
+            {"claude-not-released-yet", "32000"},
+            {"claude-sonnet-5-5-20990101", "32000"}
           ] do
         agent = Repo.reload!(agent)
         metadata = put_in(agent.metadata, ["usage", "model"], model)
@@ -415,8 +428,36 @@ defmodule Platform.Agents.NativeLoginTest do
         env = NativeLogin.start_env(agent)
 
         assert env["ANTHROPIC_MODEL"] == model
-        assert {model, env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"]} == {model, "16384"}
+        assert {model, env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"]} == {model, cap}
       end
+    end
+
+    test "connecting an agent again on another model gives it that model's output cap",
+         %{owner: owner} do
+      link!()
+      models = for id <- ["claude-sonnet-5-5", "claude-opus-5-5"], do: %{"model" => id}
+
+      Req.Test.stub(Platform.Hosting.AgentUsage, fn conn ->
+        Req.Test.json(conn, %{"models" => models})
+      end)
+
+      Platform.Hosting.AgentUsage.reset_cache()
+
+      {:ok, agent, _} =
+        NativeAgents.create(owner.id, %{
+          name: "Meter",
+          usage: :metered,
+          model: "claude-sonnet-5-5"
+        })
+
+      cap = fn agent -> NativeLogin.start_env(agent)["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] end
+      assert cap.(agent) == "16384"
+
+      {:ok, agent, _} =
+        NativeAgents.connect(agent, owner.id, %{usage: :metered, model: "claude-opus-5-5"})
+
+      assert cap.(agent) == "32000"
+      assert cap.(Repo.reload!(agent)) == "32000"
     end
 
     test "every start mints a fresh relay key and retires the previous one", %{owner: owner} do
