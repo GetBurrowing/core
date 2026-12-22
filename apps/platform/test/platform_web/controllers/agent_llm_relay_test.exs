@@ -241,6 +241,7 @@ defmodule PlatformWeb.AgentLlmRelayTest do
 
       assert msg =~ "paused"
       assert calls() == []
+
       assert [%{metadata: %{"cause" => "agent_paused", "usage" => %{"reason" => "spend"}}}] =
                notices(space)
 

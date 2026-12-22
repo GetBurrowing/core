@@ -270,6 +270,7 @@ defmodule PlatformWeb.Components.ReplyFailureRowTest do
       }
 
       admin_html = agent |> usage_notice("monthly_cap_reached", ctx) |> row_html(admin)
+
       assert text(admin_html) =~
                "Ada can't reply: this install reached its monthly limit of 50 credits."
 

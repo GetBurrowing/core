@@ -115,7 +115,9 @@ defmodule PlatformWeb.AdminAgentUsageTest do
     form = view |> element("#agent-usage-limit-form") |> render()
     refute form =~ "$"
     assert form =~ ~r/<input[^>]*name="limit"[^>]*>\s*<span[^>]*>credits<\/span>/
-    assert render(view) =~ "You can set up to 100 credits, the ceiling set by the install&#39;s owner."
+
+    assert render(view) =~
+             "You can set up to 100 credits, the ceiling set by the install&#39;s owner."
 
     # Above the ceiling: refused here, no request.
     view |> form("#agent-usage-limit-form", %{limit: "150"}) |> render_submit()
