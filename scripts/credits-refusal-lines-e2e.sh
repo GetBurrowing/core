@@ -5,9 +5,11 @@
 # no money: the gateway is a stub and every credential is fake.
 #
 #   scripts/credits-refusal-lines-e2e.sh [--case N]... [--ref REF]
-#       [--elixir-image IMAGE] [--mix-cache DIR] [--out DIR]
+#       [--only NAMES] [--elixir-image IMAGE] [--mix-cache DIR] [--out DIR]
 #
 #   --case N              1 to 13, repeatable; default 1 to 7, 10 and 12
+#   --only NAMES          cases 8, 9, 11 and 13: only the agents of these names, such as
+#                         Ada,Cleo; to repeat one, never as the result of a case
 #   --ref REF             test core at this commit instead of HEAD, with this
 #                         checkout's copy of the rig (for the control on main)
 #   --elixir-image IMAGE  Elixir 1.20 / OTP 28 with git, CA certificates and a C
@@ -121,7 +123,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
-REF="HEAD" MIX_CACHE="" OUT="" REAL="" COMPACT=""
+REF="HEAD" MIX_CACHE="" OUT="" REAL="" COMPACT="" ONLY=""
 ELIXIR_IMAGE="docker.io/library/elixir:1.20.4-otp-28"
 PG_IMAGE="docker.io/pgvector/pgvector:pg16"
 CASES=()
@@ -130,6 +132,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --case) CASES+=("$2"); shift 2 ;;
     --ref) REF="$2"; shift 2 ;;
+    --only) ONLY="$2"; shift 2 ;;
     --elixir-image) ELIXIR_IMAGE="$2"; shift 2 ;;
     --mix-cache) MIX_CACHE="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
@@ -175,7 +178,7 @@ trap 'exit 130' INT TERM HUP
 
 say "core under test: $SHA ($REF)"
 say "the rig itself:  $(git -C "$ROOT" rev-parse HEAD)$([ -z "$(git -C "$ROOT" status --porcelain -- scripts)" ] || echo ' plus uncommitted changes')"
-say "cases: ${CASES[*]}; compiling core first"
+say "cases: ${CASES[*]}${ONLY:+, only $ONLY}; compiling core first"
 git -C "$ROOT" archive "$SHA" | tar -x -C "$WORK/core"
 cp "$ROOT"/scripts/credits_refusal_lines_e2e/{rig,real_engines}.exs "$WORK/rig/"
 if [ -n "$MIX_CACHE" ]; then cp -a "$MIX_CACHE/mix/." "$WORK/mix/"; cp -a "$MIX_CACHE/hex/." "$WORK/hex/"; fi
@@ -224,7 +227,7 @@ set +e
 podman run --name "$ID-core" --network "$ID" --network-alias core-platform "${CORE_ENV[@]}" \
   -v "$WORK/core:/app:z" -v "$WORK/rig:/rig:z" -v "$WORK/mix:/root/.mix:z" -v "$WORK/hex:/root/.hex:z" \
   -w /app/apps/platform -e MIX_HOME=/root/.mix -e HEX_HOME=/root/.hex -e MIX_ENV=dev -e LANG=C.UTF-8 \
-  -e PGHOST=pg -e PGUSER=postgres -e PGPASSWORD=postgres -e PLATFORM_DEV_DATABASE=core -e PORT=4000 \
+  -e PGHOST=pg -e PGUSER=postgres -e PGPASSWORD=postgres -e PLATFORM_DEV_DATABASE=core -e PORT=4000 -e "E2E_ONLY=$ONLY" \
   "$ELIXIR_IMAGE" bash -c '
     set -euo pipefail
     mix local.hex --force --if-missing >/dev/null; mix local.rebar --force --if-missing >/dev/null
@@ -252,9 +255,9 @@ if grep -q 'PROVIDER-TEXT-7f3a' "$OUT/core.log"; then say "FAIL a provider's own
 set -e
 
 if [ "$rc" = 0 ] && grep -q '^E2E every pass ok' "$OUT/core.log"; then
-  say "RESULT: PASS (core $SHA, cases ${CASES[*]})"
+  say "RESULT: PASS (core $SHA, cases ${CASES[*]}${ONLY:+, only $ONLY})"
 else
   grep -q '^E2E Case .* done:' "$OUT/core.log" || tail -40 "$OUT/core.log"
-  say "RESULT: FAIL (core $SHA, cases ${CASES[*]})"
+  say "RESULT: FAIL (core $SHA, cases ${CASES[*]}${ONLY:+, only $ONLY})"
   exit 1
 fi

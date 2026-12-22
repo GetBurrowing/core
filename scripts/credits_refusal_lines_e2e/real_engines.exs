@@ -892,6 +892,11 @@ defmodule Rig.Real do
   end
 
   defp with_agent(name, engine, title, fun) do
+    only = "E2E_ONLY" |> System.get_env("") |> String.split(",", trim: true)
+    if only == [] or name in only, do: run_agent(name, engine, title, fun)
+  end
+
+  defp run_agent(name, engine, title, fun) do
     say()
     say("-- #{name} (#{engine}): #{title}")
     owner = person("Olive")
