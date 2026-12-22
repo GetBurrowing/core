@@ -10,6 +10,9 @@ defmodule Platform.AgentHost.OpenaiCompatibleStartTest do
   against goldens recorded on main before this change
   (`test/support/fixtures/agent_start_golden/`), after the values that are
   minted per run (ids, token) are replaced by placeholders.
+
+  A METERED `openai_compatible` agent (Gemini) is
+  `Platform.AgentHost.GeminiStartTest`'s.
   """
   use PlatformWeb.ChannelCase, async: false
 
@@ -140,7 +143,9 @@ defmodule Platform.AgentHost.OpenaiCompatibleStartTest do
         end)
 
       assert payload["harness"] == "openai_compatible"
+      # Exactly these two keys: `api` is only for a metered agent.
       assert payload["endpoint"] == endpoint
+      assert payload["endpoint"] |> Map.keys() |> Enum.sort() == ["base_url", "model"]
       assert payload["env"] == %{NativeLogin.endpoint_key_env() => canary}
 
       refute inspect(payload["files"]) =~ canary
@@ -181,7 +186,7 @@ defmodule Platform.AgentHost.OpenaiCompatibleStartTest do
       assert {:error, :unsupported_harness} = AgentHost.claude_logout(owner, agent)
     end
 
-    test "no usage-gateway wire maps to openai_compatible (hosted is not offered)" do
+    test "no usage-gateway wire but Google's maps to openai_compatible (task 01a29ad3)" do
       for wire <- [
             nil,
             "anthropic_messages",

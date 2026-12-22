@@ -28,6 +28,15 @@ defmodule Platform.AgentHost.Reconciler do
     * desired `stopped`, observed anything but `stopped`: `agent.stop`;
     * otherwise nothing.
 
+  ## An agent this host cannot run (task 01a29ad3)
+
+  A metered Gemini agent runs only on a host whose hello lists `gemini_wire`.
+  An older host ignores the wire it is told and would run the wrong one, so
+  every turn would fail. On such a host the agent is not started and no token
+  is minted; one it reports as up is stopped. It reads `stopped` with detail
+  `host_outdated` (`Platform.AgentHost.Condition`), its desired state stays
+  `running`, and the inventory of the next capable host starts it.
+
   ## Tokens
 
   Every `agent.start` and `agent.restart` carries a runtime token minted at
@@ -67,13 +76,15 @@ defmodule Platform.AgentHost.Reconciler do
   alias Platform.AgentHost.{LoginCode, SignInNotices, State}
   alias Platform.Agents.{Agent, AgentRuntime, NativeAgents, NativeLogin}
   alias Platform.Federation
+  alias Platform.Hosting.AgentUsage
   alias Platform.Role.Peer
 
   @status_topic "agent_host:status"
   # The host ends a login nobody finished after 10 minutes (claude_login.ts IDLE_MS).
   @login_ttl_ms 10 * 60_000
   # Both host-row writes (join and inventory) take these, so a field can't drift between them.
-  @host_row_fields [:profile, :connected_at, :full_root, :build]
+  @host_row_fields [:profile, :connected_at, :full_root, :features, :build]
+  @gemini_api "google-generative-ai"
 
   # ── Client ─────────────────────────────────────────────────────────
 
@@ -324,6 +335,7 @@ defmodule Platform.AgentHost.Reconciler do
     if host?(state, pid) do
       case record_observation(payload, state.host.profile) do
         {:ok, agent_id} ->
+          keep_refusal(state.host, agent_id)
           broadcast({:agent, agent_id})
           {:reply, :ok, state}
 
@@ -658,10 +670,53 @@ defmodule Platform.AgentHost.Reconciler do
     observed = observed_state(agent_id)
 
     case {runtime.desired_state, observed} do
-      {"running", state} when state in [nil, :stopped] -> send_start(host, entry, "agent.start")
-      {"stopped", state} when state not in [nil, :stopped] -> send_stop(host, agent_id)
-      _ -> :ok
+      {"running", state} when state not in [nil, :stopped] ->
+        if runnable?(host, entry), do: :ok, else: refuse_start(host, agent_id)
+
+      {"running", state} when state in [nil, :stopped] ->
+        send_start(host, entry, "agent.start")
+
+      {"stopped", state} when state not in [nil, :stopped] ->
+        send_stop(host, agent_id)
+
+      _ ->
+        :ok
     end
+  end
+
+  # False for a metered Gemini agent on a host that cannot run its wire.
+  defp runnable?(host, %{agent: agent, runtime: runtime}) do
+    not metered_gemini?(agent, runtime) or
+      is_map_key(host.features, AgentUsage.gemini_feature())
+  end
+
+  # The only model wire that gives a metered agent this harness. Read from the
+  # agent's own rows: no request is made from this process.
+  defp metered_gemini?(agent, %AgentRuntime{harness: "openai_compatible"}),
+    do: NativeLogin.metered?(agent)
+
+  defp metered_gemini?(_agent, _runtime), do: false
+
+  defp refuse_start(host, agent_id) do
+    if observed_state(agent_id) not in [nil, :stopped], do: send_stop(host, agent_id)
+    Logger.warning("[AgentHost] not starting agent=#{agent_id}: the host cannot run its wire")
+    put_refusal(agent_id)
+    broadcast({:agent, agent_id})
+    {:error, :host_outdated}
+  end
+
+  defp put_refusal(agent_id), do: State.put(agent_id, :stopped, %{detail: "host_outdated"})
+
+  # The host's own "stopped" for an agent refused above has no reason in it.
+  defp keep_refusal(host, agent_id) do
+    with :stopped <- observed_state(agent_id),
+         false <- is_map_key(host.features, AgentUsage.gemini_feature()),
+         %{runtime: %{desired_state: "running"}} = entry <- native_entry(agent_id),
+         false <- runnable?(host, entry) do
+      put_refusal(agent_id)
+    end
+
+    :ok
   end
 
   defp observed_state(agent_id) do
@@ -673,7 +728,13 @@ defmodule Platform.AgentHost.Reconciler do
 
   defp send_start(host, entry, event, extra \\ %{})
 
-  defp send_start(host, %{agent: agent, runtime: %AgentRuntime{} = runtime}, event, extra) do
+  defp send_start(host, %{agent: agent} = entry, event, extra) do
+    if runnable?(host, entry),
+      do: do_start(host, entry, event, extra),
+      else: refuse_start(host, agent.id)
+  end
+
+  defp do_start(host, %{agent: agent, runtime: %AgentRuntime{} = runtime}, event, extra) do
     case Federation.generate_runtime_token(runtime) do
       {:ok, updated, raw_token} ->
         # Any socket still on the previous token goes; it no longer
@@ -702,7 +763,7 @@ defmodule Platform.AgentHost.Reconciler do
             # Drifted keys the owner has resolved; the host overwrites no other.
             "force_keys" => NativeAgents.force_keys(agent)
           }
-          |> put_endpoint(updated)
+          |> put_endpoint(agent, updated)
           |> Map.merge(extra)
         )
 
@@ -719,11 +780,29 @@ defmodule Platform.AgentHost.Reconciler do
   # An `openai_compatible` agent's start also carries the endpoint it runs
   # against, `%{base_url, model}` or nil when none is saved (task 01a2337d).
   # Its key is only ever in `env`. Every other harness's start is unchanged:
-  # it carries no `endpoint` key at all.
-  defp put_endpoint(payload, %AgentRuntime{harness: "openai_compatible"} = runtime),
-    do: Map.put(payload, "endpoint", AgentRuntime.endpoint(runtime))
+  # it carries no `endpoint` key at all. A METERED one runs against core's own
+  # relay on Google's wire (task 01a29ad3): worked out here at every start and
+  # never saved, so it follows the install's address.
+  defp put_endpoint(payload, agent, %AgentRuntime{harness: "openai_compatible"} = runtime) do
+    endpoint =
+      if metered_gemini?(agent, runtime),
+        do: relay_endpoint(get_in(agent.metadata, ["usage", "model"])),
+        else: AgentRuntime.endpoint(runtime)
 
-  defp put_endpoint(payload, _runtime), do: payload
+    Map.put(payload, "endpoint", endpoint)
+  end
+
+  defp put_endpoint(payload, _agent, _runtime), do: payload
+
+  defp relay_endpoint(model) do
+    base = String.trim_trailing(Platform.AgentHost.core_url(), "/")
+
+    %{
+      "base_url" => base <> "/api/agents/llm/google/v1beta",
+      "model" => model,
+      "api" => @gemini_api
+    }
+  end
 
   defp send_stop(host, agent_id) do
     push(host, "agent.stop", %{"agent_id" => agent_id})

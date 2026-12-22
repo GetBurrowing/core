@@ -411,6 +411,14 @@ defmodule Platform.Chat.ReplyFailure do
   def notify_pending(_agent_id, _cause, _details), do: :none
 
   @doc """
+  Keep the message last delivered to `agent_id` pending for another
+  `Dedupe.pending_ttl_ms/0`, when it still is: a model call can outlast that
+  time (task 01a29ad3), and its failure must still be told to the person.
+  """
+  @spec renew_pending(binary()) :: :ok
+  def renew_pending(agent_id) when is_binary(agent_id), do: Dedupe.renew_pending(agent_id)
+
+  @doc """
   The no-reply watchdog's verdict for one delivered message
   (`Platform.Chat.ReplyFailure.Watchdog`): the agent neither replied nor
   showed turn activity inside the window.

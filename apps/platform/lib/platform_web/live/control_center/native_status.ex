@@ -22,7 +22,9 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
   detail says `sandbox_unavailable` or `config_invalid` is tagged "No sandbox"
   or "Settings refused" instead of "Crashed" (`Condition.tag/1`), and a
   running agent whose detail says `endpoint_unreachable` is tagged "Endpoint
-  unreachable" (warning).
+  unreachable" (warning). A metered Gemini agent the connected host cannot run
+  is `stopped` with detail `host_outdated` and tagged "Host needs update"
+  (warning), with no button (task 01a29ad3).
 
   Tags appear on exceptions only, and at most one shows: the order above
   (needs login, crashed, stopped / starting, restart to apply) is the
@@ -98,7 +100,11 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
         %{quiet(:crashed, false) | tag: {:error, tag}, action: :restart}
 
       :stopped ->
-        stopped()
+        # Meant to be running, but this agent host cannot run it (task 01a29ad3).
+        # No Start button: it would be refused again, and none is needed.
+        if match?({:host_outdated, _}, Condition.of(observed)),
+          do: %{stopped() | tag: {:warning, Condition.tag(:host_outdated)}, action: nil},
+          else: stopped()
 
       :starting ->
         starting()

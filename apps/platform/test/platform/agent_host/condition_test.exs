@@ -48,6 +48,28 @@ defmodule Platform.AgentHost.ConditionTest do
       assert Condition.of(nil) == nil
     end
 
+    test "host_outdated is read on a stopped agent only, and says it starts by itself" do
+      assert Condition.of(%{state: :stopped, detail: "host_outdated"}) == {:host_outdated, nil}
+      assert Condition.of(%{state: :stopped, detail: nil}) == nil
+      assert Condition.of(%{state: :running, detail: "host_outdated"}) == nil
+
+      text =
+        Condition.explanation(:host_outdated, nil, "Gem") <> " " <> Condition.fix(:host_outdated)
+
+      assert text =~ "This install's agent host can't run Gem's model yet"
+      assert text =~ "starts by itself"
+
+      view =
+        NativeStatus.row(%{
+          managed?: true,
+          desired_state: "running",
+          host_connected?: true,
+          observed: %{state: :stopped, detail: "host_outdated"}
+        })
+
+      assert %{state: :stopped, tag: {:warning, "Host needs update"}, action: nil} = view
+    end
+
     test "the host's reason is redacted again on the way in" do
       {:endpoint_unreachable, reason} =
         Condition.of(%{

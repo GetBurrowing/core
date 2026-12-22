@@ -152,6 +152,22 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
     :ok
   end
 
+  @doc "Start a live pending message's time again. A no-op when there is none."
+  @spec renew_pending(binary(), integer()) :: :ok
+  def renew_pending(agent_id, now_ms \\ System.monotonic_time(:millisecond))
+      when is_binary(agent_id) do
+    key = {:pending, agent_id}
+
+    case :ets.lookup(@table, key) do
+      [{^key, expires_at, _pending}] when expires_at > now_ms ->
+        _ = :ets.update_element(@table, key, {2, now_ms + @pending_ttl_ms})
+        :ok
+
+      _ ->
+        :ok
+    end
+  end
+
   @doc "Remove and return the live pending message for `agent_id`, or nil."
   @spec take_pending(binary(), integer()) :: map() | nil
   def take_pending(agent_id, now_ms \\ System.monotonic_time(:millisecond))

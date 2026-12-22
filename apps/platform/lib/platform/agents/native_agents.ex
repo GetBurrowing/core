@@ -132,7 +132,9 @@ defmodule Platform.Agents.NativeAgents do
   (`{:error, :metered_unavailable}`) and `model` is in the gateway's offer
   (`{:error, :unknown_model}`). The harness comes from the model's `wire`
   (`Platform.Hosting.AgentUsage.harness_for/1`, task 01a22e45): Claude Code
-  for `anthropic_messages`, Codex for `openai_responses`; a form harness that
+  for `anthropic_messages`, Codex for `openai_responses`, and
+  `openai_compatible` for `gemini_generate_content` while an agent host that
+  can run it is connected (task 01a29ad3); a form harness that
   differs, or a wire with no harness, is `{:error, :unsupported_harness}`. The agent's metadata carries
   `"usage" => %{"mode" => "metered", "model" => id, "key_id" => ...}` and a
   per-agent relay key is minted (`Platform.Hosting.AgentUsage.RelayKey`),

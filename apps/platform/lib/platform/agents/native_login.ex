@@ -477,7 +477,9 @@ defmodule Platform.Agents.NativeLogin do
   and `fable` mean) and `ANTHROPIC_SMALL_FAST_MODEL` (background calls). See
   "Why every alias" below. A metered Codex agent gets `CODEX_RELAY_KEY`
   (the brk_), `CODEX_RELAY_BASE_URL` (`<core_url>/api/agents/llm/openai/v1`)
-  and `CODEX_RELAY_MODEL` instead (task 01a22e45). `%{}` when no key can be minted (the agent
+  and `CODEX_RELAY_MODEL` instead (task 01a22e45). A metered Gemini agent
+  (harness `openai_compatible`) gets the brk_ as `OPENAI_COMPATIBLE_API_KEY`
+  and nothing else (task 01a29ad3). `%{}` when no key can be minted (the agent
   then waits at its login, and the relay refuses nothing it never gets).
 
   ## Why `ANTHROPIC_API_KEY` and never `ANTHROPIC_AUTH_TOKEN` (task 01a290c5)
@@ -528,6 +530,7 @@ defmodule Platform.Agents.NativeLogin do
   def metered_env(%Agent{} = agent) do
     case NativeAgents.get_managed_runtime(agent) do
       %AgentRuntime{harness: "codex"} -> codex_metered_env(agent)
+      %AgentRuntime{harness: "openai_compatible"} -> gemini_metered_env(agent)
       _ -> claude_metered_env(agent)
     end
   end
@@ -552,6 +555,17 @@ defmodule Platform.Agents.NativeLogin do
 
       _ ->
         %{}
+    end
+  end
+
+  # A metered GEMINI agent (task 01a29ad3 stage 4): its own brk_ key under the
+  # one name the harness takes, and NOTHING else. The relay's URL, the model
+  # and the wire travel in the start's `endpoint` map
+  # (`Platform.AgentHost.Reconciler`).
+  defp gemini_metered_env(agent) do
+    case Platform.Hosting.AgentUsage.RelayKey.mint(agent) do
+      {:ok, key, _agent} -> %{@endpoint_env_name => key}
+      _ -> %{}
     end
   end
 

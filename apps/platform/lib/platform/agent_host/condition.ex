@@ -14,6 +14,11 @@ defmodule Platform.AgentHost.Condition do
     * `running`, detail `"endpoint_unreachable: <why>"`: the agent is up and
       answers every turn that it cannot reach its model.
 
+  One more is core's own, not the host's (task 01a29ad3): `stopped`, detail
+  `"host_outdated"`. The connected agent host cannot run a metered Gemini
+  agent, so `Platform.AgentHost.Reconciler` did not start it. It starts by
+  itself when a host that can connects.
+
   `of/1` parses an observation into `{kind, reason}`; `label/1`,
   `explanation/3` and `fix/1` are the words Control Center and the doctor
   show for it. The reason is the host's own text, already scrubbed there, and
@@ -28,14 +33,14 @@ defmodule Platform.AgentHost.Condition do
 
   alias Platform.AgentHost.Redact
 
-  @type kind :: :sandbox_unavailable | :config_invalid | :endpoint_unreachable
+  @type kind :: :sandbox_unavailable | :config_invalid | :endpoint_unreachable | :host_outdated
   @type t :: {kind(), String.t() | nil}
 
   @max_reason 300
 
   @doc """
-  The condition an observation reports, or nil. Only the three prefixes, and
-  each only on the state the host reports it with.
+  The condition an observation reports, or nil. Only these prefixes, and each
+  only on the state it is reported with.
   """
   @spec of(map() | nil) :: t() | nil
   def of(%{state: :crashed, detail: "sandbox_unavailable" <> rest}),
@@ -46,6 +51,9 @@ defmodule Platform.AgentHost.Condition do
 
   def of(%{state: :running, detail: "endpoint_unreachable" <> rest}),
     do: condition(:endpoint_unreachable, rest)
+
+  def of(%{state: :stopped, detail: "host_outdated" <> rest}),
+    do: condition(:host_outdated, rest)
 
   def of(_observed), do: nil
 
@@ -67,6 +75,7 @@ defmodule Platform.AgentHost.Condition do
   def label(:sandbox_unavailable), do: "Sandbox unavailable"
   def label(:config_invalid), do: "Endpoint settings refused"
   def label(:endpoint_unreachable), do: "Endpoint unreachable"
+  def label(:host_outdated), do: "Agent host needs an update"
 
   @doc """
   The condition as a row's status tag: short enough to sit beside the name
@@ -77,6 +86,7 @@ defmodule Platform.AgentHost.Condition do
   def tag(:sandbox_unavailable), do: "No sandbox"
   def tag(:config_invalid), do: "Settings refused"
   def tag(:endpoint_unreachable), do: "Endpoint unreachable"
+  def tag(:host_outdated), do: "Host needs update"
 
   @doc "What happened, in a sentence, with the host's reason when it gave one."
   @spec explanation(kind(), String.t() | nil, String.t()) :: String.t()
@@ -95,6 +105,11 @@ defmodule Platform.AgentHost.Condition do
       "#{name} is running but can't reach its model endpoint, so it answers that it can't " <>
         "reach its model." <> reason_sentence(reason)
 
+  def explanation(:host_outdated, reason, name),
+    do:
+      "This install's agent host can't run #{name}'s model yet, so #{name} was not started." <>
+        reason_sentence(reason)
+
   @doc "What would change it."
   @spec fix(kind()) :: String.t()
   def fix(:sandbox_unavailable),
@@ -111,6 +126,11 @@ defmodule Platform.AgentHost.Condition do
     do:
       "Check that the endpoint is up and reachable from this install, or change it in " <>
         "Connect your AI."
+
+  def fix(:host_outdated),
+    do:
+      "Nothing is lost. The agent starts by itself once an up-to-date agent host on a " <>
+        "full-machine install is connected."
 
   defp reason_sentence(nil), do: ""
 

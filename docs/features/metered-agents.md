@@ -65,6 +65,40 @@ runaway-loop guard, not a security bound.
 ONE system line for the message the agent was answering
 (`ReplyFailure.notify_pending/2`); the message is not re-sent.
 
+## Gemini (task 01a29ad3)
+
+A model on the wire `gemini_generate_content` runs on the `openai_compatible`
+harness (ADR 0063), its engine speaking Google's own API:
+
+```
+engine -> burrow-cli's bridge (brk_ key)
+  -> core  POST /api/agents/llm/google/v1beta/models/<any>:streamGenerateContent?alt=sse
+  -> usage gateway  <gw>/google/v1beta/models/<the agent's model>:streamGenerateContent?alt=sse
+  -> Google
+```
+
+It is offered, and started, only with an agent host that lists `gemini_wire`.
+The relay itself never asks the host: a host that is away for a moment must not
+cut a running agent off.
+
+What a failure becomes. The engine retries a 429 or a 5xx three times by
+itself, any other 4xx never (measured, pi 1.7.0), so it is never shown a 5xx:
+
+| What happened | Gateway requests | Engine gets | Person reads |
+| --- | --- | --- | --- |
+| a code from the table above | 1 (0 for core's own checks) | an empty, finished turn (200) | the system line for that cause |
+| `provider_error`, `provider_status` 429 or 5xx | 3 (after 1 s and 3 s) | the empty turn | system line: the model service is down |
+| any other `provider_error`; the gateway unreachable or silent; an unknown answer | 1, as it may have been billed | the empty turn | the same system line |
+| 400 `invalid_request`, or Google's own 4xx about the request | 1 | 400 in core's words | the bridge's "I can't reach my model right now." |
+| the stream breaks after its first byte | 1 per try by the engine, up to 4 | what arrived; it just ends | the bridge's line |
+
+Limits, all in `PlatformWeb.GeminiRelayCall`: 610 s for the first byte, retries
+included; 600 s between bytes after that; no retry once 60 s have passed. The
+bridge waits 600 s for headers, and then the turn fails and the paid answer is
+lost. The engine waits 630 s for a byte, and then sends, and pays for, the
+request again. So core sends its 200 and headers after 540 s even when nothing
+has come yet, and gives up before the engine does.
+
 ## Limit notices
 
 `Platform.Hosting.UsageNotices` reads `/balance` `used_pct` at most once a

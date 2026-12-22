@@ -30,8 +30,10 @@ defmodule Platform.AgentHost do
       host wrote them) the owner has resolved; the host overwrites no other
       drifted key (`NativeAgents.force_keys/1`); an `openai_compatible` agent's
       start also carries `endpoint` `%{base_url, model}` (or nil), and its
-      endpoint key only as an `env` entry (task 01a2337d); no other harness's
-      start carries `endpoint`;
+      endpoint key only as an `env` entry (task 01a2337d); a metered Gemini
+      agent's `endpoint` is core's own relay and carries `api` too, and is only
+      sent to a host that lists the feature `gemini_wire` (task 01a29ad3); no
+      other harness's start carries `endpoint`;
     * `agent.stop` `{agent_id}`;
     * `agent.logs` `{agent_id, lines, ref}`;
     * `agent.pane` `{agent_id, lines, ref}`: the agent's recent pane text, for
@@ -112,7 +114,7 @@ defmodule Platform.AgentHost do
   def connected?, do: is_pid(Reconciler.host_pid())
 
   @doc """
-  The connected host, `%{profile, connected_at, full_root, build}`, or nil.
+  The connected host, `%{profile, connected_at, full_root, features, build}`, or nil.
   """
   @spec host() :: map() | nil
   def host do
@@ -121,6 +123,19 @@ defmodule Platform.AgentHost do
       Platform.Role.Peer.remote?() -> Platform.Role.Peer.read(State, :host, [], nil)
       true -> State.host()
     end
+  end
+
+  @doc """
+  True while a host whose hello lists `feature` is connected. False when none
+  is, or the read fails. Never raises.
+  """
+  @spec feature?(String.t()) :: boolean()
+  def feature?(feature) when is_binary(feature) do
+    match?(%{features: %{^feature => true}}, host())
+  rescue
+    _ -> false
+  catch
+    :exit, _ -> false
   end
 
   @doc """

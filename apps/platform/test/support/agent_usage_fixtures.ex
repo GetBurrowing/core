@@ -9,6 +9,7 @@ defmodule Platform.AgentUsageFixtures do
   import ExUnit.Callbacks, only: [on_exit: 1]
 
   alias Platform.Accounts.User
+  alias Platform.AgentHost.Reconciler
   alias Platform.Agents.NativeAgents
   alias Platform.Hosting.AgentUsage
   alias Platform.Hosting.AgentUsage.GatewayStub
@@ -176,8 +177,126 @@ defmodule Platform.AgentUsageFixtures do
     %{body | "models" => body["models"] ++ extra}
   end
 
+  @doc """
+  `codex_models_body/0` plus three models on Google's wire (task 01a29ad3).
+  The names are only data: nothing in core knows them.
+  """
+  def gemini_models_body do
+    body = codex_models_body()
+
+    extra =
+      for {model, label} <- [
+            {"gemini-helium", "Gemini Helium"},
+            {"gemini-4-neon", "Gemini 4 Neon"},
+            {"gemini-4-carbon", "Gemini 4 Carbon"}
+          ] do
+        %{
+          "provider" => "google",
+          "provider_label" => "Google",
+          "wire" => "gemini_generate_content",
+          "lab" => nil,
+          "typical" => false,
+          "model" => model,
+          "label" => label,
+          "good_for" => "Everyday chat",
+          "is_default" => false,
+          "short_reply_charged_micros" => "1000",
+          # Made-up prices: $1 / $0.10 cached / $4 per million, x 1.25
+          "price_per_million_micros" => %{
+            "input_token" => "1250000",
+            "cache_read_token" => "125000",
+            "output_token" => "5000000"
+          }
+        }
+      end
+
+    %{body | "models" => body["models"] ++ extra}
+  end
+
+  @doc "`link!/0` with the gateway's `/models` answering `gemini_models_body/0`."
+  def link_gemini!(overrides \\ %{}), do: link_codex!(overrides, gemini_models_body())
+
+  @doc """
+  Connect an agent host that lists `features` in its hello. Every command core
+  sends it reaches the test as `{:host_push, event, payload}`. It goes away with
+  `disconnect_host!/1`, or at the end of the test.
+  """
+  def agent_host!(features \\ ["claude_login", "gemini_wire"], agents \\ []) do
+    test_pid = self()
+
+    pid =
+      spawn(fn ->
+        hello = %{"profile" => "full_machine", "features" => features}
+        :ok = Reconciler.host_joined(self(), hello)
+        :ok = Reconciler.inventory(self(), %{"profile" => "full_machine", "agents" => agents})
+        send(test_pid, {:host_up, self()})
+        host_loop(test_pid)
+      end)
+
+    on_exit(fn -> disconnect_host!(pid) end)
+
+    receive do
+      {:host_up, ^pid} -> pid
+    after
+      5_000 -> raise "the agent host did not connect"
+    end
+  end
+
+  @doc "The host reports one agent's state, as `agent.state` does."
+  def host_reports!(pid, agent_id, state, detail \\ nil) do
+    ref = make_ref()
+
+    send(
+      pid,
+      {:report, self(), ref, %{"agent_id" => agent_id, "state" => state, "detail" => detail}}
+    )
+
+    receive do
+      {^ref, result} -> result
+    after
+      5_000 -> raise "the agent host did not report"
+    end
+  end
+
+  def disconnect_host!(pid) do
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> :ok
+    after
+      5_000 -> raise "the agent host did not stop"
+    end
+  end
+
+  defp host_loop(test_pid) do
+    receive do
+      {:agent_host_push, event, payload} ->
+        send(test_pid, {:host_push, event, payload})
+
+      {:report, from, ref, payload} ->
+        send(from, {ref, Reconciler.agent_state(self(), payload)})
+
+      _ ->
+        :ok
+    end
+
+    host_loop(test_pid)
+  end
+
+  @doc """
+  A metered native agent on `model` (default `gemini-4-carbon`; link with
+  `link_gemini!/0`, and have an `agent_host!/0` connected).
+  """
+  def metered_gemini_agent!(owner, name \\ "Gem", model \\ "gemini-4-carbon") do
+    {:ok, agent, runtime} =
+      NativeAgents.create(owner.id, %{name: name, usage: :metered, model: model})
+
+    {agent, runtime}
+  end
+
   @doc "`link!/0` with the gateway's `/models` answering `codex_models_body/0`."
-  def link_codex!(overrides \\ %{}) do
+  def link_codex!(overrides \\ %{}, models \\ codex_models_body()) do
     state = link!(overrides)
     test_pid = self()
 
@@ -186,7 +305,7 @@ defmodule Platform.AgentUsageFixtures do
 
       case conn.request_path do
         "/api/gateway/v1/models" ->
-          Req.Test.json(conn, codex_models_body())
+          Req.Test.json(conn, models)
 
         "/api/gateway/v1/balance" ->
           Req.Test.json(conn, %{"used_pct" => 0, "monthly_limit_millicredits" => 50_000})

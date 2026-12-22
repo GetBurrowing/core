@@ -375,6 +375,17 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
   defp reply({:error, :not_connected}, socket, verb),
     do: {:noreply, put_flash(socket, :error, "#{verb} failed: #{AgentHost.describe()}.")}
 
+  defp reply({:error, :host_outdated}, socket, verb),
+    do:
+      {:noreply,
+       socket
+       |> put_flash(
+         :error,
+         "#{verb} failed: this install's agent host needs an update before it can run this " <>
+           "agent. It starts by itself after that."
+       )
+       |> refresh()}
+
   defp reply({:error, reason}, socket, verb),
     do: {:noreply, put_flash(socket, :error, "#{verb} failed: #{inspect(reason)}")}
 

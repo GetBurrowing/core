@@ -52,6 +52,22 @@ Two engines could implement a third harness:
    a new wire, which is separate work. `AgentUsage.harness_for/1` maps no wire to
    `openai_compatible`, and `AgentHost.login_gate/2` answers `:unsupported_harness`, because
    the harness has no login.
+
+   **Amended 2026-12-22 (task 01a29ad3).** Hosted installs are offered this harness for one
+   wire: Google's own generateContent API (`gemini_generate_content`), metered on Burrow
+   credits. Not chat completions: over Google's OpenAI-compatible endpoint the engine drops
+   Gemini's thought signatures, and a Gemini 4 function call sent back without them is
+   refused.
+   - `AgentUsage.harness_for/1` maps that wire to `openai_compatible` while the connected agent
+     host lists the feature `gemini_wire` in its hello. Only a `full_machine` host does. The
+     reconciler starts no such agent on any other host, because an older one ignores the wire
+     and runs the wrong one: the agent reads `stopped`, detail `host_outdated`, and starts by
+     itself once a host that can run it connects.
+   - The start's `endpoint` is core's own relay plus `api: "google-generative-ai"`, worked out
+     at each start and never saved. The only credential in it is the agent's `brk_` relay key,
+     as `OPENAI_COMPATIBLE_API_KEY`. An owner's own endpoint agent is started exactly as before.
+   - The relay is `POST /api/agents/llm/google/v1beta/models/<model>:streamGenerateContent`
+     (docs/features/metered-agents.md).
 6. **A runtime row is safe to print.** `AgentRuntime` derives `Inspect` without
    `auth_token_hash`. An rpc error path once printed a row with its hash into an operator
    session. Printing a row raw is now structurally safe.

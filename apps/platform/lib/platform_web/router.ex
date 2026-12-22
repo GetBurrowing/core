@@ -1550,6 +1550,12 @@ defmodule PlatformWeb.Router do
     post("/responses", AgentLlmRelayController, :responses)
   end
 
+  # Metered Gemini agents (task 01a29ad3 stage 4): Google's generateContent
+  # shape. `:model_action` is `<model>:streamGenerateContent`.
+  scope "/api/agents/llm/google/v1beta", PlatformWeb do
+    post("/models/:model_action", AgentLlmRelayController, :gemini)
+  end
+
   scope "/api/meetings", PlatformWeb do
     pipe_through(:api)
     post("/segments", MeetingAgentController, :segments)

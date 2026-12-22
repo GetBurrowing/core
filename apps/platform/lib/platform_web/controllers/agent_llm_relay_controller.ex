@@ -74,6 +74,44 @@ defmodule PlatformWeb.AgentLlmRelayController do
   task 01a22e45 stage 1) stores it on the chat notice's details, so the
   line can name the provider whose service is down.
 
+  ## Gemini: Google's generateContent route (task 01a29ad3 stage 4)
+
+  A metered agent on a `gemini_generate_content` model runs the
+  `openai_compatible` harness with its engine on Google's own wire, pointed
+  here with `<core_url>/api/agents/llm/google/v1beta`:
+
+    * `POST /api/agents/llm/google/v1beta/models/<model>:streamGenerateContent`
+      (or `:generateContent`)
+
+  Same order: key -> agent metered, on that harness, its model not known to be
+  on another wire (else 403) -> action -> not paused -> `metered_available?/0`
+  -> guard -> body. The model in the path is replaced by the agent's own. Only
+  `alt=sse` of the query is sent on, and none of the engine's headers.
+
+  Which agent this is comes from its runtime row and the gateway's model row,
+  NEVER from `AgentUsage.harness_for/1`: that asks the connected agent host,
+  and a host that is away for a moment must not cut a running agent off. A
+  model the gateway no longer lists is let through, for the gateway to refuse
+  in its own words.
+
+  What the engine and the person get, so that a person reads one line, never
+  two and never none:
+
+    * a usage refusal (`refusals/0`): the ONE system line, and an empty,
+      finished turn (HTTP 200, one chunk). The engine makes no second request
+      and its bridge posts nothing;
+    * `provider_error` with `provider_status` 429 or 5xx: two retries
+      (`PlatformWeb.GeminiRelayCall`), then the `gateway_provider_unavailable`
+      line and the empty turn;
+    * every other `provider_error` (Burrow's own key refused: 400, 401, 403; or
+      no `provider_status`: the request may have been billed), an unreachable
+      gateway, and any answer not named here: no retry, same line, empty turn;
+    * a request the provider or the gateway calls wrong (400 `invalid_request`,
+      or Google's own 4xx): HTTP 400 with core's own words. The engine does not
+      retry it, and the bridge posts "I can't reach my model right now." The
+      provider's text stops here;
+    * a stream that breaks after its first byte just ends. The bridge says so.
+
   ## Token rule
 
   The `bgw_` token is never exposed through any Burrow surface; if an agent
@@ -89,11 +127,13 @@ defmodule PlatformWeb.AgentLlmRelayController do
   alias Platform.Chat.ReplyFailure
   alias Platform.Hosting.{AgentGuard, AgentUsage, UsageNotices}
   alias Platform.Hosting.AgentUsage.{Gateway, RelayKey}
+  alias PlatformWeb.GeminiRelayCall
 
   @max_body 32 * 1024 * 1024
   @max_tap 1024 * 1024
   @timeout_ms 600_000
   @anthropic_version "2023-06-01"
+  @gemini_actions ~w(streamGenerateContent generateContent)
 
   # gateway code -> {http status, anthropic error type, ReplyFailure cause}
   @refusals %{
@@ -134,6 +174,13 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
       :error ->
         openai_error(conn, 401, "invalid_request_error", "invalid_api_key", "Invalid relay key.")
+    end
+  end
+
+  def gemini(conn, %{"model_action" => model_action}) do
+    case authenticate(conn) do
+      {:ok, agent} -> gemini_for(conn, agent, model_action)
+      :error -> gemini_error(conn, 401, "invalid_api_key", "Invalid relay key.")
     end
   end
 
@@ -280,6 +327,72 @@ defmodule PlatformWeb.AgentLlmRelayController do
     end
   end
 
+  # The Gemini route: the same order again. The harness and the model's wire
+  # are read directly (see the moduledoc on `harness_for/1`).
+  defp gemini_for(conn, agent, model_action) do
+    with :ok <- gemini_agent(agent),
+         {:ok, action} <- gemini_action(model_action),
+         :ok <- not_paused(agent),
+         :ok <- available(),
+         :ok <- admit(agent),
+         {:ok, raw, conn} <- read_all(conn, []),
+         {:ok, %{}} <- Jason.decode(raw),
+         {:gateway, base_url, token} <- route() do
+      forward_gemini(conn, agent, action, base_url, token, raw)
+    else
+      {:refuse, code} ->
+        refuse(conn, agent, code, gemini_dialect(model_action))
+
+      :not_gemini ->
+        gemini_error(
+          conn,
+          403,
+          "wrong_route",
+          "This agent's model is not served on this route."
+        )
+
+      :unsupported_action ->
+        gemini_error(conn, 404, "unsupported_action", "This action is not supported.")
+
+      {:error, :too_large, conn} ->
+        gemini_error(conn, 413, "request_too_large", "Request body is too large.")
+
+      {:error, :read_failed, conn} ->
+        gemini_error(conn, 400, "unreadable_body", "Request body is unreadable.")
+
+      _not_an_object ->
+        gemini_error(conn, 400, "invalid_json", "Request body must be a JSON object.")
+    end
+  end
+
+  defp gemini_agent(agent) do
+    with %{harness: "openai_compatible"} <-
+           Platform.Agents.NativeAgents.get_managed_runtime(agent),
+         true <- AgentUsage.model(usage_model(agent)) |> gemini_model?() do
+      :ok
+    else
+      _ -> :not_gemini
+    end
+  end
+
+  # No row: usage is off, the list could not be read, or the model left it.
+  defp gemini_model?(nil), do: true
+  defp gemini_model?(model), do: AgentUsage.gemini_wire?(model)
+
+  # `<model>:<action>`. The model named here is ignored: the agent's own is used.
+  defp gemini_action(model_action) do
+    action = model_action |> String.split(":") |> List.last()
+    if action in @gemini_actions, do: {:ok, action}, else: :unsupported_action
+  end
+
+  defp gemini_dialect(model_action) do
+    if gemini_action(model_action) == {:ok, "generateContent"},
+      do: :gemini_json,
+      else: :gemini
+  end
+
+  defp usage_model(agent), do: get_in(agent.metadata, ["usage", "model"])
+
   defp not_paused(agent) do
     if AgentGuard.paused?(agent), do: {:refuse, :agent_paused}, else: :ok
   end
@@ -318,6 +431,46 @@ defmodule PlatformWeb.AgentLlmRelayController do
     case dialect do
       :anthropic -> anthropic_error(conn, status, type, message)
       :openai -> responses_refusal(conn, code)
+      :gemini -> gemini_empty_turn(conn)
+      :gemini_json -> json(conn, gemini_empty_answer())
+    end
+  end
+
+  # An empty, finished Gemini answer: the engine ends the turn with nothing to
+  # say, and its bridge posts nothing.
+  defp gemini_empty_answer do
+    %{
+      "candidates" => [
+        %{
+          "content" => %{"role" => "model", "parts" => [%{"text" => ""}]},
+          "finishReason" => "STOP",
+          "index" => 0
+        }
+      ],
+      "usageMetadata" => %{
+        "promptTokenCount" => 0,
+        "cachedContentTokenCount" => 0,
+        "candidatesTokenCount" => 0,
+        "thoughtsTokenCount" => 0,
+        "totalTokenCount" => 0
+      }
+    }
+  end
+
+  defp gemini_empty_turn(conn) do
+    body = "data: #{Jason.encode!(gemini_empty_answer())}\n\n"
+
+    # The 200 may be out already (`GeminiRelayCall`, a slow answer).
+    if conn.state == :chunked do
+      case Plug.Conn.chunk(conn, body) do
+        {:ok, conn} -> conn
+        {:error, _} -> conn
+      end
+    else
+      conn
+      |> put_resp_content_type("text/event-stream", nil)
+      |> put_resp_header("cache-control", "no-cache")
+      |> send_resp(200, body)
     end
   end
 
@@ -392,6 +545,131 @@ defmodule PlatformWeb.AgentLlmRelayController do
       {:ok, %{} = body} -> {:ok, Jason.encode!(Map.put(body, "model", model))}
       _ -> {:error, :invalid_json}
     end
+  end
+
+  # ── Gemini: forward, and what each failure becomes ────────────────────
+
+  defp forward_gemini(conn, agent, action, base_url, token, body) do
+    stream? = action == "streamGenerateContent"
+    # The parsers, which fetch the query elsewhere, stay out of these routes.
+    conn = fetch_query_params(conn)
+    model = URI.encode(usage_model(agent), &URI.char_unreserved?/1)
+    query = if stream? and conn.query_params["alt"] == "sse", do: "?alt=sse", else: ""
+
+    call = %{
+      url:
+        String.trim_trailing(base_url, "/") <>
+          "/google/v1beta/models/#{model}:#{action}#{query}",
+      # Nothing of the engine's own headers, its `accept` above all: the
+      # gateway's routes take JSON only.
+      headers: [
+        {"authorization", "Bearer " <> token},
+        {"content-type", "application/json"},
+        {"x-burrow-agent-ref", agent.id}
+      ],
+      body: body,
+      stream?: stream?,
+      agent_id: agent.id,
+      on_open: fn -> ReplyFailure.renew_pending(agent.id) end
+    }
+
+    dialect = if stream?, do: :gemini, else: :gemini_json
+
+    case GeminiRelayCall.run(conn, call, &gemini_outcome/2) do
+      {:ok, conn, usage} ->
+        _ = Gateway.impl().clear_refusal()
+        settle_gemini(agent, usage)
+        UsageNotices.maybe_check()
+        conn
+
+      {:error, conn, {:refusal, code}, raw} ->
+        Gateway.impl().record_refusal(code, refusal_details(raw))
+        refuse(conn, agent, code, dialect, refusal_provider(raw))
+
+      # The 200 is out already, so there is no status left to give.
+      {:error, %{state: :unset} = conn, :bad_request, raw} ->
+        Logger.warning(
+          "[agent_llm_relay] model request refused #{bad_request_hint(raw)} agent=#{agent.id}"
+        )
+
+        gemini_error(conn, 400, "invalid_request", "The model service refused this request.")
+
+      {:error, conn, reason, raw} ->
+        Logger.warning(
+          "[agent_llm_relay] provider unavailable reason=#{reason} " <>
+            "provider_status=#{inspect(provider_status(raw))} agent=#{agent.id}"
+        )
+
+        refuse(conn, agent, :gateway_provider_unavailable, dialect, refusal_provider(raw))
+    end
+  end
+
+  # The gateway's own errors have a STRING in `error.code`, Google's a NUMBER.
+  defp gemini_outcome(status, raw) do
+    case {error_code(raw), refusal_code(raw)} do
+      {_, code} when is_map_key(@refusals, code) ->
+        {:refusal, code}
+
+      {"provider_error", _} ->
+        case provider_status(raw) do
+          n when n == 429 or n in 500..599 -> :retry
+          _ -> :provider_failed
+        end
+
+      {"invalid_request", _} ->
+        :bad_request
+
+      # Google's word on the REQUEST. Its words on the key, the account or the
+      # quota are Burrow's to fix, not the agent's.
+      {n, _} when is_integer(n) and status in 400..499 and status not in [401, 402, 403, 429] ->
+        :bad_request
+
+      _ ->
+        :provider_failed
+    end
+  end
+
+  defp error_code(raw) do
+    case Jason.decode(raw) do
+      {:ok, %{"error" => %{"code" => code}}} -> code
+      _ -> nil
+    end
+  end
+
+  defp provider_status(raw) do
+    case Jason.decode(raw) do
+      {:ok, %{"error" => %{"provider_status" => n}}} when is_integer(n) -> n
+      _ -> nil
+    end
+  end
+
+  # For the log: which field, or Google's status word. Never its message, which
+  # can quote the conversation.
+  defp bad_request_hint(raw) do
+    error =
+      case Jason.decode(raw) do
+        {:ok, %{"error" => %{} = error}} -> error
+        _ -> %{}
+      end
+
+    for key <- ~w(field content_type status),
+        value = error[key],
+        is_binary(value) and value =~ ~r/\A[A-Za-z0-9_.\[\]-]{1,80}\z/ do
+      "#{key}=#{value}"
+    end
+    |> Enum.join(" ")
+  end
+
+  defp settle_gemini(agent, usage) do
+    model = AgentUsage.model(usage_model(agent))
+
+    _ =
+      AgentGuard.record(
+        agent,
+        AgentUsage.estimate_gemini_millicredits(usage, model, micros_per_credit(model))
+      )
+
+    :ok
   end
 
   # ── Forward and stream ────────────────────────────────────────────────
@@ -721,6 +999,13 @@ defmodule PlatformWeb.AgentLlmRelayController do
     conn
     |> put_status(status)
     |> json(%{error: %{type: type, code: code, message: message}})
+  end
+
+  # A STRING code, like the gateway's: core's, not Google's.
+  defp gemini_error(conn, status, code, message) do
+    conn
+    |> put_status(status)
+    |> json(%{error: %{code: code, message: message}})
   end
 
   defp header(conn, name) do

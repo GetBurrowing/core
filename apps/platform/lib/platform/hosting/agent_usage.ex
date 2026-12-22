@@ -33,6 +33,10 @@ defmodule Platform.Hosting.AgentUsage do
   @timeout_ms 5_000
   @models_ttl_ms 5 * 60 * 1000
   @models_cache {__MODULE__, :models}
+  @gemini_wire "gemini_generate_content"
+  # What an agent host says in its hello when it can run that wire
+  # (services/agent-host/src/host.ts).
+  @gemini_feature "gemini_wire"
 
   @doc """
   True only when the install is linked to Burrow Cloud, its agent credits
@@ -155,17 +159,62 @@ defmodule Platform.Hosting.AgentUsage do
   `openai_responses` -> `"codex"`. A model with no `wire` is a step-3 row
   (the gateway backfills those to `anthropic_messages`). Any other wire is
   `{:error, :unsupported_wire}`: core has no harness for it.
+
+  `gemini_generate_content` -> `"openai_compatible"` (task 01a29ad3 stage 4),
+  ONLY while the connected agent host says it can run that wire
+  (`gemini_host?/0`): an older one would start the agent on the wrong wire. So
+  this answer is about what can be OFFERED now. It is not a way to tell what an
+  existing agent runs; for that, read the model's wire (`gemini_wire?/1`).
   """
   @spec harness_for(map() | nil) :: {:ok, String.t()} | {:error, :unsupported_wire}
   def harness_for(%{} = model) do
     case Map.get(model, "wire") do
       wire when wire in [nil, "anthropic_messages"] -> {:ok, "claude_code"}
       "openai_responses" -> {:ok, "codex"}
-      _ -> {:error, :unsupported_wire}
+      @gemini_wire -> if gemini_host?(), do: {:ok, "openai_compatible"}, else: unsupported()
+      _ -> unsupported()
     end
   end
 
-  def harness_for(_), do: {:error, :unsupported_wire}
+  def harness_for(_), do: unsupported()
+
+  defp unsupported, do: {:error, :unsupported_wire}
+
+  @doc "True when the gateway's `model` row is on Google's wire. Asks no host."
+  @spec gemini_wire?(map() | nil) :: boolean()
+  def gemini_wire?(%{"wire" => @gemini_wire}), do: true
+  def gemini_wire?(_), do: false
+
+  @doc "The hello feature of an agent host that can run a metered Gemini agent."
+  @spec gemini_feature() :: String.t()
+  def gemini_feature, do: @gemini_feature
+
+  @doc "True while an agent host that can run a metered Gemini agent is connected."
+  @spec gemini_host?() :: boolean()
+  def gemini_host?, do: Platform.AgentHost.feature?(@gemini_feature)
+
+  @doc """
+  `estimate_millicredits/3` for a Gemini `usageMetadata` (task 01a29ad3 stage
+  4): `promptTokenCount` includes the cached part, and thinking is priced as
+  output, as the gateway bills them. The ledger stays the truth; this feeds the
+  guard only.
+  """
+  @spec estimate_gemini_millicredits(map(), map() | nil, pos_integer()) :: non_neg_integer()
+  def estimate_gemini_millicredits(usage, model, micros_per_credit) when is_map(usage) do
+    prompt = tokens(usage, "promptTokenCount")
+    cached = min(tokens(usage, "cachedContentTokenCount"), prompt)
+
+    estimate_millicredits(
+      %{
+        "input_tokens" => prompt - cached + tokens(usage, "toolUsePromptTokenCount"),
+        "cache_read_input_tokens" => cached,
+        "output_tokens" =>
+          tokens(usage, "candidatesTokenCount") + tokens(usage, "thoughtsTokenCount")
+      },
+      model,
+      micros_per_credit
+    )
+  end
 
   @doc """
   `estimate_millicredits/3` for an OpenAI Responses `usage` (task 01a22e45
