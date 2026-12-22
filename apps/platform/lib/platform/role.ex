@@ -728,10 +728,10 @@ defmodule Platform.Role do
     },
     %{
       kind: :http,
-      file: "lib/platform_web/controllers/agent_llm_relay_controller.ex",
+      file: "lib/platform_web/controllers/agent_llm_relay_pool.ex",
       class: :request,
       note:
-        "metered agents' LLM relay: streams one agent request to the usage gateway (task 01a22e24)"
+        "metered agents' LLM relay (agent_llm_relay_controller.ex): streams one agent request to the usage gateway (tasks 01a22e24, 01a29e90)"
     }
   ]
 
