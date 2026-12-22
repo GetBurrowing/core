@@ -317,7 +317,8 @@ defmodule PlatformWeb.UsageLiveTest do
     end
 
     test "T2: credits mode has no dollar sign and no Cost; api_key mode shows both" do
-      create_usage_event(%{cost_usd: 0.25})
+      # A model without a list price keeps the cost it is given.
+      create_usage_event(%{model: "test-model", cost_usd: 0.25})
 
       {:ok, _view, html} = live(admin_conn(), ~p"/control/usage")
       assert html =~ ">Cost<"
@@ -366,7 +367,12 @@ defmodule PlatformWeb.UsageLiveTest do
 
     test "T5: Total is dropped when they don't" do
       link!()
-      gateway!(@prepaid, %{a_month!() | "by_kind" => %{"transcription" => 5_000, "messages" => 15_001}})
+
+      gateway!(@prepaid, %{
+        a_month!()
+        | "by_kind" => %{"transcription" => 5_000, "messages" => 15_001}
+      })
+
       {:ok, view, html} = live(admin_conn(), ~p"/control/usage")
 
       assert ["Agent A", "12.40", "31"] in rows(html)

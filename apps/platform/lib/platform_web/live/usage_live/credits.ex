@@ -62,8 +62,7 @@ defmodule PlatformWeb.UsageLive.Credits do
       {:prepaid, %{"balance_millicredits" => left}} when is_integer(left) ->
         {:ok, "#{Copy.credits(max(left, 0))} left", nil}
 
-      {:postpaid,
-       %{"spent_millicredits" => spent, "monthly_limit_millicredits" => limit}}
+      {:postpaid, %{"spent_millicredits" => spent, "monthly_limit_millicredits" => limit}}
       when is_integer(spent) and is_integer(limit) ->
         {:ok, Copy.credits(spent), Copy.monthly_limit_caption(limit)}
 
