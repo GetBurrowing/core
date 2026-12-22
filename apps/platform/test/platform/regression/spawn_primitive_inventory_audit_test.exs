@@ -183,6 +183,14 @@ defmodule Platform.Regression.SpawnPrimitiveInventoryAuditTest do
       justification: "shell_exec branch: Task.async wrapping System.cmd/3 — no Repo touch."
     },
     %{
+      path: "lib/platform_web/controllers/gemini_relay_call.ex",
+      primitive: :task_async,
+      justification:
+        "once/1 (task 01a29ad3): Task.async around one Req.post/2 whose callback only " <>
+          "sends to the request process — no Repo touch. Linked, and always shut down " <>
+          "before the function returns."
+    },
+    %{
       path: "lib/platform/code_mode/runtime.ex",
       primitive: :task_start,
       justification:

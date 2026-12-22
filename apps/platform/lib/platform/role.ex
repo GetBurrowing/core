@@ -732,6 +732,13 @@ defmodule Platform.Role do
       class: :request,
       note:
         "metered agents' LLM relay: streams one agent request to the usage gateway (task 01a22e24)"
+    },
+    %{
+      kind: :http,
+      file: "lib/platform_web/controllers/gemini_relay_call.ex",
+      class: :request,
+      note:
+        "the same relay's Gemini route: one agent request to the usage gateway, resent only after a provider 429 or 5xx (task 01a29ad3)"
     }
   ]
 
