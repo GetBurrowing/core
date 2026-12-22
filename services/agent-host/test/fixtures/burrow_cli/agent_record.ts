@@ -1,6 +1,6 @@
 /**
  * VENDORED, VERBATIM: burrow-cli's own agent-record reader and writer at
- * BURROW_CLI_REF fad709fccba2769a303c2fe7b29c66c0bf568725 (v0.31.1), so
+ * BURROW_CLI_REF a7fa94d04f6c7e26f59dc3e480f163b1a381019d (v0.33.0), so
  * test/runner_terminal.test.ts can read the record agent-host writes back the
  * way burrow-cli does. agent-host's tests run without a burrow-cli checkout
  * (CI's bun:1 container), so the reader cannot be imported; it is copied.
@@ -22,7 +22,7 @@ import { realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, resolve } from "node:path";
 
-export const VENDORED_REF = "fad709fccba2769a303c2fe7b29c66c0bf568725";
+export const VENDORED_REF = "a7fa94d04f6c7e26f59dc3e480f163b1a381019d";
 
 // src/tmux.ts 47-52
 const SAFE_NAME = /[^A-Za-z0-9_-]+/g;

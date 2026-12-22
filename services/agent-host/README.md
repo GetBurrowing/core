@@ -106,6 +106,32 @@ gives the model when it is a plain Claude model name. Any other value reads
   on Opus 5.5 until its administrator allows Opus 5.6, whatever the argument.
   Read the model an agent's next turn really ran on before calling it moved.
 
+## Which mode a Codex agent runs in (core task 01a29beb)
+
+The runner starts Codex with `burrow codex --no-session --sandbox
+danger-full-access --approvals accept` (`CODEX_BRIDGE` in `src/runner.ts`), in
+both capability profiles: Codex adds no sandbox of its own and every command
+is approved. Nobody is there to approve one, so this is the same access a
+Claude agent has. What separates agents is each agent's own Unix user. It is
+also burrow-cli's default, and named here so a changed default there cannot
+change how agents run.
+
+This line in a Codex agent's journal is expected and not a fault:
+
+    ERROR codex_app_server: Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.
+
+Codex prints it as its app-server starts, on a machine that does not let the
+agent's user create user namespaces (Ubuntu 24.04 by default). Naming the mode
+does not make it go away: the bridge gives Codex the mode later, with each
+thread. Measured with codex 0.162.0 in a container where
+`bwrap --ro-bind / / true` failed for the agent's user: the line was there with
+and without the two options, and the agent ran its shell command and replied
+both times. Where bwrap works, the line does not appear.
+
+Do not make the line go away by allowing user namespaces for bwrap. That opens
+them to every local user, and the host does it only while an
+`openai_compatible` agent is enabled (below).
+
 ## The sandboxed harness: `openai_compatible` (core task 01a2337d)
 
 An `openai_compatible` agent runs the pi coding agent (pinned in
