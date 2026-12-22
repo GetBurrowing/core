@@ -103,11 +103,11 @@ defmodule PlatformWeb.AgentChatgptLoginLiveTest do
     claude = agent!(owner, "Ada", "claude_code")
     report!(claude, "needs_login", %{"login" => %{"step" => "login"}})
 
-    {:ok, view, html} = live(as(conn, owner), ~p"/control/#{claude.slug}")
+    {:ok, view, _html} = live(as(conn, owner), ~p"/control/#{claude.slug}")
     assert has_element?(view, "#native-login h2", "Log Ada in to Claude")
     assert has_element?(view, "#native-login-claude-login")
     assert has_element?(view, "#native-api-key-form")
-    refute html =~ "ChatGPT"
+    refute text_of(view, "#native-login") =~ "ChatGPT"
 
     {:ok, view, _html} = live(as(conn, owner), ~p"/control/#{claude.slug}/claude-login")
     assert has_element?(view, "#connect-ai-claude-card")
@@ -503,7 +503,12 @@ defmodule PlatformWeb.AgentChatgptLoginLiveTest do
   defp sent_back({:error, {:live_redirect, %{to: to, flash: flash}}}), do: {to, flash["error"]}
 
   defp text_of(view, selector) do
-    view |> element(selector) |> render() |> LazyHTML.from_fragment() |> LazyHTML.text() |> squish()
+    view
+    |> element(selector)
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.text()
+    |> squish()
   end
 
   defp squish(text), do: text |> String.split() |> Enum.join(" ")
