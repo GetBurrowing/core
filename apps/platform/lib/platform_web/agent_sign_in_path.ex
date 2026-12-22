@@ -17,17 +17,17 @@ defmodule PlatformWeb.AgentSignInPath do
   alias Platform.Agents.{Agent, AgentRuntime, Burrow, NativeAgents}
 
   @doc "The path for `agent`, whose harness is read from its runtime."
-  @spec path(Agent.t()) :: String.t()
-  def path(%Agent{} = agent) do
+  @spec sign_in_path(Agent.t()) :: String.t()
+  def sign_in_path(%Agent{} = agent) do
     case NativeAgents.get_managed_runtime(agent) do
-      %AgentRuntime{harness: harness} -> path(agent, harness)
-      nil -> path(agent, nil)
+      %AgentRuntime{harness: harness} -> sign_in_path(agent, harness)
+      nil -> sign_in_path(agent, nil)
     end
   end
 
-  @doc "`path/1` for a caller that already knows the harness."
-  @spec path(Agent.t(), String.t() | nil) :: String.t()
-  def path(%Agent{} = agent, harness) do
+  @doc "`sign_in_path/1` for a caller that already knows the harness."
+  @spec sign_in_path(Agent.t(), String.t() | nil) :: String.t()
+  def sign_in_path(%Agent{} = agent, harness) do
     cond do
       Burrow.burrow?(agent) -> ~p"/setup/connect-ai"
       harness == "codex" -> ~p"/control/#{agent.slug}/chatgpt-login"

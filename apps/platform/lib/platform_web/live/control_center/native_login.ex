@@ -105,7 +105,7 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
       <.link
         :if={@can_manage?}
         id="native-login-chatgpt-login"
-        navigate={AgentSignInPath.path(@agent, @harness)}
+        navigate={AgentSignInPath.sign_in_path(@agent, @harness)}
         class="btn btn-primary mt-4 min-h-11"
       >
         Sign in to ChatGPT

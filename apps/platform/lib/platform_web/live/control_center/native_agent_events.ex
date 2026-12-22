@@ -364,7 +364,7 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
   # A new Codex agent waits for its owner's ChatGPT sign-in, so that is what
   # its owner sees next. Claude Code's ways to log in are on the agent's page.
   defp open_created(socket, agent, "codex"),
-    do: push_navigate(socket, to: AgentSignInPath.path(agent, "codex"))
+    do: push_navigate(socket, to: AgentSignInPath.sign_in_path(agent, "codex"))
 
   defp open_created(socket, agent, _harness),
     do: push_patch(socket, to: ~p"/control/#{agent.slug}")

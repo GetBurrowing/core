@@ -313,7 +313,7 @@ defmodule PlatformWeb.ControlCenter.AgentCard do
 
   defp login_path(entry) do
     case Map.get(entry, :agent) do
-      %Agent{} = agent -> AgentSignInPath.path(agent, Map.get(entry, :harness))
+      %Agent{} = agent -> AgentSignInPath.sign_in_path(agent, Map.get(entry, :harness))
       _ -> ~p"/control/#{entry.slug}"
     end
   end

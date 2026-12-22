@@ -203,7 +203,7 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
   """
   @spec action_path(String.t() | nil, Agent.t() | nil) :: String.t() | nil
   def action_path("needs_login", %Agent{} = agent) do
-    AgentSignInPath.path(agent)
+    AgentSignInPath.sign_in_path(agent)
   end
 
   def action_path(_cause, %Agent{} = agent), do: ~p"/control/#{agent.slug}"
