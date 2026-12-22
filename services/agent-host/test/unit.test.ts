@@ -367,6 +367,10 @@ describe("which model a Claude agent starts on (claude_model.ts, task 01a29a85)"
   const files = (texts: Record<string, string>): SettingsFile[] =>
     [MANAGED_SETTINGS, LOCAL, PROJECT, USER].map((name) => ({ name, text: texts[name] ?? null }));
 
+  /** A settings file whose env block sets ANTHROPIC_MODEL, beside a value that must never be logged. */
+  const ENV = (value: unknown, more: object = {}) => JSON.stringify({ env: { OTHER_KEY: "SECRET", ANTHROPIC_MODEL: value }, ...more });
+  const envLog = (file: string, value: string) => `model: set in the env block of ${file}, left alone (${value})`;
+
   const TABLE: [name: string, env: Record<string, string>, texts: Record<string, string>, args: string[], log: string][] = [
     ["no files: follows the default", {}, {}, FOLLOW, "model: following the default"],
     ["seeded {} files: follows the default", {}, { [PROJECT]: "{}", [USER]: "{}" }, FOLLOW, "model: following the default"],
@@ -385,6 +389,28 @@ describe("which model a Claude agent starts on (claude_model.ts, task 01a29a85)"
     ["broken JSON above a saved alias", {}, { [PROJECT]: "{", [USER]: '{"model":"opus"}' }, [], `model: ${PROJECT} cannot be parsed, left alone`],
     ["JSON that is not an object", {}, { [USER]: "[]" }, [], `model: ${USER} cannot be parsed, left alone`],
     ["a model that is not a string", {}, { [USER]: '{"model":{"id":"opus"}}' }, [], `model: set in ${USER}, left alone (unrecognised value)`],
+    // Rule b, as measured on 2.1.354: the env block beats a saved model in any file, and --model beats the env block.
+    ["env block in the user's file is left alone", {}, { [USER]: ENV("claude-sonnet-5-5") }, [], envLog(USER, "claude-sonnet-5-5")],
+    ["env block in the project's file is left alone", {}, { [PROJECT]: ENV("claude-opus-5-5"), [USER]: "{}" }, [], envLog(PROJECT, "claude-opus-5-5")],
+    ["env block in settings.local.json is left alone", {}, { [LOCAL]: ENV("claude-opus-5-5") }, [], envLog(LOCAL, "claude-opus-5-5")],
+    ["env block in managed settings is left alone", {}, { [MANAGED_SETTINGS]: ENV("claude-opus-5-5") }, [], envLog(MANAGED_SETTINGS, "claude-opus-5-5")],
+    ["env block holding an alias is left alone", {}, { [USER]: ENV("opus") }, [], envLog(USER, "opus")],
+    ["env block beats an alias saved in the same file", {}, { [USER]: ENV("claude-sonnet-5-5", { model: "opus" }) }, [], envLog(USER, "claude-sonnet-5-5")],
+    ["env block beats a model id saved in the same file", {}, { [USER]: ENV("claude-sonnet-5-5", { model: "claude-opus-5-5" }) }, [], envLog(USER, "claude-sonnet-5-5")],
+    ["env block beats an alias saved in a higher file", {}, { [PROJECT]: '{"model":"opus"}', [USER]: ENV("claude-sonnet-5-5") }, [], envLog(USER, "claude-sonnet-5-5")],
+    ["env block beats a saved 'default' in a higher file", {}, { [LOCAL]: '{"model":"default"}', [USER]: ENV("claude-sonnet-5-5") }, [], envLog(USER, "claude-sonnet-5-5")],
+    ["env block beats an alias saved in a lower file", {}, { [PROJECT]: ENV("claude-sonnet-5-5"), [USER]: '{"model":"opus"}' }, [], envLog(PROJECT, "claude-sonnet-5-5")],
+    ["two env blocks: the higher file's is named", {}, { [PROJECT]: ENV("claude-haiku-4-5"), [USER]: ENV("claude-sonnet-5-5") }, [], envLog(PROJECT, "claude-haiku-4-5")],
+    ["an empty env block value is no choice: follows the default", {}, { [USER]: ENV("") }, FOLLOW, "model: following the default"],
+    ["an empty env block value beside an alias: the alias", {}, { [USER]: ENV("", { model: "opus" }) }, ["--model", "opus"], `model: alias set in ${USER}, passed at launch (opus)`],
+    ["an env block without the key is no choice", {}, { [USER]: '{"env":{"OTHER":"x"}}' }, FOLLOW, "model: following the default"],
+    ["an env block value that is not a string is a choice", {}, { [USER]: ENV(7, { model: "opus" }) }, [], envLog(USER, "unrecognised value")],
+    ["a null env block value is a choice", {}, { [USER]: ENV(null) }, [], envLog(USER, "unrecognised value")],
+    ["an env that is a string is a choice", {}, { [USER]: '{"env":"x","model":"opus"}' }, [], envLog(USER, "unrecognised value")],
+    ["an env that is a list is a choice", {}, { [USER]: '{"env":[]}' }, [], envLog(USER, "unrecognised value")],
+    ["an env that is null is a choice", {}, { [USER]: '{"env":null}' }, [], envLog(USER, "unrecognised value")],
+    ["broken JSON below a saved alias could hide an env choice", {}, { [PROJECT]: '{"model":"opus"}', [USER]: "{" }, [], `model: ${USER} cannot be parsed, left alone`],
+    ["broken JSON beside a saved model id: the id is what is logged", {}, { [PROJECT]: "{", [USER]: '{"model":"claude-opus-5-5"}' }, [], `model: set in ${USER}, left alone (claude-opus-5-5)`],
     ["ANTHROPIC_MODEL set: no argument, whatever is saved", { ANTHROPIC_MODEL: "claude-opus-5-5" }, { [USER]: '{"model":"opus"}' }, [], "model: set by ANTHROPIC_MODEL, left alone"],
     ["ANTHROPIC_MODEL set and nothing saved: no argument", { ANTHROPIC_MODEL: "claude-opus-5-5" }, {}, [], "model: set by ANTHROPIC_MODEL, left alone"],
   ];
@@ -406,6 +432,10 @@ describe("which model a Claude agent starts on (claude_model.ts, task 01a29a85)"
       expect(args).toEqual([]);
       expect(log).toBe(`model: set in ${USER}, left alone (unrecognised value)`);
     }
+    for (const bad of ["sk-ant-api03-SECRET", "claude-opus-5-5-SECRET", { a: "SECRET" }]) {
+      expect(modelArgs({ env: {}, files: files({ [USER]: ENV(bad) }) }).log).toBe(envLog(USER, "unrecognised value"));
+    }
+    expect(modelArgs({ env: {}, files: files({ [USER]: '{"env":"SECRET"}' }) }).log).toBe(envLog(USER, "unrecognised value"));
     expect(modelArgs({ env: { ANTHROPIC_MODEL: "SECRET" }, files: [] }).log).not.toContain("SECRET");
     expect(modelArgs({ env: {}, files: files({ [USER]: '{"SECRET' }) }).log).not.toContain("SECRET");
   });

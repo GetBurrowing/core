@@ -7,7 +7,8 @@
  * after the upgrade. `--model default` moves it to the current default, and
  * also OVERRIDES a model the person saved with `/model`. So it is passed only
  * when nobody chose one. A saved choice is the `model` key of a Claude Code
- * settings file; `/model default` removes that key. A saved ALIAS (`opus`)
+ * settings file (`/model default` removes that key), or ANTHROPIC_MODEL in
+ * such a file's `env` block. A saved ALIAS (`opus`)
  * resumed with no argument also stays on the old model, and is passed on as
  * itself.
  *
@@ -58,37 +59,70 @@ export function loggable(value: unknown): string {
 
 const FOLLOW: ModelChoice = { args: ["--model", "default"], log: "model: following the default" };
 
+/** A file's settings object, or null when its text is not one. The parse error is dropped: it quotes the file. */
+function parse(text: string): Record<string, unknown> | null {
+  try {
+    const doc: unknown = JSON.parse(text);
+    return isObject(doc) ? doc : null;
+  } catch {
+    return null;
+  }
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * What a file's `env` block says about the model: null for nothing, else the
+ * value (undefined when the block itself is not an object). No other key of
+ * the block is looked at: it can hold secrets.
+ */
+function envModel(doc: Record<string, unknown>): { value: unknown } | null {
+  if (!Object.hasOwn(doc, "env")) return null;
+  if (!isObject(doc.env)) return { value: undefined };
+  if (!Object.hasOwn(doc.env, "ANTHROPIC_MODEL") || doc.env.ANTHROPIC_MODEL === "") return null;
+  return { value: doc.env.ANTHROPIC_MODEL };
+}
+
 /**
  * The launch's model arguments. Pure. The rules, in order:
  *   a. ANTHROPIC_MODEL is set: none (a credits agent runs on the model it is sold);
- *   b. the first settings file that has a `model` decides: an alias is passed
- *      as itself, `default` is rule d, anything else is left alone;
- *   c. a file met on the way that cannot be read or parsed, or whose `model`
- *      is not a string: none. Unknown is treated as a choice, never overridden;
- *   d. otherwise `--model default`.
+ *   b. ANTHROPIC_MODEL is set in the `env` block of ANY settings file: none.
+ *      Measured on 2.1.354, new and resumed: it beats a saved `model` in every
+ *      file, higher ones included, and `--model` beats it, so an alias saved
+ *      beside it must not be passed. An `env` that is not an object, or a value
+ *      that is not a string, is unknown and treated as a choice;
+ *   c. the first settings file that has a `model` decides: an alias is passed
+ *      as itself, `default` is rule e, anything else is left alone;
+ *   d. a file that cannot be read or parsed: none, whichever file it is, since
+ *      it could hold either choice. Unknown is never overridden;
+ *   e. otherwise `--model default`.
  */
 export function modelArgs({ env, files }: ModelInputs): ModelChoice {
   if ((env.ANTHROPIC_MODEL ?? "") !== "") return { args: [], log: "model: set by ANTHROPIC_MODEL, left alone" };
-  for (const file of files) {
-    if (file.unreadable === true) return { args: [], log: `model: ${file.name} cannot be read, left alone` };
-    if (file.text === null) continue;
-    let doc: unknown;
-    try {
-      doc = JSON.parse(file.text);
-    } catch {
-      doc = null;
+  const docs: { name: string; doc: Record<string, unknown> }[] = [];
+  let unknown: ModelChoice | null = null;
+  for (const { name, text, unreadable } of files) {
+    if (unreadable === true) {
+      unknown ??= { args: [], log: `model: ${name} cannot be read, left alone` };
+    } else if (text !== null) {
+      const doc = parse(text);
+      if (doc !== null) docs.push({ name, doc });
+      else unknown ??= { args: [], log: `model: ${name} cannot be parsed, left alone` };
     }
-    // The parse error is not logged: its message quotes the file.
-    if (typeof doc !== "object" || doc === null || Array.isArray(doc)) return { args: [], log: `model: ${file.name} cannot be parsed, left alone` };
-    if (!Object.hasOwn(doc, "model")) continue;
-    const model = (doc as { model: unknown }).model;
-    if (model === "default") return FOLLOW;
-    if (typeof model === "string" && ALIAS.test(model)) {
-      return { args: ["--model", model], log: `model: alias set in ${file.name}, passed at launch (${loggable(model)})` };
-    }
-    return { args: [], log: `model: set in ${file.name}, left alone (${loggable(model)})` };
   }
-  return FOLLOW;
+  for (const { name, doc } of docs) {
+    const set = envModel(doc);
+    if (set !== null) return { args: [], log: `model: set in the env block of ${name}, left alone (${loggable(set.value)})` };
+  }
+  const saved = docs.find(({ doc }) => Object.hasOwn(doc, "model"));
+  const model = saved?.doc.model;
+  if (saved === undefined || model === "default") return unknown ?? FOLLOW;
+  if (typeof model === "string" && ALIAS.test(model)) {
+    return unknown ?? { args: ["--model", model], log: `model: alias set in ${saved.name}, passed at launch (${loggable(model)})` };
+  }
+  return { args: [], log: `model: set in ${saved.name}, left alone (${loggable(model)})` };
 }
 
 export const MANAGED_SETTINGS = "/etc/claude-code/managed-settings.json";

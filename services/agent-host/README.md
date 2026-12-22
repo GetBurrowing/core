@@ -59,13 +59,17 @@ agent by itself. At every start the runner decides `--model`
 (`src/claude_model.ts`), in this order:
 
 1. `ANTHROPIC_MODEL` is set (an agent on Burrow credits): no argument.
-2. A `model` saved in a Claude Code settings file is somebody's choice. The
-   first of these that has one decides: `/etc/claude-code/managed-settings.json`,
+2. `ANTHROPIC_MODEL` is set in the `env` block of any Claude Code settings file
+   below: that is somebody's choice, so no argument. In Claude Code 2.1.354 it
+   beats a saved `model` in every file, and `--model` would beat it. An `env`
+   that is not an object, or a value that is not a string, counts as a choice.
+3. A `model` saved in a settings file is somebody's choice. The first of these
+   that has one decides: `/etc/claude-code/managed-settings.json`,
    `<work dir>/.claude/settings.local.json`, `<work dir>/.claude/settings.json`,
    `~/.claude/settings.json`. A full model id is left alone. An alias (`opus`,
    `sonnet`, ...) is passed on, so it means today's release of that family.
-3. One of those files cannot be read or parsed: no argument.
-4. Otherwise `--model default`: the agent follows Claude Code's default. This
+4. Any of those files cannot be read or parsed: no argument.
+5. Otherwise `--model default`: the agent follows Claude Code's default. This
    includes an agent on the install's starter allowance.
 
 The rule is one line in the agent's journal at each start. To list the agents a
@@ -73,15 +77,19 @@ saved choice keeps on an Opus 5.5 id:
 
     journalctl -u 'burrow-agent@*' -g 'left alone \(claude-opus-5-5'
 
-The line names the file and, for a plain Claude model name, the model. Any
-other value reads `unrecognised value`; nothing else in the file is printed.
+The line names the file, says when the model came from its `env` block, and
+gives the model when it is a plain Claude model name. Any other value reads
+`unrecognised value`; nothing else in the file is printed.
 
 - To follow the default again, type `/model default` in the agent's terminal.
-  That removes the saved choice.
+  That removes the saved `model`. An `ANTHROPIC_MODEL` in an `env` block has to
+  be removed from its file.
 - **Known limit:** a model picked for one session only, without saving it, is
   not visible to the host. That agent returns to the default at its next
   restart. Settings Claude Code gets from elsewhere (`managed-settings.d`, an
-  organisation's remote settings) are not read either.
+  organisation's remote settings) are not read either, their `env` included.
+  An empty `ANTHROPIC_MODEL` in one file hides a lower file's value from Claude
+  Code; the host still counts the lower one as a choice and passes nothing.
 - **Enterprise logins:** by the 2.1.354 changelog, an Enterprise login may stay
   on Opus 5.5 until its administrator allows Opus 5.6, whatever the argument.
   Read the model an agent's next turn really ran on before calling it moved.
