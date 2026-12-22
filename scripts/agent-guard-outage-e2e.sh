@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # agent-guard-outage-e2e.sh: what people read, and what the guard does, when a
-# credits agent's model calls keep failing (task 01a29bff). Manual check, never
-# in CI. No real provider and no money: the gateway is a stub on 127.0.0.1 and
+# credits agent's model calls keep failing (task 01a29bff), or find no free
+# connection to the gateway (task 01a29e90). Manual check, never in CI. No real provider and no money: the gateway is a stub on 127.0.0.1 and
 # every credential is fake.
 #
 #   scripts/agent-guard-outage-e2e.sh [--case N]... [--ref REF]
 #       [--elixir-image IMAGE] [--mix-cache DIR] [--core-build DIR] [--out DIR]
 #
-#   --case N              1 to 5, silent or unreachable; repeatable; default 1 to 5
+#   --case N              1 to 7, silent or unreachable; repeatable; default 1 to 7
 #   --ref REF             test core at this commit instead of HEAD, with this
 #                         checkout's rig and agent host (for the control on main)
 #   --elixir-image IMAGE  Elixir 1.20 / OTP 28 with git, CA certificates and a C
@@ -31,13 +31,23 @@
 #      1000 failed calls, then 180 s. 4 to 9 min.
 #   4. 61 successful calls in a minute still pause the agent, on both routes.
 #   5. Real Claude Code against an agent that waits.
+#   6. All 50 connections to the gateway are busy, at the default limits. Eight
+#      people write to ONE Codex agent. Each reads one line, nobody reads
+#      "paused", transcription and the balance still work, and one free connection
+#      is enough for the next message. About 10 min.
+#   7. 50 charged calls of one agent end at the same moment, four rounds on each
+#      route: the guard's spend has every charge. About 1 min.
+#      THE CONTROL for 6 and 7, a main from before task 01a29e90, must end in
+#      RESULT: FAIL, with "paused" lines in 6 and sums that are too small in 7:
+#        scripts/agent-guard-outage-e2e.sh --case 6 --case 7 --ref ccd7c69f0
 #   silent, unreachable   Two measurements, each on its own: the gateway takes
 #      every request and never answers (35 min), or no connection to it is ever
 #      made (12 min). When does a Codex user read a line, after how many calls?
 #
 # RUN IT AGAIN when CODEX_VERSION, CLAUDE_CODE_VERSION or BURROW_CLI_REF in
 # services/agent-host/versions.env changes: the limit's size and what people read
-# rest on how those retry and what they post.
+# rest on how those retry and what they post. Cases 6 and 7 also when Req or Finch
+# in apps/platform/mix.lock changes: core knows a full pool by Finch's text.
 #
 # READING THE OUTPUT. The first lines name the commit under test and the
 # versions. `ok` and `FAIL` are the checks, `time` a measurement with the
@@ -48,7 +58,7 @@
 # WHAT IS REAL: core's dev server from a COMMITTED tree, its relay, guard, chat
 # and routing; the agent host's own image under systemd, with the pinned
 # burrow-cli, Codex and Claude Code. WHAT IS NOT: Burrow Cloud's gateway, and in
-# cases 3 to 5 the plain client that makes the many calls. In case 4 Resume is
+# cases 3 to 7 the plain client that makes the many calls. In case 4 Resume is
 # the call the admin page makes, not a click.
 #
 # Everything runs in containers on a network of its own with a throwaway
@@ -75,8 +85,8 @@ while [ $# -gt 0 ]; do
     *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
-[ ${#CASES[@]} -gt 0 ] || CASES=(1 2 3 4 5)
-for c in "${CASES[@]}"; do case "$c" in [1-5]|silent|unreachable) ;; *) echo "--case is 1 to 5, silent or unreachable" >&2; exit 2 ;; esac; done
+[ ${#CASES[@]} -gt 0 ] || CASES=(1 2 3 4 5 6 7)
+for c in "${CASES[@]}"; do case "$c" in [1-7]|silent|unreachable) ;; *) echo "--case is 1 to 7, silent or unreachable" >&2; exit 2 ;; esac; done
 command -v podman >/dev/null || { echo "podman is required" >&2; exit 2; }
 SHA="$(git -C "$ROOT" rev-parse --verify "$REF^{commit}")"
 CORE_KEY="$(git -C "$ROOT" rev-parse "$SHA:apps")"
@@ -142,7 +152,7 @@ fi
 
 TOKEN="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 podman network create "$ID" >/dev/null
-podman run -d --name "$ID-pg" --network "$ID" --network-alias pg -e POSTGRES_PASSWORD=postgres "$PG_IMAGE" \
+podman run -d --name "$ID-pg" --network "$ID" --network-alias pg --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=postgres "$PG_IMAGE" \
   -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
 # k8s-file: journald, the default, drops lines when core's log comes fast.
 podman run -d --log-driver k8s-file --name "$ID-core" --network "$ID" --network-alias core-platform "${core_args[@]}" \

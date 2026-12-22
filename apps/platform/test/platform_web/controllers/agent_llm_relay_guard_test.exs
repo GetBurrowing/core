@@ -382,6 +382,152 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
     end
   end
 
+  # ── An engine that goes away (task 01a29e90) ──────────────────────────
+  #
+  # Over a real socket to core's web server: the test adapter's body cannot break
+  # off. Mutants these name: a broken upload counts -> "uploads the engine broke
+  # off" goes red; every call that breaks is given back, also after it was sent on
+  # -> "a call the engine leaves" goes red.
+
+  # Core's endpoint on a port of its own.
+  defp listen!(options \\ []) do
+    listener =
+      start_supervised!(
+        {Bandit,
+         plug: @endpoint,
+         ip: {127, 0, 0, 1},
+         port: 0,
+         startup_log: false,
+         thousand_island_options: options},
+        id: make_ref()
+      )
+
+    {:ok, {_ip, port}} = ThousandIsland.listener_info(listener)
+    port
+  end
+
+  # An engine's call, whole or with half its body.
+  defp engine!(port, route, part) do
+    body = body(route.name, "hi")
+    sent = if part == :whole, do: body, else: binary_part(body, 0, div(byte_size(body), 2))
+    {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
+
+    :ok =
+      :gen_tcp.send(socket, [
+        "POST #{path(route.name)} HTTP/1.1\r\nhost: localhost\r\n",
+        "authorization: Bearer #{route.key}\r\ncontent-type: application/json\r\n",
+        "content-length: #{byte_size(body)}\r\n\r\n",
+        sent
+      ])
+
+    socket
+  end
+
+  # Closed with a reset, not the usual goodbye.
+  defp reset!(socket) do
+    :ok = :inet.setopts(socket, linger: {true, 0})
+    :ok = :gen_tcp.close(socket)
+  end
+
+  @tag :capture_log
+  test "61 uploads the engine broke off in one minute are free: closed, reset and stalled", %{
+    owner: owner
+  } do
+    patient = listen!()
+    impatient = listen!(read_timeout: 500)
+
+    # `closed` and `reset` end by the engine's doing, on a listener that waits a
+    # minute for more; `stalled` stays open until core's web server gives up.
+    for ending <- [:closed, :reset, :stalled], name <- [:messages, :responses] do
+      label = inspect({ending, name})
+      holding_gateway!([])
+      route = route(name, owner)
+      port = if ending == :stalled, do: impatient, else: patient
+
+      # At most ten at once: a call still running counts.
+      for {batch, ended} <- [{10, 0}, {10, 10}, {10, 20}, {10, 30}, {10, 40}, {10, 50}, {1, 60}] do
+        sockets = for _ <- 1..batch, do: engine!(port, route, :half)
+
+        # Core reads their bodies: each has its place in the count.
+        if ending != :stalled,
+          do: assert(eventually(fn -> guard_count(route.agent) == batch end), label)
+
+        case ending do
+          :closed -> Enum.each(sockets, &:gen_tcp.close/1)
+          :reset -> Enum.each(sockets, &reset!/1)
+          :stalled -> :ok
+        end
+
+        assert eventually(fn -> failed_count(route.agent) == ended + batch end), label
+        assert guard_count(route.agent) == 0, label
+        if ending == :stalled, do: Enum.each(sockets, &:gen_tcp.close/1)
+      end
+
+      refute Map.has_key?(usage(route), "paused_at"), label
+      refute_received {:held, _, _}
+
+      # Control: a whole upload on the same listener goes through and counts.
+      socket = engine!(port, route, :whole)
+      assert_receive {:held, held, _}, 5_000
+      answer_held(held, "application/json", ~s({"content":[]}))
+      assert {:ok, "HTTP/1.1 200" <> _} = :gen_tcp.recv(socket, 0, 5_000)
+      :gen_tcp.close(socket)
+      assert guard_count(route.agent) == 1, label
+    end
+  end
+
+  @tag :capture_log
+  test "a call the engine leaves after core sent it on counts, whatever comes back", %{
+    owner: owner
+  } do
+    guard!(max_requests_per_min: 3)
+    port = listen!()
+    report!([[:finch, :recv, :exception], [:bandit, :request, :stop]])
+
+    for route <- routes(owner) do
+      holding_gateway!([])
+
+      for count <- 1..3 do
+        socket = engine!(port, route, :whole)
+        assert_receive {:held, held, _}, 5_000
+        reset!(socket)
+
+        # Its usage reached core: this is what writing it to the engine raises.
+        answer_held(held, "text/event-stream", @message_start <> @message_stop <> @completed)
+
+        assert_receive {[:finch, :recv, :exception], %{reason: %Bandit.TransportError{}}}, 5_000
+        assert_receive {[:bandit, :request, :stop], %{error: _}}, 5_000
+        assert guard_count(route.agent) == count
+        refute Map.has_key?(usage(route), "paused_at")
+      end
+
+      socket = engine!(port, route, :whole)
+      assert {:ok, answer} = :gen_tcp.recv(socket, 0, 5_000)
+      :gen_tcp.close(socket)
+      assert answer =~ if(route.name == :messages, do: "HTTP/1.1 403", else: "agent_paused")
+      assert_receive {[:bandit, :request, :stop], _}, 5_000
+      refute_received {:held, _, _}
+      assert %{"paused_reason" => "requests"} = usage(route)
+      assert guard_count(route.agent) == 3
+    end
+  end
+
+  # Send each of these telemetry events to the test.
+  defp report!(events) do
+    test_pid = self()
+    id = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach_many(
+        id,
+        events,
+        fn event, _, metadata, _ -> send(test_pid, {event, metadata}) end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+  end
+
   # ── An agent that waits, after too many failed calls ──────────────────
 
   # `count` calls for the agent's own work, which tell nobody.

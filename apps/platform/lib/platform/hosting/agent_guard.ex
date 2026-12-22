@@ -41,10 +41,12 @@ defmodule Platform.Hosting.AgentGuard do
   The first verdict is final; a later one does nothing. A call refused by
   `admit/1` was never sent, so it does not count either.
 
-  A request process that dies gives no verdict. Its call keeps counting,
-  because nobody knows whether the gateway charged it, and stops mattering
-  when its minute is over. So nothing has to watch the process: its row is
-  pruned after an hour, and nothing is ever given back twice.
+  A request process that ends by an exception gives its verdict first (the
+  relay's moduledoc). Only one that is KILLED gives none, in practice when core
+  shuts down. Its call keeps counting, because nobody knows whether the gateway
+  charged it, and stops mattering when its minute is over. So nothing has to
+  watch the process: its row is pruned after an hour, and nothing is ever given
+  back twice.
 
   A rooted agent can bypass this (it can read the install's secrets): it is
   a guard against a looping agent, not a security bound. The bound is the
@@ -65,13 +67,23 @@ defmodule Platform.Hosting.AgentGuard do
   database, a call refused during it counts nowhere and does not make it longer,
   and the agent starts at 0 after it. A paused agent reads as paused.
 
+  ## One row per charge (task 01a29e90)
+
+  Every charge is a row of its own, and the spend in the window is the sum of the
+  agent's rows, read after the new one is in. So calls that end together lose
+  nothing, and of those that pass the maximum together the last one to read sees
+  them all. Two may then both pause the agent: the same pause, written twice.
+
+  The rows have a table of their own, ordered by agent and time, so a sum reads
+  only that agent's rows. Rows older than the window do not count, and are pruned.
+
   ## Restarts and nodes
 
-  Counters live in an ETS table owned by this process, per node. A restart
-  forgets them and the wait: the agent may make another `max_failed` free calls
-  first. With two nodes each counts for itself, so an agent may make twice as
-  many, and may wait on one node and not on the other. A pause is different: it
-  is in the database and holds everywhere.
+  Counters and charges live in ETS tables owned by this process, per node. A
+  restart forgets them and the wait: the agent may make another `max_failed` free
+  calls first, and its spend starts at 0. With two nodes each counts for itself,
+  so an agent may make twice as many, and may wait on one node and not on the
+  other. A pause is different: it is in the database and holds everywhere.
   """
 
   use GenServer
@@ -82,6 +94,9 @@ defmodule Platform.Hosting.AgentGuard do
   alias Platform.Repo
 
   @table __MODULE__
+  # {{agent_id, at_ms, make_ref()}, millicredits}: the ref keeps two charges of
+  # one millisecond apart.
+  @charges Module.concat(__MODULE__, Charges)
   @defaults [
     window_s: 600,
     max_millicredits: 5_000,
@@ -196,20 +211,7 @@ defmodule Platform.Hosting.AgentGuard do
   @spec record(Agent.t(), non_neg_integer()) :: :ok | {:paused, Agent.t()}
   def record(%Agent{} = agent, millicredits)
       when is_integer(millicredits) and millicredits >= 0 do
-    cfg = config()
-    now = now_ms()
-    since = now - cfg[:window_s] * 1000
-
-    entries =
-      case lookup({:spend, agent.id}) do
-        nil -> []
-        list -> Enum.filter(list, fn {at, _} -> at >= since end)
-      end
-
-    entries = if millicredits > 0, do: [{now, millicredits} | entries], else: entries
-    _ = insert({{:spend, agent.id}, entries})
-
-    if Enum.reduce(entries, 0, fn {_, mc}, acc -> acc + mc end) > cfg[:max_millicredits] do
+    if spend_with(agent.id, millicredits) > config()[:max_millicredits] do
       case trip(agent, "spend") do
         {:ok, paused} -> {:paused, paused}
         _ -> :ok
@@ -219,15 +221,39 @@ defmodule Platform.Hosting.AgentGuard do
     end
   end
 
+  # The row goes in BEFORE the sum is read (see the moduledoc).
+  defp spend_with(agent_id, millicredits) do
+    if table?(@charges) do
+      if millicredits > 0,
+        do: :ets.insert(@charges, {{agent_id, now_ms(), make_ref()}, millicredits})
+
+      window_spend(agent_id)
+    else
+      millicredits
+    end
+  end
+
   @doc "Spend recorded for `agent` inside the trailing window (millicredits)."
   @spec window_spend(binary()) :: non_neg_integer()
   def window_spend(agent_id) do
-    since = now_ms() - config()[:window_s] * 1000
+    if table?(@charges) do
+      in_window = [{:>=, :"$1", window_start()}]
 
-    (lookup({:spend, agent_id}) || [])
-    |> Enum.filter(fn {at, _} -> at >= since end)
-    |> Enum.reduce(0, fn {_, mc}, acc -> acc + mc end)
+      @charges
+      |> :ets.select([{{{agent_id, :"$1", :_}, :"$2"}, in_window, [:"$2"]}])
+      |> Enum.sum()
+    else
+      0
+    end
   end
+
+  @doc """
+  True for the first caller in each minute, by `what`, on this node: for a log line
+  that must not come once per call. Always true without the table.
+  """
+  @spec first_this_minute?(atom()) :: boolean()
+  def first_this_minute?(what),
+    do: not table?() or :ets.insert_new(@table, {{:logged, what, minute()}, true})
 
   @doc "Pause `agent` now (`reason`: \"spend\" or \"requests\")."
   @spec trip(Agent.t(), String.t()) :: {:ok, Agent.t()} | {:error, term()}
@@ -262,7 +288,6 @@ defmodule Platform.Hosting.AgentGuard do
   @spec clear(binary()) :: :ok
   def clear(agent_id) do
     if table?() do
-      :ets.delete(@table, {:spend, agent_id})
       # The counters before the calls: `start_call/1` writes them the other way
       # round, so no call can outlive the counter it is in.
       :ets.match_delete(@table, {{:rpm, agent_id, :_}, :_})
@@ -271,6 +296,7 @@ defmodule Platform.Hosting.AgentGuard do
       :ets.delete(@table, {:wait, agent_id})
     end
 
+    if table?(@charges), do: :ets.match_delete(@charges, {{agent_id, :_, :_}, :_})
     :ok
   end
 
@@ -340,18 +366,11 @@ defmodule Platform.Hosting.AgentGuard do
     ArgumentError -> :ok
   end
 
-  defp lookup(key) do
-    if table?() do
-      case :ets.lookup(@table, key) do
-        [{_, value}] -> value
-        [] -> nil
-      end
-    end
-  end
-
   defp insert(tuple), do: if(table?(), do: :ets.insert(@table, tuple), else: false)
 
-  defp table?, do: :ets.whereis(@table) != :undefined
+  defp table?(table \\ @table), do: :ets.whereis(table) != :undefined
+
+  defp window_start, do: now_ms() - config()[:window_s] * 1000
 
   defp minute, do: div(now_ms(), 60_000)
 
@@ -369,7 +388,7 @@ defmodule Platform.Hosting.AgentGuard do
     end
   end
 
-  # ── Server: owns the table, prunes what is over ───────────────────
+  # ── Server: owns the tables, prunes what is over ───────────────────
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -384,6 +403,9 @@ defmodule Platform.Hosting.AgentGuard do
         read_concurrency: true
       ])
 
+    # Ordered: an agent's rows lie together, and are found by the key's beginning.
+    _ = :ets.new(@charges, [:named_table, :public, :ordered_set, write_concurrency: true])
+
     Process.send_after(self(), :prune, 60_000)
     {:ok, %{}}
   end
@@ -395,9 +417,15 @@ defmodule Platform.Hosting.AgentGuard do
     _ =
       :ets.select_delete(@table, [
         {{{:rpm, :_, :"$1"}, :_}, [{:<, :"$1", minute - 1}], [true]},
+        {{{:logged, :_, :"$1"}, :_}, [{:<, :"$1", minute - 1}], [true]},
         {{{:call, :_, :_}, :"$1"}, [{:<, :"$1", minute - @call_minutes}], [true]},
         {{{:failed, :_, :"$1"}, :_}, [{:<, :"$1", failed_step()}], [true]},
         {{{:wait, :_}, :"$1", :_}, [{:"=<", :"$1", monotonic_ms()}], [true]}
+      ])
+
+    _ =
+      :ets.select_delete(@charges, [
+        {{{:_, :"$1", :_}, :_}, [{:<, :"$1", window_start()}], [true]}
       ])
 
     Process.send_after(self(), :prune, 60_000)

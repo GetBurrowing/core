@@ -39,18 +39,30 @@ defmodule PlatformWeb.AgentLlmRelayController do
       gateway or a timeout; and core's own answers after the guard (a body that
       is too large, unreadable or not JSON, `previous_response_id`, no route),
       where nothing was sent;
+    * free, for the same reason: a body the engine broke off before core had all
+      of it, and a call that got no connection to the gateway because all were
+      busy (`PlatformWeb.AgentLlmRelayPool`), which is answered like an
+      unreachable gateway;
     * counted (`AgentGuard.counted/1`): a 2xx as soon as it reported usage, or
       once it ended properly: `message_stop`, `response.completed`,
       `response.incomplete`, or the end of an answer that is not SSE;
     * free too: a stream that broke or just ended with neither. An outage at the
-      provider often looks like that.
+      provider often looks like that;
+    * counted: a call the engine left after core had sent it on. The gateway
+      finishes the answer and charges for it.
 
-  Known and accepted, as the monthly limit at the gateway bounds both:
+  The last one is the rule for whatever nobody thought of: a call that ends by an
+  exception is free before it is handed to the HTTP client, and counts from then
+  on (`verdict_if_it_breaks/3`). Only a killed request process gives no verdict.
+
+  Known and accepted, as the monthly limit at the gateway bounds them:
 
     * a stream that reported no usage and was charged later (the gateway may
       look an OpenRouter cost up afterwards) does not count;
     * a 2xx JSON answer that breaks off does not count either, although the
-      gateway may have charged it before the connection to core broke. Rare.
+      gateway may have charged it before the connection to core broke. Rare;
+    * a call whose upload to the gateway broke is free. Core cannot tell it from
+      a gateway that is unreachable, and `max_failed` bounds both.
 
   An agent whose calls keep failing WAITS a few minutes (`AgentGuard`'s
   moduledoc). Its calls are then refused without a gateway call: with the code
@@ -178,6 +190,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   alias Platform.Chat.ReplyFailure.FailedCalls
   alias Platform.Hosting.{AgentGuard, AgentUsage, UsageNotices}
   alias Platform.Hosting.AgentUsage.{Gateway, RelayKey}
+  alias PlatformWeb.AgentLlmRelayPool
 
   @max_body 32 * 1024 * 1024
   @max_tap 1024 * 1024
@@ -285,12 +298,22 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # From here on the call has its place in the guard's count, and every end
   # gives it one verdict (see the moduledoc).
   defp relay_admitted(conn, agent, call, path, kind) do
-    with {:ok, raw, conn} <- read_all(conn, []),
-         {:ok, body, main?} <- pin_model(raw, agent),
-         {:gateway, base_url, token} <- route() do
-      conn = if main? and kind == :messages, do: track(conn, agent), else: conn
-      forward(conn, agent, call, kind, String.trim_trailing(base_url, "/") <> path, token, body)
-    else
+    ready =
+      verdict_if_it_breaks(call, :failed, fn ->
+        with {:ok, raw, conn} <- read_all(conn, []),
+             {:ok, body, main?} <- pin_model(raw, agent),
+             {:gateway, base_url, token} <- route() do
+          conn = if main? and kind == :messages, do: track(conn, agent), else: conn
+          {:send, conn, String.trim_trailing(base_url, "/") <> path, token, body}
+        end
+      end)
+
+    case ready do
+      {:send, conn, url, token, body} ->
+        verdict_if_it_breaks(call, :counted, fn ->
+          forward(conn, agent, call, kind, url, token, body)
+        end)
+
       not_sent ->
         AgentGuard.failed(call)
         relay_not_sent(conn, agent, not_sent)
@@ -299,6 +322,18 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   defp track(conn, agent),
     do: put_private(conn, @tracked, FailedCalls.started(agent.id, conn.private[@carried] || []))
+
+  # The verdict on a call that `fun` ends by a raise, exit or throw, which goes on
+  # as it was. Nothing is sent before `forward/7`, so there it is `:failed`; in
+  # `forward/7` it is `:counted`, as the gateway may have the call. A verdict
+  # `fun` gave itself stays: the first one is final.
+  defp verdict_if_it_breaks(call, verdict, fun) do
+    fun.()
+  catch
+    kind, reason ->
+      if verdict == :failed, do: AgentGuard.failed(call), else: AgentGuard.counted(call)
+      :erlang.raise(kind, reason, __STACKTRACE__)
+  end
 
   defp relay_not_sent(conn, agent, {:refuse, code}), do: refuse(conn, agent, code)
 
@@ -338,12 +373,22 @@ defmodule PlatformWeb.AgentLlmRelayController do
   end
 
   defp responses_admitted(conn, agent, call) do
-    with {:ok, raw, conn} <- read_all(conn, []),
-         {:ok, body} <- pin_responses(raw, agent),
-         {:gateway, base_url, token} <- route() do
-      url = String.trim_trailing(base_url, "/") <> "/openai/v1/responses"
-      forward(conn, agent, call, :responses, url, token, body)
-    else
+    ready =
+      verdict_if_it_breaks(call, :failed, fn ->
+        with {:ok, raw, conn} <- read_all(conn, []),
+             {:ok, body} <- pin_responses(raw, agent),
+             {:gateway, base_url, token} <- route() do
+          {:send, conn, String.trim_trailing(base_url, "/") <> "/openai/v1/responses", token,
+           body}
+        end
+      end)
+
+    case ready do
+      {:send, conn, url, token, body} ->
+        verdict_if_it_breaks(call, :counted, fn ->
+          forward(conn, agent, call, :responses, url, token, body)
+        end)
+
       not_sent ->
         AgentGuard.failed(call)
         responses_not_sent(conn, agent, not_sent)
@@ -597,7 +642,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
       {:cont, {req, Req.Response.put_private(resp, :relay, on_data(state, resp, data))}}
     end
 
-    answer = Req.post(req(), url: url, body: body, headers: headers, into: into)
+    answer = AgentLlmRelayPool.post(req(), url: url, body: body, headers: headers, into: into)
     streamed_to = Process.delete(streaming)
 
     case answer do
@@ -620,17 +665,20 @@ defmodule PlatformWeb.AgentLlmRelayController do
         gateway_error(conn, agent, kind, resp, body)
 
       # Also a stream that broke: Req hands back nothing of it, but if it had
-      # reported usage, `tap_line/2` has counted it already.
-      {:error, _exception} when streamed_to == nil ->
+      # reported usage, `tap_line/2` has counted it already. And a call that got
+      # no connection; a full pool has its own line in the log.
+      {:error, reason} when streamed_to == nil ->
         AgentGuard.failed(call)
-        Logger.warning("[agent_llm_relay] gateway unreachable agent=#{agent.id}")
+
+        if reason != :pool_full,
+          do: Logger.warning("[agent_llm_relay] gateway unreachable agent=#{agent.id}")
 
         conn
         |> track_failure(:retry, :gateway_provider_unavailable, "")
         |> unreachable(kind)
 
       # Does nothing when `tap_line/2` has seen the answer's end already.
-      {:error, _exception} ->
+      {:error, _reason} ->
         AgentGuard.failed(call)
         Logger.warning("[agent_llm_relay] stream broke agent=#{agent.id}")
         _ = FailedCalls.failed(tracked, :broken, :unknown, %{})
@@ -1039,9 +1087,9 @@ defmodule PlatformWeb.AgentLlmRelayController do
       retry: false,
       decode_body: false,
       compressed: false,
-      receive_timeout: @timeout_ms,
-      connect_options: [timeout: 10_000]
+      receive_timeout: @timeout_ms
     ]
+    |> Keyword.merge(AgentLlmRelayPool.options())
     |> Keyword.merge(Application.get_env(:platform, :agent_llm_relay_req_options, []))
     |> Req.new()
   end

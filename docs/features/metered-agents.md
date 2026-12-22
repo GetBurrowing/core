@@ -57,11 +57,19 @@ still running count too, and long ones cannot slip past the limit. It is given
 back when it cost nothing:
 
 * Counted: a 2xx as soon as it reported usage, or once it ended properly.
+* Counted too: a call the agent's engine abandons after core has sent it on. The
+  gateway finishes the answer and charges for it.
 * Given back: every other answer of the gateway, whatever its status or code;
-  a gateway that cannot be reached; a stream that broke or just ended without
-  usage; and core's own refusals after the guard. Nothing is charged for these,
-  but for two rare cases the relay's moduledoc names.
-* A request whose process died stays counted until its minute is over.
+  a gateway that cannot be reached; a call that found no free connection to it
+  (see below); a stream that broke or just ended without usage; an upload the
+  engine broke off before core had all of it; and core's own refusals after the
+  guard. Nothing is charged for these, but for the rare cases the relay's
+  moduledoc names.
+* A request whose process was killed stays counted until its minute is over.
+
+**One row per charge** (task 01a29e90). The guard keeps every charge as a row of
+its own and adds them up when a call ends, so calls that end at the same moment
+all count toward the spend. Rows older than `window_s` are deleted.
 
 **Too many failed calls.** They have a limit of their own: 1000 in 5 minutes
 (`max_failed`, `failed_window_s` 300), then the agent waits 3 minutes
@@ -70,6 +78,23 @@ three people who write without a pause make 870 in 5 minutes and stay below it;
 a loop makes 1000 in seconds. The wait ends by itself: nobody resumes it,
 nothing is written to the agent's row, and the agent is not listed under "Paused
 agents". Calls refused during it do not make it longer.
+
+**Connections to the gateway** (task 01a29e90, `PlatformWeb.AgentLlmRelayPool`).
+The agents' model calls share 50 connections. A call holds one until its whole
+answer has streamed, and waits 5 seconds for a free one. Without one it ends like
+a call to a gateway that cannot be reached: the engine gets a 502, and the call
+counts as a failed one, not toward the 60.
+
+* 50 is about 25 agents with two calls each at the same moment. More would not
+  help: the gateway's own limit on connections to a model provider is shared by
+  all installs.
+* 5 seconds, because connections come free often, and because engines try again by
+  themselves. A longer wait would hold calls whose engine has gone.
+* Meeting transcription, the balance and the model list do not use these
+  connections, so busy agents cannot block them.
+* A full pool is one warning a minute in core's log, `[agent_llm_relay] pool full`.
+  It names no agent, as it is about all of them. If it comes back, look for the
+  agents that hold many or long calls, and stop or spread their work.
 
 **Restarts and nodes.** The counts and the wait are in memory, per node. A
 restart of core forgets them, and with two nodes each counts for itself. A pause
@@ -80,6 +105,10 @@ install admin opens Admin, "Agent usage", "Paused agents" and presses Resume, or
 uses Resume on the line in chat. It is not undone automatically, because
 `paused_reason` "requests" is also what a real loop leaves. Messages that got the
 paused line are not sent again: people write again.
+
+**Checking it.** `scripts/agent-guard-outage-e2e.sh` drives all of this with the
+real engines. Run it again when an engine, Req or Finch changes: how often engines
+retry sets the limits, and core knows a full pool by Finch's text.
 
 ## Refusals
 
