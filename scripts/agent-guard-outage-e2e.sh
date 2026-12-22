@@ -142,7 +142,8 @@ fi
 
 TOKEN="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 podman network create "$ID" >/dev/null
-podman run -d --name "$ID-pg" --network "$ID" --network-alias pg -e POSTGRES_PASSWORD=postgres "$PG_IMAGE" >/dev/null
+podman run -d --name "$ID-pg" --network "$ID" --network-alias pg -e POSTGRES_PASSWORD=postgres "$PG_IMAGE" \
+  -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
 # k8s-file: journald, the default, drops lines when core's log comes fast.
 podman run -d --log-driver k8s-file --name "$ID-core" --network "$ID" --network-alias core-platform "${core_args[@]}" \
   -e PGHOST=pg -e PGUSER=postgres -e PGPASSWORD=postgres -e PLATFORM_DEV_DATABASE=core -e PORT=4000 -e PHX_BIND_IP=0.0.0.0 \

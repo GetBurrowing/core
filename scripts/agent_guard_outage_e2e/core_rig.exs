@@ -428,6 +428,9 @@ defmodule Rig do
       end)
 
     unless ready?, do: raise("#{agent.name} runs but does not answer")
+
+    # Its turn goes on after the answer. The case must not break into that.
+    wait(60, fn -> now() - List.last(Rig.Cloud.calls(agent.id)) > 5_000 end)
     say("  #{agent.name} (#{agent.engine}) runs and answered, #{secs(now() - began)} after its start")
     agent
   end
