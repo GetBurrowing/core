@@ -172,9 +172,13 @@ fi
 
 TOKEN="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 podman network create --internal "$ID" >/dev/null
-podman run -d --name "$ID-pg" --network "$ID" --network-alias pg -e POSTGRES_PASSWORD=postgres "$PG_IMAGE" \
+# Fixed addresses and names, so that nothing depends on the host letting the containers reach podman's DNS.
+NET="$(podman network inspect "$ID" --format '{{range .Subnets}}{{.Subnet}}{{end}}')"
+NET="${NET%.*}"
+names=(--add-host "pg:$NET.11" --add-host "core-real:$NET.12" --add-host "models:$NET.13")
+podman run -d --name "$ID-pg" --network "$ID" --ip "$NET.11" -e POSTGRES_PASSWORD=postgres "$PG_IMAGE" \
   -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
-podman run -d --name "$ID-core" --network "$ID" --network-alias core-real "${core_args[@]}" \
+podman run -d --name "$ID-core" --network "$ID" --ip "$NET.12" "${names[@]}" "${core_args[@]}" \
   -e PGHOST=pg -e PGUSER=postgres -e PGPASSWORD=postgres -e PLATFORM_DEV_DATABASE=core -e PORT=4000 -e PHX_BIND_IP=0.0.0.0 \
   -e AGENT_HOST_TOKEN="$TOKEN" -e AGENT_HOST_CORE_URL=http://core-platform:4000 \
   "$ELIXIR_IMAGE" bash -c '
@@ -184,7 +188,7 @@ podman run -d --name "$ID-core" --network "$ID" --network-alias core-real "${cor
 # `core-platform` is the proxy in driver.ts, in this container; `core-real` is core.
 # The driver reads other users' /proc to name who is asking (SYS_PTRACE), and
 # the sandboxed harness needs /proc unmasked, as in services/agent-host/test/isolation.
-podman run -d --name "$ID-ah" --network "$ID" --network-alias models --systemd=always --cap-add SYS_PTRACE \
+podman run -d --name "$ID-ah" --network "$ID" --ip "$NET.13" "${names[@]}" --systemd=always --cap-add SYS_PTRACE \
   --security-opt label=disable --security-opt 'unmask=/proc/*' \
   --add-host core-platform:127.0.0.1 --add-host api.anthropic.com:127.0.0.1 \
   -v "$WORK/plugin/p:/opt/burrow/channel-plugin:ro" -v "$WORK/ctl:/ctl" -v "$WORK/rig:/rig:ro" \
