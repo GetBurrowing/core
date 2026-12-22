@@ -359,27 +359,37 @@ const CASES: Record<string, () => Promise<void>> = {
     const codex = by("codex");
     const thread = codex === undefined ? "" : await threads(codex);
     const from = Date.now();
-    // Codex keeps running: a message now must not open a new conversation.
     await set("no_mcp");
     const others = agents.filter((a) => a.kind !== "codex");
     await kick(others);
+    // Codex keeps running, with its conversation: a message now has to wait, not open a new one without tools.
+    const asked = Date.now();
     const said = codex === undefined ? null : await tell(codex);
     await sleep(60_000);
     for (const a of others) check(`${LABEL[a.kind]}: no engine runs without /mcp`, (await engine(a)).length === 0 && show(await now(a)) === "starting waiting_for_burrow", show(await now(a)));
-    if (codex !== undefined) await kick([codex]);
-    await sleep(30_000);
-    if (codex !== undefined) check("Codex: no engine runs without /mcp", (await engine(codex)).length === 0, show(await now(codex)));
-    const loops = await together(agents, async (a) => Number((await unit(a)).NRestarts));
-    check("no unit restarts in a loop", loops.every((n) => n === 0), loops.join(", "));
+    if (said !== null) check("Codex: a message waits, no turn starts without tools", (await answer(said, 1)).times === 0 && !modelRequests.some((r) => r.at > asked && r.path.endsWith("/responses")));
     const back = Date.now();
     await set("up");
-    await together(agents, (a) => works(a, "tools once /mcp is back", 150, back));
-    if (codex !== undefined && said !== null) {
-      check("Codex: the same conversation as before, resumed", thread !== "" && (await threads(codex)) === thread, thread === "" ? "no thread was saved" : "");
-      const r = await answer(said, 5);
-      say(`     Codex: the message sent while /mcp was away was answered ${r.times} time${r.times === 1 ? "" : "s"}`);
+    if (said !== null) {
+      const r = await answer(said, 90);
+      check("Codex: the waiting message is answered, with tools", r.times === 1 && r.tools === codex!.tools && r.called, shown(r));
     }
-    for (const a of agents) check(`${LABEL[a.kind]}: one start of the engine`, listings(a, from).length <= (a.kind === "codex" ? 2 : 1), `${listings(a, from).length} listings`);
+    await together(others, (a) => works(a, "tools once /mcp is back", 150, back));
+    if (codex !== undefined) {
+      await set("no_mcp");
+      const again = Date.now();
+      await kick([codex]);
+      await sleep(30_000);
+      check("Codex: no engine runs without /mcp either", (await engine(codex)).length === 0, show(await now(codex)));
+      const up = Date.now();
+      await set("up");
+      await works(codex, "tools once /mcp is back", 150, up);
+      check("Codex: the same conversation as before, resumed", thread !== "" && (await threads(codex)) === thread, thread === "" ? "no thread was saved" : "");
+      check("Codex: one start of the engine", listings(codex, again).length === 1, `${listings(codex, again).length} listings`);
+    }
+    const loops = await together(agents, async (a) => Number((await unit(a)).NRestarts));
+    check("no unit restarted in a loop", loops.every((n) => n === 0), loops.join(", "));
+    for (const a of others) check(`${LABEL[a.kind]}: one start of the engine`, listings(a, from).length === 1, `${listings(a, from).length} listings`);
   },
   "6": async () => {
     title("Case 6. A refused token");

@@ -174,6 +174,8 @@ else
   fi
 fi
 
+# A dev core makes up a new one at every start and could not read what it saved before.
+VAULT_KEY="$(head -c 32 /dev/urandom | base64)"
 TOKEN="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 podman network create --internal "$ID" >/dev/null
 # Fixed addresses and names, so that nothing depends on the host letting the containers reach podman's DNS.
@@ -184,7 +186,7 @@ podman run -d --name "$ID-pg" --network "$ID" --ip "$NET.11" -e POSTGRES_PASSWOR
   -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
 podman run -d --name "$ID-core" --network "$ID" --ip "$NET.12" "${names[@]}" "${core_args[@]}" \
   -e PGHOST=pg -e PGUSER=postgres -e PGPASSWORD=postgres -e PLATFORM_DEV_DATABASE=core -e PORT=4000 -e PHX_BIND_IP=0.0.0.0 \
-  -e AGENT_HOST_TOKEN="$TOKEN" -e AGENT_HOST_CORE_URL=http://core-platform:4000 \
+  -e VAULT_MASTER_KEY="$VAULT_KEY" -e AGENT_HOST_TOKEN="$TOKEN" -e AGENT_HOST_CORE_URL=http://core-platform:4000 \
   "$ELIXIR_IMAGE" bash -c '
     until mix ecto.create >/dev/null 2>&1; do sleep 1; done
     mix ecto.migrate && exec mix run --no-start /rig/core_rig.exs' >/dev/null
