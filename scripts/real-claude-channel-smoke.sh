@@ -38,9 +38,11 @@
 #                         (adaptive thinking on 5.x).
 #   --shapes-out PATH     record /v1/messages body SHAPES (key names only, never
 #                         content or keys; stub STUB_SHAPES=1) and copy them to PATH.
-#   --max-tokens N        the output cap every /v1/messages must carry (default
-#                         32000, what start_env/1 sets as
-#                         CLAUDE_CODE_MAX_OUTPUT_TOKENS; task 01a29bbf).
+#   --max-tokens N        the output cap every /v1/messages must carry. Default: the
+#                         value core ships, read from @claude_max_output_tokens in
+#                         apps/platform/lib/platform/agents/native_login.ex (what
+#                         start_env/1 sets as CLAUDE_CODE_MAX_OUTPUT_TOKENS; task
+#                         01a29bbf). The smoke stops if it cannot read that line.
 #   --seed-key-approval   DIAGNOSTIC, not the product path: pre-approve the key in
 #                         ~/.claude.json (customApiKeyResponses.approved = its last
 #                         20 chars, UNDOCUMENTED by Anthropic) before launch, as the
@@ -86,7 +88,7 @@
 # /v1/messages line in the ledger, both phases, names the agent's model (what
 # core's relay sent on, after its rewrite). The output cap (task 01a29bbf):
 # every one of those lines, side requests without tools included, carries
-# max_tokens equal to --max-tokens. Restart phase: a second start mints a new key, the
+# max_tokens equal to the cap (see --max-tokens). Restart phase: a second start mints a new key, the
 # old key gets 401 from the relay, the new one 200, and a second DM round
 # trip passes. Finally no key value appears in any log, pane capture, ledger
 # or fixture, and the literal "brk_" appears neither in this script's output
@@ -137,7 +139,7 @@
 # ps -E call replaced in a scratch copy:
 #   claude-sonnet-5-5, claude-opus-5-5 and claude-fable-5-2  PASS: all 8
 #                      /v1/messages of each run carry max_tokens 32000, 6 with
-#                      tools and 2 without (session titles).
+#                      tools and 2 without (session titles). The cap was 32,000 then.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -145,6 +147,7 @@ REPO="$(cd "$HERE/.." && pwd)"
 SMOKE="$HERE/real_claude_channel_smoke"
 PLATFORM="$REPO/apps/platform"
 VERSIONS="$REPO/services/agent-host/versions.env"
+NATIVE_LOGIN="$PLATFORM/lib/platform/agents/native_login.ex"
 
 ENV_MODE=current
 CLAUDE_VERSION=""
@@ -155,7 +158,7 @@ SEED=0
 CLI_REF_OVERRIDE=""
 MODEL="${SMOKE_MODEL:-claude-sonnet-5-5}"
 SHAPES_OUT=""
-MAX_TOKENS=32000
+MAX_TOKENS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --env) ENV_MODE="$2"; shift 2 ;;
@@ -173,6 +176,24 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$ENV_MODE" in current|old_auth_token|no_tool_search) ;; *) echo "--env must be current, old_auth_token or no_tool_search" >&2; exit 2 ;; esac
+
+# The output cap core ships (task 01a29bbf). No fallback: a guess here would
+# check the ledger against a number nobody ships.
+shipped_max_tokens() {
+  local v
+  v="$(sed -nE 's/^[[:space:]]*@claude_max_output_tokens[[:space:]]+([^[:space:]].*)$/\1/p' "$NATIVE_LOGIN")" || v=""
+  if [ -z "$v" ]; then
+    echo "real-claude-channel-smoke: no @claude_max_output_tokens line in $NATIVE_LOGIN; fix the script or pass --max-tokens N" >&2
+    return 1
+  fi
+  if ! [[ "$v" =~ ^[1-9][0-9_]*$ ]]; then
+    echo "real-claude-channel-smoke: @claude_max_output_tokens in $NATIVE_LOGIN is not one plain number: $v" >&2
+    return 1
+  fi
+  echo "${v//_/}"
+}
+[ -n "$MAX_TOKENS" ] || MAX_TOKENS="$(shipped_max_tokens)" || exit 2
+[[ "$MAX_TOKENS" =~ ^[1-9][0-9]*$ ]] || { echo "real-claude-channel-smoke: --max-tokens must be a whole number, got: $MAX_TOKENS" >&2; exit 2; }
 
 # NEVER talk to the caller's tmux server: with $TMUX set, tmux ignores
 # TMUX_TMPDIR and `kill-server` would end the operator's own sessions. Every
@@ -310,7 +331,7 @@ rpc() { # rpc <args...> -> the RIG line's JSON
 }
 jget() { bun -e 'const o=JSON.parse(process.argv[1]||"{}"); const v=o[process.argv[2]]; console.log(Array.isArray(v)?v.join(" "):(v ?? ""))' "$1" "$2"; }
 
-say "scratch $SCRATCH; claude $CLAUDE_VERSION; burrow-cli $CLI_REF$([ -n "$CLI_REF_OVERRIDE" ] && echo " (--cli-ref, not the pin)"); model $MODEL; env=$ENV_MODE"
+say "scratch $SCRATCH; claude $CLAUDE_VERSION; burrow-cli $CLI_REF$([ -n "$CLI_REF_OVERRIDE" ] && echo " (--cli-ref, not the pin)"); model $MODEL; env=$ENV_MODE; max_tokens $MAX_TOKENS"
 
 # ── 1. Claude Code and burrow-cli at the pins ────────────────────────────
 say "installing @anthropic-ai/claude-code@$CLAUDE_VERSION into scratch"
