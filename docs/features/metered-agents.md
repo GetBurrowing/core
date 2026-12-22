@@ -22,7 +22,8 @@ Claude Code (agent, ANTHROPIC_BASE_URL=<core>/api/agents/llm, brk_ key)
 * `NativeLogin.start_env/1` gives a metered agent `ANTHROPIC_BASE_URL`,
   `ANTHROPIC_API_KEY` (a `brk_` key minted fresh at every start),
   `ENABLE_TOOL_SEARCH=true`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS` (the most output
-  one request may ask for), the picked model under `ANTHROPIC_MODEL`,
+  one request may ask for, which depends on the model:
+  `NativeLogin.claude_max_output_tokens/1`), the picked model under `ANTHROPIC_MODEL`,
   `ANTHROPIC_SMALL_FAST_MODEL` and one `ANTHROPIC_DEFAULT_<ALIAS>_MODEL` for
   each of `OPUS`, `SONNET`, `HAIKU` and `FABLE`, and nothing else.
 * The relay rewrites the request's `model` to the agent's chosen model, so
@@ -51,6 +52,35 @@ ledger stays the truth. A paused agent's calls are refused before any
 gateway call. `AgentGuard.resume/2` (install admins) clears it. It is a
 runaway-loop guard, not a security bound.
 
+**Which calls count** (task 01a29bff). A call counts from its start, so calls
+still running count too, and long ones cannot slip past the limit. It is given
+back when it cost nothing:
+
+* Counted: a 2xx as soon as it reported usage, or once it ended properly.
+* Given back: every other answer of the gateway, whatever its status or code;
+  a gateway that cannot be reached; a stream that broke or just ended without
+  usage; and core's own refusals after the guard. Nothing is charged for these,
+  but for two rare cases the relay's moduledoc names.
+* A request whose process died stays counted until its minute is over.
+
+**Too many failed calls.** They have a limit of their own: 1000 in 5 minutes
+(`max_failed`, `failed_window_s` 300), then the agent waits 3 minutes
+(`failed_wait_s` 180). One failing Codex turn makes 30 calls in about 31 s, so
+three people who write without a pause make 870 in 5 minutes and stay below it;
+a loop makes 1000 in seconds. The wait ends by itself: nobody resumes it,
+nothing is written to the agent's row, and the agent is not listed under "Paused
+agents". Calls refused during it do not make it longer.
+
+**Restarts and nodes.** The counts and the wait are in memory, per node. A
+restart of core forgets them, and with two nodes each counts for itself. A pause
+is in the database: it survives a restart and holds on every node.
+
+**Paused before this change.** An agent that an outage paused stays paused. An
+install admin opens Admin, "Agent usage", "Paused agents" and presses Resume, or
+uses Resume on the line in chat. It is not undone automatically, because
+`paused_reason` "requests" is also what a real loop leaves. Messages that got the
+paused line are not sent again: people write again.
+
 ## Refusals
 
 | Gateway code / relay check | Harness gets | Chat cause |
@@ -61,6 +91,10 @@ runaway-loop guard, not a security bound.
 | `price_not_configured` | 404 `not_found_error` | `price_not_configured` |
 | `gateway_provider_unavailable` | 503 `api_error` | `gateway_provider_unavailable` |
 | guard paused | 403 `permission_error` | `agent_paused` |
+| waiting after too many failed calls | the last call's own refusal from this table, else 503 `api_error`; always with `x-should-retry: false` | the same code's, else `gateway_provider_unavailable` |
+
+That is what Claude Code gets. Codex gets an empty, finished turn (HTTP 200) for
+every row, so it does not retry and burrow-cli posts nothing beside core's line.
 
 `reload_card_declined` is a notice only, never a refusal.
 
@@ -74,6 +108,10 @@ Each refusal posts one system line under every message the call belongs to
 * A paused agent, or usage switched off, is refused before the body is read.
   Then every message waiting for the agent is told, since none of its calls can
   succeed until someone acts.
+* A waiting agent's request is read, and only the messages it carries are told:
+  "<Agent> can't reply right now: the model service is down.", or the line of the
+  code its calls were refused with. A message queued behind it is answered if the
+  wait is over by then.
 * Every person who addressed the agent (a DM, a mention, a reply) gets a line
   under their own message, however soon after another. Messages nobody
   addressed to it, and messages written by agents, share at most one line per
@@ -82,9 +120,18 @@ Each refusal posts one system line under every message the call belongs to
   carried it, or has reacted to it.
 * When an engine compacts its conversation in the middle of a turn and the tag
   is lost, the message is left to the no-reply watchdog.
+* A gateway that hangs instead of refusing keeps a Codex user waiting (measured
+  2026-12-22, Codex 0.162.0). No connection is made: 5 min 34 s to the line, and
+  10 min 52 s for a second message in the same DM. It takes every request and
+  never answers: 30 min, until the no-reply watchdog posts "Something went wrong
+  before <Agent> could reply." under one message; a second person had read nothing
+  after 35. Core waits 600 s for each try.
 
 `scripts/credits-refusal-lines-e2e.sh` runs the whole path, post to line,
-against a stub gateway.
+against a stub gateway. `scripts/agent-guard-outage-e2e.sh` does it for an
+outage, with the real Codex, Claude Code and burrow-cli. Run it again when one of
+their versions in `services/agent-host/versions.env` changes: the limit's size and
+what people read rest on how those retry and what they post.
 
 ## Limit notices
 
