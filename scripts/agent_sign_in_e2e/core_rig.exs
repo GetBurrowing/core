@@ -134,7 +134,7 @@ defmodule Rig do
     attrs =
       if kind == "credits",
         do: %{name: name, usage: :metered, model: "claude-sonnet-5-5"},
-        else: %{name: name}
+        else: %{name: name, harness: "claude_code"}
 
     {:ok, agent, _runtime} = NativeAgents.create(owner, attrs, actor: owner, path: "control_center")
     %{id: agent.id, name: agent.name, credits: NativeLogin.metered?(agent)}
