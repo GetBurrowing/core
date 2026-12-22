@@ -28,6 +28,9 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
   A declined-chat notice (`cause: "chat_declined"`, task 01a1b20f) is one
   line, "<Name> doesn't take chat messages.", with no action and no
   hand-off: nothing is broken, so there is nothing to fix.
+
+  The notice for an answer that was cut off (`cause: "answer_cut_off"`, task
+  01a29e0c) is drawn the same way, for the same reason.
   """
   use Phoenix.Component
   use PlatformWeb, :verified_routes
@@ -40,6 +43,8 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
   alias PlatformWeb.AgentUsageCopy
 
   @usage_causes Enum.map(ReplyFailure.usage_causes(), &Atom.to_string/1)
+  # One line, no action, no hand-off.
+  @one_line_causes ["chat_declined", "answer_cut_off"]
 
   attr :msg, :map, required: true
   # The viewing user's id; decides whether the action or the hand-off line
@@ -126,12 +131,7 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
     agent = load_agent(metadata["agent_id"])
     name = (agent && agent.name) || "This agent"
     cause = metadata["cause"]
-    declined? = cause == "chat_declined"
-
-    [line1, line2] =
-      if declined?,
-        do: [ReplyFailure.chat_declined_line(name), nil],
-        else: lines(assigns.msg.content, name, cause)
+    [line1, line2] = lines(assigns.msg.content, name, cause)
 
     assigns =
       assigns
@@ -140,7 +140,7 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
       |> assign(:cause, cause)
       |> assign(:line1, line1)
       |> assign(:line2, line2)
-      |> assign(:declined?, declined?)
+      |> assign(:one_line?, cause in @one_line_causes)
       |> assign(:can_manage?, NativeAgents.can_manage?(assigns.viewer_user_id, agent))
       |> assign(:native?, NativeAgents.managed?(agent))
       |> assign(:action_path, action_path(cause, agent))
@@ -169,7 +169,7 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
         <p class="font-semibold">{@line1}</p>
         <p :if={@line2}>{@line2}</p>
         <.link
-          :if={!@declined? && @can_manage? && @agent}
+          :if={!@one_line? && @can_manage? && @agent}
           navigate={@action_path}
           data-role="reply-failure-action"
           class={[
@@ -181,7 +181,7 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
           {action_label(@cause, @name, @native?, @runtime_down?)}
         </.link>
         <p
-          :if={!@declined? && !@can_manage?}
+          :if={!@one_line? && !@can_manage?}
           data-role="reply-failure-handoff"
           class="mt-1 text-xs leading-4 text-subtle"
         >
@@ -249,10 +249,18 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
   end
 
   defp restart_cause?(cause),
-    do: cause not in ["needs_login", "stopped", "chat_declined" | @usage_causes]
+    do: cause not in ["needs_login", "stopped"] ++ @one_line_causes ++ @usage_causes
 
   # The posted text is the record of what was true when it was posted; fall
-  # back to the canvas copy when the body is not the two-line shape.
+  # back to the canvas copy when the body is not the shape its cause has.
+  defp lines(_content, name, "chat_declined"), do: [ReplyFailure.chat_declined_line(name), nil]
+
+  defp lines(content, name, "answer_cut_off") do
+    if is_binary(content) and String.trim(content) != "",
+      do: [content, nil],
+      else: [ReplyFailure.answer_cut_off_line(name), nil]
+  end
+
   defp lines(content, name, cause) when is_binary(content) do
     case String.split(content, "\n", parts: 2) do
       [one, two] -> [one, two]

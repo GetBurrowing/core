@@ -39,6 +39,21 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     * give no verdict on a refused call -> "with the guard" goes red;
     * take a 200 without `message_stop` for a success -> "an answer that breaks
       off" goes red.
+
+  And who is told when Claude Code gave up on answers that were CUT OFF (task
+  01a29e0c):
+
+    * post after the first cut answer, or keep the timer when a newer call
+      begins -> "three cut and then a good one" goes red;
+    * ignore `tool_use` -> "a cut file write" goes red;
+    * drop the new-turn rule -> "a message arriving in the middle" goes red;
+    * let a cut answer start or keep a failure run -> "a cut answer and then one
+      502" goes red;
+    * report a cut answer as a success -> "four cut thinking answers" goes red;
+    * claim in the agent's window -> "two people in one cut turn" goes red;
+    * track the Codex route -> "a cut answer on the Codex route" goes red;
+    * post the headline, or the `unknown` words -> "four cut thinking answers"
+      goes red.
   """
   use PlatformWeb.ConnCase, async: false
 
@@ -1032,6 +1047,331 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     assert_refused(route, main_call(route, [message]), 402)
     settle()
     assert [%{metadata: %{"cause" => "out_of_credits"}}] = notices(space)
+  end
+
+  # ── Answers that were cut off (task 01a29e0c) ─────────────────────────
+
+  @cut_line "Ada ran out of room before finishing an answer. Try asking for one part at a time."
+  @thinking %{type: "thinking", thinking: "", signature: ""}
+  @text %{type: "text", text: ""}
+  @file_write %{type: "tool_use", id: "toolu_1", name: "Write", input: %{}}
+
+  # Only a cut answer's timer can fire.
+  defp cut_after!(ms),
+    do: times!(retry_ms: 60_000, decide_ms: 60_000, quiet_ms: 60_000, cut_ms: ms)
+
+  # A whole streamed answer: it ends properly, for `stop_reason`.
+  defp sse_answer(blocks, stop_reason \\ "max_tokens") do
+    events =
+      for {block, index} <- Enum.with_index(blocks),
+          event <- [
+            %{type: "content_block_start", index: index, content_block: block},
+            %{type: "content_block_stop", index: index}
+          ],
+          do: event
+
+    delta = %{
+      type: "message_delta",
+      delta: %{stop_reason: stop_reason, stop_sequence: nil},
+      usage: %{output_tokens: 16_384}
+    }
+
+    lines = for event <- events ++ [delta], do: "event: #{event.type}\ndata: #{Jason.encode!(event)}\n\n"
+    IO.iodata_to_binary([@message_start, lines, @message_stop])
+  end
+
+  defp gateway_cuts(blocks \\ [@thinking]), do: gateway_answers(stream(sse_answer(blocks)))
+
+  defp times(count, fun), do: for(_ <- 1..count, do: fun.())
+
+  # The control: this agent, cut now, does get the line.
+  defp assert_cut_told(route) do
+    {space, message} = waiting_message!(route.agent)
+    gateway_cuts()
+    main_call(route, [message])
+    assert_eventually(fn -> told(space) == [message.id] end)
+  end
+
+  test "four cut thinking answers: exactly the line, once, and nothing changed for the engine", %{
+    owner: owner
+  } do
+    guard!(max_requests_per_min: 10_000)
+    route = claude(owner)
+    cut_after!(200)
+    gateway_cuts()
+    {space, message} = waiting_message!(route.agent)
+
+    for conn <- times(4, fn -> main_call(route, [message]) end) do
+      assert {conn.status, stopped?(conn)} == {200, false}
+      assert conn.resp_body == sse_answer([@thinking])
+    end
+
+    # Each was charged, so each counts.
+    assert guard_count(route.agent) == 4
+    assert told(space) == []
+    assert_eventually(fn -> told(space) == [message.id] end)
+    settle()
+
+    assert [notice] = notices(space)
+    assert notice.content == @cut_line
+    assert notice.content_type == "system"
+
+    assert notice.metadata == %{
+             "kind" => "reply_failure",
+             "agent_id" => route.agent.id,
+             "message_id" => message.id,
+             "cause" => "answer_cut_off",
+             "detail" => "llm_relay"
+           }
+  end
+
+  test "three cut and then a good one, which takes long: no line, also later", %{owner: owner} do
+    route = claude(owner)
+    cut_after!(200)
+    gateway_cuts()
+    {space, message} = waiting_message!(route.agent)
+    times(3, fn -> main_call(route, [message]) end)
+
+    gateway_answers(fn conn ->
+      settle()
+      stream(sse_answer([@thinking, @text], "end_turn")).(conn)
+    end)
+
+    assert main_call(route, [message]).status == 200
+    assert told(space) == []
+    settle()
+    assert told(space) == []
+    assert_cut_told(route)
+  end
+
+  test "cut text, a mix, a lack of context and a JSON answer read the same", %{owner: owner} do
+    route = claude(owner)
+    cut_after!(100)
+    json = %{type: "message", content: [%{type: "text", text: "half"}], stop_reason: "max_tokens"}
+
+    for answer <- [
+          stream(sse_answer([@text])),
+          stream(sse_answer([@thinking, @text])),
+          stream(sse_answer([@text], "model_context_window_exceeded")),
+          answer_json(200, json)
+        ] do
+      gateway_answers(answer)
+      {space, message} = waiting_message!(route.agent)
+      main_call(route, [message])
+      assert_eventually(fn -> told(space) == [message.id] end)
+      assert [%{content: @cut_line}] = notices(space)
+    end
+  end
+
+  test "a cut file write, or a whole tool call in a cut answer: the engine goes on, no line", %{
+    owner: owner
+  } do
+    route = claude(owner)
+    cut_after!(100)
+    {space, message} = waiting_message!(route.agent)
+
+    json = %{type: "message", content: [@file_write], stop_reason: "max_tokens"}
+
+    for answer <- [
+          stream(sse_answer([@file_write])),
+          stream(sse_answer([@thinking, @file_write])),
+          stream(sse_answer([@file_write, @text])),
+          answer_json(200, json)
+        ] do
+      # Cut answers before it are over with it, too.
+      gateway_cuts()
+      main_call(route, [message])
+      gateway_answers(answer)
+      times(3, fn -> main_call(route, [message]) end)
+      settle()
+      assert told(space) == []
+    end
+
+    assert_cut_told(route)
+  end
+
+  # Accepted by the architect: any post after the model was given the message
+  # is a reply, also a short one before the work.
+  test "an agent that posts \"On it\" and then runs out of room has replied: no line", %{
+    owner: owner
+  } do
+    route = claude(owner)
+    cut_after!(100)
+
+    for reply <- ["On it", "Here is the whole answer."] do
+      {space, message} = waiting_message!(route.agent)
+      gateway_answers(stream(sse_answer([@file_write], "tool_use")))
+      main_call(route, [message])
+      post!(space, seat!(space, route.agent), reply)
+      gateway_cuts()
+      times(4, fn -> main_call(route, [message]) end)
+      settle()
+      assert told(space) == [], reply
+    end
+
+    assert_cut_told(route)
+  end
+
+  test "two people in one cut turn: a line under each message", %{owner: owner} do
+    route = claude(owner)
+    cut_after!(200)
+    gateway_cuts()
+    space = space!()
+    first = deliver!(route.agent, post!(space, person!(space, "Alice")), :mention)
+    second = deliver!(route.agent, post!(space, person!(space, "Bob")), :mention)
+    times(4, fn -> main_call(route, [first, second]) end)
+    assert_eventually(fn -> told(space) == Enum.sort([first.id, second.id]) end)
+    settle()
+    assert [%{content: @cut_line}, %{content: @cut_line}] = notices(space)
+  end
+
+  test "a message arriving in the middle: the first is told when the second's turn starts", %{
+    owner: owner
+  } do
+    route = claude(owner)
+
+    for second_turn <- [:good, :cut] do
+      # No timer can be what tells the first.
+      cut_after!(60_000)
+      gateway_cuts()
+      {space, first} = waiting_message!(route.agent)
+      main_call(route, [first])
+      {other_space, second} = waiting_message!(route.agent, :mention)
+      times(3, fn -> main_call(route, [first]) end)
+      settle()
+      assert told(space) == []
+
+      if second_turn == :good, do: gateway_works()
+      main_call(route, [first, second])
+      assert_eventually(fn -> told(space) == [first.id] end)
+      assert told(other_space) == []
+
+      if second_turn == :cut do
+        Application.put_env(:platform, :reply_failure_engine_retry, cut_ms: 100)
+        times(3, fn -> main_call(route, [first, second]) end)
+        assert_eventually(fn -> told(other_space) == [second.id] end)
+      end
+
+      settle()
+      assert [%{content: @cut_line}] = notices(space)
+      assert told(other_space) == if(second_turn == :cut, do: [second.id], else: [])
+    end
+  end
+
+  test "a cut answer and then one 502: the outage's own rules decide", %{owner: owner} do
+    route = claude(owner)
+    times!(retry_ms: 50, decide_ms: 60_000, quiet_ms: 60_000, cut_ms: 200)
+    {space, message} = waiting_message!(route.agent)
+    gateway_cuts()
+    main_call(route, [message])
+    Process.sleep(80)
+
+    # The first failed try of the outage: not given up on, and no line, neither
+    # now nor when the cut answer's time is over.
+    gateway_answers(provider_error(502))
+    refute stopped?(main_call(route, [message]))
+    settle()
+    assert told(space) == []
+
+    assert stopped?(main_call(route, [message]))
+    assert [%{content: content}] = notices(space)
+    assert content == @headline <> @down
+  end
+
+  test "compaction's own cut calls between cut answers, then an answer: no line", %{owner: owner} do
+    route = claude(owner)
+    cut_after!(200)
+    gateway_cuts()
+    {space, message} = waiting_message!(route.agent)
+    times(7, fn -> main_call(route, [message]) end)
+    gateway_works()
+    main_call(route, [message])
+    settle()
+    assert told(space) == []
+    assert_cut_told(route)
+  end
+
+  test "own work and a side request that are cut tell nobody", %{owner: owner} do
+    route = claude(owner)
+    cut_after!(100)
+    gateway_cuts()
+    {space, message} = waiting_message!(route.agent)
+    times(4, fn -> main_call(route, []) end)
+    times(4, fn -> call(route, [channel_tag(message)]) end)
+    settle()
+    assert told(space) == []
+    assert_cut_told(route)
+  end
+
+  test "the watchdog and a cut turn post one line between them", %{owner: owner} do
+    route = claude(owner)
+    cut_after!(100)
+    gateway_cuts()
+
+    watchdog = fn message ->
+      ReplyFailure.no_response(%{
+        agent_id: route.agent.id,
+        message_id: message.id,
+        space_id: message.space_id,
+        reason: :directed,
+        final: true
+      })
+    end
+
+    {space, message} = waiting_message!(route.agent)
+    main_call(route, [message])
+    assert_eventually(fn -> told(space) == [message.id] end)
+    assert watchdog.(message) == :none
+    assert [%{content: @cut_line}] = notices(space)
+
+    {space, message} = waiting_message!(route.agent)
+    main_call(route, [message])
+    assert {:ok, _} = watchdog.(message)
+    settle()
+    assert [%{metadata: %{"cause" => "unknown"}}] = notices(space)
+  end
+
+  test "a refusal by the guard after a cut answer is the only line", %{owner: owner} do
+    route = claude(owner)
+    cut_after!(300)
+    gateway_cuts()
+    {space, message} = waiting_message!(route.agent)
+    main_call(route, [message])
+    {:ok, _} = AgentGuard.trip(route.agent, "spend")
+    assert_refused(route, main_call(route, [message]), 403)
+    settle()
+    assert [%{content: content}] = notices(space)
+    assert content == @headline <> @paused
+  end
+
+  test "a cut answer on the Codex route: no line from core", %{owner: owner} do
+    cut_after!(100)
+    route = codex(owner)
+
+    incomplete = %{
+      type: "response.incomplete",
+      response: %{
+        status: "incomplete",
+        incomplete_details: %{reason: "max_output_tokens"},
+        usage: %{input_tokens: 10, output_tokens: 16_384}
+      }
+    }
+
+    body = "event: response.incomplete\ndata: #{Jason.encode!(incomplete)}\n\n"
+
+    # The second is nothing this route sends: only the route keeps it quiet.
+    for body <- [body, sse_answer([@thinking])] do
+      gateway_answers(stream(body))
+      {space, message} = waiting_message!(route.agent)
+
+      for conn <- times(4, fn -> main_call(route, [message]) end),
+          do: assert({conn.status, conn.resp_body} == {200, body})
+
+      settle()
+      assert told(space) == []
+    end
+
+    assert_cut_told(claude(owner))
   end
 
   test "a waiting agent's refusals are no failure run", %{owner: owner} do

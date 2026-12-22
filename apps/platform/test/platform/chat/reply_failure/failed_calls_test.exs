@@ -12,6 +12,14 @@ defmodule Platform.Chat.ReplyFailure.FailedCallsTest do
     * keep the run on a success -> "a success ends the run" goes red;
     * a run per message -> "a queued message" goes red;
     * let a `:decide` failure start the run -> "a refused request" goes red.
+
+  And for a cut answer (`:cut_off`, task 01a29e0c):
+
+    * use the new-turn rule for every class -> "a new message during retries"
+      goes red;
+    * don't look at the calls in progress when the verdict comes -> both "the
+      next call begins before the verdict" tests go red;
+    * let it start or keep a failure run -> "a cut answer ends the run" goes red.
   """
   use Platform.DataCase, async: false
 
@@ -71,11 +79,11 @@ defmodule Platform.Chat.ReplyFailure.FailedCallsTest do
   # Long enough for a timer of 200 ms or less to have fired, and its post.
   defp settle, do: Process.sleep(700)
 
-  test "the times are 60 s, 5 s and 60 s" do
+  test "the times are 60 s, 5 s, 60 s and 10 s" do
     Application.delete_env(:platform, :reply_failure_engine_retry)
 
     assert Enum.sort(FailedCalls.config()) ==
-             [decide_ms: 5_000, quiet_ms: 60_000, retry_ms: 60_000]
+             [cut_ms: 10_000, decide_ms: 5_000, quiet_ms: 60_000, retry_ms: 60_000]
   end
 
   describe "which calls are tracked" do
@@ -368,6 +376,226 @@ defmodule Platform.Chat.ReplyFailure.FailedCallsTest do
   defp dying_call(agent, message) do
     start(agent, [message])
     Process.exit(self(), :kill)
+  end
+
+  describe "a cut answer" do
+    @cut_line "Ada ran out of room before finishing an answer. Try asking for one part at a time."
+
+    # Only a cut answer's timer can fire.
+    defp cut_after!(ms),
+      do: times!(retry_ms: 60_000, decide_ms: 60_000, quiet_ms: 60_000, cut_ms: ms)
+
+    defp cut(call), do: FailedCalls.failed(call, :cut_off, :answer_cut_off, %{})
+
+    test "then silence: the line, once, and the engine is never told to stop", %{agent: agent} do
+      cut_after!(200)
+      {space, message} = waiting_message!(agent)
+      for _ <- 1..4, do: assert(agent |> start([message]) |> cut() == :wait)
+      assert told(space) == []
+      assert_eventually(fn -> told(space) == [message.id] end)
+      settle()
+      assert [notice] = notices(space)
+      assert notice.content == @cut_line
+      assert notice.metadata["cause"] == "answer_cut_off"
+      refute Map.has_key?(notice.metadata, "usage")
+    end
+
+    test "a newer call stops the timer, however long it takes", %{agent: agent} do
+      cut_after!(200)
+      {space, message} = waiting_message!(agent)
+      agent |> start([message]) |> cut()
+      running = start(agent, [message])
+      settle()
+      assert told(space) == []
+      FailedCalls.succeeded(running)
+      settle()
+      assert told(space) == []
+
+      # Control: the same time without a newer call.
+      agent |> start([message]) |> cut()
+      settle()
+      assert told(space) == [message.id]
+    end
+
+    test "a new message in the next call: the first is told then, the second is not", %{
+      agent: agent
+    } do
+      cut_after!(60_000)
+      {space, first} = waiting_message!(agent)
+      agent |> start([first]) |> cut()
+      {other_space, second} = waiting_message!(agent)
+      # Control: the message alone proves nothing, nor does the same id again.
+      again = start(agent, [first])
+      settle()
+      assert told(space) == []
+      cut(again)
+
+      running = start(agent, [first, second])
+      assert_eventually(fn -> told(space) == [first.id] end)
+      assert [%{content: @cut_line}] = notices(space)
+      FailedCalls.succeeded(running)
+      settle()
+      assert told(other_space) == []
+    end
+
+    test "a new message nobody addressed to the agent starts a new turn too", %{agent: agent} do
+      cut_after!(60_000)
+      {space, first} = waiting_message!(agent)
+      agent |> start([first]) |> cut()
+      {ambient_space, ambient} = waiting_message!(agent, :active_agent)
+      start(agent, [first, ambient])
+      assert_eventually(fn -> told(space) == [first.id] end)
+      assert told(ambient_space) == []
+    end
+
+    test "an old id in the history is not a new one", %{agent: agent} do
+      cut_after!(60_000)
+      {_space, old} = waiting_message!(agent)
+      :ok = ReplyFailure.note_carried(agent.id, [old.id])
+      Dedupe.take_waiting(agent.id, {:carried, [old.id]})
+      {space, message} = waiting_message!(agent)
+      # Nobody waits for `old` any more, but both requests carry it.
+      agent |> start([old, message]) |> cut()
+      start(agent, [old, message])
+      settle()
+      assert told(space) == []
+    end
+
+    test "the next call begins before the verdict, with the same ids: it decides", %{
+      agent: agent
+    } do
+      cut_after!(200)
+      {space, message} = waiting_message!(agent)
+      cut_call = start(agent, [message])
+      next = start(agent, [message])
+      cut(cut_call)
+      settle()
+      assert told(space) == []
+      cut(next)
+      settle()
+      assert told(space) == [message.id]
+    end
+
+    test "the next call begins before the verdict, with a new id: told now", %{agent: agent} do
+      cut_after!(60_000)
+      {space, first} = waiting_message!(agent)
+      {other_space, second} = waiting_message!(agent)
+      cut_call = start(agent, [first])
+      next = start(agent, [first, second])
+      cut(cut_call)
+      assert_eventually(fn -> told(space) == [first.id] end)
+      FailedCalls.succeeded(next)
+      settle()
+      assert told(other_space) == []
+    end
+
+    test "only a call that began later proves a new turn", %{agent: agent} do
+      cut_after!(60_000)
+      {space, first} = waiting_message!(agent)
+      {_space, second} = waiting_message!(agent)
+      _older = start(agent, [first, second])
+      agent |> start([first]) |> cut()
+      settle()
+      assert told(space) == []
+    end
+
+    # A message joins a running turn after a tool call. The call between is
+    # that tool call, its verdict not in yet.
+    test "with a later call still in progress, a new id does not end the turn", %{agent: agent} do
+      cut_after!(60_000)
+      {space, first} = waiting_message!(agent)
+      {_space, second} = waiting_message!(agent)
+      agent |> start([first]) |> cut()
+      tool_call = start(agent, [first])
+      last = start(agent, [first, second])
+      FailedCalls.succeeded(tool_call)
+      FailedCalls.succeeded(last)
+      settle()
+      assert told(space) == []
+
+      # Control: without the tool call between.
+      agent |> start([first]) |> cut()
+      {_space, third} = waiting_message!(agent)
+      start(agent, [first, second, third])
+      assert_eventually(fn -> told(space) == [first.id] end)
+    end
+
+    test "a new message during retries of a FAILED call tells nobody", %{agent: agent} do
+      {space, first} = waiting_message!(agent)
+      {_space, second} = waiting_message!(agent)
+
+      for class <- [:retry, :broken, :decide] do
+        fail(agent, [first], class)
+        agent |> start([first, second]) |> FailedCalls.succeeded()
+      end
+
+      cut_call = start(agent, [first])
+      _next = start(agent, [first, second])
+      FailedCalls.failed(cut_call, :retry, @down, @details)
+      settle()
+      assert told(space) == []
+    end
+
+    test "another agent's call says nothing about this turn", %{agent: agent} do
+      cut_after!(60_000)
+      other = agent!(user!("other"))
+      space = space!()
+      person = person!(space)
+      message = deliver!(agent, post!(space, person))
+      deliver!(other, message)
+      {_space, second} = waiting_message!(other)
+      agent |> start([message]) |> cut()
+      start(other, [message, second])
+      settle()
+      assert told(space) == []
+    end
+
+    test "a cut answer ends the run, also when nobody is left waiting", %{agent: agent} do
+      times!(retry_ms: 50, decide_ms: 60_000, quiet_ms: 60_000, cut_ms: 60_000)
+      {space, message} = waiting_message!(agent)
+
+      # It starts none.
+      agent |> start([message]) |> cut()
+      Process.sleep(60)
+      assert fail(agent, [message]) == :wait
+
+      # It ends one.
+      Process.sleep(60)
+      agent |> start([message]) |> cut()
+      assert fail(agent, [message]) == :wait
+
+      Process.sleep(60)
+      {answered_space, answered} = waiting_message!(agent)
+      :ok = ReplyFailure.note_carried(agent.id, [answered.id])
+      call = start(agent, [answered])
+      answer!(answered_space, agent)
+      cut(call)
+      assert fail(agent, [message]) == :wait
+      assert told(space) == []
+
+      # Control: with nothing in between, that was long enough.
+      Process.sleep(60)
+      assert fail(agent, [message]) == :give_up
+      assert told(answered_space) == []
+    end
+
+    test "a failure after it has its own cause and time", %{agent: agent} do
+      times!(retry_ms: 60_000, decide_ms: 60_000, quiet_ms: 400, cut_ms: 50)
+      {space, message} = waiting_message!(agent)
+      agent |> start([message]) |> cut()
+      assert fail(agent, [message]) == :wait
+      Process.sleep(200)
+      assert told(space) == []
+      assert_eventually(fn -> told(space) == [message.id] end)
+      assert [%{metadata: %{"cause" => "gateway_provider_unavailable"}}] = notices(space)
+
+      # A call that dies after it did not run out of room either.
+      {space, message} = waiting_message!(agent)
+      agent |> start([message]) |> cut()
+      {:ok, _pid} = Task.start(fn -> dying_call(agent, message) end)
+      assert_eventually(fn -> told(space) == [message.id] end)
+      assert [%{metadata: %{"cause" => "unknown"}}] = notices(space)
+    end
   end
 
   describe "who is told inside the five-minute window" do

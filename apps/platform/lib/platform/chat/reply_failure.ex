@@ -9,7 +9,7 @@ defmodule Platform.Chat.ReplyFailure do
   into the space, authored by the space's system participant, with metadata
 
       %{"kind" => "reply_failure", "agent_id" => ..., "message_id" => ...,
-        "cause" => "needs_login" | "stopped" | "crashed" | "unknown"}
+        "cause" => "needs_login" | "stopped" | "crashed" | "unknown" | ...}
 
   and the two lines of copy from the design canvas
   (01a10325-8f2d-7001-b858-b92639451ceb), verbatim:
@@ -135,6 +135,17 @@ defmodule Platform.Chat.ReplyFailure do
   the model service is at fault, else `unknown`. The provider's own text never
   gets here.
 
+  ## An answer that was cut off (task 01a29e0c)
+
+  The model ran out of room before it finished, several times, and Claude Code
+  gave up. `FailedCalls` finds that out too. The cause is `answer_cut_off` and
+  the notice is ONE line, `answer_cut_off_line/1`, without the headline: nothing
+  is broken, and "couldn't reply, something went wrong" makes people send the
+  same message again, at the same cost. It is not one of `usage_causes/0`.
+
+  Known and accepted: ANSWERED is the rule above here too. An agent that first
+  posts "On it" and then runs out of room has replied, so there is no line.
+
   ## Declined chat (task 01a1b20f)
 
   An agent with `accepts_chat: false` is single-purpose: it answers
@@ -211,7 +222,7 @@ defmodule Platform.Chat.ReplyFailure do
   # read as `agent_usage_off`.
   @usage_causes ~w(monthly_cap_reached out_of_credits price_not_configured
                    gateway_provider_unavailable agent_paused agent_usage_off)a
-  @causes ~w(needs_login stopped crashed unknown)a ++ @usage_causes
+  @causes ~w(needs_login stopped crashed unknown answer_cut_off)a ++ @usage_causes
   @default_dedupe_s 300
   @default_auth_recheck_s 300
 
@@ -220,6 +231,7 @@ defmodule Platform.Chat.ReplyFailure do
           | :stopped
           | :crashed
           | :unknown
+          | :answer_cut_off
           | :monthly_cap_reached
           | :out_of_credits
           | :price_not_configured
@@ -350,6 +362,11 @@ defmodule Platform.Chat.ReplyFailure do
   @doc "The text of the declined-chat notice."
   @spec chat_declined_line(String.t()) :: String.t()
   def chat_declined_line(name), do: "#{name} doesn't take chat messages."
+
+  @doc "The whole text of the notice for an answer that was cut off."
+  @spec answer_cut_off_line(String.t()) :: String.t()
+  def answer_cut_off_line(name),
+    do: "#{name} ran out of room before finishing an answer. Try asking for one part at a time."
 
   @doc "True for a declined-chat notice (see `chat_declined/1`)."
   @spec chat_declined?(Message.t() | map()) :: boolean()
@@ -991,6 +1008,7 @@ defmodule Platform.Chat.ReplyFailure do
   def cause_line(:needs_login, name), do: "#{name}'s Claude login has expired."
   def cause_line(:stopped, name), do: "#{name} is stopped."
   def cause_line(:crashed, name), do: "#{name} stopped unexpectedly while replying."
+  def cause_line(:answer_cut_off, name), do: answer_cut_off_line(name)
 
   # Metered usage (task 01a22e24 stage 3). Role-neutral lines, no amounts;
   # stage 4 renders the canvas's role-split copy.
@@ -1067,7 +1085,7 @@ defmodule Platform.Chat.ReplyFailure do
   defp post(%Agent{} = agent, %Message{} = message, cause, detail, usage) do
     post_system_line(
       message,
-      headline(agent.name) <> "\n" <> cause_line(cause, agent.name, usage),
+      notice_text(cause, agent.name, usage),
       %{
         "kind" => @kind,
         "agent_id" => agent.id,
@@ -1078,6 +1096,11 @@ defmodule Platform.Chat.ReplyFailure do
       |> maybe_put("usage", usage)
     )
   end
+
+  defp notice_text(:answer_cut_off, name, _usage), do: answer_cut_off_line(name)
+
+  defp notice_text(cause, name, usage),
+    do: headline(name) <> "\n" <> cause_line(cause, name, usage)
 
   # Every notice is a `system` message from the space's system participant,
   # in the thread of the message it answers.
