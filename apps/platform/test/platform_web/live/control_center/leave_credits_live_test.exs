@@ -44,7 +44,17 @@ defmodule PlatformWeb.ControlCenter.LeaveCreditsLiveTest do
   alias Platform.Access.Scope
   alias Platform.AgentHost
   alias Platform.AgentHost.FakeHost
-  alias Platform.Agents.{Agent, AgentRuntime, Burrow, Character, NativeAgents, NativeLogin, StartState}
+
+  alias Platform.Agents.{
+    Agent,
+    AgentRuntime,
+    Burrow,
+    Character,
+    NativeAgents,
+    NativeLogin,
+    StartState
+  }
+
   alias Platform.Hosting.AgentGuard
   alias Platform.Hosting.AgentUsage.RelayKey
   alias Platform.Repo

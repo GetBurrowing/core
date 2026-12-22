@@ -339,8 +339,15 @@ defmodule Platform.Agents.NativeLoginTest do
       {:ok, agent, _} =
         NativeAgents.create(owner.id, %{name: "Meter", usage: :metered, model: "fake-claude"})
 
-      # A Vault key saved for the agent anyway must not reach a metered start.
-      :ok = NativeLogin.put_api_key(owner.id, agent, @key)
+      # A Vault key the agent has anyway must not reach a metered start. Straight
+      # into the Vault: saving one with `put_api_key/3` leaves credits.
+      {:ok, _} =
+        Vault.put("anthropic-api-key", :api_key, @key,
+          scope: {:agent, agent.id},
+          provider: "anthropic",
+          name: "Anthropic API key"
+        )
+
 
       for mode <- ["api_key", "operator"] do
         Application.put_env(:platform, :native_agent_login, mode)

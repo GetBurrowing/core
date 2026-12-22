@@ -119,7 +119,10 @@ defmodule Platform.LeaveCreditsFixtures do
 
       {:agent_host_push, event, payload} = push ->
         send(test_pid, push)
-        if String.starts_with?(event, "agent.claude_log"), do: answer_sign_in(event, payload, mode)
+
+        if String.starts_with?(event, "agent.claude_log"),
+          do: answer_sign_in(event, payload, mode)
+
         host_loop(test_pid, mode)
     end
   end
