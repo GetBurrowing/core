@@ -26,6 +26,7 @@
  */
 import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { readToolsState, type ToolsStateFile } from "./burrow_ready.ts";
 import type { Runner, SecretRegistry } from "./exec.ts";
 import {
   ENV_DIR,
@@ -42,6 +43,7 @@ import {
   piStatusFile,
   statusFile,
   runDir,
+  toolsStateFile,
   unitName,
   userName,
   workDir,
@@ -743,13 +745,38 @@ export function observePi(agentId: string, unit: UnitState, status: PiStatus | n
   return { ...base, state: "starting", detail: state };
 }
 
+/**
+ * Whether Burrow's tools are there, laid over what the harness reports, for
+ * every harness (the state file: burrow_ready.ts). Core knows these three
+ * details by name (Platform.AgentHost.Condition).
+ *
+ *   waiting, unit active                       starting, "waiting_for_burrow"
+ *   refused, unit up, restarting or failed     crashed,  "token_refused"
+ *   missing, running with nothing else to say  running,  "burrow_tools_missing"
+ *
+ * `waiting` wins over the harness's own status file: that one still says what
+ * was true before the restart (`ready`, usually) until the engine has started.
+ * A stopped unit is stopped, whatever file it left behind.
+ */
+export function overlayTools(o: Observation, unit: UnitState, tools: ToolsStateFile | null): Observation {
+  const base = { agent_id: o.agent_id, files_applied: o.files_applied };
+  if (tools?.state === "waiting" && unit.active === "active") return { ...base, state: "starting", detail: "waiting_for_burrow" };
+  if (tools?.state === "refused" && ["active", "activating", "failed"].includes(unit.active)) {
+    return { ...base, state: "crashed", detail: "token_refused" };
+  }
+  if (tools?.state === "missing" && o.state === "running" && o.detail === null) return { ...o, detail: "burrow_tools_missing" };
+  return o;
+}
+
 export async function observeAgent(deps: AgentsDeps, agentId: string): Promise<Observation> {
   const r = await deps.runner.run(["systemctl", "show", unitName(agentId), "--property=ActiveState,SubState"]);
   const env = readAgentEnv(agentId);
-  const obs =
+  const unit = parseShow(r.stdout);
+  const engine =
     env?.BURROW_AGENT_HARNESS === SANDBOXED_HARNESS
-      ? observePi(agentId, parseShow(r.stdout), readPiStatus(agentId), knownSecrets(env), readApplied(agentId))
-      : observe(agentId, parseShow(r.stdout), readStatus(agentId), readApplied(agentId));
+      ? observePi(agentId, unit, readPiStatus(agentId), knownSecrets(env), readApplied(agentId))
+      : observe(agentId, unit, readStatus(agentId), readApplied(agentId));
+  const obs = overlayTools(engine, unit, readToolsState(toolsStateFile(agentId)));
   const shas = readShas(agentId);
   if (shas === null) return obs;
   const files_drifted = await detectDrift(deps.runner, { name: userName(agentId), work: workDir(agentId) }, shas);

@@ -84,6 +84,16 @@ export function statusFile(agentId: string): string {
   return `${homeDir(agentId)}/.local/state/burrow/sessions/${SESSION}.status.json`;
 }
 
+/** What burrow_ready.ts and `burrow pi` say about Burrow's tools for this agent (`{state, since}`), beside the status file. */
+export function toolsStateFile(agentId: string): string {
+  return `${homeDir(agentId)}/.local/state/burrow/sessions/${SESSION}.tools.json`;
+}
+
+/** burrow-cli's channel file for this agent's session: whether the channel joined, and the channel server's pid. */
+export function channelFile(agentId: string): string {
+  return `${homeDir(agentId)}/.local/state/burrow/sessions/${SESSION}.channel.json`;
+}
+
 /**
  * suite-cli's per-folder connection key (src/agent_connections.ts `agentKey`):
  * `<sanitized basename>-<sha256(canonical dir)[0:16]>`, with tmux's session
