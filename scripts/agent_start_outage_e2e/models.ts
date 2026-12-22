@@ -183,9 +183,28 @@ export interface Seen {
 }
 export const requests: Seen[] = [];
 
+const CATALOGUE = {
+  default_model: "gpt-5.5",
+  models: [
+    {
+      provider: "openai",
+      provider_label: "OpenAI",
+      wire: "openai_responses",
+      model: "gpt-5.5",
+      label: "Stub",
+      good_for: "Tests",
+      is_default: true,
+      price_per_million_micros: { input_token: "1000000", output_token: "1000000" },
+    },
+  ],
+};
+
 export async function answer(req: Request): Promise<Response> {
   const path = new URL(req.url).pathname;
   if (path.endsWith("/responses") && req.method !== "POST") return new Response("", { status: 404 }); // Codex tries a socket first
+  // What the gateway tells core, for an agent on Burrow credits.
+  if (path.startsWith("/api/gateway/") && path.endsWith("/models")) return Response.json(CATALOGUE);
+  if (path.startsWith("/api/gateway/") && path.endsWith("/balance")) return Response.json({ used_pct: 0, monthly_limit_millicredits: 50_000 });
   if (req.method !== "POST") return Response.json({ object: "list", data: [] });
   let body: any;
   try {

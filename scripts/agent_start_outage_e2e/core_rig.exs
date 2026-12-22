@@ -6,7 +6,7 @@
 if Mix.env() != :dev, do: raise("dev only")
 
 defmodule Rig.Cloud do
-  @moduledoc "Burrow Cloud, as far as creating a credits agent needs it."
+  @moduledoc "Burrow Cloud, which has nothing to say. The gateway is in models.ts."
   @behaviour Plug
   import Plug.Conn
 
@@ -14,35 +14,8 @@ defmodule Rig.Cloud do
   def init(opts), do: opts
 
   @impl true
-  def call(conn, _opts) do
-    body =
-      case List.last(conn.path_info) do
-        "models" ->
-          %{
-            default_model: "gpt-5.5",
-            models: [
-              %{
-                provider: "openai",
-                provider_label: "OpenAI",
-                wire: "openai_responses",
-                model: "gpt-5.5",
-                label: "Stub",
-                good_for: "Tests",
-                is_default: true,
-                price_per_million_micros: %{input_token: "1000000", output_token: "1000000"}
-              }
-            ]
-          }
-
-        "balance" ->
-          %{used_pct: 0, monthly_limit_millicredits: 50_000}
-
-        _ ->
-          %{}
-      end
-
-    conn |> put_resp_content_type("application/json") |> send_resp(200, Jason.encode!(body))
-  end
+  def call(conn, _opts),
+    do: conn |> put_resp_content_type("application/json") |> send_resp(200, "{}")
 end
 
 defmodule Rig.Record do
