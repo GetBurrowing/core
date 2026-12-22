@@ -458,6 +458,8 @@ defmodule PlatformWeb.ControlCenterLive do
       buttons: NativeStatus.header_buttons(view, connected?, restarting?),
       # Login (stage 6): is an API key saved, and which step to show.
       key_set?: key_set?,
+      # Who pays: the question the start environment is built by (task 01a29eec).
+      credits?: NativeLogin.metered?(entry.agent),
       login_mode: login_mode,
       login_step: NativeLogin.step(entry.observed, key_set?, login_mode)
     }
@@ -1813,6 +1815,7 @@ defmodule PlatformWeb.ControlCenterLive do
                 agent={@selected_agent}
                 can_manage?={@native_header.can_manage?}
                 key_set?={@native_header.key_set?}
+                credits?={@native_header.credits?}
                 step={@native_header.login_step}
                 mode={@native_header.login_mode}
                 connect_ai?={Burrow.burrow?(@selected_agent)}

@@ -22,57 +22,37 @@ defmodule PlatformWeb.ControlCenter.LeaveCreditsLiveTest do
     * M8 write a guard pause without the credits check -> T7;
     * M9 always `AgentHost.start_agent/1` after connecting -> T8;
     * M10 do not write the setting again when credits are chosen -> T4;
-    * leave credits outside the connect's transaction -> T5.
+    * leave credits outside the connect's transaction -> T5;
+    * M11 save an own key without leaving credits -> T10, T18;
+    * M12 leave credits before the key's shape is checked -> T11;
+    * M13 start, not restart, after a sign-in -> T12;
+    * M14 leave credits when a sign-in link is asked for -> T13;
+    * M15 always restart after a sign-in -> T14;
+    * M18 preselect a provider for a credits agent -> T17;
+    * M19 the card asks whether a key is saved -> T19;
+    * M20 `Burrow.ensure/2` keeps a running credits agent -> T17.
+
+  M16 and M17 are in `Platform.Agents.LeaveCreditsTest`.
   """
   use PlatformWeb.ConnCase, async: false
 
   import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
-  import Platform.AgentUsageFixtures
+  import Platform.AsyncAssertions
+  import Platform.LeaveCreditsFixtures
 
+  alias Platform.Access.Scope
   alias Platform.AgentHost
-  alias Platform.AgentHost.Reconciler
-  alias Platform.Agents.{Agent, AgentRuntime, Character, NativeAgents, NativeLogin, StartState}
+  alias Platform.AgentHost.FakeHost
+  alias Platform.Agents.{Agent, AgentRuntime, Burrow, Character, NativeAgents, NativeLogin, StartState}
   alias Platform.Hosting.AgentGuard
   alias Platform.Hosting.AgentUsage.RelayKey
   alias Platform.Repo
-  alias Platform.Vault
   alias Platform.WaitingMessageFixtures, as: Waiting
-
-  @own_key "sk-ant-api03-" <> String.duplicate("a", 60)
-  @anthropic_routes [
-    {:post, "/api/agents/llm/v1/messages"},
-    {:post, "/api/agents/llm/v1/messages/count_tokens"},
-    {:get, "/api/agents/llm/v1/models"}
-  ]
-  @codex_route {:post, "/api/agents/llm/openai/v1/responses"}
-  @routes @anthropic_routes ++ [@codex_route]
+  alias PlatformWeb.ControlCenter.CharacterWays
 
   setup do
-    previous = Application.get_env(:platform, :agent_host_token)
-    Application.put_env(:platform, :agent_host_token, "agent-host-token-01a29eec")
-
-    on_exit(fn ->
-      if previous,
-        do: Application.put_env(:platform, :agent_host_token, previous),
-        else: Application.delete_env(:platform, :agent_host_token)
-    end)
-
-    test_pid = self()
-
-    Req.Test.stub(PlatformWeb.AgentLlmRelayController, fn conn ->
-      send(test_pid, {:gateway_call, conn.request_path})
-
-      Req.Test.json(conn, %{
-        "type" => "message",
-        "content" => [],
-        "usage" => %{"input_tokens" => 2000, "output_tokens" => 1000}
-      })
-    end)
-
-    :ok = Reconciler.host_joined(self(), %{"profile" => "contained"})
-    credits_on!()
-    %{admin: Platform.TenancyFixtures.root_admin!()}
+    leave_credits_setup()
   end
 
   # ── Leaving credits ─────────────────────────────────────────────────
@@ -88,20 +68,20 @@ defmodule PlatformWeb.ControlCenter.LeaveCreditsLiveTest do
     # Never signed in and no key yet, so there is nothing to start it on.
     assert pushed_env("agent.start", agent) == %{}
 
-    assert NativeLogin.put_api_key(admin.id, Repo.reload!(agent), @own_key) == :ok
+    assert NativeLogin.put_api_key(admin.id, Repo.reload!(agent), own_key()) == :ok
     assert AgentHost.restart_agent(Repo.reload!(agent)) == :ok
     env = pushed_env("agent.restart", agent)
     refute Map.has_key?(env, "ANTHROPIC_BASE_URL")
     refute Map.has_key?(env, "ANTHROPIC_MODEL")
-    assert env == %{"ANTHROPIC_API_KEY" => @own_key}
+    assert env == %{"ANTHROPIC_API_KEY" => own_key()}
   end
 
   test "T2 the old relay key is refused after the switch", %{conn: conn, admin: admin} do
     agent = credits_character!(admin)
     old_key = start_and_stop!(agent)
-    for route <- @anthropic_routes, do: assert(relay(route, old_key).status == 200)
+    for route <- anthropic_routes(), do: assert(relay(route, old_key).status == 200)
     # The key is good here too; the route is for Codex agents only.
-    assert relay(@codex_route, old_key).status == 403
+    assert relay(codex_route(), old_key).status == 403
     assert AgentGuard.window_spend(agent.id) > 0
     AgentGuard.clear(agent.id)
 
@@ -159,13 +139,13 @@ defmodule PlatformWeb.ControlCenter.LeaveCreditsLiveTest do
     now = Repo.reload!(agent)
     assert now.metadata == before.metadata
     assert now.runtime_id == before.runtime_id
-    assert relay(hd(@routes), old_key).status == 200
+    assert relay(hd(routes()), old_key).status == 200
   end
 
   test "T9 a Codex credits agent moved to own login drops credits", %{conn: conn, admin: admin} do
     agent = credits_character!(admin, "fake-gpt")
     old_key = start_and_stop!(agent)
-    assert %{status: 200, gateway_calls: [_]} = relay(@codex_route, old_key)
+    assert %{status: 200, gateway_calls: [_]} = relay(codex_route(), old_key)
     AgentGuard.clear(agent.id)
 
     credits_off!()
@@ -173,8 +153,8 @@ defmodule PlatformWeb.ControlCenter.LeaveCreditsLiveTest do
     assert_off_credits(agent)
     assert pushed_env("agent.start", agent) == %{}
 
-    assert NativeLogin.put_api_key(admin.id, Repo.reload!(agent), @own_key) == :ok
-    assert NativeLogin.start_env(Repo.reload!(agent)) == %{"ANTHROPIC_API_KEY" => @own_key}
+    assert NativeLogin.put_api_key(admin.id, Repo.reload!(agent), own_key()) == :ok
+    assert NativeLogin.start_env(Repo.reload!(agent)) == %{"ANTHROPIC_API_KEY" => own_key()}
 
     credits_on!()
     assert_refused_everywhere(old_key)
@@ -204,7 +184,7 @@ defmodule PlatformWeb.ControlCenter.LeaveCreditsLiveTest do
     assert %{"mode" => "metered", "model" => "fake-claude"} =
              Repo.reload!(agent).metadata["usage"]
 
-    assert %{status: 200, gateway_calls: [_one]} = relay(hd(@routes), new_key)
+    assert %{status: 200, gateway_calls: [_one]} = relay(hd(routes()), new_key)
     assert AgentGuard.window_spend(agent.id) > 0
     assert_refused_everywhere(old_key)
   end
@@ -260,7 +240,7 @@ defmodule PlatformWeb.ControlCenter.LeaveCreditsLiveTest do
       credits_off!()
 
       connect_on_page(conn, admin, agent, "install", "?connect=1")
-      assert pushed_env("agent.restart", agent) == %{"ANTHROPIC_API_KEY" => @own_key}
+      assert pushed_env("agent.restart", agent) == %{"ANTHROPIC_API_KEY" => own_key()}
     end
   end
 
@@ -277,12 +257,7 @@ defmodule PlatformWeb.ControlCenter.LeaveCreditsLiveTest do
     assert_refused_everywhere(old_key)
     assert Waiting.notices(space) == []
 
-    :ok =
-      Reconciler.agent_state(self(), %{
-        "agent_id" => agent.id,
-        "state" => "needs_login",
-        "detail" => "login"
-      })
+    report!(agent, "needs_login", %{"detail" => "login"})
 
     assert [notice] = Waiting.notices(space)
     assert notice.metadata["message_id"] == message.id
@@ -292,40 +267,300 @@ defmodule PlatformWeb.ControlCenter.LeaveCreditsLiveTest do
                "#{agent.name}'s Claude login has expired."
   end
 
+  # ── The agent's own page ────────────────────────────────────────────
+
+  test "T10 own key saved on the page of a running credits agent", %{conn: conn, admin: admin} do
+    {agent, old_key} = running_credits_agent!(admin)
+
+    view = agent_page(conn, admin, agent)
+    assert save_key(view, own_key()) =~ "Saved the API key. Restarting #{agent.name}."
+
+    assert_off_credits(agent)
+    assert pushed_starts(agent) == [{"agent.restart", %{"ANTHROPIC_API_KEY" => own_key()}}]
+    assert_refused_everywhere(old_key)
+  end
+
+  test "T11 a refused own key leaves credits alone", %{conn: conn, admin: admin} do
+    {agent, key} = running_credits_agent!(admin)
+    {codex, codex_key} = running_credits_agent!(admin, "fake-gpt")
+    stranger = Platform.AgentUsageFixtures.user!("stranger")
+
+    view = agent_page(conn, admin, agent)
+    assert save_key(view, "not a key") =~ "That is not an Anthropic API key."
+    assert NativeLogin.put_api_key(stranger.id, agent, own_key()) == {:error, :forbidden}
+    assert NativeLogin.put_api_key(admin.id, codex, own_key()) == {:error, :unsupported_harness}
+
+    assert_on_credits(agent, key)
+    assert_on_credits(codex, codex_key)
+    assert pushed_starts(agent) == []
+  end
+
+  test "T12 a Claude plan sign-in leaves credits and restarts with a clean environment",
+       %{conn: conn, admin: admin} do
+    agent = credits_character!(admin)
+    old_key = start_and_stop!(agent)
+
+    view = sign_in_page(conn, admin, agent)
+    submit_code(view, FakeHost.claude_login_code())
+    assert_eventually(fn -> has_element?(view, "#connect-ai-claude-connected") end, 3_000)
+
+    assert_off_credits(agent)
+    assert List.last(pushed_starts(agent)) == {"agent.restart", %{}}
+    assert_refused_everywhere(old_key)
+  end
+
+  test "T13 opening the sign-in page, a bad code and a timeout keep credits",
+       %{conn: conn, admin: admin} do
+    put_env!(PlatformWeb.ConnectAiLive, claude_login_timeout_ms: 300)
+    agent = credits_character!(admin)
+    key = start_and_stop!(agent)
+
+    view = sign_in_page(conn, admin, agent)
+    assert_on_credits(agent, key)
+
+    for {mode, code, reason} <- [
+          {:ok, "not-the-code-" <> String.duplicate("x", 20), "bad_code"},
+          {:no_subscription, FakeHost.claude_login_code(), "no_subscription"}
+        ] do
+      sign_in!(mode)
+      submit_code(view, code)
+      error = "#connect-ai-claude-error[data-reason=#{reason}]"
+      assert_eventually(fn -> has_element?(view, error) end, 3_000)
+      assert_on_credits(agent, key)
+      assert_eventually(fn -> has_element?(view, "a#connect-ai-claude-open") end, 3_000)
+    end
+
+    sign_in!(:timeout)
+    submit_code(view, FakeHost.claude_login_code())
+    timeout = "#connect-ai-claude-error[data-reason=timeout]"
+    assert_eventually(fn -> has_element?(view, timeout) end, 3_000)
+    assert_on_credits(agent, key)
+
+    sign_in!(:ok)
+    assert AgentHost.claude_logout(admin, agent) == :ok
+    assert_on_credits(agent, key)
+    assert pushed_starts(agent) == []
+  end
+
+  test "T14 an own-login agent signs in again after its login expired",
+       %{conn: conn, admin: admin} do
+    {:ok, agent, runtime} = NativeAgents.create(admin.id, %{name: "Wren", harness: "claude_code"})
+    {:ok, _} = NativeAgents.set_desired_state(runtime, "running")
+    report!(agent, "needs_login", %{"detail" => "auth_error"})
+
+    view = sign_in_page(conn, admin, agent)
+    submit_code(view, FakeHost.claude_login_code())
+    assert_eventually(fn -> has_element?(view, "#connect-ai-claude-connected") end, 3_000)
+
+    assert_off_credits(agent)
+    assert pushed_starts(agent) == []
+  end
+
+  test "T18 an agent that never connected: own key", %{conn: conn, admin: admin} do
+    agent = credits_character!(admin)
+    old_key = start_and_stop!(agent)
+
+    view = agent_page(conn, admin, agent)
+    assert save_key(view, own_key()) =~ "will use it the next time it starts."
+
+    assert_off_credits(agent)
+    assert pushed_starts(agent) == []
+    assert_refused_everywhere(old_key)
+
+    :ok = AgentHost.start_agent(Repo.reload!(agent))
+    assert pushed_env("agent.start", agent) == %{"ANTHROPIC_API_KEY" => own_key()}
+  end
+
+  test "T18 an agent that never started: a Claude plan sign-in", %{conn: conn, admin: admin} do
+    agent = credits_character!(admin)
+
+    view = sign_in_page(conn, admin, agent)
+    submit_code(view, FakeHost.claude_login_code())
+    assert_eventually(fn -> has_element?(view, "#connect-ai-claude-connected") end, 3_000)
+
+    assert_off_credits(agent)
+    assert List.last(pushed_starts(agent)) == {"agent.restart", %{}}
+  end
+
+  for mode <- [:api_key, :operator] do
+    test "T19 the card says credits exactly when the start environment is the credits one (#{mode})",
+         %{conn: conn, admin: admin} do
+      put_env!(:native_agent_login, unquote(mode))
+      {agent, _key} = running_credits_agent!(admin)
+      # An own key from before the credits changes neither.
+      own_key_in_vault!(agent)
+
+      for state <- ~w(running starting stopped) do
+        report!(agent, state)
+        text = card(conn, admin, agent)
+        assert credits_env?(agent)
+        assert text =~ "Claude login #{CharacterWays.credits_line(agent.name)}"
+
+        for other <- ["is logged in", "Waiting for", "logs in", "No API key"],
+            do: refute(text =~ other)
+      end
+
+      {:ok, :left, _} = NativeAgents.leave_credits(agent)
+
+      for state <- ~w(running starting stopped) do
+        report!(agent, state)
+        refute credits_env?(agent)
+        refute card(conn, admin, agent) =~ "credits"
+      end
+    end
+  end
+
+  test "T19 an own-login agent without a key never reads as on credits",
+       %{conn: conn, admin: admin} do
+    {:ok, agent, _} = NativeAgents.create(admin.id, %{name: "Wren", harness: "claude_code"})
+    text = card(conn, admin, agent)
+    assert text =~ "No API key saved. Wren will ask for a login when it starts."
+    refute text =~ "credits"
+  end
+
+  # ── Connect your AI ─────────────────────────────────────────────────
+
+  for {model, option} <- [
+        {"fake-claude", "claude_subscription"},
+        {"fake-claude", "codex"},
+        {"fake-gpt", "codex"},
+        {"fake-gpt", "claude_subscription"}
+      ] do
+    test "T17 opening Connect your AI changes nothing on a credits agent; choosing a provider does (#{model}, #{option})",
+         %{conn: conn, admin: admin} do
+      {agent, key} = running_credits_agent!(admin, unquote(model), "Burrow")
+      assert agent.id == Burrow.get().id
+
+      # Not running: the page offers the choices, none of them selected.
+      report!(agent, "stopped")
+      view = connect_ai_page(conn, admin)
+      refute has_element?(view, "#connect-ai-options input[checked]")
+      report!(agent, "crashed")
+      report!(agent, "stopped")
+      view |> element("#connect-ai-api-key-link") |> render_click()
+      assert_on_credits(agent, key)
+      assert pushed_starts(agent) == []
+
+      view |> form("#connect-ai-options") |> render_change(%{"provider" => unquote(option)})
+      assert_moved_to(agent, unquote(option), key)
+    end
+
+    test "T17 the same for a running credits agent (#{model}, #{option})",
+         %{conn: conn, admin: admin} do
+      {agent, key} = running_credits_agent!(admin, unquote(model), "Burrow")
+
+      view = connect_ai_page(conn, admin)
+      assert_on_credits(agent, key)
+      assert pushed_starts(agent) == []
+
+      # A page from before it ran still shows the choices.
+      render_change(view, "select", %{"provider" => unquote(option)})
+      assert_moved_to(agent, unquote(option), key)
+    end
+  end
+
+  test "an own key saved on Connect your AI drops credits", %{conn: conn, admin: admin} do
+    {agent, old_key} = running_credits_agent!(admin, "fake-gpt", "Burrow")
+    report!(agent, "stopped")
+    view = connect_ai_page(conn, admin)
+    view |> element("#connect-ai-api-key-link") |> render_click()
+
+    form = form(view, "#connect-ai-api-key-form", %{"api_key" => %{"value" => "not a key"}})
+    render_submit(form)
+    assert has_element?(view, "#connect-ai-api-key-error")
+    assert_on_credits(agent, old_key)
+
+    form = form(view, "#connect-ai-api-key-form", %{"api_key" => %{"value" => own_key()}})
+    render_submit(form)
+    assert_off_credits(agent)
+
+    assert List.last(pushed_starts(agent)) ==
+             {"agent.restart", %{"ANTHROPIC_API_KEY" => own_key()}}
+
+    assert_refused_everywhere(old_key)
+  end
+
+  # ── Staying on credits ──────────────────────────────────────────────
+
+  for model <- ["fake-claude", "fake-gpt"] do
+    test "T20 a credits agent stopped, started, restarted and rejoined by its host keeps credits (#{model})",
+         %{admin: admin} do
+      {agent, _key} = running_credits_agent!(admin, unquote(model))
+
+      :ok = AgentHost.stop_agent(agent)
+      report!(agent, "stopped")
+      assert_on_credits(agent, start!(agent))
+
+      :ok = AgentHost.restart_agent(agent)
+      assert_on_credits(agent, relay_key(pushed_env("agent.restart", agent)))
+
+      host_rejoins!([agent])
+      assert_on_credits(agent, relay_key(pushed_env("agent.start", agent)))
+    end
+  end
+
+  test "T20 a credits agent that did not start keeps credits when it is retried",
+       %{admin: admin} do
+    agent = credits_character!(admin)
+    _key = start!(agent)
+    did_not_start!(agent, :crashed)
+
+    assert StartState.retry(Scope.for_user(admin), Repo.reload!(agent)) == :ok
+    assert_on_credits(agent, relay_key(pushed_env("agent.restart", agent)))
+  end
+
   # ── Helpers ─────────────────────────────────────────────────────────
 
-  defp credits_on!, do: link_codex!()
-  defp credits_off!, do: link!(%{agent_credits: false}, %{})
-
-  defp credits_character!(admin, model \\ "fake-claude") do
-    {:ok, %{agent: agent}} =
-      Character.create(
-        %{Character.new("scout") | n: "Wren #{System.unique_integer([:positive])}"},
-        admin,
-        way: {:native, :metered, model}
-      )
-
-    on_exit(fn -> AgentGuard.clear(agent.id) end)
-    Repo.reload!(agent)
+  defp agent_page(conn, user, agent) do
+    conn = init_test_session(conn, current_user_id: user.id)
+    {:ok, view, _html} = live(conn, "/control/#{agent.slug}")
+    view
   end
 
-  # Start it for real; the relay key its process holds.
-  defp start!(agent) do
-    :ok = AgentHost.start_agent(agent)
-    env = pushed_env("agent.start", agent)
-    key = env["ANTHROPIC_API_KEY"] || env["CODEX_RELAY_KEY"]
-    works? = match?({:ok, _}, RelayKey.verify(key))
-    assert works?, "the credits agent was started without a working relay key"
-    key
+  defp save_key(view, value) do
+    view |> form("#native-api-key-form", %{"api_key" => %{"value" => value}}) |> render_submit()
   end
 
-  # Stopped before it ever connected, which is when its page offers Connect.
-  defp start_and_stop!(agent) do
-    key = start!(agent)
-    :ok = AgentHost.stop_agent(Repo.reload!(agent))
-    report!(agent, "stopped")
-    assert StartState.of(Repo.reload!(agent)) == :unconnected
-    key
+  defp card(conn, user, agent) do
+    conn
+    |> agent_page(user, agent)
+    |> element("#native-login-summary")
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.text()
+    |> String.split()
+    |> Enum.join(" ")
+  end
+
+  defp credits_env?(agent),
+    do: Map.has_key?(NativeLogin.start_env(Repo.reload!(agent)), "ANTHROPIC_BASE_URL")
+
+  # The agent's sign-in page, once its link is there.
+  defp sign_in_page(conn, user, agent) do
+    conn = init_test_session(conn, current_user_id: user.id)
+    {:ok, view, _html} = live(conn, "/control/#{agent.slug}/claude-login")
+    assert_eventually(fn -> has_element?(view, "a#connect-ai-claude-open") end, 3_000)
+    view
+  end
+
+  defp submit_code(view, code) do
+    view |> element("a#connect-ai-claude-open") |> render_click()
+    view |> form("#connect-ai-claude-form", %{"code" => code}) |> render_submit()
+  end
+
+  defp connect_ai_page(conn, user) do
+    conn = init_test_session(conn, current_user_id: user.id)
+    {:ok, view, _html} = live(conn, "/setup/connect-ai")
+    view
+  end
+
+  defp assert_moved_to(agent, option, old_key) do
+    assert_off_credits(agent)
+    harness = if option == "codex", do: "codex", else: "claude_code"
+    assert NativeAgents.get_managed_runtime(Repo.reload!(agent)).harness == harness
+    assert [{"agent.restart", %{}}] = pushed_starts(agent)
+    assert pushed_starts(agent) == []
+    assert_refused_everywhere(old_key)
   end
 
   defp did_not_start!(agent, :crashed) do
@@ -345,9 +580,6 @@ defmodule PlatformWeb.ControlCenter.LeaveCreditsLiveTest do
     assert %{state: :starting} = AgentHost.status(agent)
     assert StartState.of(Repo.reload!(agent)) == :startfail
   end
-
-  defp report!(agent, state),
-    do: :ok = Reconciler.agent_state(self(), %{"agent_id" => agent.id, "state" => state})
 
   defp open_chooser(conn, user, agent, query \\ "") do
     conn = init_test_session(conn, current_user_id: user.id)
@@ -369,78 +601,5 @@ defmodule PlatformWeb.ControlCenter.LeaveCreditsLiveTest do
     end
 
     html
-  end
-
-  defp pushed_env(event, %{id: id}) do
-    receive do
-      {:agent_host_push, ^event, %{"agent_id" => ^id, "env" => env}} -> env
-    after
-      3_000 -> flunk("no #{event} reached the agent host")
-    end
-  end
-
-  # The names only on a failure, never a key.
-  defp assert_off_credits(agent) do
-    refute Map.has_key?(Repo.reload!(agent).metadata, "usage")
-    refute relay_key_stored?(agent)
-  end
-
-  defp relay_key_stored?(agent),
-    do: Enum.any?(Vault.list(scope: {:agent, agent.id}), &(&1.slug == RelayKey.slug()))
-
-  defp own_key_in_vault!(agent) do
-    {:ok, _} =
-      Vault.put("anthropic-api-key", :api_key, @own_key,
-        scope: {:agent, agent.id},
-        provider: "anthropic",
-        name: "Anthropic API key"
-      )
-  end
-
-  defp assert_refused_everywhere(key) do
-    for {_method, path} = route <- @routes do
-      answer = relay(route, key)
-      assert {path, answer.status} == {path, 401}
-      assert answer.gateway_calls == []
-
-      if route == @codex_route,
-        do: assert(answer.body["error"]["code"] == "invalid_api_key"),
-        else: assert(answer.body["error"]["message"] == "Invalid relay key.")
-    end
-  end
-
-  # One call as an engine makes it, and the gateway calls it caused.
-  defp relay({method, path}, key) do
-    conn = put_req_header(build_conn(), "x-api-key", key)
-
-    body = %{"model" => "any", "max_tokens" => 10, "messages" => [], "input" => []}
-
-    conn =
-      case method do
-        :get ->
-          get(conn, path)
-
-        :post ->
-          conn
-          |> put_req_header("content-type", "application/json")
-          |> post(path, Jason.encode!(body))
-      end
-
-    %{status: conn.status, body: decoded(conn.resp_body), gateway_calls: gateway_calls()}
-  end
-
-  defp decoded(body) do
-    case Jason.decode(body) do
-      {:ok, map} -> map
-      _ -> body
-    end
-  end
-
-  defp gateway_calls do
-    receive do
-      {:gateway_call, path} -> [path | gateway_calls()]
-    after
-      0 -> []
-    end
   end
 end

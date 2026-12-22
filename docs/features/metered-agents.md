@@ -38,18 +38,31 @@ transaction on the locked agent row: it drops the whole `metadata["usage"]` map
 and revokes the relay key. It never asks the gateway, so it also works while
 credits are off or suspended, or the install is unlinked.
 
-* `Federation.provision_agent_runtime/3` calls it for every existing agent it
-  gives a runtime: the owner's own login, and "Connect an agent you run".
-  `NativeAgents.connect/3` then writes the setting and mints a key only when
-  credits were chosen.
+These take an agent off credits:
+
+| The owner | Code |
+| --- | --- |
+| connects it on their own login, or uses "Connect an agent you run" | `Federation.provision_agent_runtime/3`, for every existing agent it gives a runtime |
+| saves an own API key, on its page or on Connect your AI | `NativeLogin.put_api_key/3` |
+| signs in with a Claude plan; the agent is restarted, because the host restarts it with the old environment | `AgentHost.claude_login_submit/4`, on the host's `ok` only |
+| sets an own endpoint | `NativeAgents.set_endpoint/2` |
+| picks another engine | `NativeAgents.set_harness/2` |
+| picks a provider on Connect your AI, the same engine included | `Burrow.ensure/2` |
+
+These do not: opening one of those pages, asking for a sign-in link, a wrong
+code, a plan without a subscription, a timeout, a logout, a refused key. Nor a
+restart, a retry, a stop and start, or an agent host that reconnects.
+
+* `NativeAgents.connect/3` writes the setting and mints a key again when credits
+  were chosen. An agent that has already connected has no such way back.
 * `NativeLogin.metered?/1` is the one question asked by the start environment,
   by the relay's key check, and by whatever writes to the setting. A mint or a
   guard pause that began before the switch writes nothing after it.
 * From the commit on, every new relay call with the old key gets the usual 401
   and makes no gateway call. A call admitted before the commit finishes and is
   charged once.
-* A restart, a retry, a stop and start, and an agent host that reconnects are
-  not a new choice: a credits agent stays on credits.
+* The "Claude login" card on the agent's page asks `NativeLogin.metered?/1` too,
+  so it says who pays from the same setting the next start uses.
 
 ## Token rule
 

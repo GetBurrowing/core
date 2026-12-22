@@ -329,7 +329,13 @@ defmodule Platform.Agents.NativeAgents do
   How an agent runs and who pays for it are one choice, so whatever replaces
   how an existing agent runs calls this first, and choosing credits writes the
   setting again. `Platform.Federation.provision_agent_runtime/3` does so for
-  every way to connect an agent.
+  every way to connect an agent. An own key (`NativeLogin.put_api_key/3`), a
+  Claude plan sign-in (`AgentHost.claude_login_submit/4`), another harness
+  (`set_harness/2`), an own endpoint (`set_endpoint/2`) and a choice on Connect
+  your AI (`Burrow.ensure/2`) do too.
+
+  In a transaction that also writes the agent's runtime, write the runtime
+  first: deleting an agent locks the two in that order.
 
   Works from the locked row, never from the struct passed in; use the agent it
   returns, because the old struct still carries the setting. Never asks whether
@@ -521,7 +527,9 @@ defmodule Platform.Agents.NativeAgents do
   Switch a native agent's harness (one of `AgentRuntime.valid_harnesses/0`), seeding the
   new harness's instructions and settings files. A no-op when it already runs
   `harness`. The caller stops the agent first and starts it after (task
-  01a10315 stage 5; `Platform.Agents.Burrow.ensure/2`).
+  01a10315 stage 5; `Platform.Agents.Burrow.ensure/2`). A real switch takes the
+  agent off credits (`leave_credits/1`): the setting names a model of the old
+  harness.
   """
   @spec set_harness(Agent.t(), String.t()) ::
           {:ok, AgentRuntime.t()} | {:error, :not_managed | term()}
@@ -537,7 +545,8 @@ defmodule Platform.Agents.NativeAgents do
         Repo.transaction(fn ->
           with {:ok, updated} <-
                  runtime |> AgentRuntime.changeset(%{harness: harness}) |> Repo.update(),
-               :ok <- seed_runtime_files(agent, harness, stored_character_files(agent)) do
+               :ok <- seed_runtime_files(agent, harness, stored_character_files(agent)),
+               {:ok, _left, _agent} <- leave_credits(agent) do
             updated
           else
             {:error, reason} -> Repo.rollback(reason)
@@ -554,7 +563,8 @@ defmodule Platform.Agents.NativeAgents do
   `metadata["endpoint"]` (`AgentRuntime.endpoint/1`; the changeset validates
   it). Never the key: that goes to the Vault
   (`Platform.Agents.NativeLogin.put_endpoint_key/3`). The next start carries
-  it (task 01a2337d stage 4).
+  it (task 01a2337d stage 4). An own endpoint takes the agent off credits, in
+  the same transaction (`leave_credits/1`).
   """
   @spec set_endpoint(Agent.t(), %{String.t() => String.t()}) ::
           {:ok, AgentRuntime.t()}
@@ -569,9 +579,15 @@ defmodule Platform.Agents.NativeAgents do
         metadata =
           Map.put(metadata || %{}, "endpoint", %{"base_url" => base_url, "model" => model})
 
-        runtime
-        |> AgentRuntime.changeset(%{metadata: metadata})
-        |> Repo.update()
+        Repo.transaction(fn ->
+          with {:ok, updated} <-
+                 runtime |> AgentRuntime.changeset(%{metadata: metadata}) |> Repo.update(),
+               {:ok, _left, _agent} <- leave_credits(agent) do
+            updated
+          else
+            {:error, reason} -> Repo.rollback(reason)
+          end
+        end)
 
       %AgentRuntime{} ->
         {:error, :unsupported_harness}

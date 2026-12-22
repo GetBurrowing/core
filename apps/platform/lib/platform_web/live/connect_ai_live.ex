@@ -229,8 +229,12 @@ defmodule PlatformWeb.ConnectAiLive do
 
   # On the starter allowance nothing is selected: a pre-checked radio would
   # swallow the owner's click on it (no change event), and nothing may start.
+  # The same on agent credits (task 01a29eec): a selection calls
+  # `Burrow.ensure/2`, which leaves them, and opening the page is no choice.
   defp initial_selection(agent, order, offered?) do
-    if Starter.active?(agent), do: nil, else: selection_for_harness(agent, order, offered?)
+    if Starter.active?(agent) or NativeLogin.metered?(agent),
+      do: nil,
+      else: selection_for_harness(agent, order, offered?)
   end
 
   defp selection_for_harness(agent, order, offered?) do
