@@ -661,6 +661,7 @@ defmodule Rig.Real do
         ] do
       with_agent(name, :claude, title, fn agent ->
         {:ok, seen} = Agent.start_link(fn -> %{writes: 0, summaries: summaries, second?: false} end)
+        full_cut = {:after, 2_000, {:cut_off, :write, 190_000}}
 
         script(agent, fn _ids, call ->
           Agent.get_and_update(seen, fn seen ->
@@ -669,8 +670,7 @@ defmodule Rig.Real do
               {:compaction, %{summaries: [last]}} -> {last, seen}
               {:compaction, %{summaries: [first | rest]}} -> {first, %{seen | summaries: rest}}
               {_, %{second?: true}} -> {:real_answer, seen}
-              {_, %{writes: n}} when (n + 1) in full -> {{:after, 2_000, {:cut_off, :write, 190_000}}, %{seen | writes: n + 1}}
-              {_, %{writes: n}} -> {cut, %{seen | writes: n + 1}}
+              {_, %{writes: n}} -> {if((n + 1) in full, do: full_cut, else: cut), %{seen | writes: n + 1}}
             end
           end)
         end)
