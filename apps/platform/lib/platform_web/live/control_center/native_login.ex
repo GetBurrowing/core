@@ -3,6 +3,13 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
   Logging a native agent in, and its read-only "Recent output", on the
   agent's detail pane (task 01a10322 stage 6).
 
+  ## A Codex agent
+
+  It signs in to ChatGPT, in every login mode, so it gets none of the Claude
+  steps below: the panel says so and sends whoever manages it to its sign-in
+  page (`PlatformWeb.AgentChatgptLoginLive`; Burrow to Connect your AI). The
+  code itself is only on that page (task 01a29f4c).
+
   ## What the login steps offer, and why there is no paste field
 
   The design canvas (01a10325-8f2d-7001-b858-b92639451ceb, "Login steps")
@@ -47,6 +54,7 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
   use PlatformWeb, :verified_routes
 
   alias Platform.Agents.NativeLogin, as: Login
+  alias PlatformWeb.AgentSignInPath
   alias PlatformWeb.ControlCenter.CharacterWays
 
   @doc "What a non-manager sees in place of the login controls."
@@ -71,10 +79,44 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
   # agent's step 1 says the plan sign-in is Burrow's only.
   attr :connect_ai?, :boolean, default: false
 
+  # The agent's harness; nil reads as Claude Code.
+  attr :harness, :string, default: nil
+
   @doc """
   The login steps. Shown in place of "Agent files" while the agent waits for
   a login (observed `needs_login`).
   """
+  # Before the operator clause: that one is about Claude Code's own terminal,
+  # and Codex's device login needs no terminal in either mode.
+  def panel(%{harness: "codex"} = assigns) do
+    ~H"""
+    <section
+      id="native-login"
+      class="rounded-3xl border border-edge bg-base-100 p-5 shadow-sm"
+      data-step={@step}
+      data-harness="codex"
+    >
+      <h2 class="break-words text-[22px] font-semibold leading-7 text-base-content">
+        Sign {@agent.name} in to ChatGPT
+      </h2>
+      <p class="mt-1 max-w-prose text-sm text-base-content">
+        {@agent.name} runs Codex on this server. It can't answer until someone signs it in to ChatGPT.
+      </p>
+      <.link
+        :if={@can_manage?}
+        id="native-login-chatgpt-login"
+        navigate={AgentSignInPath.path(@agent, @harness)}
+        class="btn btn-primary mt-4 min-h-11"
+      >
+        Sign in to ChatGPT
+      </.link>
+      <p :if={!@can_manage?} id="native-login-locked" class="mt-4 text-sm text-subtle">
+        {locked_message(@agent.name)}
+      </p>
+    </section>
+    """
+  end
+
   def panel(%{mode: :operator} = assigns) do
     assigns = assign(assigns, :command, Login.attach_command_template())
 

@@ -15,7 +15,7 @@ defmodule Platform.Chat.ReplyFailure do
   (01a10325-8f2d-7001-b858-b92639451ceb), verbatim:
 
     * line 1: "<Name> couldn't reply to this message."
-    * line 2, by cause: see `cause_line/2`.
+    * line 2, by cause: see `agent_cause_line/3`.
 
   ## Callers
 
@@ -154,7 +154,7 @@ defmodule Platform.Chat.ReplyFailure do
   require Logger
 
   alias Platform.AgentHost
-  alias Platform.Agents.{Agent, AgentRuntime}
+  alias Platform.Agents.{Agent, AgentRuntime, NativeAgents}
   alias Platform.Chat
   alias Platform.Chat.{Message, Participant, Space}
   alias Platform.Chat.ReplyFailure.{Dedupe, Watchdog}
@@ -929,6 +929,24 @@ defmodule Platform.Chat.ReplyFailure do
 
   def cause_line(cause, name, _details), do: cause_line(cause, name)
 
+  @doc """
+  `cause_line/3` for `agent`: a Codex agent waiting for its login is not
+  signed in to ChatGPT, whether it never was or its sign-in ended (task
+  01a29f4c). Every other line is the same for every harness.
+  """
+  @spec agent_cause_line(cause(), Agent.t(), map() | nil) :: String.t()
+  def agent_cause_line(cause, agent, details \\ nil)
+
+  def agent_cause_line(:needs_login, %Agent{} = agent, details) do
+    case NativeAgents.get_managed_runtime(agent) do
+      %AgentRuntime{harness: "codex"} -> "#{agent.name} isn't signed in to ChatGPT."
+      _ -> cause_line(:needs_login, agent.name, details)
+    end
+  end
+
+  def agent_cause_line(cause, %Agent{} = agent, details),
+    do: cause_line(cause, agent.name, details)
+
   @doc "True for a reply-failure notice. `AttentionRouter` never routes one."
   @spec notice?(Message.t() | map()) :: boolean()
   def notice?(%{content_type: "system", metadata: %{"kind" => @kind}}), do: true
@@ -967,7 +985,7 @@ defmodule Platform.Chat.ReplyFailure do
   defp post(%Agent{} = agent, %Message{} = message, cause, detail, usage) do
     post_system_line(
       message,
-      headline(agent.name) <> "\n" <> cause_line(cause, agent.name, usage),
+      headline(agent.name) <> "\n" <> agent_cause_line(cause, agent, usage),
       %{
         "kind" => @kind,
         "agent_id" => agent.id,

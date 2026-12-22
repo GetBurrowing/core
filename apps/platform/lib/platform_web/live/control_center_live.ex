@@ -1797,6 +1797,7 @@ defmodule PlatformWeb.ControlCenterLive do
                 key_set?={@native_header.key_set?}
                 step={@native_header.login_step}
                 mode={@native_header.login_mode}
+                harness={@native_header.harness}
                 connect_ai?={Burrow.burrow?(@selected_agent)}
               />
 

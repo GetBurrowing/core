@@ -16,8 +16,9 @@ defmodule PlatformWeb.ControlCenter.AgentCard do
   use Phoenix.Component
   use PlatformWeb, :verified_routes
 
-  alias Platform.Agents.Burrow
+  alias Platform.Agents.Agent
   alias Platform.Agents.StartState
+  alias PlatformWeb.AgentSignInPath
   alias PlatformWeb.ControlCenter.CharacterWays
   alias PlatformWeb.ControlCenter.NativeStatus
 
@@ -180,8 +181,9 @@ defmodule PlatformWeb.ControlCenter.AgentCard do
 
   # Log in opens where the sign-in actually happens. For Burrow that is
   # Connect your AI (`/setup/connect-ai`), the one screen that signs in with
-  # a Claude Pro or Max plan; for every other native agent it is the detail
-  # page, where the login steps live (stage 6). It never links to the login
+  # a Claude Pro or Max plan; for any other Codex agent it is its own ChatGPT
+  # sign-in page; for every other native agent it is the detail page, where the
+  # login steps live (`PlatformWeb.AgentSignInPath`). It never links to the login
   # page the host reported: that page ends in a code meant to be typed back
   # into the CLI, which Burrow must not relay, so it would be a dead end.
   #
@@ -310,7 +312,9 @@ defmodule PlatformWeb.ControlCenter.AgentCard do
   defp start_action(assigns), do: ~H""
 
   defp login_path(entry) do
-    agent = Map.get(entry, :agent)
-    if Burrow.burrow?(agent), do: ~p"/setup/connect-ai", else: ~p"/control/#{entry.slug}"
+    case Map.get(entry, :agent) do
+      %Agent{} = agent -> AgentSignInPath.path(agent, Map.get(entry, :harness))
+      _ -> ~p"/control/#{entry.slug}"
+    end
   end
 end
