@@ -593,10 +593,7 @@ defmodule Platform.Chat.ReplyFailureTest do
         end
 
       assert length(expected) == 8
-
-      # `list_messages/2` leaves thread posts out; the loop above checked them.
-      in_channel = Enum.take(expected, 6)
-      assert told(space) == in_channel
+      assert told(space) == expected
 
       # The message naming both agents: one line per agent.
       assert [{:ok, _}, {:ok, _}] = refuse(bea)
@@ -836,7 +833,10 @@ defmodule Platform.Chat.ReplyFailureTest do
 
       put.()
       Dedupe.sweep(Dedupe.pending_ttl_ms() + 1)
-      assert [%{message_id: "m", reason: :mention, seen_at: nil}] = Dedupe.take_waiting(id, :all, ttl - 1)
+
+      assert [%{message_id: "m", reason: :mention, seen_at: nil}] =
+               Dedupe.take_waiting(id, :all, ttl - 1)
+
       assert Dedupe.take_waiting(id, :all, 1) == []
 
       for scope <- [:all, {:carried, ["m"]}] do
