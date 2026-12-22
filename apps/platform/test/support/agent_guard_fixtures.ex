@@ -46,7 +46,7 @@ defmodule Platform.AgentGuardFixtures do
     server = spawn(fn -> serve(listen, type, body, ending) end)
     restore_env(:agent_llm_relay_req_options)
     Application.put_env(:platform, :agent_llm_relay_req_options, [])
-    GatewayStub.set(GatewayStub.linked(%{base_url: "http://127.0.0.1:#{port}"}))
+    GatewayStub.set(GatewayStub.linked(%{base_url: "http://127.0.0.1:#{port}/api/gateway/v1"}))
 
     on_exit(fn ->
       Process.exit(server, :kill)
