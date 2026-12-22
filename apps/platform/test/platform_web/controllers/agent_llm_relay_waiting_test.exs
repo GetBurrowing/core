@@ -33,6 +33,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     * pass a provider's 401 on -> "every failure" goes red;
     * track the Codex route -> "a failed Codex call" goes red;
     * claim an `unknown` in the agent's window -> "a second person" goes red;
+    * give no verdict on a refused call -> "with the guard" goes red;
     * take a 200 without `message_stop` for a success -> "an answer that breaks
       off" goes red.
   """
@@ -558,10 +559,15 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     {route_path, body} = body(route.name, Enum.map(messages, &channel_tag/1), [])
     body = body |> Jason.decode!() |> Map.put("tools", [%{name: "burrow_reply"}])
 
-    build_conn()
-    |> put_req_header("authorization", "Bearer " <> route.key)
-    |> put_req_header("content-type", "application/json")
-    |> post(@root <> (path || route_path), Jason.encode!(body))
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> route.key)
+      |> put_req_header("content-type", "application/json")
+      |> post(@root <> (path || route_path), Jason.encode!(body))
+
+    # Whatever the answer was, the call got its verdict.
+    assert :sys.get_state(FailedCalls).calls == %{}
+    conn
   end
 
   defp stream(body) do
@@ -991,6 +997,15 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     assert told(space) == [message.id]
     settle()
     assert [_one] = notices(space)
+
+    # A refusal by the gateway itself, which `FailedCalls` had taken for a call.
+    guard!(max_failed: 100)
+    move_clock!(180)
+    refuse_with("out_of_credits", 402)
+    {space, message} = waiting_message!(route.agent)
+    assert_refused(route, main_call(route, [message]), 402)
+    settle()
+    assert [%{metadata: %{"cause" => "out_of_credits"}}] = notices(space)
   end
 
   test "a waiting agent's refusals are no failure run", %{owner: owner} do
