@@ -811,5 +811,5 @@ Rig.say("notice window: #{Platform.Chat.ReplyFailure.dedupe_window_ms()} ms")
 Rig.pass(System.fetch_env!("E2E_PASS"))
 {checks, failed} = {Process.get(:checks, 0), Process.get(:failed, 0)}
 Rig.say("")
-Rig.say("PASS #{System.fetch_env!("E2E_PASS")}: #{checks - failed} of #{checks} checks ok")
+Rig.say("Case #{System.fetch_env!("E2E_PASS")} done: #{checks - failed} of #{checks} checks ok")
 System.halt(if failed == 0 and checks > 0, do: 0, else: 1)

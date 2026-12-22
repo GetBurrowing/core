@@ -141,7 +141,7 @@ set -e
 if [ "$rc" = 0 ] && grep -q '^E2E every pass ok' "$OUT/core.log"; then
   say "RESULT: PASS (core $SHA, cases ${CASES[*]})"
 else
-  grep -q '^E2E PASS' "$OUT/core.log" || tail -40 "$OUT/core.log"
+  grep -q '^E2E Case .* done:' "$OUT/core.log" || tail -40 "$OUT/core.log"
   say "RESULT: FAIL (core $SHA, cases ${CASES[*]})"
   exit 1
 fi
