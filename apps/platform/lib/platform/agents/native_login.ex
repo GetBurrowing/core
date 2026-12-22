@@ -83,7 +83,7 @@ defmodule Platform.Agents.NativeLogin do
   # The most output one request of a credits agent on Claude may ask for (task
   # 01a29bbf). The usage gateway sizes each request's hold from `max_tokens`,
   # and Claude Code 2.1.354 asks for 128,000 when nothing is set.
-  @claude_max_output_tokens 32_000
+  @claude_max_output_tokens 16_384
 
   @modes [:api_key, :operator]
 
