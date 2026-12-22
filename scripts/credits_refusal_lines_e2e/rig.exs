@@ -1444,9 +1444,9 @@ defmodule Rig do
   end
 
   def pass("12") do
-    say("Case 12. Turns that core ends itself: after 6 cut-off answers in a row, or 20 for one")
-    say("         message, the next request gets core's own answer and no gateway call. The scale")
-    say("         of case 6: #{inspect(@scaled)}.")
+    say("Case 12, part 1. Turns that core ends itself: after 6 cut-off answers in a row the")
+    say("         next request gets core's own answer and no gateway call. The scale of case 6:")
+    say("         #{inspect(@scaled)}.")
     say("         Watchdog #{Watchdog.window_ms()} ms, its limit #{Watchdog.busy_max_ms()} ms.")
     Application.put_env(:platform, :reply_failure_engine_retry, @scaled)
     Rig.Cloud.set(:answer)
@@ -1454,7 +1454,6 @@ defmodule Rig do
     # Slow enough for the guard's 60 requests a minute to stay out of it.
     cut = {:after, 1_500, {:cut_off, :write}}
     thinking = {:after, 1_000, {:cut_off, :thinking}}
-    in_turn = [{:after, 900, {:cut_off, :write}}, {:after, 200, :tool}]
     until_all_is_over = Watchdog.busy_max_ms() + 2 * Watchdog.window_ms() + 3_000
 
     # {what, route, script, the line, the agent's own posts, requests, gateway calls}
@@ -1465,7 +1464,6 @@ defmodule Rig do
                 {"cut file writes", :claude, [cut], :ended, [], 7, 6},
                 {"cut answers with a whole tool call in each", :claude, [{:after, 1_500, {:cut_off, :whole_call}}], :ended, [], 7, 6},
                 {"five cut file writes and then a good answer", :claude, List.duplicate(cut, 5) ++ [:answer], nil, ["On it."], 6, 6},
-                {"a cut file write and a good tool call in turn", :claude, List.flatten(List.duplicate(in_turn, 50)), :ended, [], 40, 39},
                 # Where this limit meets the silence rule of case 10, from both sides.
                 {"three cut thinking answers, then cut file writes", :claude, List.duplicate(thinking, 3) ++ [cut], :ended, [], 7, 6},
                 {"five cut file writes, then cut thinking answers", :claude, List.duplicate(cut, 5) ++ [thinking], :ran_out, [], 9, 9},
@@ -1568,15 +1566,6 @@ defmodule Rig do
     Rig.Cloud.script(ada.id, [cut])
     {_, third} = dm(pat, ada, "a third question")
 
-    # And a long job. It makes more than 60 requests in a minute here.
-    guard = Application.get_env(:platform, Platform.Hosting.AgentGuard)
-    Application.put_env(:platform, Platform.Hosting.AgentGuard, max_requests_per_min: 10_000)
-    six = List.duplicate({:after, 100, :tool}, 5) ++ [{:after, 500, {:cut_off, :write}}]
-    long = agent(pat, "Fay", :claude)
-    long_space = opened(pat, long)
-    Rig.Cloud.script(long.id, List.flatten(List.duplicate(six, 12)) ++ [:answer])
-    {_, job} = dm(pat, long, "a long job")
-
     Process.sleep(until_all_is_over)
 
     show("Pat's DM", restarted_space)
@@ -1592,13 +1581,34 @@ defmodule Rig do
     check("the one after it: 6 gateway calls of its own", calls == 6, calls)
     check("and one line of its own", told(space) == [{ended.id, ran_out(ada.name)}, {third.id, ran_out(ada.name)}], told(space))
     quiet_after(space, watch)
+  end
 
-    say()
-    say("-- a long job, 60 good tool calls with a cut answer after every fifth: Fay (claude)")
-    show("Pat's DM", long_space)
-    check("73 gateway calls: it was never ended", made(long, job) == 73, made(long, job))
-    check("Pat has the answer and no line", {told(long_space), mine(long_space, long, job)} == {[], ["On it."]}, texts(long_space))
-    if guard, do: Application.put_env(:platform, Platform.Hosting.AgentGuard, guard), else: Application.delete_env(:platform, Platform.Hosting.AgentGuard)
+  def pass("12-long") do
+    say("Case 12, part 2. Long turns: ended at the 20th cut answer, and never before. The")
+    say("         watchdog's limit is #{Watchdog.busy_max_ms()} ms here, so that it stays out of it.")
+    Application.put_env(:platform, :reply_failure_engine_retry, @scaled)
+    Rig.Cloud.set(:answer)
+    pat = person("Pat")
+    in_turn = [{:after, 900, {:cut_off, :write}}, {:after, 200, :tool}]
+    # 12 cut answers, each after five good calls.
+    six = List.duplicate({:after, 100, :tool}, 5) ++ [{:after, 500, {:cut_off, :write}}]
+
+    for {what, name, script, line, posts, count, calls, guard} <- [
+          {"a cut file write and a good tool call in turn", "Ada", List.flatten(List.duplicate(in_turn, 50)), :ended, [], 40, 39, []},
+          # More than the guard's 60 requests in a minute.
+          {"a long job, 60 good tool calls with a cut answer after every fifth", "Bea", List.flatten(List.duplicate(six, 12)) ++ [:answer], nil,
+           ["On it."], 73, 73, [max_requests_per_min: 10_000]}
+        ] do
+      Application.put_env(:platform, Platform.Hosting.AgentGuard, guard)
+      agent = agent(pat, name, :claude)
+      space = opened(pat, agent)
+      Rig.Cloud.script(agent.id, script)
+      watch = Rig.Watch.start(space)
+      {_, message} = dm(pat, agent, "a long question")
+      poll("the end of the turn", fn -> MapSet.member?(Rig.Engine.info(agent.engine).done, message.id) end, 200_000)
+      Process.sleep(@scaled[:cut_ms] + 2_000)
+      judge_cut(%{what: what, agent: agent, space: space, line: line, posts: posts, count: count, calls: calls, watch: watch, message: message})
+    end
   end
 
   # When the first line of `space` came, in ms.

@@ -76,11 +76,11 @@
 #        scripts/credits-refusal-lines-e2e.sh --case 11
 #  12. Turns that core ENDS ITSELF (task 01a29e24): after 6 cut answers in a row, or
 #      20 for one message. File writes, whole tool calls, a good answer after five,
-#      cut and good calls in turn, a long job that is never ended, two people, a
-#      message in the middle, the agent's own work, the messages after the end, a
-#      restart of the limit, where it meets the silence rule of case 10, broken
-#      streams and the Codex route. NATIVE_REPLY_WATCHDOG_S=2 and
-#      NATIVE_REPLY_BUSY_MAX_S=40. About 3 min:
+#      two people, a message in the middle, the agent's own work, the messages after the
+#      end, a restart of the limit, where it meets the silence rule of case 10, broken
+#      streams and the Codex route, with NATIVE_REPLY_WATCHDOG_S=2 and
+#      NATIVE_REPLY_BUSY_MAX_S=40. Then, in a second start with 300: cut and good calls
+#      in turn, and a long job that is never ended. About 5 min:
 #        scripts/credits-refusal-lines-e2e.sh --case 12
 #      The control on the commit before that task ends in RESULT: FAIL: core ends no
 #      turn, and only the watchdog posts, at its limit:
@@ -142,7 +142,8 @@ PASSES=()
 for c in "${CASES[@]}"; do
   case "$c" in
     3) PASSES+=(3 3-short-window) ;;
-    1|2|4|5|6|7|10|12) PASSES+=("$c") ;;
+    12) PASSES+=(12 12-long) ;;
+    1|2|4|5|6|7|10) PASSES+=("$c") ;;
     8|9) PASSES+=("$c"); REAL=1 ;;
     11|13) PASSES+=("$c"); REAL=1 COMPACT=1 ;;
     *) echo "--case is 1 to 13" >&2; exit 2 ;;
@@ -238,6 +239,7 @@ podman run --name "$ID-core" --network "$ID" --network-alias core-platform "${CO
         4) settings=(NATIVE_REPLY_WATCHDOG_S=5 NATIVE_REPLY_BUSY_MAX_S=15) ;;
         6|7|10) settings=(NATIVE_REPLY_WATCHDOG_S=2 NATIVE_REPLY_BUSY_MAX_S=25) ;;
         12) settings=(NATIVE_REPLY_WATCHDOG_S=2 NATIVE_REPLY_BUSY_MAX_S=40) ;;
+        12-long) settings=(NATIVE_REPLY_WATCHDOG_S=2 NATIVE_REPLY_BUSY_MAX_S=300) ;;
       esac
       env E2E_PASS="$pass" "${settings[@]}" mix run --no-start /rig/rig.exs || failed="$failed $pass"
     done
