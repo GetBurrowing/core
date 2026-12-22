@@ -376,7 +376,8 @@ defmodule PlatformWeb.ControlCenter.LeaveCreditsLiveTest do
 
   # Still starting when the start limit passed.
   defp did_not_start!(agent, :starting) do
-    long_ago = DateTime.add(DateTime.utc_now(), -StartState.start_limit_ms() - 60_000, :millisecond)
+    long_ago =
+      DateTime.add(DateTime.utc_now(), -StartState.start_limit_ms() - 60_000, :millisecond)
 
     Repo.update_all(from(r in AgentRuntime, where: r.agent_id == ^agent.id),
       set: [inserted_at: long_ago]
