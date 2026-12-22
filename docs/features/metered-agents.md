@@ -55,7 +55,8 @@ runaway-loop guard, not a security bound.
 still running count too, and long ones cannot slip past the limit. It is given
 back when it cost nothing:
 
-* Counted: a 2xx as soon as it reported usage, or once it ended properly.
+* Counted: a 2xx as soon as it reported usage, or once it ended properly. A
+  Gemini answer has no closing event, so there only its usage counts.
 * Given back: every other answer of the gateway, whatever its status or code;
   a gateway that cannot be reached; a stream that broke or just ended without
   usage; and core's own refusals after the guard. Nothing is charged for these,
@@ -92,8 +93,9 @@ paused line are not sent again: people write again.
 | guard paused | 403 `permission_error` | `agent_paused` |
 | waiting after too many failed calls | the last call's own refusal from this table, else 503 `api_error`; always with `x-should-retry: false` | the same code's, else `gateway_provider_unavailable` |
 
-That is what Claude Code gets. Codex gets an empty, finished turn (HTTP 200) for
-every row, so it does not retry and burrow-cli posts nothing beside core's line.
+That is what Claude Code gets. Codex and a Gemini agent get an empty, finished
+turn (HTTP 200) for every row, so they do not retry and burrow-cli posts nothing
+beside core's line.
 
 `reload_card_declined` is a notice only, never a refusal.
 

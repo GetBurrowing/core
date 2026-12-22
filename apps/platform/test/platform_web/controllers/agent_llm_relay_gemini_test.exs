@@ -21,11 +21,15 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
       not cut a running agent off";
     * log the forwarded headers -> "no key or token is logged";
     * wait less than the bridge does -> "the real limits";
-    * lose the ids the request carried -> "each waiting person gets one line".
+    * lose the ids the request carried -> "each waiting person gets one line";
+    * match the guard's old `:ok` -> "a call that works" and most others;
+    * leave one ending without its verdict -> "every ending gives the call one
+      verdict".
   """
   use PlatformWeb.ConnCase, async: false
 
   import ExUnit.CaptureLog
+  import Platform.AgentGuardFixtures
   import Platform.AgentUsageFixtures
   import Platform.WaitingMessageFixtures
 
@@ -399,6 +403,129 @@ defmodule PlatformWeb.AgentLlmRelayGeminiTest do
         refute log =~ "RAW-PROVIDER-TEXT"
         assert length(calls()) == 1
         assert causes(space) == []
+      end
+    end
+  end
+
+  # Task 01a29bff: what the guard's 60 a minute counts, and the wait.
+  describe "the guard" do
+    @no_usage ~s(data: {"candidates":[{"content":{"parts":[{"text":"half"}]}}]}\r\n\r\n)
+
+    # {counted this minute, failed, still without a verdict}. The last is what
+    # tells "counted" from an ending nobody judged: the count alone is the same.
+    defp guard(agent) do
+      failed = :ets.match(AgentGuard, {{:failed, agent.id, :_}, :"$1"}) |> List.flatten()
+      open = :ets.match(AgentGuard, {{:call, agent.id, :"$1"}, :_})
+      {guard_count(agent) || 0, Enum.sum(failed), length(open)}
+    end
+
+    test "every ending gives the call one verdict: usage counts, everything else is given back",
+         %{agent: agent, key: key} do
+      whole = @base <> "x:generateContent"
+      usage = %{"promptTokenCount" => 2, "candidatesTokenCount" => 1}
+      json = fn answer -> &Plug.Conn.send_resp(&1, 200, Jason.encode!(answer)) end
+
+      # The answer, the route, what the engine gets, and the gateway requests.
+      counted = [
+        {"a stream with usage", &sse(&1, @sse), @stream, 200, 1},
+        {"a whole answer with usage", json.(%{usageMetadata: usage}), whole, 200, 1}
+      ]
+
+      free = [
+        {"a stream without usage", &sse(&1, @no_usage), @stream, 200, 1},
+        {"a whole answer without usage", json.(%{candidates: []}), whole, 200, 1},
+        {"an empty stream", &sse(&1, ""), @stream, 200, 1},
+        {"a usage refusal", answer(402, %{code: "out_of_credits"}), @stream, 200, 1},
+        {"a model off sale", answer(503, %{code: "price_not_configured"}), @stream, 200, 1},
+        {"a provider 503, three tries", provider_error(503), @stream, 200, 3},
+        {"another provider error", provider_error(), @stream, 200, 1},
+        {"a request refused", answer(400, %{code: "invalid_request"}), @stream, 400, 1},
+        {"an unknown answer", &Plug.Conn.send_resp(&1, 502, "<html>"), @stream, 200, 1},
+        {"no connection", &Req.Test.transport_error(&1, :econnrefused), @stream, 200, 1},
+        {"a call that raises", fn _conn -> raise "the stub broke" end, @stream, 200, 1}
+      ]
+
+      for {endings, verdict} <- [{counted, {1, 0, 0}}, {free, {0, 1, 0}}],
+          {name, answer, path, status, requests} <- endings do
+        guard!()
+        AgentGuard.clear(agent.id)
+        gateway_answers(answer)
+        assert {name, ask(key, path).status} == {name, status}
+        assert {name, length(calls())} == {name, requests}
+        assert {name, guard(agent)} == {name, verdict}
+      end
+    end
+
+    test "a call core refuses after the guard is given back: nothing was sent",
+         %{agent: agent, key: key} do
+      linked = GatewayStub.state()
+
+      for {raw, state, status} <- [
+            {"[]", linked, 400},
+            {"nope", linked, 400},
+            {String.duplicate("x", 33 * 1024 * 1024), linked, 413},
+            {nil, %{linked | base_url: nil}, 200}
+          ] do
+        guard!()
+        AgentGuard.clear(agent.id)
+        GatewayStub.set(state)
+        assert ask(key, @stream, raw).status == status
+        assert calls() == []
+        assert guard(agent) == {0, 1, 0}
+      end
+    end
+
+    test "an outage pauses nobody: 80 messages in one minute, and the next one is answered",
+         %{agent: agent, key: key} do
+      guard!()
+      gateway_answers(provider_error(503))
+      for _ <- 1..80, do: assert_empty_turn(ask(key))
+      assert length(calls()) == 240
+      refute AgentGuard.paused?(Repo.reload!(agent))
+
+      gateway_answers(&sse(&1, @sse))
+      assert ask(key).resp_body == @sse
+      assert guard(agent) == {1, 80, 0}
+    end
+
+    test "a waiting agent: one line per person, an empty turn, no gateway call; it goes on by itself",
+         %{agent: agent, key: key} do
+      for {error, cause} <- [
+            {%{code: "invalid_request"}, "gateway_provider_unavailable"},
+            {%{code: "out_of_credits"}, "out_of_credits"}
+          ] do
+        guard!(max_failed: 2)
+        AgentGuard.clear(agent.id)
+        gateway_answers(answer(400, error))
+        for _ <- 1..2, do: ask(key)
+        assert length(calls()) == 2
+
+        waiting = for _ <- 1..2, do: waiting_message!(agent)
+        {later_space, later} = waiting_message!(agent)
+
+        for _ <- 1..2, {_space, message} <- waiting do
+          assert_empty_turn(ask_about(key, message))
+        end
+
+        {space, message} = waiting_message!(agent)
+
+        ask_about(key, message, @base <> "x:generateContent")
+        |> json_response(200)
+        |> empty_answer?()
+
+        assert calls() == []
+
+        for {space, message} <- [{space, message} | waiting] do
+          assert told(space) == [message.id]
+          assert causes(space) == [cause]
+        end
+
+        refute AgentGuard.paused?(Repo.reload!(agent))
+        move_clock!(180)
+        gateway_answers(&sse(&1, @sse))
+        assert ask_about(key, later).resp_body == @sse
+        assert [_] = calls()
+        assert causes(later_space) == []
       end
     end
   end

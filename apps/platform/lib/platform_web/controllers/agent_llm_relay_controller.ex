@@ -45,6 +45,10 @@ defmodule PlatformWeb.AgentLlmRelayController do
     * free too: a stream that broke or just ended with neither. An outage at the
       provider often looks like that.
 
+  A Gemini call is counted by its usage alone: its stream has no closing event,
+  and one that ends early looks like one that ends. Its verdict covers all of its
+  tries together (`PlatformWeb.GeminiRelayCall`).
+
   Known and accepted, as the monthly limit at the gateway bounds both:
 
     * a stream that reported no usage and was charged later (the gateway may
@@ -55,7 +59,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   An agent whose calls keep failing WAITS a few minutes (`AgentGuard`'s
   moduledoc). Its calls are then refused without a gateway call: with the code
   the gateway refused the last one with, else `gateway_provider_unavailable`.
-  Codex gets its empty turn. Claude Code gets the refusal's status with
+  Codex and a Gemini agent get their empty turn. Claude Code gets the refusal's status with
   `x-should-retry: false`: 2.1.354 stops at once on a 503 with it, and tries 11
   times over 3 minutes without it.
 
@@ -424,12 +428,12 @@ defmodule PlatformWeb.AgentLlmRelayController do
          {:ok, action} <- gemini_action(model_action),
          :ok <- not_paused(agent),
          :ok <- available(),
-         :ok <- admit(agent),
-         {:ok, raw, conn} <- read_all(conn, []),
-         {:ok, %{}} <- Jason.decode(raw),
-         {:gateway, base_url, token} <- route() do
-      forward_gemini(conn, agent, action, base_url, token, raw)
+         {:ok, call} <- admit(agent) do
+      gemini_admitted(conn, agent, call, action, model_action)
     else
+      {:waiting, code} ->
+        refuse_waiting(conn, agent, code, gemini_dialect(model_action))
+
       {:refuse, code} ->
         refuse(conn, agent, code, gemini_dialect(model_action))
 
@@ -443,17 +447,32 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
       :unsupported_action ->
         gemini_error(conn, 404, "unsupported_action", "This action is not supported.")
-
-      {:error, :too_large, conn} ->
-        gemini_error(conn, 413, "request_too_large", "Request body is too large.")
-
-      {:error, :read_failed, conn} ->
-        gemini_error(conn, 400, "unreadable_body", "Request body is unreadable.")
-
-      _not_an_object ->
-        gemini_error(conn, 400, "invalid_json", "Request body must be a JSON object.")
     end
   end
+
+  defp gemini_admitted(conn, agent, call, action, model_action) do
+    with {:ok, raw, conn} <- read_all(conn, []),
+         {:ok, %{}} <- Jason.decode(raw),
+         {:gateway, base_url, token} <- route() do
+      forward_gemini(conn, agent, call, action, base_url, token, raw)
+    else
+      not_sent ->
+        AgentGuard.failed(call)
+        gemini_not_sent(conn, agent, model_action, not_sent)
+    end
+  end
+
+  defp gemini_not_sent(conn, agent, model_action, {:refuse, code}),
+    do: refuse(conn, agent, code, gemini_dialect(model_action))
+
+  defp gemini_not_sent(_conn, _agent, _model_action, {:error, :too_large, conn}),
+    do: gemini_error(conn, 413, "request_too_large", "Request body is too large.")
+
+  defp gemini_not_sent(_conn, _agent, _model_action, {:error, :read_failed, conn}),
+    do: gemini_error(conn, 400, "unreadable_body", "Request body is unreadable.")
+
+  defp gemini_not_sent(conn, _agent, _model_action, _not_an_object),
+    do: gemini_error(conn, 400, "invalid_json", "Request body must be a JSON object.")
 
   defp gemini_agent(agent) do
     with %{harness: "openai_compatible"} <-
@@ -673,7 +692,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   # ── Gemini: forward, and what each failure becomes ────────────────────
 
-  defp forward_gemini(conn, agent, action, base_url, token, body) do
+  defp forward_gemini(conn, agent, admitted, action, base_url, token, body) do
     stream? = action == "streamGenerateContent"
     # The parsers, which fetch the query elsewhere, stay out of these routes.
     conn = fetch_query_params(conn)
@@ -698,7 +717,10 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
     dialect = if stream?, do: :gemini, else: :gemini_json
 
-    case GeminiRelayCall.run(conn, call, &gemini_outcome/2) do
+    result = GeminiRelayCall.run(conn, call, &gemini_outcome/2)
+    gemini_verdict(admitted, result)
+
+    case result do
       {:ok, conn, usage} ->
         _ = Gateway.impl().clear_refusal()
         settle_gemini(agent, usage)
@@ -726,6 +748,16 @@ defmodule PlatformWeb.AgentLlmRelayController do
         refuse(conn, agent, :gateway_provider_unavailable, dialect, refusal_provider(raw))
     end
   end
+
+  # One verdict for one admitted call, however many tries it took (see the
+  # moduledoc).
+  defp gemini_verdict(admitted, {:ok, _conn, usage}) when usage != %{},
+    do: AgentGuard.counted(admitted)
+
+  defp gemini_verdict(admitted, {:error, _conn, {:refusal, code}, _raw}),
+    do: AgentGuard.failed(admitted, code)
+
+  defp gemini_verdict(admitted, _free), do: AgentGuard.failed(admitted)
 
   # The gateway's own errors have a STRING in `error.code`, Google's a NUMBER.
   defp gemini_outcome(status, raw) do
