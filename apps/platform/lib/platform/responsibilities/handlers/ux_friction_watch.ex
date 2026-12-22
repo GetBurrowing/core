@@ -47,6 +47,15 @@ defmodule Platform.Responsibilities.Handlers.UxFrictionWatch do
   `Platform.People.Appearances.collect/3` reads. Details in
   `Platform.Ux.FrictionWatch`.
 
+  ## The classifier agent (task 01a29fec)
+
+  The designer is native and has no model endpoint. `gather_context/2`
+  resolves the classifier with `Platform.Ux.FrictionClassifier.resolve/0`
+  (the `"ux.friction_classify"` override) and passes it as
+  `classifier_agent:`; the designer stays the agent for the watch's scope,
+  the digest and the morning review. A pass with no usable classifier ends
+  `:no_classifier` and logs a warning naming the reason.
+
   ## Threshold and variants
 
   `grouping_threshold`, `min_occurrences` and the prompt directive come from
@@ -60,6 +69,7 @@ defmodule Platform.Responsibilities.Handlers.UxFrictionWatch do
   alias Platform.Responsibilities.Responsibility
   alias Platform.Roles
   alias Platform.Ux.Digest
+  alias Platform.Ux.FrictionClassifier
   alias Platform.Ux.FrictionWatch
   alias Platform.Ux.MorningReview
 
@@ -111,7 +121,8 @@ defmodule Platform.Responsibilities.Handlers.UxFrictionWatch do
     agent = safe_assignee()
     opts = run_opts(ctx, row)
     started_at = DateTime.utc_now()
-    {:ok, summary} = FrictionWatch.run(agent, opts)
+    {:ok, summary} = FrictionWatch.run(agent, [{:classifier_agent, classifier()} | opts])
+    warn_no_classifier(summary)
     digest = maybe_digest(agent, ctx, opts)
     morning = maybe_morning_review(agent, ctx, row, opts, started_at)
 
@@ -200,6 +211,27 @@ defmodule Platform.Responsibilities.Handlers.UxFrictionWatch do
       _ -> nil
     end
   end
+
+  # Nil when no usable classifier is configured; `FrictionWatch.run/2`
+  # re-checks it and reports the reason as `:no_classifier`.
+  defp classifier do
+    case FrictionClassifier.resolve() do
+      {:ok, agent} -> agent
+      {:error, _reason} -> nil
+    end
+  end
+
+  # A pass without a classifier makes no model call and files nothing, so it
+  # is a warning, not a routine info line (nobody read the status before).
+  defp warn_no_classifier(%{status: :no_classifier} = summary) do
+    Logger.warning(
+      "[ux.friction_watch] status=no_classifier classifier_reason=#{summary.classifier_reason} " <>
+        "signals=#{summary.signals}: no model call made; " <>
+        "set the #{FrictionClassifier.key()} override to an external agent"
+    )
+  end
+
+  defp warn_no_classifier(_summary), do: :ok
 
   defp safe_assignee do
     Roles.assignee_for(@key)

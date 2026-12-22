@@ -9,6 +9,7 @@ defmodule PlatformWeb.UxDevFixtureTest do
   use Platform.DataCase, async: false
 
   alias Platform.Accounts.User
+  alias Platform.Agents.Agent
   alias Platform.Repo
   alias PlatformWeb.UxDevFixture
 
@@ -26,7 +27,29 @@ defmodule PlatformWeb.UxDevFixtureTest do
       })
 
     {:ok, rig} = UxDevFixture.seed(user.id)
+    set_classifier!()
     %{user: user, rig: rig}
+  end
+
+  # The external classifier agent the friction watch's model call goes
+  # through (task 01a29fec): the designer is native and has no endpoint.
+  defp set_classifier! do
+    classifier =
+      %Agent{}
+      |> Agent.changeset(%{
+        slug: "ux-classifier-#{System.unique_integer([:positive])}",
+        name: "Friction Classifier",
+        status: "active",
+        kind: "external",
+        runtime_type: "external",
+        endpoint_kind: "openai_compat",
+        base_url: "http://classifier.test:9",
+        model: "fw-classifier-model"
+      })
+      |> Repo.insert!()
+
+    {:ok, _} = Platform.Roles.set_override("ux.friction_classify", classifier.id)
+    classifier
   end
 
   defp restore(nil), do: Application.delete_env(:platform, :ux_friction_watch_provider)

@@ -14,10 +14,18 @@ defmodule Platform.Ux.FrictionWatchTest do
   was answered, file no second decision), the child-task dedupe, the
   threshold and minimum occurrences read from the surface payload, and the
   Router outcome.
+
+  Task 01a29fec: the designer is native (no model endpoint), so the model
+  call goes through an EXTERNAL classifier agent named by the
+  `"ux.friction_classify"` override. `setup` makes one and sets the override;
+  direct `run/2` calls go through `run!/2`, which passes the resolved
+  classifier as `classifier_agent:`. The "classifier agent" describe covers
+  the routing, the refusals and the handler.
   """
   use Platform.DataCase, async: false
 
   import Ecto.Query
+  import ExUnit.CaptureLog
   import Mox
 
   alias Platform.Accounts
@@ -35,6 +43,7 @@ defmodule Platform.Ux.FrictionWatchTest do
   alias Platform.Tenancy
   alias Platform.TenancyFixtures
   alias Platform.Ux.Finding
+  alias Platform.Ux.FrictionClassifier
   alias Platform.Ux.FrictionWatch
 
   Mox.defmock(Platform.Ux.FrictionWatchProviderMock, for: Platform.Agents.Providers.Provider)
@@ -57,8 +66,10 @@ defmodule Platform.Ux.FrictionWatchTest do
     [spec] = UxFrictionWatch.register()
     {:ok, row} = Responsibilities.upsert_by_key(spec)
     owner = TenancyFixtures.root_admin!()
+    classifier = classifier!()
+    {:ok, _} = Roles.set_override("ux.friction_classify", classifier.id)
 
-    %{row: row, owner: owner}
+    %{row: row, owner: owner, classifier: classifier}
   end
 
   # ── fixtures ─────────────────────────────────────────────────────────────
@@ -73,6 +84,41 @@ defmodule Platform.Ux.FrictionWatchTest do
       workspace_id: nil
     })
     |> Repo.insert!()
+  end
+
+  # The external classifier agent. The fixture's model and base_url are
+  # asserted as LITERALS in the classifier tests below, never re-read from
+  # this struct.
+  defp classifier!(attrs \\ %{}) do
+    %Agent{}
+    |> Agent.changeset(
+      Map.merge(
+        %{
+          slug: "ux-classifier-#{System.unique_integer([:positive])}",
+          name: "Friction Classifier",
+          status: "active",
+          kind: "external",
+          runtime_type: "external",
+          endpoint_kind: "openai_compat",
+          base_url: "http://classifier.test:9",
+          model: "fw-classifier-model"
+        },
+        attrs
+      )
+    )
+    |> Repo.insert!()
+  end
+
+  # `FrictionWatch.run/2` with the configured classifier (the override set in
+  # setup) unless the test passes its own `classifier_agent:`.
+  defp run!(agent, opts \\ []) do
+    classifier =
+      case FrictionClassifier.resolve() do
+        {:ok, classifier} -> classifier
+        {:error, _} -> nil
+      end
+
+    FrictionWatch.run(agent, Keyword.put_new(opts, :classifier_agent, classifier))
   end
 
   defp assign_designer! do
@@ -306,7 +352,7 @@ defmodule Platform.Ux.FrictionWatchTest do
 
       # No `expect`: the pre-filter found nothing readable, so no model call.
       assert Router.fire("ux.friction_watch", %{}) == {:ok, :handled}
-      assert {:ok, %{status: :no_signals, signals: 0}} = FrictionWatch.run(agent)
+      assert {:ok, %{status: :no_signals, signals: 0}} = run!(agent)
       assert findings() == []
     end
 
@@ -333,7 +379,7 @@ defmodule Platform.Ux.FrictionWatchTest do
       readable_channel!(agent, 3)
       expect_one_group(times: 2)
 
-      assert {:ok, %{created: ["dm-findability"]}} = FrictionWatch.run(agent)
+      assert {:ok, %{created: ["dm-findability"]}} = run!(agent)
       [finding] = findings()
 
       assert [row] = ux_rows()
@@ -344,7 +390,7 @@ defmodule Platform.Ux.FrictionWatchTest do
       assert row.title == finding.question
       assert row.url == "/inbox/ux/" <> finding.id
 
-      assert {:ok, %{created: [], deduped: ["dm-findability"]}} = FrictionWatch.run(agent)
+      assert {:ok, %{created: [], deduped: ["dm-findability"]}} = run!(agent)
       assert [_] = ux_rows()
     end
 
@@ -362,7 +408,7 @@ defmodule Platform.Ux.FrictionWatchTest do
       refute recipient.id == owner.id
 
       assert {:ok, %{created: ["dm-findability"]}} =
-               FrictionWatch.run(agent, recipient_user_id: recipient.id)
+               run!(agent, recipient_user_id: recipient.id)
 
       [finding] = findings()
       assert finding.recipient_user_id == recipient.id
@@ -378,7 +424,7 @@ defmodule Platform.Ux.FrictionWatchTest do
       readable_channel!(agent, 3)
       expect_one_group(kind: "fyi", group_key: "rail-density")
 
-      assert {:ok, %{created: ["rail-density"]}} = FrictionWatch.run(agent)
+      assert {:ok, %{created: ["rail-density"]}} = run!(agent)
       assert [%{kind: "fyi"}] = findings()
       assert ux_rows() == []
     end
@@ -399,14 +445,14 @@ defmodule Platform.Ux.FrictionWatchTest do
       assert is_binary(owner.id)
       assert [%{"recommended" => true}, %{"recommended" => false}] = first.options
 
-      assert {:ok, %{created: [], deduped: ["dm-findability"]}} = FrictionWatch.run(agent)
+      assert {:ok, %{created: [], deduped: ["dm-findability"]}} = run!(agent)
       assert length(findings()) == 1
 
       # Answered: still ONE decision per recipient per group_key, ever. The
       # partial unique index covers open rows only, so only the dedupe holds
       # this line.
       first |> Finding.resolve_changeset("answered", "Add a DMs tab") |> Repo.update!()
-      assert {:ok, %{created: [], deduped: ["dm-findability"]}} = FrictionWatch.run(agent)
+      assert {:ok, %{created: [], deduped: ["dm-findability"]}} = run!(agent)
       assert [%{id: id}] = findings()
       assert id == first.id
     end
@@ -436,8 +482,8 @@ defmodule Platform.Ux.FrictionWatchTest do
       readable_channel!(agent, 3)
       expect_one_group(kind: "fyi", group_key: "rail-density", times: 2)
 
-      assert {:ok, %{created: ["rail-density"]}} = FrictionWatch.run(agent)
-      assert {:ok, %{created: [], deduped: ["rail-density"]}} = FrictionWatch.run(agent)
+      assert {:ok, %{created: ["rail-density"]}} = run!(agent)
+      assert {:ok, %{created: [], deduped: ["rail-density"]}} = run!(agent)
       assert [%{kind: "fyi", status: "open"}] = findings()
     end
 
@@ -464,7 +510,7 @@ defmodule Platform.Ux.FrictionWatchTest do
 
       expect_one_group()
 
-      assert {:ok, %{created: [], deduped: ["dm-findability"]}} = FrictionWatch.run(agent)
+      assert {:ok, %{created: [], deduped: ["dm-findability"]}} = run!(agent)
       assert length(findings()) == 1
     end
   end
@@ -477,7 +523,7 @@ defmodule Platform.Ux.FrictionWatchTest do
       readable_channel!(agent, 2)
       expect_one_group(similarity: 0.7)
 
-      assert {:ok, %{created: [], below_threshold: ["dm-findability"]}} = FrictionWatch.run(agent)
+      assert {:ok, %{created: [], below_threshold: ["dm-findability"]}} = run!(agent)
       assert findings() == []
     end
 
@@ -487,7 +533,7 @@ defmodule Platform.Ux.FrictionWatchTest do
       readable_channel!(agent, 2)
       expect_one_group(similarity: 0.7)
 
-      assert {:ok, %{created: ["dm-findability"]}} = FrictionWatch.run(agent)
+      assert {:ok, %{created: ["dm-findability"]}} = run!(agent)
       assert [%{evidence: %{"count" => 2}}] = findings()
     end
 
@@ -497,7 +543,7 @@ defmodule Platform.Ux.FrictionWatchTest do
       readable_channel!(agent, 4)
       expect_one_group(similarity: 0.9)
 
-      assert {:ok, %{created: [], below_threshold: ["dm-findability"]}} = FrictionWatch.run(agent)
+      assert {:ok, %{created: [], below_threshold: ["dm-findability"]}} = run!(agent)
     end
 
     test "the payload's numbers are rendered into the system turn" do
@@ -724,6 +770,187 @@ defmodule Platform.Ux.FrictionWatchTest do
 
       assert Platform.Ux.Digest.post(agent) == {:skipped, :nothing_to_post}
       assert digest_messages(digest) == []
+    end
+  end
+
+  # ── the classifier agent (task 01a29fec) ─────────────────────────────────
+
+  describe "the classifier agent" do
+    # One model call that reports what it was sent, then groups every signal.
+    defp expect_classifier_call do
+      test_pid = self()
+
+      expect(@mock, :chat, fn _credentials, messages, provider_opts ->
+        user = Enum.find(messages, &(&1.role == "user")).content
+        send(test_pid, {:provider_called, provider_opts, user})
+        assert provider_opts[:model] == "fw-classifier-model"
+        assert provider_opts[:base_url] == "http://classifier.test:9"
+        signals = Jason.decode!(user)
+
+        {:ok,
+         %{
+           content:
+             Jason.encode!(%{
+               "groups" => [
+                 %{
+                   "group_key" => "dm-findability",
+                   "kind" => "decision",
+                   "question" => "Should direct messages get their own tab?",
+                   "similarity" => 0.92,
+                   "signal_ids" => Enum.map(signals, & &1["id"]),
+                   "options" => [%{"label" => "Add a DMs tab", "recommended" => true}]
+                 }
+               ]
+             })
+         }}
+      end)
+    end
+
+    defp expect_no_call do
+      test_pid = self()
+
+      expect(@mock, :chat, 0, fn _credentials, _messages, provider_opts ->
+        send(test_pid, {:provider_called, provider_opts, nil})
+        {:ok, %{content: ~s({"groups": [])}}
+      end)
+    end
+
+    defp gather(row), do: UxFrictionWatch.gather_context(row, %{})
+
+    test "(a) the model call uses the classifier's endpoint; scope stays the designer's",
+         %{classifier: classifier} do
+      designer = assign_designer!()
+      assert designer.kind == "native"
+      assert is_nil(designer.model) and is_nil(designer.base_url) and is_nil(designer.vault_key)
+
+      {readable, _} = readable_channel!(designer, 3)
+
+      # A channel ONLY the classifier is in, full of friction.
+      classifier_only = space!("classifier-only")
+      join!(classifier_only, "agent", classifier.id)
+      member = join!(classifier_only, "user", user!().id)
+      for i <- 1..3, do: post!(classifier_only, member, "where is the billing screen #{i}")
+
+      expect_classifier_call()
+
+      assert {:ok, summary} = FrictionWatch.run(designer, classifier_agent: classifier)
+      assert summary.status == :ran
+      assert summary.classifier_reason == nil
+      assert summary.signals == 3
+      assert summary.scope_space_ids == [readable.id]
+      refute classifier_only.id in summary.scope_space_ids
+
+      assert_received {:provider_called, provider_opts, user_turn}
+      assert provider_opts[:model] == "fw-classifier-model"
+      assert provider_opts[:base_url] == "http://classifier.test:9"
+      refute user_turn =~ "billing screen"
+      assert [%{evidence: %{"count" => 3}}] = findings()
+    end
+
+    test "(b) no classifier: :no_classifier, reason :unset, no call, nothing written" do
+      designer = assign_designer!()
+      readable_channel!(designer, 3)
+      Roles.clear_override("ux.friction_classify")
+      expect_no_call()
+
+      assert {:ok, summary} = FrictionWatch.run(designer)
+      assert summary.status == :no_classifier
+      assert summary.classifier_reason == :unset
+      assert summary.signals == 3
+      refute_received {:provider_called, _, _}
+      assert findings() == []
+    end
+
+    test "(b) with zero signals a missing classifier still reads :no_classifier" do
+      designer = assign_designer!()
+      expect_no_call()
+
+      assert {:ok, %{status: :no_classifier, classifier_reason: :unset, signals: 0}} =
+               FrictionWatch.run(designer, classifier_agent: nil)
+    end
+
+    test "(c) a native classifier is :not_external; an external one with no model is :no_endpoint" do
+      designer = assign_designer!()
+      readable_channel!(designer, 3)
+      expect_no_call()
+
+      native = agent!()
+
+      assert {:ok, %{status: :no_classifier, classifier_reason: :not_external, signals: 3}} =
+               FrictionWatch.run(designer, classifier_agent: native)
+
+      # The changeset requires a model on an external agent, so the nil-model
+      # case is the struct only (a row edited outside the changeset).
+      no_model = %{classifier!() | model: nil}
+
+      assert {:ok, %{status: :no_classifier, classifier_reason: :no_endpoint, signals: 3}} =
+               FrictionWatch.run(designer, classifier_agent: no_model)
+
+      refute_received {:provider_called, _, _}
+      assert findings() == []
+    end
+
+    test "(c) FrictionClassifier.resolve/0 reads the override and checks it",
+         %{classifier: classifier} do
+      assert FrictionClassifier.key() == "ux.friction_classify"
+      assert {:ok, %Agent{id: id}} = FrictionClassifier.resolve()
+      assert id == classifier.id
+
+      {:ok, _} = Roles.set_override("ux.friction_classify", agent!().id)
+      assert FrictionClassifier.resolve() == {:error, :not_external}
+
+      Roles.clear_override("ux.friction_classify")
+      assert FrictionClassifier.resolve() == {:error, :unset}
+    end
+
+    test "(d) the handler passes the override's classifier; cleared or deleted is :no_classifier",
+         %{row: row, classifier: classifier} do
+      designer = assign_designer!()
+      readable_channel!(designer, 3)
+
+      expect_classifier_call()
+      assert {:handled, %{status: :ran}} = gather(row)
+      assert_received {:provider_called, provider_opts, _}
+      assert provider_opts[:model] == "fw-classifier-model"
+      assert provider_opts[:base_url] == "http://classifier.test:9"
+
+      # Cleared: no call. (Any call would fail Mox and read :provider_failed.)
+      Roles.clear_override("ux.friction_classify")
+
+      assert {:handled, %{status: :no_classifier, classifier_reason: :unset}} = gather(row)
+      refute_received {:provider_called, _, _}
+
+      # Re-set, then the classifier row is deleted: the override cascades away.
+      {:ok, _} = Roles.set_override("ux.friction_classify", classifier.id)
+      Repo.delete!(classifier)
+      assert is_nil(Roles.assignee_for("ux.friction_classify"))
+
+      assert {:handled, %{status: :no_classifier, classifier_reason: :unset}} = gather(row)
+      refute_received {:provider_called, _, _}
+      assert Repo.all(from(f in Finding, where: f.status == "open")) |> length() == 1
+    end
+
+    test "a pass with no classifier logs a warning; a :ran pass does not", %{row: row} do
+      designer = assign_designer!()
+      readable_channel!(designer, 3)
+
+      expect_classifier_call()
+
+      ran_log =
+        capture_log([level: :warning], fn -> assert {:handled, %{status: :ran}} = gather(row) end)
+
+      refute ran_log =~ "no_classifier"
+
+      Roles.clear_override("ux.friction_classify")
+
+      log =
+        capture_log([level: :warning], fn ->
+          assert {:handled, %{status: :no_classifier}} = gather(row)
+        end)
+
+      assert log =~ "[warning]"
+      assert log =~ "status=no_classifier classifier_reason=unset"
+      refute log =~ "Friction Classifier"
     end
   end
 end
