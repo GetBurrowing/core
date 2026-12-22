@@ -18,7 +18,11 @@ defmodule PlatformWeb.UxDevFixture do
     * a channel the agent is NOT in and a MIXED space (one external member)
       it IS in, each with strong DM friction: neither may reach a finding;
     * a digest space the agent and the recipient are in, set as the agent's
-      `metadata["ux_digest_space_id"]`.
+      `metadata["ux_digest_space_id"]`;
+    * an EXTERNAL classifier agent (model `ux-fixture-classifier`, base_url
+      `http://ux-fixture-classifier.test`) set as the `ux.friction_classify`
+      override (`Platform.Ux.FrictionClassifier`), since the native designer
+      has no model endpoint of its own (task 01a29fec).
 
   `fire/2` runs the real Router path (`Router.fire("ux.friction_watch", meta)`)
   with the model swapped for `PlatformWeb.UxDevFixtureProvider` for the
@@ -47,10 +51,14 @@ defmodule PlatformWeb.UxDevFixture do
   alias Platform.Roles.Seeds
   alias Platform.Ux.Digest
   alias Platform.Ux.Finding
+  alias Platform.Ux.FrictionClassifier
   alias PlatformWeb.UxDevFixtureProvider
 
   @agent_slug "ux-designer-fixture"
   @prefix "ux-fixture-"
+  @classifier_slug @prefix <> "classifier"
+  @classifier_model "ux-fixture-classifier"
+  @classifier_base_url "http://ux-fixture-classifier.test"
 
   @dm_friction [
     {0, 0, "I can't find my direct messages anywhere"},
@@ -118,12 +126,16 @@ defmodule PlatformWeb.UxDevFixture do
       )
       |> Repo.update!()
 
+    classifier = classifier!()
+    {:ok, _} = FrictionClassifier.set(classifier.id)
+
     UxDevFixtureProvider.reset()
 
     {:ok,
      %{
        recipient_user_id: recipient.id,
        agent_id: agent.id,
+       classifier_agent_id: classifier.id,
        readable_space_ids: Enum.map(channels, & &1.id),
        unreadable_space_ids: [elsewhere.id, mixed.id],
        digest_space_id: digest.id,
@@ -185,6 +197,12 @@ defmodule PlatformWeb.UxDevFixture do
       )
 
     %{
+      classifier_agent_id:
+        case FrictionClassifier.configured() do
+          %{id: id} -> id
+          nil -> nil
+        end,
+      provider_calls: UxDevFixtureProvider.calls(),
       gathered_signals: UxDevFixtureProvider.last_seen(),
       findings:
         Enum.map(
@@ -243,6 +261,27 @@ defmodule PlatformWeb.UxDevFixture do
           workspace_id: nil
         })
         |> Repo.insert!()
+    end
+  end
+
+  # The external classifier the watch's model call goes through. A re-seed
+  # restores its endpoint if it was edited in between.
+  defp classifier!() do
+    attrs = %{
+      slug: @classifier_slug,
+      name: "UX Fixture Classifier",
+      status: "active",
+      kind: "external",
+      runtime_type: "external",
+      endpoint_kind: "openai_compat",
+      base_url: @classifier_base_url,
+      model: @classifier_model,
+      workspace_id: nil
+    }
+
+    case Repo.get_by(Agent, slug: @classifier_slug) do
+      %Agent{} = agent -> agent |> Agent.changeset(attrs) |> Repo.update!()
+      nil -> %Agent{} |> Agent.changeset(attrs) |> Repo.insert!()
     end
   end
 

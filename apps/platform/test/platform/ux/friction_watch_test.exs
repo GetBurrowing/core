@@ -952,5 +952,79 @@ defmodule Platform.Ux.FrictionWatchTest do
       assert log =~ "status=no_classifier classifier_reason=unset"
       refute log =~ "Friction Classifier"
     end
+
+    # Stage 2: the summary line names the classifier state, at info level.
+    defp capture_info(fun) do
+      # The test config's Logger level is :warning; this file is async: false.
+      previous = Logger.level()
+      Logger.configure(level: :info)
+
+      try do
+        capture_log([level: :info], fun)
+      after
+        Logger.configure(level: previous)
+      end
+    end
+
+    test "(stage 2 c) the log line reads status=no_classifier classifier=unset, then ran/ok",
+         %{row: row} do
+      designer = assign_designer!()
+      readable_channel!(designer, 3)
+      Roles.clear_override("ux.friction_classify")
+      expect_no_call()
+
+      log =
+        capture_info(fn -> assert {:handled, %{status: :no_classifier}} = gather(row) end)
+
+      assert log =~ "status=no_classifier"
+      assert log =~ "classifier=unset"
+      refute_received {:provider_called, _, _}
+
+      {:ok, _} = FrictionClassifier.set(classifier!().id)
+      expect_classifier_call()
+
+      log = capture_info(fn -> assert {:handled, %{status: :ran}} = gather(row) end)
+      assert log =~ "status=ran"
+      assert log =~ "classifier=ok"
+      refute log =~ "fw-classifier-model"
+      refute log =~ "classifier.test"
+    end
+
+    # The handler passes the override's agent UNCHECKED, so a bad setting is
+    # reported with its own reason, not as :unset. The changeset requires a
+    # model on an external agent, so the endpoint-less row is stored with
+    # `Ecto.Changeset.change/2` (no validation): a real row whose
+    # `ModelRoute.endpoint/1` fails.
+    for {label, reason} <- [
+          {"a native agent", "not_external"},
+          {"an endpoint-less agent", "no_endpoint"}
+        ] do
+      test "(stage 2) the override naming #{label} is reported as #{reason}", %{row: row} do
+        designer = assign_designer!()
+        readable_channel!(designer, 3)
+        expect_no_call()
+
+        bad =
+          case unquote(reason) do
+            "not_external" -> agent!()
+            "no_endpoint" -> classifier!() |> Ecto.Changeset.change(model: nil) |> Repo.update!()
+          end
+
+        {:ok, _} = Roles.set_override("ux.friction_classify", bad.id)
+
+        log =
+          capture_info(fn ->
+            assert {:handled, %{status: :no_classifier, classifier_reason: reason}} = gather(row)
+            assert Atom.to_string(reason) == unquote(reason)
+          end)
+
+        assert log =~ "classifier=#{unquote(reason)}"
+        assert log =~ "[warning]"
+        assert log =~ "status=no_classifier classifier_reason=#{unquote(reason)}"
+        refute log =~ "classifier=unset"
+        refute_received {:provider_called, _, _}
+        assert findings() == []
+      end
+    end
   end
 end

@@ -18,9 +18,29 @@ defmodule Platform.Ux.FrictionClassifier do
   A usable classifier is an EXTERNAL agent (`kind == "external"`) whose
   `Platform.Agents.ModelRoute.endpoint/1` resolves. Anything else is refused;
   the watch never falls back to the designer for the model call.
+
+  ## Setting it (operators)
+
+  From a release console (`bin/platform rpc`):
+
+      Platform.Ux.FrictionClassifier.set("<agent slug or id>")
+      Platform.Ux.FrictionClassifier.clear()
+
+  `set/1` refuses before writing anything: an unknown slug or id is
+  `:not_found`, a slug held by more than one agent `:ambiguous_slug`, a
+  native agent `:not_external`, an agent whose model endpoint does not
+  resolve `:no_endpoint`.
+
+  The classifier must be an external agent with its own vault grant on its
+  own `vault_key` (`Platform.Agents.ToollessChat.agent_credentials/1`
+  resolves the key as that agent). The designer needs no grant: it never
+  makes the model call.
   """
 
+  alias Platform.Agents.Agent
   alias Platform.Agents.ModelRoute
+  alias Platform.Agents.SlugLookup
+  alias Platform.Repo
   alias Platform.Roles
 
   @key "ux.friction_classify"
@@ -36,9 +56,57 @@ defmodule Platform.Ux.FrictionClassifier do
   override (or a failed lookup) is `{:error, :unset}`.
   """
   @spec resolve() :: {:ok, map()} | {:error, reason()}
-  def resolve do
-    @key |> safe_assignee() |> check()
+  def resolve, do: configured() |> check()
+
+  @doc """
+  The agent the override names, UNCHECKED: nil only when no override row
+  exists (or the lookup fails). Callers that hand it to
+  `Platform.Ux.FrictionWatch.run/2` leave the check to `run/2`, so a native
+  or endpoint-less agent is reported with its own reason, not as `:unset`.
+  """
+  @spec configured() :: Agent.t() | nil
+  def configured, do: safe_assignee(@key)
+
+  @doc """
+  Point the friction watch at the agent `slug_or_id` names. A UUID is looked
+  up by id; anything else by slug (`Platform.Agents.SlugLookup.resolve/1`,
+  fail-closed). Refuses, writing nothing, unless `check/1` passes.
+  """
+  @spec set(term()) ::
+          {:ok, Agent.t()}
+          | {:error, :not_found | :ambiguous_slug | :not_external | :no_endpoint | term()}
+  def set(slug_or_id) do
+    with {:ok, agent} <- lookup(slug_or_id),
+         {:ok, agent} <- refuse_unset(check(agent)),
+         {:ok, _override} <- Roles.set_override(@key, agent.id) do
+      {:ok, agent}
+    end
   end
+
+  @doc "Remove the setting; the next pass ends `:no_classifier`."
+  @spec clear() :: :ok
+  def clear, do: Roles.clear_override(@key)
+
+  defp lookup(value) when is_binary(value) and value != "" do
+    # `Ecto.UUID.dump/1`, not `cast/1`: `cast/1` also accepts any 16-byte
+    # binary as a raw UUID, so a 16-character slug would be read as an id.
+    case Ecto.UUID.dump(value) do
+      {:ok, _raw} ->
+        case Repo.get(Agent, value) do
+          %Agent{} = agent -> {:ok, agent}
+          nil -> {:error, :not_found}
+        end
+
+      :error ->
+        SlugLookup.resolve(value)
+    end
+  end
+
+  defp lookup(_value), do: {:error, :not_found}
+
+  # `check/1` on a found agent never answers `:unset`; kept total anyway.
+  defp refuse_unset({:error, :unset}), do: {:error, :not_found}
+  defp refuse_unset(result), do: result
 
   @doc """
   Whether `agent` may serve as the classifier: nil is `:unset`, a
