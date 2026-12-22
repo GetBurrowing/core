@@ -21,7 +21,8 @@ Claude Code (agent, ANTHROPIC_BASE_URL=<core>/api/agents/llm, brk_ key)
   `agent.metadata["usage"]` and mints the agent's relay key.
 * `NativeLogin.start_env/1` gives a metered agent `ANTHROPIC_BASE_URL`,
   `ANTHROPIC_API_KEY` (a `brk_` key minted fresh at every start),
-  `ENABLE_TOOL_SEARCH=true`, the picked model under `ANTHROPIC_MODEL`,
+  `ENABLE_TOOL_SEARCH=true`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS` (the most output
+  one request may ask for), the picked model under `ANTHROPIC_MODEL`,
   `ANTHROPIC_SMALL_FAST_MODEL` and one `ANTHROPIC_DEFAULT_<ALIAS>_MODEL` for
   each of `OPUS`, `SONNET`, `HAIKU` and `FABLE`, and nothing else.
 * The relay rewrites the request's `model` to the agent's chosen model, so

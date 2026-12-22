@@ -80,6 +80,10 @@ defmodule Platform.Agents.NativeLogin do
   @env_name "ANTHROPIC_API_KEY"
   @endpoint_slug "openai-compatible-endpoint-key"
   @endpoint_env_name "OPENAI_COMPATIBLE_API_KEY"
+  # The most output one request of a credits agent on Claude may ask for (task
+  # 01a29bbf). The usage gateway sizes each request's hold from `max_tokens`,
+  # and Claude Code 2.1.354 asks for 128,000 when nothing is set.
+  @claude_max_output_tokens 32_000
 
   @modes [:api_key, :operator]
 
@@ -523,6 +527,17 @@ defmodule Platform.Agents.NativeLogin do
   stay refused there. Loaded tool definitions are billed as ordinary input
   tokens. Only the minted-key branch carries it: the empty map, a Codex
   agent and the Vault-key env never do.
+
+  ## Why `CLAUDE_CODE_MAX_OUTPUT_TOKENS` on a metered Claude agent (task 01a29bbf)
+
+  The usage gateway reserves credits for each request from its `max_tokens`.
+  With nothing set, Claude Code 2.1.354 asks for 128,000 on every model sold.
+  With this set, it sends exactly this value on every request it makes: main
+  turns, session titles, subagents and `/compact`. The value is a string,
+  because the agent host refuses a start command whose env value is not one.
+  It is one value for every Claude model, and it reaches an agent only when
+  core next starts or restarts it. Only the minted-key branch carries it, as
+  with `ENABLE_TOOL_SEARCH`.
   """
   @spec metered_env(Agent.t()) :: %{optional(String.t()) => String.t()}
   def metered_env(%Agent{} = agent) do
@@ -573,7 +588,9 @@ defmodule Platform.Agents.NativeLogin do
           "ANTHROPIC_DEFAULT_FABLE_MODEL" => model,
           "ANTHROPIC_SMALL_FAST_MODEL" => model,
           # Deferred MCP tool loading, see the @doc on `metered_env/1` (task 01a2951d).
-          "ENABLE_TOOL_SEARCH" => "true"
+          "ENABLE_TOOL_SEARCH" => "true",
+          # A string, see the @doc on `metered_env/1` (task 01a29bbf).
+          "CLAUDE_CODE_MAX_OUTPUT_TOKENS" => Integer.to_string(@claude_max_output_tokens)
         }
 
       _ ->
