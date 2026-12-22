@@ -56,7 +56,7 @@ defmodule Platform.Hosting.CutAnswerLimitTest do
           {"UUUUUGU", true},
           {"UUUUUBU", false},
           {"UUUVUU", true},
-          {"UUUUUUV", false},
+          {"UUUUUVV", false},
           {"VVVVVV", false},
           {"VVVVVU", true},
           {String.duplicate("UB", 19) <> "U", true},
