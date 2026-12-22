@@ -187,9 +187,14 @@ defmodule PlatformWeb.ConnectAiLiveTest do
           ] do
         view = codex_running(conn, extra)
         assert {extra, connected?(view), says_chatgpt?(view)} == {extra, connected?, chatgpt?}
+
         host_reports(Burrow.get(), %{
           "state" => "needs_login",
-          "login" => %{"step" => "device_code", "url" => FakeHost.device_url(), "code" => "FAKE-1234"}
+          "login" => %{
+            "step" => "device_code",
+            "url" => FakeHost.device_url(),
+            "code" => "FAKE-1234"
+          }
         })
       end
     end
@@ -224,7 +229,10 @@ defmodule PlatformWeb.ConnectAiLiveTest do
       import PlatformWeb.ConnectAiLive, only: [codex_connection: 1]
 
       assert codex_connection(%{state: :running, login_kind: :chatgpt}) == :chatgpt
-      for kind <- [:api_key, :unknown, nil], do: assert(codex_connection(%{state: :running, login_kind: kind}) == :running)
+
+      for kind <- [:api_key, :unknown, nil],
+          do: assert(codex_connection(%{state: :running, login_kind: kind}) == :running)
+
       assert codex_connection(%{state: :running}) == :running
       assert codex_connection(%{state: :running, login_kind: :relay}) == :signing_in
       assert codex_connection(nil) == :signing_in

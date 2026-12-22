@@ -54,14 +54,16 @@ the saved key starts with `brk_`, and Codex points at Burrow's relay.
 
 1. Press **Stop** on the agent's page.
 2. Save the script as `wayout.sh` where the agent host runs.
-3. `bash wayout.sh check <agent id>`. Go on only if it says `STUCK`.
+3. Always first: `bash wayout.sh check <agent id>`. Go on only if it says `STUCK`.
 4. `bash wayout.sh fix <agent id>`. It must end with `DONE`. On `FAILED`, nobody
    signs in yet: that login could go to Burrow's address. With a full disk nothing
    was changed; make room and run `fix` again.
 5. Restart the agent. It now asks for its ChatGPT sign-in.
 
-`bash wayout.sh undo <agent id>` puts the old `config.toml` back. Don't leave it
-there: with it, Codex would send a new ChatGPT login to Burrow's address.
+After `FAILED ... still says it is logged in`, or when the connection to the
+machine dropped in the middle, run `bash wayout.sh undo <agent id>` and then `fix`
+again. Never leave it after `undo` alone: it puts the old `config.toml` back, and
+with that Codex would send a new ChatGPT login to Burrow's address.
 
 The script does not set the old conversations aside. If the agent fails in a
 conversation from its time on credits, stop it, move
@@ -89,8 +91,9 @@ fix) check || exit 1
   # Both copies must be complete before anything changes. A full disk stops it here.
   if ! { as cp -p "$T" "$B" && as cmp -s "$T" "$B"; }; then as rm -f "$B"
     echo "FAILED: the backup copy could not be written (is the disk full?). Nothing was changed. Don't sign in yet"; exit 1; fi
-  if ! { as cp -p "$T" "$N" && clean | as tee "$N" >/dev/null && clean | as cmp -s - "$N"; }; then as rm -f "$N" "$B"
+  if ! { as cp -p "$T" "$N" && clean >/dev/null && clean | as tee "$N" >/dev/null && clean | as cmp -s - "$N"; }; then as rm -f "$N" "$B"
     echo "FAILED: the new config could not be written (is the disk full?). Nothing was changed. Don't sign in yet"; exit 1; fi
+  # (`clean >/dev/null` first: a failing awk prints nothing, twice, and two times nothing is equal.)
   # The address goes before the login, so no new sign-in can ever be sent to it.
   as mv -f "$N" "$T"
   if relay "$T"; then echo "FAILED: Codex still points at Burrow. Don't sign in yet"; exit 1; fi

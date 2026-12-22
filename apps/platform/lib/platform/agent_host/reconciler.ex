@@ -314,6 +314,7 @@ defmodule Platform.AgentHost.Reconciler do
 
       broadcast(:inventory)
       converge_all(host)
+      restart_left_credits(host)
       {:reply, :ok, %{state | host: host}}
     else
       {:reply, {:error, :not_host}, state}
@@ -346,7 +347,7 @@ defmodule Platform.AgentHost.Reconciler do
   defp do_call({:converge, agent_id}, _from, state) do
     case native_entry(agent_id) do
       nil -> {:reply, {:error, :not_managed}, state}
-      entry -> {:reply, converge_one(state.host, entry), state}
+      entry -> {:reply, converge_one(state.host, entry), mark_started(state, agent_id)}
     end
   end
 
@@ -357,8 +358,12 @@ defmodule Platform.AgentHost.Reconciler do
     extra = if is_binary(ref), do: %{"ref" => ref}, else: %{}
 
     case native_entry(agent_id) do
-      nil -> {:reply, {:error, :not_managed}, state}
-      entry -> {:reply, send_start(state.host, entry, "agent.restart", extra), state}
+      nil ->
+        {:reply, {:error, :not_managed}, state}
+
+      entry ->
+        reply = send_start(state.host, entry, "agent.restart", extra)
+        {:reply, reply, mark_started(state, agent_id)}
     end
   end
 
@@ -521,7 +526,9 @@ defmodule Platform.AgentHost.Reconciler do
       # The agent-host tree id the host was built from (task 01a27828 stage
       # 4; host.ts hello `build`). A host built before it sends none.
       build: build(meta["build"]),
-      connected_at: DateTime.utc_now()
+      connected_at: DateTime.utc_now(),
+      # Agents core has started over this connection (mark_started/2).
+      started: MapSet.new()
     }
 
     State.clear()
@@ -597,8 +604,7 @@ defmodule Platform.AgentHost.Reconciler do
           profile: profile,
           login_code: device[:code],
           device_url: device[:url],
-          login_kind:
-            if(observed == :running, do: State.parse_login_kind(payload["login_kind"]))
+          login_kind: if(observed == :running, do: State.parse_login_kind(payload["login_kind"]))
         })
 
         {:ok, agent_id}
@@ -654,6 +660,29 @@ defmodule Platform.AgentHost.Reconciler do
   defp converge_all(host) do
     for entry <- NativeAgents.list(), do: converge_one(host, entry)
     :ok
+  end
+
+  # An agent that left credits while this host was away (task 01a2a006) still
+  # runs on its old relay login, whose key is dead, and nothing would start it
+  # again. Only here, when a host comes back, and never for an agent started over
+  # this connection: its inventory may still tell of the process before that
+  # start, and a second start would cut off the sign-in the first one leads to. After a start without a relay key the host never reports
+  # `:relay` again, so this cannot loop.
+  defp restart_left_credits(host) do
+    for %{agent: agent, runtime: %{desired_state: "running"}} = entry <- NativeAgents.list(),
+        not MapSet.member?(host.started, agent.id),
+        match?(%{state: :running, login_kind: :relay}, State.get(agent.id)),
+        not NativeLogin.metered?(agent),
+        do: send_start(host, entry, "agent.restart")
+
+    :ok
+  end
+
+  # A start puts `:starting` in the table until the host reports.
+  defp mark_started(%{host: host} = state, agent_id) do
+    if observed_state(agent_id) == :starting,
+      do: %{state | host: %{host | started: MapSet.put(host.started, agent_id)}},
+      else: state
   end
 
   defp converge_one(host, %{agent: %Agent{id: agent_id}, runtime: runtime} = entry) do
