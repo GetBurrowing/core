@@ -486,9 +486,14 @@ async function prepareSandboxedAgent(deps: AgentsDeps, cmd: StartCommand): Promi
   return user;
 }
 
-export async function startAgent(deps: AgentsDeps, cmd: StartCommand): Promise<void> {
+/**
+ * `byPerson`: someone asked for this very start (core's `agent.restart`), so
+ * systemd's start limit is cleared for it ({@link restartUnit}). `agent.start`
+ * is also what core sends by itself when a host connects: never cleared there.
+ */
+export async function startAgent(deps: AgentsDeps, cmd: StartCommand, byPerson: boolean = false): Promise<void> {
   const user = await prepareAgent(deps, cmd);
-  const start = () => startPrepared(deps, cmd, user);
+  const start = () => startPrepared(deps, cmd, user, byPerson);
   // The profile before the unit; for the other harnesses after it, because the
   // restart may have ended the last sandboxed agent.
   if (cmd.harness === SANDBOXED_HARNESS && deps.bwrapProfile !== undefined) return await deps.bwrapProfile.whileStarting(cmd.agent_id, start);
@@ -497,7 +502,7 @@ export async function startAgent(deps: AgentsDeps, cmd: StartCommand): Promise<v
 }
 
 /** Everything after {@link prepareAgent}: the agent's files, then the unit. */
-async function startPrepared(deps: AgentsDeps, cmd: StartCommand, user: AgentUser): Promise<void> {
+async function startPrepared(deps: AgentsDeps, cmd: StartCommand, user: AgentUser, byPerson: boolean): Promise<void> {
   // The agent's files, as the agent, BEFORE the unit (and `suite claude`)
   // starts: the stored copy wins, and suite-cli writes CLAUDE.md only when
   // it is absent.
@@ -525,17 +530,26 @@ async function startPrepared(deps: AgentsDeps, cmd: StartCommand, user: AgentUse
   }
   // Claude Code's user memory; the sandboxed engine never sees the real home.
   if (cmd.harness !== SANDBOXED_HARNESS) await writeConventions(deps, user, cmd.agent_id);
-  await restartUnit(deps.runner, cmd.agent_id);
+  await (byPerson ? restartUnit : startUnit)(deps.runner, cmd.agent_id);
 }
 
 /**
- * restart, not start: a start command for a running agent carries a new token,
- * which only a fresh process picks up. The failed state goes first: a unit that
- * kept exiting has used up its start limit (units.ts), and systemd would refuse
- * a person's Restart for the rest of those 5 minutes.
+ * Restart an agent's unit because a PERSON asked: Restart, a new key, a
+ * finished sign-in. The failed state goes first: a unit that kept exiting has
+ * used up its start limit (units.ts), and systemd would refuse for the rest of
+ * those 5 minutes. Never for a start nobody asked for: the limit is what ends
+ * a crash loop.
  */
 export async function restartUnit(runner: Runner, agentId: string): Promise<void> {
   await runner.run(["systemctl", "reset-failed", unitName(agentId)]);
+  await startUnit(runner, agentId);
+}
+
+/**
+ * `restart`, not `start`: a start command for a running agent carries a new
+ * token, which only a fresh process picks up. The start limit applies.
+ */
+export async function startUnit(runner: Runner, agentId: string): Promise<void> {
   const r = await runner.run(["systemctl", "restart", unitName(agentId)]);
   if (r.exitCode !== 0) throw new Error(`systemctl restart failed: ${r.stderr.trim()}`);
 }

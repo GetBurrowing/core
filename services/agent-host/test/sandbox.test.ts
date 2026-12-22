@@ -38,7 +38,7 @@ import {
   type ExecFs,
   type ExecStat,
 } from "../src/sandbox_exec.ts";
-import { refreshSandboxExecs, restartUnit, stopAgent } from "../src/agents.ts";
+import { refreshSandboxExecs, restartUnit, startUnit, stopAgent, type StartCommand } from "../src/agents.ts";
 import { ENV_DIR, RUN_DIR, sandboxExecFile } from "../src/ids.ts";
 import { SELF_TEST, SELF_TEST_OK, passwdFor, sandboxArgv, sandboxScript, selfTestProbes, selfTestVerdict, type PathKind } from "../src/sandbox.ts";
 import { CONFIG_INVALID_EXIT, SANDBOX_UNAVAILABLE_EXIT, SCRIPT_MISSING_EXIT, SELF_TEST_ENV, livePiRunnerIo, bridgeArgv, runPiAgent, type PiRunnerIo, type PiRunnerState } from "../src/pi_runner.ts";
@@ -369,7 +369,26 @@ describe("the sandbox script (sandbox_exec.ts)", () => {
     expect(selfTestVerdict(r.exitCode, r.stdout, r.stderr)).toContain(`the sandbox did not start (exit 126): cannot execute ${import.meta.path}`);
   });
 
-  test("a start clears the unit's failed state first, so systemd's start limit cannot refuse a person's Restart", async () => {
+  test("only a start a person asked for clears the unit's failed state: agent.restart, never agent.start", async () => {
+    const seen: [string, boolean | undefined][] = [];
+    let event = "";
+    const deps = { runner: host({}).runner, secrets: new SecretRegistry(), runnerCommand: [], log: () => {} };
+    const startAgent = async (_: unknown, cmd: StartCommand, byPerson?: boolean) => void seen.push([`${event} ${cmd.agent_id === A}`, byPerson]);
+    const h = new Host(deps, { push: async () => "ok" }, "full_machine", undefined, false, null, { startAgent, waitMs: 0 });
+    const payload = { agent_id: A, runtime_id: "burrow-native-1a2b", runtime_token: "t".repeat(43), harness: "claude_code", core_url: "http://core:4000", env: {} };
+    event = "agent.start";
+    await h.handleStart(payload);
+    event = "agent.restart";
+    await h.handleRestart(payload);
+    event = "agent.restart+ref";
+    await h.handleRestart({ ...payload, ref: "r1" });
+    expect(seen).toEqual([["agent.start true", false], ["agent.restart true", true], ["agent.restart+ref true", true]]);
+  });
+
+  test("restartUnit clears the failed state first; startUnit leaves systemd's start limit alone", async () => {
+    const plain = host({ [A]: "failed" });
+    await startUnit(plain.runner, A);
+    expect(plain.calls).toEqual([["systemctl", "restart", `burrow-agent@${A}.service`]]);
     const h = host({ [A]: "failed" });
     await restartUnit(h.runner, A);
     expect(h.calls).toEqual([

@@ -392,7 +392,11 @@ flows("agent.claude_login_code outcomes", () => {
     await start(r);
     await submit(r, SENTINEL);
     expect(replies(r)[1]).toEqual({ ref: "c1", agent_id: A, result: "ok", account: "owner@example.com", plan: "max" });
-    expect(r.restarts).toEqual([["systemctl", "restart", unitName(A)]]);
+    // The failed state first, or systemd's start limit could refuse the restart.
+    expect(r.restarts).toEqual([
+      ["systemctl", "reset-failed", unitName(A)],
+      ["systemctl", "restart", unitName(A)],
+    ]);
     // The restart is reported like any start: an agent.state after the reply.
     expect(r.pushed.map((p) => p.event)).toEqual(["agent.claude_login", "agent.claude_login", "agent.state"]);
     expect(r.login.pending(A)).toBe(false);
