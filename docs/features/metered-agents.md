@@ -51,9 +51,6 @@ credits are off or suspended, or the install is unlinked.
 * A restart, a retry, a stop and start, and an agent host that reconnects are
   not a new choice: a credits agent stays on credits.
 
-Agents that an earlier release left on credits are not changed: a person has to
-choose.
-
 ## Token rule
 
 The `bgw_` token is never exposed through any Burrow surface; if an agent

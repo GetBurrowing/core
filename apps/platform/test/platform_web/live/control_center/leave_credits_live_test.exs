@@ -289,50 +289,6 @@ defmodule PlatformWeb.ControlCenter.LeaveCreditsLiveTest do
                "#{agent.name}'s Claude login has expired."
   end
 
-  # ── Counting agents left behind by releases before the fix ──────────
-
-  # Read only, one number: agents still on credits that show a sign their owner
-  # chose something else. An upper bound (an agent connected again on credits
-  # on purpose counts too), and blind to a Claude plan sign-in, which core does
-  # not record.
-  @count_left_behind """
-  SELECT count(*) FROM agents a WHERE a.status <> 'archived' AND a.metadata->'usage'->>'mode' = 'metered' AND (EXISTS (SELECT 1 FROM agent_runtimes r WHERE r.metadata->>'revoked_agent_id' = a.id::text) OR NOT EXISTS (SELECT 1 FROM agent_runtimes r WHERE r.id = a.runtime_id AND r.managed_by = 'install') OR EXISTS (SELECT 1 FROM agent_runtimes r WHERE r.id = a.runtime_id AND r.metadata ? 'endpoint') OR EXISTS (SELECT 1 FROM vault_credentials v WHERE v.scope_type = 'agent' AND v.scope_id = a.id AND v.slug IN ('anthropic-api-key','openai-compatible-endpoint-key')));
-  """
-
-  test "the release count finds each kind of agent left behind, and no healthy one",
-       %{admin: admin} do
-    # A healthy credits agent, and one that left credits.
-    _healthy = credits_character!(admin)
-    left = credits_character!(admin)
-    {:ok, _} = Character.connect(left, %{id: admin.id}, :native)
-    assert left_behind() == 0
-
-    # Each as an older release leaves it: the setting still there.
-    reconnected = credits_character!(admin)
-    {:ok, _} = Character.connect(reconnected, %{id: admin.id}, :native)
-    put_setting_back!(reconnected)
-    assert left_behind() == 1
-
-    federated = credits_character!(admin)
-    runtime(federated) |> Ecto.Changeset.change(managed_by: nil) |> Repo.update!()
-    assert left_behind() == 2
-
-    endpoint = credits_character!(admin)
-
-    runtime(endpoint)
-    |> Ecto.Changeset.change(metadata: %{"endpoint" => %{"model" => "fake"}})
-    |> Repo.update!()
-
-    assert left_behind() == 3
-
-    with_key = credits_character!(admin)
-    own_key_in_vault!(with_key)
-    assert left_behind() == 4
-
-    with_key |> Repo.reload!() |> Ecto.Changeset.change(status: "archived") |> Repo.update!()
-    assert left_behind() == 3
-  end
-
   # ── Helpers ─────────────────────────────────────────────────────────
 
   defp credits_on!, do: link_codex!()
@@ -483,20 +439,5 @@ defmodule PlatformWeb.ControlCenter.LeaveCreditsLiveTest do
     after
       0 -> []
     end
-  end
-
-  defp runtime(agent),
-    do: Repo.one!(from(r in AgentRuntime, where: r.agent_id == ^agent.id))
-
-  defp put_setting_back!(agent) do
-    row = Repo.reload!(agent)
-    metadata = Map.put(row.metadata, "usage", agent.metadata["usage"])
-    row |> Ecto.Changeset.change(metadata: metadata) |> Repo.update!()
-  end
-
-  defp left_behind do
-    %{rows: rows} = Repo.query!(@count_left_behind)
-    [[count]] = rows
-    count
   end
 end
