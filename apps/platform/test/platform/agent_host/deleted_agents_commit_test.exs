@@ -39,7 +39,11 @@ defmodule Platform.AgentHost.DeletedAgentsCommitTest do
 
         agent =
           %Agent{}
-          |> Agent.changeset(%{slug: "deleted-commit-#{n}", name: "Commit #{n}", status: "active"})
+          |> Agent.changeset(%{
+            slug: "deleted-commit-#{n}",
+            name: "Commit #{n}",
+            status: "active"
+          })
           |> Repo.insert!()
 
         runtime =

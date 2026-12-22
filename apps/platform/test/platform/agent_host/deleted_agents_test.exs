@@ -48,7 +48,10 @@ defmodule Platform.AgentHost.DeletedAgentsTest do
 
   defp native!(owner, harness \\ "claude_code") do
     n = System.unique_integer([:positive])
-    {:ok, agent, runtime} = NativeAgents.create(owner.id, %{name: "Hosted #{n}", harness: harness})
+
+    {:ok, agent, runtime} =
+      NativeAgents.create(owner.id, %{name: "Hosted #{n}", harness: harness})
+
     {agent, runtime}
   end
 
