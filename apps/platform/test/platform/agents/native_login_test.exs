@@ -355,11 +355,15 @@ defmodule Platform.Agents.NativeLoginTest do
                  "ANTHROPIC_DEFAULT_SONNET_MODEL",
                  "ANTHROPIC_MODEL",
                  "ANTHROPIC_SMALL_FAST_MODEL",
+                 "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
                  "ENABLE_TOOL_SEARCH"
                ]
 
         # Task 01a2951d ruling 1: the literal "true", never "auto".
         assert env["ENABLE_TOOL_SEARCH"] == "true"
+
+        # Task 01a29bbf: a string, the agent host refuses any other env value.
+        assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32000"
 
         assert leaks(env, link.token) == 0
         assert leaks(env, @key) == 0
@@ -391,6 +395,28 @@ defmodule Platform.Agents.NativeLoginTest do
       end
 
       Application.delete_env(:platform, :native_agent_login)
+    end
+
+    test "every Claude model on credits gets the same output cap", %{owner: owner} do
+      link!()
+
+      {:ok, agent, _} =
+        NativeAgents.create(owner.id, %{name: "Meter", usage: :metered, model: "fake-claude"})
+
+      for model <- [
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "claude-opus-5-6",
+            "claude-fable-5-2"
+          ] do
+        agent = Repo.reload!(agent)
+        metadata = put_in(agent.metadata, ["usage", "model"], model)
+        agent = agent |> Ecto.Changeset.change(metadata: metadata) |> Repo.update!()
+        env = NativeLogin.start_env(agent)
+
+        assert env["ANTHROPIC_MODEL"] == model
+        assert {model, env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"]} == {model, "32000"}
+      end
     end
 
     test "every start mints a fresh relay key and retires the previous one", %{owner: owner} do

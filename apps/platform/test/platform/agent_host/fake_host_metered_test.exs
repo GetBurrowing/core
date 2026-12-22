@@ -65,6 +65,8 @@ defmodule Platform.AgentHost.FakeHostMeteredTest do
       assert env["ANTHROPIC_MODEL"] == "fake-claude"
       # Task 01a2951d: the pushed env carries deferred tool loading, literal "true".
       assert env["ENABLE_TOOL_SEARCH"] == "true"
+      # Task 01a29bbf: the output cap, as a string.
+      assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32000"
 
       assert_eventually(fn -> match?(%{state: :running}, AgentHost.status(agent)) end)
     end
@@ -72,13 +74,16 @@ defmodule Platform.AgentHost.FakeHostMeteredTest do
     test "a restart pushes a new key; the previous one stops verifying",
          %{agent: agent, pid: pid} do
       :ok = AgentHost.start_agent(agent)
-      first = pushed_env(pid, agent.id)["ANTHROPIC_API_KEY"]
+      first_env = pushed_env(pid, agent.id)
+      first = first_env["ANTHROPIC_API_KEY"]
+      assert first_env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32000"
       assert_eventually(fn -> match?(%{state: :running}, AgentHost.status(agent)) end)
 
       :ok = AgentHost.restart_agent(agent)
       env = pushed_env(pid, agent.id)
       second = env["ANTHROPIC_API_KEY"]
       refute "ANTHROPIC_AUTH_TOKEN" in Map.keys(env)
+      assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32000"
 
       assert is_binary(first) and is_binary(second)
       same? = first == second

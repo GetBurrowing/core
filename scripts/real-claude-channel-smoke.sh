@@ -12,7 +12,7 @@
 #                                        [--claude-version X.Y.Z] [--no-restart]
 #                                        [--fixture-out PATH] [--keep]
 #                                        [--cli-ref REF] [--model ID]
-#                                        [--shapes-out PATH]
+#                                        [--shapes-out PATH] [--max-tokens N]
 #
 #   --env current         (default) the env NativeLogin.start_env/1 builds today:
 #                         ANTHROPIC_API_KEY=<relay key>, no ANTHROPIC_AUTH_TOKEN,
@@ -38,6 +38,9 @@
 #                         (adaptive thinking on 5.x).
 #   --shapes-out PATH     record /v1/messages body SHAPES (key names only, never
 #                         content or keys; stub STUB_SHAPES=1) and copy them to PATH.
+#   --max-tokens N        the output cap every /v1/messages must carry (default
+#                         32000, what start_env/1 sets as
+#                         CLAUDE_CODE_MAX_OUTPUT_TOKENS; task 01a29bbf).
 #   --seed-key-approval   DIAGNOSTIC, not the product path: pre-approve the key in
 #                         ~/.claude.json (customApiKeyResponses.approved = its last
 #                         20 chars, UNDOCUMENTED by Anthropic) before launch, as the
@@ -60,8 +63,9 @@
 #      then the agent host's runner.ts with the unit's environment
 #      (BURROW_UNATTENDED=1, DISABLE_AUTOUPDATER=1, scratch HOME and
 #      TMUX_TMPDIR), which runs `burrow claude --session suite-agent
-#      --remote-terminal` and `burrow pane-status --answer`. The smoke never
-#      types into the pane.
+#      --remote-terminal` and `burrow pane-status --answer`. The smoke types
+#      into the pane once, after the first DM round trip: a short prompt that
+#      makes Claude Code ask for a session title. It never answers a dialog.
 #
 # ASSERTS (exit 1 on the first failure, with the pane dumped through the agent
 # host's redactor): the pane never shows "Channels are not currently
@@ -80,7 +84,9 @@
 # 01a29a85): the env file names it under all six variables, the agent host's
 # launch passes no --model (Claude Code's argv has none), and every
 # /v1/messages line in the ledger, both phases, names the agent's model (what
-# core's relay sent on, after its rewrite). Restart phase: a second start mints a new key, the
+# core's relay sent on, after its rewrite). The output cap (task 01a29bbf):
+# every one of those lines, side requests without tools included, carries
+# max_tokens equal to --max-tokens. Restart phase: a second start mints a new key, the
 # old key gets 401 from the relay, the new one 200, and a second DM round
 # trip passes. Finally no key value appears in any log, pane capture, ledger
 # or fixture, and the literal "brk_" appears neither in this script's output
@@ -125,6 +131,13 @@
 #                      prompt-caching-scope-2026-01-05 and
 #                      mid-conversation-system-2026-04-07. Body fields are the same;
 #                      context_management is still the only one dropped.
+#
+# MEASURED 2026-12-22 (Claude Code 2.1.354, burrow-cli fad709f, task 01a29bbf),
+# in a Linux container, with the macOS check, the process-name kills and the
+# ps -E call replaced in a scratch copy:
+#   claude-sonnet-5-5, claude-opus-5-5 and claude-fable-5-2  PASS: all 8
+#                      /v1/messages of each run carry max_tokens 32000, 6 with
+#                      tools and 2 without (session titles).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -142,6 +155,7 @@ SEED=0
 CLI_REF_OVERRIDE=""
 MODEL="${SMOKE_MODEL:-claude-sonnet-5-5}"
 SHAPES_OUT=""
+MAX_TOKENS=32000
 while [ $# -gt 0 ]; do
   case "$1" in
     --env) ENV_MODE="$2"; shift 2 ;;
@@ -153,6 +167,7 @@ while [ $# -gt 0 ]; do
     --cli-ref) CLI_REF_OVERRIDE="$2"; shift 2 ;;
     --model) MODEL="$2"; shift 2 ;;
     --shapes-out) SHAPES_OUT="$2"; shift 2 ;;
+    --max-tokens) MAX_TOKENS="$2"; shift 2 ;;
     -h|--help) awk 'NR > 1 && /^set -euo/ { exit } NR > 1' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -542,6 +557,28 @@ model_check() { # every /v1/messages the gateway got names the agent's model (ta
   say "ledger: all $total /v1/messages name $MODEL"
 }
 
+side_request() { # a prompt typed in the pane makes Claude Code ask for a session title, a request without tools (task 01a29bbf)
+  side_seen() { grep '"path":"[^"]*/v1/messages"' "$LEDGER" | grep -q '"tool_count":0,'; }
+  stmux send-keys -t "=suite-agent:" -l "Say hello in one word." && sleep 1 && stmux send-keys -t "=suite-agent:" Enter || fail "could not type a prompt into the pane"
+  wait_for 60 "a side request (no tools) in the ledger" side_seen
+  say "side request: Claude Code sent $(grep '"path":"[^"]*/v1/messages"' "$LEDGER" | grep -c '"tool_count":0,') /v1/messages without tools"
+}
+
+max_tokens_check() { # every /v1/messages the gateway got carries the output cap (task 01a29bbf)
+  local out rc=0
+  out="$(bun -e '
+    const fs = require("fs"); const want = Number(process.argv[2]);
+    const all = fs.readFileSync(process.argv[1], "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
+      .filter((o) => typeof o.path === "string" && o.path.endsWith("/v1/messages"));
+    const seen = {};
+    for (const o of all) { const k = `max_tokens=${o.max_tokens} ${o.tool_count > 0 ? "with tools" : "without tools"}`; seen[k] = (seen[k] ?? 0) + 1; }
+    for (const [k, n] of Object.entries(seen)) console.log(`ledger: ${n} /v1/messages ${k}`);
+    process.exit(all.length > 0 && all.every((o) => o.max_tokens === want) ? 0 : 1);' "$LEDGER" "$MAX_TOKENS")" || rc=$?
+  while IFS= read -r l; do say "$l"; done <<<"$out"
+  [ "$rc" = 0 ] || fail "not every /v1/messages carries max_tokens $MAX_TOKENS (see above)"
+  say "ledger: every /v1/messages carries max_tokens $MAX_TOKENS"
+}
+
 tool_search_check() { # the first /v1/messages: print its size; with --env current, assert the tool-search shape (task 01a2951d)
   local first out rc=0
   first="$(grep '"path":"[^"]*/v1/messages"' "$LEDGER" | head -1)"
@@ -574,6 +611,7 @@ phase() { # phase <label>
 
 phase "start"
 tool_search_check
+side_request
 
 if [ "$ENV_MODE" = current ]; then
   grep -q "authenticated via=x-api-key agent=$AGENT_ID path=/api/agents/llm/v1/messages" "$CORE_LOG" ||
@@ -596,6 +634,7 @@ fi
 
 say "ledger: $(wc -l <"$LEDGER" | tr -d ' ') gateway calls; claude ran $("$SCRATCH/claude/bin/claude" --version | awk '{print $1}')"
 model_check
+max_tokens_check
 write_fixture
 leak_check
 if [ -n "$FIXTURE_OUT" ]; then cp "$FIXTURE" "$FIXTURE_OUT"; say "fixture copied to $FIXTURE_OUT"; fi
