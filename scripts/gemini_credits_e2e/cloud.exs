@@ -27,7 +27,7 @@ token = seed |> File.read!() |> Jason.decode!() |> get_in(["install_a", "token"]
 File.write!("/rig/secret.gateway-token", token)
 File.write!("/rig/secret.provider-key", BurrowCloudWeb.Dev.FakeGemini.dev_key())
 
-# Made-up prices, the ones burrow-cloud's own dev run uses.
+# Made-up prices.
 for {model, position} <- Enum.with_index(String.split(System.fetch_env!("E2E_MODELS")), 10) do
   for {unit, cost} <- [{"input_token", "2"}, {"cache_read_token", "0.1"}, {"output_token", "10"}] do
     {:ok, _} =
@@ -36,7 +36,7 @@ for {model, position} <- Enum.with_index(String.split(System.fetch_env!("E2E_MOD
         model: model,
         unit: unit,
         unit_cost_micros: cost,
-        markup_bps: 1000,
+        markup_bps: 0,
         micros_per_credit: 100_000
       })
   end

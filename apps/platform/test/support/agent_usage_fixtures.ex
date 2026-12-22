@@ -201,7 +201,7 @@ defmodule Platform.AgentUsageFixtures do
           "good_for" => "Everyday chat",
           "is_default" => false,
           "short_reply_charged_micros" => "1000",
-          # Made-up prices: $1 / $0.10 cached / $4 per million, x 1.25
+          # Made-up prices.
           "price_per_million_micros" => %{
             "input_token" => "1250000",
             "cache_read_token" => "125000",

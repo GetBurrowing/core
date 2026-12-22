@@ -107,8 +107,8 @@ receive do: (:host_up -> :ok)
 true = Process.alive?(host)
 
 counts = %{prompt_tokens: 1000, cached_tokens: 200, candidates_tokens: 100, thoughts_tokens: 38}
-# 800 x 2 + 200 x 0.1 + 138 x 10 = 3_000 micros, marked up 10%: 33 millicredits.
-charge = -33
+# 800 x 2 + 200 x 0.1 + 138 x 10 = 3_000 micros at cloud.exs's made-up prices.
+charge = -30
 
 for model <- String.split(System.fetch_env!("E2E_MODELS")) do
   say.("== #{model}")
