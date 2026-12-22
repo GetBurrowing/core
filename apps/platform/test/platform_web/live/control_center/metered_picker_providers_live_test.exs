@@ -428,7 +428,9 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
       doc = conn |> open_native(admin) |> doc()
 
       assert texts(doc, "[data-role=show-all]") == ["Show all 4 models from other labs"]
-      assert card_models(doc, "[data-provider=openrouter] [data-role=model-card]") == ["laba/model-a"]
+
+      assert card_models(doc, "[data-provider=openrouter] [data-role=model-card]") ==
+               ["laba/model-a"]
 
       assert card_models(doc, "[data-provider=anthropic] [data-role=model-card]") ==
                ["fake-claude", "fake-claude-big"]

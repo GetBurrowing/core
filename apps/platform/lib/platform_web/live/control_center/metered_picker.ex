@@ -296,7 +296,11 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
             >
               {group.heading}
             </p>
-            <span :if={group.provider == "openrouter"} id={"#{@id}-via-openrouter"} class="sr-only">
+            <span
+              :if={group.provider == "openrouter"}
+              id={"#{@id}-via-openrouter"}
+              class="sr-only"
+            >
               via OpenRouter
             </span>
             <.model_card

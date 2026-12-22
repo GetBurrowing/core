@@ -305,8 +305,8 @@ defmodule PlatformWeb.AgentUsageCopyTest do
       end
 
     meeting =
-      for {code, details} <- refusals(), role <- [:admin, :member, :guest], rec? <- [true, false] do
-        code |> ServiceNotice.refusal_line(details, role, rec?) |> Tuple.to_list()
+      for {code, info} <- refusals(), role <- [:admin, :member, :guest], rec? <- [true, false] do
+        code |> ServiceNotice.refusal_line(info, role, rec?) |> Tuple.to_list()
       end
 
     status =

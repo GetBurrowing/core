@@ -205,7 +205,7 @@ defmodule PlatformWeb.AdminAgentUsageTest do
   end
 
   # Mutant: always the credits sentence -> this goes red.
-  test "an agent paused for too many requests is not said to have used credits", %{admin: admin} do
+  test "a pause for too many requests says so and names no credits", %{admin: admin} do
     state = link!(%{}, @postpaid)
     gateway!(state, @postpaid)
     {ada, _} = metered_agent!(user!("owner"), "Ada")
@@ -214,7 +214,10 @@ defmodule PlatformWeb.AdminAgentUsageTest do
     {:ok, view, _html} = live(authed(admin), "/admin")
     paused = view |> element("[data-role=agent-usage-paused]") |> render()
     max = AgentGuard.config()[:max_requests_per_min]
-    assert paused =~ "Ada is paused: it made more than #{max} requests to its model in one minute."
+
+    assert paused =~
+             "Ada is paused: it made more than #{max} requests to its model in one minute."
+
     refute paused =~ "credits"
     assert paused =~ "Resume"
   end

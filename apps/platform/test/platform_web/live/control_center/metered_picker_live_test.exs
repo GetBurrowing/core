@@ -168,7 +168,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
         # Control: this is the ready picker.
         assert html =~ "Fake Claude Big"
 
-        for word <- ["$", "monthly limit", "used this month", "Raise limit", "ceiling", "credits"],
+        for word <- ["$", "monthly limit", "this month", "Raise limit", "ceiling", "credits"],
             do: refute(html =~ word, word)
       end
     end
