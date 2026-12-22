@@ -353,6 +353,9 @@ defmodule Platform.Doctor do
     end
   end
 
+  # Crashed but meant to be stopped: nothing to heal, and nothing to ask.
+  defp heal_agent(_agent, _actor_id, _restart, _now), do: :noop
+
   # A new token was refused too, so another restart would only mint the next.
   defp came_back(%{condition: {:token_refused, _reason}} = agent) do
     %{
@@ -382,9 +385,6 @@ defmodule Platform.Doctor do
   defp healed_reason(_agent), do: "after a crash"
 
   defp lower_first(<<first::utf8, rest::binary>>), do: String.downcase(<<first::utf8>>) <> rest
-
-  # Crashed but meant to be stopped: nothing to heal, and nothing to ask.
-  defp heal_agent(_agent, _actor_id, _restart, _now), do: :noop
 
   defp heal_wait(%{task_id: task_id}, actor_id, reassess) do
     result = safe_call(fn -> reassess.(task_id) end)
