@@ -136,7 +136,9 @@ defmodule Rig do
         do: %{name: name, usage: :metered, model: "claude-sonnet-5-5"},
         else: %{name: name, harness: "claude_code"}
 
-    {:ok, agent, _runtime} = NativeAgents.create(owner, attrs, actor: owner, path: "control_center")
+    {:ok, agent, _runtime} =
+      NativeAgents.create(owner, attrs, actor: owner, path: "control_center")
+
     %{id: agent.id, name: agent.name, credits: NativeLogin.metered?(agent)}
   end
 
@@ -165,7 +167,10 @@ defmodule Rig do
     runtime = NativeAgents.get_managed_runtime(agent)
     {:ok, runtime, token} = Platform.Federation.generate_runtime_token(runtime)
     env = NativeLogin.start_env(agent)
-    true = Map.has_key?(env, "ANTHROPIC_API_KEY") and not Map.has_key?(env, "ANTHROPIC_AUTH_TOKEN")
+
+    true =
+      Map.has_key?(env, "ANTHROPIC_API_KEY") and not Map.has_key?(env, "ANTHROPIC_AUTH_TOKEN")
+
     %{host: %{pid: host}} = :sys.get_state(Platform.AgentHost.Reconciler)
 
     send(
@@ -207,7 +212,11 @@ defmodule Rig do
 
     %{
       notices:
-        for(m <- all, ReplyFailure.notice?(m), do: %{of: m.metadata["message_id"], text: m.content}),
+        for(
+          m <- all,
+          ReplyFailure.notice?(m),
+          do: %{of: m.metadata["message_id"], text: m.content}
+        ),
       replies:
         for(
           m <- all,
@@ -275,12 +284,18 @@ Application.put_env(
 {:ok, _} = Application.ensure_all_started(:platform)
 {:ok, _} = Bandit.start_link(plug: Rig.Cloud, ip: {127, 0, 0, 1}, port: 4999)
 
-Application.put_env(:platform, :burrow_cloud_link, url: "http://127.0.0.1:4999", token: "blt_unused")
+Application.put_env(:platform, :burrow_cloud_link,
+  url: "http://127.0.0.1:4999",
+  token: "blt_unused"
+)
 
 {:ok, {:stored, _}} =
   Platform.Hosting.GatewayRoute.apply_link(%{
     agent_credits: true,
-    gateway: %{base_url: "http://127.0.0.1:4999/api/gateway/v1", token: "bgw_stub_" <> String.duplicate("0", 32)}
+    gateway: %{
+      base_url: "http://127.0.0.1:4999/api/gateway/v1",
+      token: "bgw_stub_" <> String.duplicate("0", 32)
+    }
   })
 
 {:ok, _} = Rig.Record.start_link(nil)

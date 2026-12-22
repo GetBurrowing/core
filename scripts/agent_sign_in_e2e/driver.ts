@@ -104,7 +104,7 @@ type Msg = { role?: string; content?: string | Block[] };
 const textOf = (c: unknown): string => (typeof c === "string" ? c : Array.isArray(c) ? c.map((b: Block) => b?.text ?? textOf(b?.content)).join("\n") : "");
 const TAG = /<channel\b([^>]*\bsource="[^"]*"[^>]*)>([\s\S]*?)<\/channel>/g;
 const MARK = `${" ".repeat(40)}Not logged in · run /login`;
-export const QUOTED = `The pane said:\n\nLogin expired · Please run /login\n\n${MARK}`;
+const QUOTED = `The pane said:\n\nLogin expired · Please run /login\n\n${MARK}`;
 
 /** What the model does: answer a channel message with Burrow's reply tool (loading it first when it is deferred), then end the turn. */
 function decide(body: { messages?: Msg[]; tools?: { name?: string }[] }): { text?: string; tool?: { name: string; input: object }; wait: number } {
@@ -210,7 +210,8 @@ Bun.serve({
   hostname: "127.0.0.1",
   fetch(req) {
     if (new URL(req.url).pathname.endsWith("/messages")) creditsCalls++;
-    return refuse(401, "authentication_error", "invalid x-api-key");
+    // Not "invalid x-api-key": Claude Code words that one "Invalid API key", which burrow-cli reports by itself.
+    return refuse(401, "authentication_error", "The provider refused this request.");
   },
 });
 
