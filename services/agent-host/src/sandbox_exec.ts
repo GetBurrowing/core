@@ -127,8 +127,8 @@ export function noexecMount(path: string, mounts: string): string | null {
   return best !== null && best.noexec ? best.point : null;
 }
 
-/** Why `path` could not be executed, in words a person can act on. Pure. */
-export function cannotExecute(path: string, code: string, mounts: string): string {
-  const mount = noexecMount(path, mounts);
+/** Why `path` could not be executed, in words a person can act on. `real` is it with every symlink resolved. Pure. */
+export function cannotExecute(path: string, code: string, mounts: string, real: string = path): string {
+  const mount = noexecMount(real, mounts);
   return mount !== null ? `cannot execute ${path}: ${mount} is mounted noexec` : `cannot execute ${path} (${code})`;
 }

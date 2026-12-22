@@ -23,7 +23,7 @@
  *    Its exit code is the runner's: 1 (the engine exited) is restarted by
  *    systemd; 2, 3 and 4 are permanent (units.ts PERMANENT_EXIT_CODES).
  */
-import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { lookup } from "node:dns/promises";
 import { userInfo } from "node:os";
 import { SANDBOX_GROUP, SANDBOX_SOCKET_DIR, SANDBOXED_HARNESS, piSocketDir, sandboxExecFile } from "./ids.ts";
@@ -173,7 +173,8 @@ export function livePiRunnerIo(agentId: string, log: (line: string) => void): Pi
       } catch (e) {
         // Not a crash: the self-test fails, and says why.
         const code = (e as { code?: unknown }).code;
-        return { exitCode: 126, stdout: "", stderr: cannotExecute(argv[0] ?? "", typeof code === "string" ? code : "unknown error", readMounts()) };
+        const path = argv[0] ?? "";
+        return { exitCode: 126, stdout: "", stderr: cannotExecute(path, typeof code === "string" ? code : "unknown error", readMounts(), realPath(path)) };
       }
       const [stdout, stderr, exitCode] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
       return { exitCode, stdout, stderr };
@@ -184,6 +185,14 @@ export function livePiRunnerIo(agentId: string, log: (line: string) => void): Pi
     },
     log,
   };
+}
+
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
 }
 
 function readMounts(): string {

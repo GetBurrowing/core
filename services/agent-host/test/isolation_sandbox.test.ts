@@ -391,16 +391,18 @@ d("the sandboxed openai_compatible harness", () => {
   }, 150_000);
 
   test("a script on a noexec mount: sandbox_unavailable, in words, in the agent's journal and in what core is told", async () => {
-    sh(["mount", "--bind", ENV_DIR, ENV_DIR]);
-    expect(sh(["mount", "-o", "remount,bind,noexec", ENV_DIR]).exitCode).toBe(0);
+    // This container may not mount anything, so the directory moves to the
+    // noexec mount it has.
+    const moved = "/run/env-dir-on-a-noexec-mount";
+    expect(sh(["sh", "-c", `cp -a ${ENV_DIR} ${moved} && mv ${ENV_DIR} ${ENV_DIR}.kept && ln -s ${moved} ${ENV_DIR}`]).exitCode).toBe(0);
     try {
       await startP();
-      expect((await settled()).detail).toContain(`cannot execute ${sandboxExecFile(P)}: ${ENV_DIR} is mounted noexec`);
+      expect((await settled()).detail).toContain(`cannot execute ${sandboxExecFile(P)}: /run is mounted noexec`);
       await until("the unit to give up", () => text(sh(["systemctl", "is-active", unitName(P)]).stdout).trim() === "failed");
       expect(await host.observe(P)).toMatchObject({ state: "crashed", detail: expect.stringContaining("is mounted noexec") });
       expect(text(sh(["journalctl", "--unit", unitName(P), "--no-pager", "--output", "cat"]).stdout)).toContain("sandbox self-test failed, not starting");
     } finally {
-      sh(["umount", ENV_DIR]);
+      expect(sh(["sh", "-c", `rm ${ENV_DIR} && mv ${ENV_DIR}.kept ${ENV_DIR}`]).exitCode).toBe(0);
     }
     await startP();
     expect((await settled()).state).toBe("ok");
