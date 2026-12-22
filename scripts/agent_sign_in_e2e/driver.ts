@@ -277,6 +277,20 @@ async function prepare(id: string): Promise<void> {
   await sh("cp", "-a", "/opt/burrow/channel-plugin", `${data}/burrow-channel-claude-code`);
   await sh("chown", "-R", `${userName(id)}:burrow-agents`, homeDir(id));
 }
+/**
+ * This launch is over: burrow-cli answered Claude Code's dialogs and saw its
+ * input box. `running` alone can be the session before, whose status file is
+ * still there, and a message that arrives during a launch is not answered.
+ */
+async function launched(id: string, from: number, seconds = 90): Promise<boolean> {
+  const f = `${homeDir(id)}/.local/state/burrow/sessions/suite-agent.launch.json`;
+  const ok = await until("the launch to finish", seconds, () => {
+    const l = JSON.parse(readFileSync(f, "utf8"));
+    return l.outcome === "ready" && Date.parse(l.started_at) > from && Date.parse(l.finished_at) > from;
+  });
+  await sleep(3_000);
+  return ok;
+}
 let nonce = 0;
 const words = (kind = "PLAIN", seconds = 0) => `E2E-${kind}-${seconds}-n${++nonce}`;
 const dm = (person: string, id: string, text: string): Promise<{ space: string; id: string }> => core("dm", person, id, text);
@@ -314,7 +328,7 @@ async function working(): Promise<void> {
   await login(A);
   const from = Date.now();
   await core("restart", A);
-  if (!(await becomes(A, "running", from, 120))) stop(`the agent did not come up (${show(await now(A))})`);
+  if (!(await launched(A, from)) || !(await becomes(A, "running", from, 60))) stop(`the agent did not come up (${show(await now(A))})`);
   await chat("a fresh login: the agent runs and answers", pat, A);
 }
 /** Make its turn fail the way an expired login does. Returns when the refresh was refused. */
@@ -418,7 +432,7 @@ if (cases.includes(3)) {
   const at = Date.now();
   await core("restart", A);
   const up = await becomes(A, "running", at, 90);
-  check("a new login and a restart: running", up !== undefined, show(up ?? (await now(A))));
+  check("a new login and a restart: running", up !== undefined && (await launched(A, at)), show(up ?? (await now(A))));
   const old = auth.paneAuthFailure((await pane(A))) !== null;
   check("PRECONDITION the old error is drawn again as the last turn", old);
   const s = await stays(A, "running", 180);
@@ -490,7 +504,7 @@ if (cases.includes(5)) {
   check("a stop takes effect while the check hangs", stopped !== undefined && still, stopped ? secs(stopped.at - stopAt) : show(await now(A)));
   const startAt = Date.now();
   await core("start", A);
-  check("so does a start", (await becomes(A, "running", startAt, 90)) !== undefined, show(await now(A)));
+  check("so does a start", (await launched(A, startAt)) && (await now(A)).state === "running", show(await now(A)));
   await sleep(50_000); // one more hanging start check
   check("the hanging checks changed nothing", !(await during(A, downAt)).some((e) => e.state === "needs_login"));
   check("they were logged as no answer", (await asks(A, startAt, "no answer")).length === 1, `${(await asks(A, startAt, "no answer")).length} lines`);
@@ -500,7 +514,7 @@ if (cases.includes(5)) {
   await prepare(bea.id);
   const cAt = Date.now();
   await core("start_credits", bea.id, "http://127.0.0.1:4997");
-  check("a credits agent (ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL) runs", bea.credits && (await becomes(bea.id, "running", cAt, 120)) !== undefined, show(await now(bea.id)));
+  check("a credits agent (ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL) runs", bea.credits && (await launched(bea.id, cAt)) && (await becomes(bea.id, "running", cAt, 60)) !== undefined, show(await now(bea.id)));
   await dm(pat, bea.id, words());
   const failedTurn = await until("the 401 on its screen", 60, async () => /Please run \/login · API Error: 401/.test(await pane(bea.id)));
   check("PRECONDITION its turn failed: its screen says to run /login, with the 401", failedTurn && creditsCalls > 0, `${creditsCalls} calls`);
