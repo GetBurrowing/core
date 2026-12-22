@@ -25,6 +25,13 @@ defmodule Platform.AgentGuardFixtures do
     Application.put_env(:platform, AgentGuard, Keyword.put(opts, :now_ms, fn -> now end))
   end
 
+  @doc "Move the clock `guard!/1` set to `seconds` after its start, the rest as it was."
+  def move_clock!(seconds) do
+    now = @noon + seconds * 1_000
+    config = Application.fetch_env!(:platform, AgentGuard)
+    Application.put_env(:platform, AgentGuard, Keyword.put(config, :now_ms, fn -> now end))
+  end
+
   @doc "The guard's count for `agent` in the clock's minute, or nil without a counter."
   def guard_count(agent, at_minute \\ 0) do
     case :ets.lookup(AgentGuard, {:rpm, agent.id, div(@noon, 60_000) + at_minute}) do

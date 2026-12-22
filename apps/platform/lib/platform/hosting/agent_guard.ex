@@ -10,6 +10,9 @@ defmodule Platform.Hosting.AgentGuard do
     * `max_requests_per_min` (60): an agent making more relay calls than
       this in one minute is paused. A call that cost nothing does not count
       (see below);
+    * `max_failed` (1000), `failed_window_s` (300) and `failed_wait_s` (180): an
+      agent with this many calls that cost nothing in one window waits this
+      long (see below);
     * `micros_per_credit` (1_000_000): converts the gateway's marked-up
       micro prices to credits for the spend estimate;
     * `now_ms` (nil, the system clock): a function returning milliseconds,
@@ -31,7 +34,7 @@ defmodule Platform.Hosting.AgentGuard do
   hands out a call, and its caller gives it ONE verdict:
 
     * `counted/1`: it cost something, or may have. The count stays;
-    * `failed/1`: it cost nothing. It is taken off the minute it was counted
+    * `failed/2`: it cost nothing. It is taken off the minute it was counted
       in, so an outage of the model service, which makes an engine retry many
       times a minute, does not pause the agent.
 
@@ -47,7 +50,28 @@ defmodule Platform.Hosting.AgentGuard do
   a guard against a looping agent, not a security bound. The bound is the
   per-install monthly limit at the gateway.
 
-  Counters live in an ETS table owned by this process, per node.
+  ## An agent whose calls keep failing waits (task 01a29bff)
+
+  Failed calls have a limit of their own, far above what people cause in an
+  outage. A failing Codex turn makes 30 calls in 31 s, so three people writing
+  without a pause make 870 in 5 minutes. A tight loop makes 1000 in seconds.
+  They are counted in fixed steps of `failed_window_s`, as requests are in fixed
+  minutes, so up to about twice as many can pass at a step's edge: harmless, as
+  they are free.
+
+  The call that reaches the limit makes the agent wait `failed_wait_s`:
+  `admit/1` answers `{:error, {:waiting, code}}`, with the refusal code of that
+  call, if it had one. The wait ends by itself. It writes nothing to the
+  database, a call refused during it counts nowhere and does not make it longer,
+  and the agent starts at 0 after it. A paused agent reads as paused.
+
+  ## Restarts and nodes
+
+  Counters live in an ETS table owned by this process, per node. A restart
+  forgets them and the wait: the agent may make another `max_failed` free calls
+  first. With two nodes each counts for itself, so an agent may make twice as
+  many, and may wait on one node and not on the other. A pause is different: it
+  is in the database and holds everywhere.
   """
 
   use GenServer
@@ -62,6 +86,9 @@ defmodule Platform.Hosting.AgentGuard do
     window_s: 600,
     max_millicredits: 5_000,
     max_requests_per_min: 60,
+    max_failed: 1_000,
+    failed_window_s: 300,
+    failed_wait_s: 180,
     micros_per_credit: 1_000_000,
     now_ms: nil
   ]
@@ -91,23 +118,32 @@ defmodule Platform.Hosting.AgentGuard do
   @doc """
   Admit one relay call for `agent`, BEFORE any gateway call: `{:ok, call}`, or
   `{:error, :agent_paused}` when it is paused or this call takes it over
-  `max_requests_per_min` (which pauses it). Give the `call` one verdict when it
-  ends: `counted/1` or `failed/1`.
+  `max_requests_per_min` (which pauses it), or `{:error, {:waiting, code}}` when
+  too many of its calls failed (`code`: why, if the gateway said, else nil).
+  Give the `call` one verdict when it ends: `counted/1` or `failed/2`.
   """
-  @spec admit(Agent.t()) :: {:ok, call()} | {:error, :agent_paused}
+  @spec admit(Agent.t()) :: {:ok, call()} | {:error, :agent_paused | {:waiting, atom()}}
   def admit(%Agent{} = agent) do
-    if paused?(agent) do
-      {:error, :agent_paused}
-    else
+    with :ok <- check_paused(agent), :ok <- check_waiting(agent.id) do
       {call, count} = start_call(agent.id)
 
       if count > config()[:max_requests_per_min] do
         _ = trip(agent, "requests")
-        failed(call)
+        # Never sent, so not a failed call either.
+        _ = take_back(call)
         {:error, :agent_paused}
       else
         {:ok, call}
       end
+    end
+  end
+
+  defp check_paused(agent), do: if(paused?(agent), do: {:error, :agent_paused}, else: :ok)
+
+  defp check_waiting(agent_id) do
+    case waiting(agent_id) do
+      {:waiting, _code} = waiting -> {:error, waiting}
+      nil -> :ok
     end
   end
 
@@ -120,14 +156,36 @@ defmodule Platform.Hosting.AgentGuard do
 
   @doc """
   The verdict on a call that cost nothing: it no longer counts toward
-  `max_requests_per_min`. Does nothing after an earlier verdict.
+  `max_requests_per_min`, but toward `max_failed`. `code` is the gateway's
+  refusal code, if it gave one. Does nothing after an earlier verdict.
   """
-  @spec failed(call()) :: :ok
-  def failed({agent_id, _ref, _minute} = call) do
-    case take_call(call) do
-      [{_key, minute}] -> give_back({:rpm, agent_id, minute})
-      [] -> :ok
+  @spec failed(call(), atom()) :: :ok
+  def failed({agent_id, _ref, _minute} = call, code \\ nil) do
+    # A call that was still running when the wait began changes nothing in it.
+    if take_back(call) and waiting(agent_id) == nil, do: count_failed(agent_id, code)
+    :ok
+  end
+
+  defp count_failed(agent_id, code) do
+    cfg = config()
+    counter = {:failed, agent_id, failed_step()}
+    count = :ets.update_counter(@table, counter, {2, 1}, {counter, 0})
+    if count == cfg[:max_failed], do: start_wait(agent_id, counter, code, cfg)
+  end
+
+  # The wait before the counter goes: calls failing at this moment must meet one
+  # of the two. `insert_new`: they cannot start it twice.
+  defp start_wait(agent_id, counter, code, cfg) do
+    until = monotonic_ms() + cfg[:failed_wait_s] * 1000
+
+    if :ets.insert_new(@table, {{:wait, agent_id}, until, code}) do
+      Logger.warning(
+        "[hosting] agent_guard waiting agent=#{agent_id} failed=#{cfg[:max_failed]} " <>
+          "wait_s=#{cfg[:failed_wait_s]}"
+      )
     end
+
+    :ets.delete(@table, counter)
   end
 
   @doc """
@@ -209,6 +267,8 @@ defmodule Platform.Hosting.AgentGuard do
       # round, so no call can outlive the counter it is in.
       :ets.match_delete(@table, {{:rpm, agent_id, :_}, :_})
       :ets.match_delete(@table, {{:call, agent_id, :_}, :_})
+      :ets.match_delete(@table, {{:failed, agent_id, :_}, :_})
+      :ets.delete(@table, {:wait, agent_id})
     end
 
     :ok
@@ -244,6 +304,33 @@ defmodule Platform.Hosting.AgentGuard do
     if table?(), do: :ets.take(@table, {:call, agent_id, ref}), else: []
   end
 
+  # Take the call off the count it is in; false when it had its verdict.
+  defp take_back({agent_id, _ref, _minute} = call) do
+    case take_call(call) do
+      [{_key, minute}] ->
+        give_back({:rpm, agent_id, minute})
+        true
+
+      [] ->
+        false
+    end
+  end
+
+  defp waiting(agent_id) do
+    with true <- table?(),
+         [{_key, until, code} = row] <- :ets.lookup(@table, {:wait, agent_id}) do
+      if monotonic_ms() < until do
+        {:waiting, code}
+      else
+        # This very row: another wait may have begun since.
+        :ets.delete_object(@table, row)
+        nil
+      end
+    else
+      _ -> nil
+    end
+  end
+
   # Never below 0. A counter that was pruned or cleared is not made again:
   # without a default, `update_counter` raises when the key is missing.
   defp give_back(counter) do
@@ -268,14 +355,21 @@ defmodule Platform.Hosting.AgentGuard do
 
   defp minute, do: div(now_ms(), 60_000)
 
-  defp now_ms do
+  defp failed_step, do: div(now_ms(), config()[:failed_window_s] * 1000)
+
+  defp now_ms, do: clock(&System.system_time/1)
+
+  # For the wait, which a change of the system clock must not stretch.
+  defp monotonic_ms, do: clock(&System.monotonic_time/1)
+
+  defp clock(system) do
     case config()[:now_ms] do
-      nil -> System.system_time(:millisecond)
+      nil -> system.(:millisecond)
       now_ms -> now_ms.()
     end
   end
 
-  # ── Server: owns the table, prunes old minute counters and calls ──────
+  # ── Server: owns the table, prunes what is over ───────────────────
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -301,7 +395,9 @@ defmodule Platform.Hosting.AgentGuard do
     _ =
       :ets.select_delete(@table, [
         {{{:rpm, :_, :"$1"}, :_}, [{:<, :"$1", minute - 1}], [true]},
-        {{{:call, :_, :_}, :"$1"}, [{:<, :"$1", minute - @call_minutes}], [true]}
+        {{{:call, :_, :_}, :"$1"}, [{:<, :"$1", minute - @call_minutes}], [true]},
+        {{{:failed, :_, :"$1"}, :_}, [{:<, :"$1", failed_step()}], [true]},
+        {{{:wait, :_}, :"$1", :_}, [{:"=<", :"$1", monotonic_ms()}], [true]}
       ])
 
     Process.send_after(self(), :prune, 60_000)

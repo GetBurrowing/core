@@ -34,7 +34,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   so its next try never meets its own last one. Judged by what the GATEWAY
   sent, never by what the engine is then given:
 
-    * free (`AgentGuard.failed/1`): anything but a 2xx, whatever the code or
+    * free (`AgentGuard.failed/2`): anything but a 2xx, whatever the code or
       status, since the gateway charges for none of them; an unreachable
       gateway or a timeout; and core's own answers after the guard (a body that
       is too large, unreadable or not JSON, `previous_response_id`, no route),
@@ -48,6 +48,13 @@ defmodule PlatformWeb.AgentLlmRelayController do
   Known and accepted: a stream that reported no usage and was charged later
   (the gateway may look an OpenRouter cost up afterwards) is treated as free.
   The monthly limit at the gateway still bounds it.
+
+  An agent whose calls keep failing WAITS a few minutes (`AgentGuard`'s
+  moduledoc). Its calls are then refused without a gateway call: with the code
+  the gateway refused the last one with, else `gateway_provider_unavailable`.
+  Codex gets its empty turn. Claude Code gets the refusal's status with
+  `x-should-retry: false`: 2.1.354 stops at once on a 503 with it, and tries 11
+  times over 3 minutes without it.
 
   ## Refusals
 
@@ -70,6 +77,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
     * core refused before reading the body (`agent_paused`,
       `agent_usage_off`): every message waiting for the agent, because none of
       its calls can succeed until someone acts. The body is not read for this.
+      A WAITING agent's body is read: the wait ends by itself, so a message
+      queued behind this one may still be answered.
 
   KNOWN LIMIT: when an engine compacts its conversation in the middle of a
   turn and the tag is lost, that message is not matched. It falls to the
@@ -222,6 +231,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
          {:ok, call} <- admit(agent) do
       relay_admitted(conn, agent, call, path, kind)
     else
+      {:waiting, code} -> refuse_waiting(conn, agent, code, :anthropic)
       {:refuse, code} -> refuse(conn, agent, code)
     end
   end
@@ -260,6 +270,9 @@ defmodule PlatformWeb.AgentLlmRelayController do
          {:ok, call} <- admit(agent) do
       responses_admitted(conn, agent, call)
     else
+      {:waiting, code} ->
+        refuse_waiting(conn, agent, code, :openai)
+
       {:refuse, code} ->
         refuse(conn, agent, code, :openai)
 
@@ -365,6 +378,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
     case AgentGuard.admit(agent) do
       {:ok, call} -> {:ok, call}
       {:error, :agent_paused} -> {:refuse, :agent_paused}
+      {:error, {:waiting, code}} -> {:waiting, code}
     end
   end
 
@@ -394,6 +408,24 @@ defmodule PlatformWeb.AgentLlmRelayController do
       :anthropic -> anthropic_error(conn, status, type, message)
       :openai -> responses_refusal(conn, code)
     end
+  end
+
+  # The agent waits (see the moduledoc). Only the messages this call carries are
+  # told; when the body cannot be read, nobody is.
+  defp refuse_waiting(conn, agent, code, dialect) do
+    conn =
+      case read_all(conn, []) do
+        {:ok, _raw, conn} -> conn
+        {:error, _reason, conn} -> put_private(conn, @carried, [])
+      end
+
+    code = code || :gateway_provider_unavailable
+    Logger.info("[agent_llm_relay] waiting agent=#{agent.id} code=#{code}")
+
+    conn =
+      if dialect == :anthropic, do: put_resp_header(conn, "x-should-retry", "false"), else: conn
+
+    refuse(conn, agent, code, dialect)
   end
 
   # The messages the call carried once its body was read, even when there are
@@ -516,9 +548,11 @@ defmodule PlatformWeb.AgentLlmRelayController do
         conn
 
       {:ok, %Req.Response{} = resp} ->
-        AgentGuard.failed(call)
         state = Map.get(resp.private, :relay, initial)
-        gateway_error(conn, agent, kind, resp, IO.iodata_to_binary(state.raw))
+        body = IO.iodata_to_binary(state.raw)
+        code = refusal_code(body)
+        AgentGuard.failed(call, if(is_map_key(@refusals, code), do: code))
+        gateway_error(conn, agent, kind, resp, body)
 
       # Also a stream that broke: Req hands back nothing of it, but if it had
       # reported usage, `tap_line/2` has counted it already.

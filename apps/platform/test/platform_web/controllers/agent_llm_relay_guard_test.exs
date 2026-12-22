@@ -13,6 +13,14 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
       red;
     * give back successful calls too -> "61 successful calls" goes red;
     * no verdict in the usage tap -> "a stream that breaks" goes red.
+
+  And what a WAITING agent's calls get, after too many failed ones:
+
+    * refuse with `agent_paused`, answer Codex with a 429, or drop
+      `x-should-retry` -> "a waiting agent: each person" goes red;
+    * tell every waiting message -> "a message still queued" goes red;
+    * always post the service line -> "calls refused for want of credits" goes
+      red.
   """
   use PlatformWeb.ConnCase, async: false
 
@@ -86,6 +94,14 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
   defp call(route, text \\ "hi"), do: post_raw(route, body(route.name, text))
 
   defp post_raw(route, body), do: route |> authorized() |> post(path(route.name), body)
+
+  defp call_unreadable(route) do
+    route
+    |> authorized()
+    |> Plug.Adapters.Test.Conn.conn(:post, path(route.name), "")
+    |> Map.update!(:adapter, fn {_adapter, state} -> {UnreadableBody, state} end)
+    |> @endpoint.call(@endpoint.init([]))
+  end
 
   defp authorized(route) do
     build_conn()
@@ -316,12 +332,7 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
       free.(post_raw(route, "[]"), 400)
       free.(post_raw(route, String.duplicate("x", 33 * 1024 * 1024)), 413)
 
-      route
-      |> authorized()
-      |> Plug.Adapters.Test.Conn.conn(:post, path(route.name), "")
-      |> Map.update!(:adapter, fn {_adapter, state} -> {UnreadableBody, state} end)
-      |> @endpoint.call(@endpoint.init([]))
-      |> free.(400)
+      free.(call_unreadable(route), 400)
 
       if route.name == :responses,
         do: free.(post_raw(route, ~s({"previous_response_id":"resp_0"})), 400)
@@ -368,6 +379,144 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
       conn = call(%{route | name: name})
       if ending == :complete, do: assert({conn.status, conn.resp_body} == {200, body}, label)
       assert guard_count(route.agent) == count, label
+    end
+  end
+  # ── An agent that waits, after too many failed calls ──────────────────
+
+  # `count` calls for the agent's own work, which tell nobody.
+  defp fail_calls(route, count, answer) do
+    gateway_answers(answer)
+    for _ <- 1..count, do: call(route, "own work")
+    assert gateway_calls() == count
+  end
+
+  defp down(name),
+    do:
+      "#{name} couldn't reply to this message.\n" <>
+        "#{name} can't reply right now: the model service is down."
+
+  # Codex: an empty, finished turn. Claude Code: a 503 it does not retry.
+  defp assert_waiting_answer(%{name: :responses}, conn) do
+    assert conn.status == 200
+    assert get_resp_header(conn, "x-should-retry") == []
+    assert ["text/event-stream" <> _] = get_resp_header(conn, "content-type")
+    assert [created, completed] = String.split(conn.resp_body, "\n\n", trim: true)
+    assert "event: response.created\n" <> _ = created
+    assert "event: response.completed\ndata: " <> json = completed
+
+    assert %{
+             "output" => [],
+             "status" => "completed",
+             "metadata" => %{"burrow_refusal" => "gateway_provider_unavailable"}
+           } = Jason.decode!(json)["response"]
+  end
+
+  defp assert_waiting_answer(_route, conn) do
+    assert get_resp_header(conn, "x-should-retry") == ["false"]
+    assert get_resp_header(conn, "retry-after") == []
+
+    assert json_response(conn, 503) == %{
+             "type" => "error",
+             "error" => %{"type" => "api_error", "message" => "The model service is down."}
+           }
+  end
+
+  test "a loop of failing calls stops at the limit and goes on by itself", %{owner: owner} do
+    for route <- routes(owner) do
+      guard!(max_failed: 5)
+      before = Repo.reload!(route.agent)
+      fail_calls(route, 5, error(500, "internal"))
+
+      for _ <- 1..20, do: assert_waiting_answer(route, call(route))
+      assert gateway_calls() == 0
+      assert Repo.reload!(route.agent) == before
+
+      move_clock!(180)
+      gateway_works()
+      # Successful calls are not failed ones: more than the limit of them.
+      for _ <- 1..8, do: assert(call(route).status == 200)
+      assert gateway_calls() == 8
+    end
+  end
+
+  test "a waiting agent: each person reads one line, and no gateway call is made", %{
+    owner: owner
+  } do
+    for route <- routes(owner) do
+      guard!(max_failed: 5)
+      fail_calls(route, 5, error(502, "provider_error"))
+
+      waiting = for _ <- 1..3, do: waiting_message!(route.agent)
+
+      for _ <- 1..2, {_space, message} <- waiting do
+        assert_waiting_answer(route, call(route, channel_tag(message)))
+      end
+
+      assert gateway_calls() == 0
+
+      for {space, message} <- waiting do
+        assert told(space) == [message.id]
+        assert [%{content: content}] = notices(space)
+        assert content == down(route.agent.name)
+        refute content =~ ~r/paused|spending/
+      end
+    end
+  end
+
+  test "a message still queued behind a refused call gets no line, and is answered later", %{
+    owner: owner
+  } do
+    for route <- routes(owner) do
+      guard!(max_failed: 5)
+      fail_calls(route, 5, error(500, "internal"))
+      {space, message} = waiting_message!(route.agent)
+      {queued_space, queued} = waiting_message!(route.agent)
+
+      assert_waiting_answer(route, call(route, channel_tag(message)))
+      assert told(space) == [message.id]
+      assert told(queued_space) == []
+
+      # A body that cannot be read names nobody.
+      assert_waiting_answer(route, call_unreadable(route))
+      assert told(queued_space) == []
+
+      move_clock!(180)
+      gateway_works()
+      assert call(route, channel_tag(queued)).status == 200
+      assert gateway_calls() == 1
+      assert told(queued_space) == []
+    end
+  end
+
+  test "calls refused for want of credits: the wait says so, not that the service is down", %{
+    owner: owner
+  } do
+    for route <- routes(owner) do
+      guard!(max_failed: 5)
+      fail_calls(route, 5, error(402, "out_of_credits"))
+      {space, message} = waiting_message!(route.agent)
+
+      conn = call(route, channel_tag(message))
+      assert conn.status == if(route.name == :messages, do: 402, else: 200)
+      assert gateway_calls() == 0
+      name = route.agent.name
+
+      assert [%{content: content}] = notices(space)
+
+      assert content ==
+               "#{name} couldn't reply to this message.\n" <>
+                 "#{name} can't reply: this install has no agent credits left. Ask an admin."
+    end
+  end
+
+  test "an agent both paused and waiting reads as paused", %{owner: owner} do
+    for route <- routes(owner) do
+      guard!(max_failed: 1)
+      fail_calls(route, 1, error(500, "internal"))
+      {:ok, _} = AgentGuard.trip(route.agent, "requests")
+      {space, message} = waiting_message!(route.agent)
+      call(route, channel_tag(message))
+      assert [%{metadata: %{"cause" => "agent_paused"}}] = notices(space)
     end
   end
 end
