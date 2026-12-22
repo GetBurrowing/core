@@ -28,7 +28,7 @@ const SESSION = "suite-agent";
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** What each case makes Claude do. `idle` ones are NOT working: they show what a finished turn looks like. */
-const CASES: Record<string, { what: string; idle?: boolean }> = {
+const CASES: Record<string, { what: string; idle?: boolean; later?: boolean }> = {
   FIRSTTOKEN: { what: "the provider sends nothing until the end" },
   OVERLOADED: { what: "529 on every request, no x-should-retry" },
   UNAVAILABLE: { what: "503 on every request, no x-should-retry" },
@@ -36,7 +36,8 @@ const CASES: Record<string, { what: string; idle?: boolean }> = {
   THINKING: { what: "one thinking block, no new text" },
   BASH: { what: "a silent shell command" },
   MCP: { what: "a long call to an MCP tool" },
-  SUBAGENT: { what: "a sub-agent running a silent command" },
+  // `later`: Claude answers at once and goes on waiting for the sub-agent.
+  SUBAGENT: { what: "a sub-agent running a silent command", later: true },
   BACKGROUND: { what: "the turn is over, a background shell still runs", idle: true },
 };
 
@@ -130,7 +131,7 @@ function serveApi(): void {
         case "MCP":
           return answer([{ type: "tool_use", name: "mcp__slow__wait", input: {} }]);
         case "SUBAGENT":
-          return answer([{ type: "tool_use", name: agent, input: { description: "wait a while", prompt: "RUN_BASH", subagent_type: "general-purpose", run_in_background: false } }]);
+          return answer([{ type: "tool_use", name: agent, input: { description: "wait a while", prompt: "RUN_BASH", subagent_type: "general-purpose" } }]);
         case "BACKGROUND":
           return shell({ run_in_background: true });
         default:
@@ -167,7 +168,7 @@ function sh(argv: string[]): string {
 const capture = () => sh(["tmux", "capture-pane", "-p", "-t", `=${SESSION}:`]);
 
 async function measure(name: string, home: string): Promise<boolean> {
-  const { what, idle } = CASES[name]!;
+  const { what, idle, later } = CASES[name]!;
   const work = `${home}/work`;
   const env = { ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: API, ANTHROPIC_MODEL: "claude-sonnet-4-5", DISABLE_AUTOUPDATER: "1", BASH_MAX_TIMEOUT_MS: "7200000", MCP_TOOL_TIMEOUT: "7200000" };
   const claude = ["claude", "--dangerously-skip-permissions", "--mcp-config", `${home}/mcp.json`];
@@ -178,7 +179,7 @@ async function measure(name: string, home: string): Promise<boolean> {
   await sleep(500);
   sh(["tmux", "send-keys", "-t", `=${SESSION}:`, "Enter"]);
   // A turn that ends in the background case first has to end; the others are on screen after a moment.
-  await sleep(idle ? 15_000 : 1500);
+  await sleep(idle ? 15_000 : 300);
   const started = Date.now();
   let previous = capture();
   let since = started;
@@ -190,7 +191,7 @@ async function measure(name: string, home: string): Promise<boolean> {
     await sleep(Math.max(0, started + i * 1000 - Date.now()));
     const now = capture();
     // The turn is over once Claude says so: the case's answer, or its giving up on the provider.
-    if (!idle && (/Finished\./.test(now) || (/API Error/.test(now) && !/retry/i.test(now)))) {
+    if (!idle && !later && (/Finished\./.test(now) || (/API Error/.test(now) && !/retry/i.test(now)))) {
       ended = `; the turn ended after ${i} s`;
       break;
     }

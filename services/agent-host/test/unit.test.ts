@@ -1551,7 +1551,7 @@ describe("no engine starts before Burrow answers (core task 01a29e5b)", () => {
 
   test("the state file: 0600, since kept while the state stays, a plain file only", () => {
     const dir = mkdtempSync(join(tmpdir(), "tools-state-"));
-    const file = join(dir, "a/b/suite-agent.tools.json");
+    const file = join(dir, "a/b/suite-agent.burrow-tools.json");
     writeToolsState(file, null);
     writeToolsState(file, "waiting", new Date(1000));
     writeToolsState(file, "waiting", new Date(2000));
@@ -1740,7 +1740,8 @@ describe("one more look after a Claude start (core task 01a29e5b)", () => {
   });
 
   test("an older core restarts nobody", async () => {
-    for (const baseline of [undefined, null]) {
+    // One that never said, and one that stopped saying (core went back to an older version).
+    for (const baseline of [undefined, null, "listed-0"]) {
       const w = world();
       w.baseline = baseline;
       w.core.listed = undefined;
@@ -1786,9 +1787,9 @@ describe("one more look after a Claude start (core task 01a29e5b)", () => {
   });
 
   test("waiting for the first token with reduced motion is not restarted", async () => {
-    // Measured on 2.1.354: no clock for the first 16 s, one still screen. Here it stands still 25 s at a time.
+    // Measured on 2.1.354: no clock for the first 16 s, one still screen. Here it stands still twice that long, again and again.
     const w = world();
-    w.screen = (t) => `Working (${Math.floor(t / 25_000)})`;
+    w.screen = (t) => `Working (${Math.floor(t / 32_000)})`;
     await w.run(60 * MINUTE);
     expect([w.launches, w.ended, w.states]).toEqual([1, 0, ["missing"]]);
   });

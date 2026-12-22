@@ -17,7 +17,7 @@
  *   anything else   a burrow-cli without the verb, or nothing to ask with:
  *                   start, as before this task
  *
- * THE STATE FILE, `<state>/burrow/sessions/suite-agent.tools.json` in the
+ * THE STATE FILE, `<state>/burrow/sessions/suite-agent.burrow-tools.json` in the
  * agent's home (0600, `{state, since}`; burrow-cli's src/tools_ready.ts has
  * the same shape, and `burrow pi` writes it too when it restarts its engine):
  *

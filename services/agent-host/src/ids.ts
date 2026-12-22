@@ -84,9 +84,9 @@ export function statusFile(agentId: string): string {
   return `${homeDir(agentId)}/.local/state/burrow/sessions/${SESSION}.status.json`;
 }
 
-/** What burrow_ready.ts and `burrow pi` say about Burrow's tools for this agent (`{state, since}`), beside the status file. */
+/** What burrow_ready.ts and `burrow pi` say about Burrow's tools for this agent (`{state, since}`), beside the status file. Not `${SESSION}.tools.json`: `burrow watch` keeps its own snapshot there. */
 export function toolsStateFile(agentId: string): string {
-  return `${homeDir(agentId)}/.local/state/burrow/sessions/${SESSION}.tools.json`;
+  return `${homeDir(agentId)}/.local/state/burrow/sessions/${SESSION}.burrow-tools.json`;
 }
 
 /** burrow-cli's channel file for this agent's session: whether the channel joined, and the channel server's pid. */

@@ -42,8 +42,12 @@
 import { readFileSync, readdirSync, readlinkSync } from "node:fs";
 import { askBurrow, type ListedAt, type ToolsAnswer, type ToolsState } from "./burrow_ready.ts";
 
-/** How long the screen must stand still. More than twice the longest pause measured on a working Claude. */
-export const QUIET_MS = 30_000;
+/**
+ * How long the screen must stand still. More than twice the longest pause
+ * measured on a working Claude: 16 s, waiting for a first token with reduced
+ * motion set (2.1.354 shows no clock for that long).
+ */
+export const QUIET_MS = 40_000;
 export const CAPTURE_EVERY_MS = 1_000;
 /** How long the channel server is stopped before Claude is ended. */
 export const SETTLE_MS = 10_000;
@@ -146,7 +150,7 @@ export class SecondLook {
   private finish(): "keep" {
     this.done = true;
     this.io.writeState(null);
-    if (this.missing) this.io.log("Claude Code has listed Burrow's tools");
+    if (this.missing) this.io.log("Claude Code is no longer missing Burrow's tools");
     return "keep";
   }
 
@@ -160,8 +164,7 @@ export class SecondLook {
       this.readySince = null;
       return "keep";
     }
-    // An older core does not say: nothing is known, so nothing is done.
-    if (answer.listedAt === undefined) return this.finish();
+    // Listed since the launch. Or a core that stopped saying (undefined): nothing is known, so nothing is done.
     if (answer.listedAt !== null && answer.listedAt !== this.baseline) return this.finish();
     const now = io.now();
     this.readySince ??= now;
