@@ -48,7 +48,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
   import Ecto.Query, only: [from: 2]
 
   alias Platform.Agents.Agent
-  alias Platform.Hosting.AgentUsage
+  alias Platform.Hosting.{AgentGuard, AgentUsage}
   alias Platform.Repo
   alias PlatformWeb.AgentUsageCopy, as: Copy
 
@@ -131,6 +131,11 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
   end
 
   defp by_agent(_), do: []
+
+  defp paused_line(agent) do
+    reason = %{"reason" => AgentGuard.paused_reason(agent)}
+    Copy.refusal(:agent_paused, agent.name, :admin, reason).text
+  end
 
   attr :panel, :map, required: true
 
@@ -327,7 +332,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             :for={agent <- @panel.paused}
             class="flex items-center justify-between gap-4 text-sm text-base-content"
           >
-            <span>{Copy.refusal(:agent_paused, agent.name, :admin).text}</span>
+            <span>{paused_line(agent)}</span>
             <button
               type="button"
               phx-click="agent_usage_resume"

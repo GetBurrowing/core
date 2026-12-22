@@ -115,6 +115,11 @@ defmodule Platform.Hosting.AgentGuard do
     match?(%{"usage" => %{"paused_at" => at}} when is_binary(at), metadata || %{})
   end
 
+  @doc "Why the guard paused `agent`: `\"spend\"`, `\"requests\"`, or nil when it is not known."
+  @spec paused_reason(Agent.t() | nil) :: String.t() | nil
+  def paused_reason(%Agent{metadata: %{"usage" => %{"paused_reason" => reason}}}), do: reason
+  def paused_reason(_agent), do: nil
+
   @doc """
   Admit one relay call for `agent`, BEFORE any gateway call: `{:ok, call}`, or
   `{:error, :agent_paused}` when it is paused or this call takes it over

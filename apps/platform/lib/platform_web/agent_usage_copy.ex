@@ -309,8 +309,8 @@ defmodule PlatformWeb.AgentUsageCopy do
   The chat refusal line for `cause`, agent `name`, by role:
   `%{text: String.t(), action: atom() | nil}`. `ctx` carries what the
   notice recorded when it was posted: `limit_millicredits` and
-  `at_ceiling` (for `monthly_cap_reached`), and the guard's numbers for
-  `agent_paused`. Members never see an amount.
+  `at_ceiling` (for `monthly_cap_reached`), and the guard's numbers and
+  `reason` ("spend" or "requests") for `agent_paused`. Members never see an amount.
   """
   @spec refusal(atom(), String.t(), :admin | :member, map()) :: %{
           text: String.t(),
@@ -381,24 +381,34 @@ defmodule PlatformWeb.AgentUsageCopy do
   def refusal(:price_not_configured, name, :member, _ctx),
     do: line("#{name} can't reply: its model isn't available right now.", nil)
 
+  # The guard pauses for spend or for too many requests. Only a pause that is
+  # known to be for spend may name credits.
   def refusal(:agent_paused, name, :admin, ctx) do
-    max = ctx["max_millicredits"] || guard(:max_millicredits)
-    minutes = div(ctx["window_s"] || guard(:window_s), 60)
-
     %{
-      text: "#{name} is paused: it used more than #{credits(max)} in #{minutes} minutes.",
+      text: paused_line(name, ctx),
       action: :resume,
       note: "If it keeps happening, check what #{name} is doing."
     }
   end
 
-  def refusal(:agent_paused, name, :member, _ctx),
+  def refusal(:agent_paused, name, :member, %{"reason" => "spend"}),
     do: line("#{name} is paused for spending too fast. Ask an admin to resume it.", nil)
+
+  def refusal(:agent_paused, name, :member, _ctx),
+    do: line("#{name} is paused. Ask an admin to resume it.", nil)
 
   def refusal(_cause, name, _role, _ctx),
     do: line("Something went wrong before #{name} could reply.", nil)
 
   defp line(text, action), do: %{text: text, action: action, note: nil}
+
+  defp paused_line(name, %{"reason" => "spend"} = ctx) do
+    max = ctx["max_millicredits"] || guard(:max_millicredits)
+    minutes = div(ctx["window_s"] || guard(:window_s), 60)
+    "#{name} is paused: it used more than #{credits(max)} in #{minutes} minutes."
+  end
+
+  defp paused_line(name, _ctx), do: "#{name} is paused."
 
   defp guard(key), do: Platform.Hosting.AgentGuard.config()[key]
 
