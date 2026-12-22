@@ -17,7 +17,8 @@ defmodule PlatformWeb.AgentLlmRelayTest do
 
     * run the guard after the gateway call -> "a paused agent's call makes
       zero gateway calls" goes red;
-    * skip the model rewrite -> "the relay pins the agent's model" goes red.
+    * skip the model rewrite -> "the relay pins the agent's model" and "an
+      agent sold Opus 5.5 that asks for Opus 5.6 ..." go red.
   """
   use PlatformWeb.ConnCase, async: false
 
@@ -186,6 +187,30 @@ defmodule PlatformWeb.AgentLlmRelayTest do
                calls()
 
       assert Jason.decode!(body)["model"] == "fake-claude"
+    end
+
+    # Task 01a29a85: Claude Code 2.1.354's own Opus is 5.6, which is not sold.
+    # The start env names the sold model under every alias; this is what holds
+    # when a request asks for another model anyway.
+    test "an agent sold Opus 5.5 that asks for Opus 5.6 reaches the gateway as Opus 5.5",
+         %{conn: conn, agent: agent, key: key} do
+      agent
+      |> Ecto.Changeset.change(
+        metadata: put_in(agent.metadata, ["usage", "model"], "claude-opus-5-5")
+      )
+      |> Platform.Repo.update!()
+
+      conn =
+        post_messages(conn, key, %{
+          "model" => "claude-opus-5-6",
+          "max_tokens" => 1024,
+          "stream" => true,
+          "messages" => [%{"role" => "user", "content" => "hi"}]
+        })
+
+      assert conn.status == 200
+      assert [{:gateway_call, _, _, _, body}] = calls()
+      assert Jason.decode!(body)["model"] == "claude-opus-5-5"
     end
 
     test "a non-streamed answer's usage is tapped too", %{conn: conn, agent: agent, key: key} do

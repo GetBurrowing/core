@@ -1,0 +1,146 @@
+# Claude Code 2.1.354 `claude auth login`, measured 2026-12-21 (task 01a29a85 stage 2).
+# Throwaway node:22 container, npm i @anthropic-ai/claude-code@2.1.354, online, fresh HOME per case,
+# no account, NO login completed. Codes typed were made up; every one was refused.
+# Every sign-in URL's query is replaced with [redacted] and the HOME paths with one name; nothing else
+# in the CLI's own output is edited. Lines in (parentheses) are the measuring script's.
+# stdin and stdout are plain pipes in every case (no tty).
+
+=== claude --version
+2.1.354 (Claude Code)
+exit=0
+=== claude auth login --help
+Usage: claude auth login [options]
+
+Sign in to your Anthropic account
+
+Options:
+  --claudeai       Use Claude subscription (default)
+  --console        Use Anthropic Console (API usage billing) instead of Claude
+                   subscription
+  --email <email>  Fill in the email address on the login page
+  -h, --help       Display help for command
+  --sso            Log in with SSO
+exit=0
+=== claude auth status --json (fresh)
+{
+  "loggedIn": false,
+  "authMethod": "none",
+  "apiProvider": "firstParty",
+  "analyticsDisabled": false,
+  "projectsDirectory": "/tmp/freshhome/.claude/projects",
+  "configDirectory": "/tmp/freshhome/.claude",
+  "loginExpiresAt": null,
+  "consoleProfileSignInOffered": true,
+  "consoleProfileSignInFirst": true
+}
+exit=1
+=== PIPE 1: a code without '#', then SIGTERM
+Opening browser to sign in…
+If the browser didn't open, visit:
+https://claude.ai/oauth/authorize?[redacted]
+Paste code here if prompted > That doesn't look like the full code. Copy all of it, including the # in the middle.
+(after a line: still waiting)
+(SIGTERM: exit 143 after 0.1 s)
+--- status after
+{
+  "loggedIn": false,
+  "authMethod": "none",
+  "apiProvider": "firstParty",
+  "analyticsDisabled": false,
+  "projectsDirectory": "/tmp/freshhome/.claude/projects",
+  "configDirectory": "/tmp/freshhome/.claude",
+  "loginExpiresAt": null,
+  "consoleProfileSignInOffered": true,
+  "consoleProfileSignInFirst": true
+}
+exit=1
+=== PIPE 2: a made-up code#state
+Opening browser to sign in…
+If the browser didn't open, visit:
+https://claude.ai/oauth/authorize?[redacted]
+Paste code here if prompted > Couldn't log in: That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code.
+(after a line: ended, exit 1)
+(ended by itself, exit 1)
+--- status after
+{
+  "loggedIn": false,
+  "authMethod": "none",
+  "apiProvider": "firstParty",
+  "analyticsDisabled": false,
+  "projectsDirectory": "/tmp/freshhome/.claude/projects",
+  "configDirectory": "/tmp/freshhome/.claude",
+  "loginExpiresAt": null,
+  "consoleProfileSignInOffered": true,
+  "consoleProfileSignInFirst": true
+}
+exit=1
+=== PIPE 3: a made-up code#state and stdin closed at once (what submit does)
+Opening browser to sign in…
+If the browser didn't open, visit:
+https://claude.ai/oauth/authorize?[redacted]
+Paste code here if prompted > Couldn't log in: That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code.
+(ended by itself, exit 1)
+--- status after
+{
+  "loggedIn": false,
+  "authMethod": "none",
+  "apiProvider": "firstParty",
+  "analyticsDisabled": false,
+  "projectsDirectory": "/tmp/freshhome/.claude/projects",
+  "configDirectory": "/tmp/freshhome/.claude",
+  "loginExpiresAt": null,
+  "consoleProfileSignInOffered": true,
+  "consoleProfileSignInFirst": true
+}
+exit=1
+=== PIPE 4: stdin closed (EOF) while waiting, then SIGTERM
+Opening browser to sign in…
+If the browser didn't open, visit:
+https://claude.ai/oauth/authorize?[redacted]
+Paste code here if prompted > 
+(12 s after EOF: still waiting)
+(SIGTERM: exit 143 after 0.1 s)
+--- status after
+{
+  "loggedIn": false,
+  "authMethod": "none",
+  "apiProvider": "firstParty",
+  "analyticsDisabled": false,
+  "projectsDirectory": "/tmp/freshhome/.claude/projects",
+  "configDirectory": "/tmp/freshhome/.claude",
+  "loginExpiresAt": null,
+  "consoleProfileSignInOffered": true,
+  "consoleProfileSignInFirst": true
+}
+exit=1
+=== PIPE 5: SIGTERM while waiting
+Opening browser to sign in…
+If the browser didn't open, visit:
+https://claude.ai/oauth/authorize?[redacted]
+Paste code here if prompted > 
+(SIGTERM: exit 143 after 0.2 s)
+--- status after
+{
+  "loggedIn": false,
+  "authMethod": "none",
+  "apiProvider": "firstParty",
+  "analyticsDisabled": false,
+  "projectsDirectory": "/tmp/freshhome/.claude/projects",
+  "configDirectory": "/tmp/freshhome/.claude",
+  "loginExpiresAt": null,
+  "consoleProfileSignInOffered": true,
+  "consoleProfileSignInFirst": true
+}
+exit=1
+=== claude auth logout (not logged in)
+Successfully logged out from your Anthropic account.
+exit=0
+
+# What this shows, against 2.1.295 (claude-auth-login-2.1.295.txt):
+#  - A PLAIN PIPE STILL WORKS. The URL is now on the line AFTER "visit:", and its
+#    page is https://claude.ai/oauth/authorize (was https://claude.com/cai/oauth/authorize).
+#  - A line without '#' is still asked for again, with new words. A made-up code#state still exits 1, with
+#    new words; with no route to Anthropic they are "Couldn't log in: Request failed with status code ..."
+#    instead (planning, offline). Nothing reads either text: `claude auth status --json` decides.
+#  - EOF on stdin still does not end it; SIGTERM still does, at once (exit 143).
+#  - `claude auth status --json` keeps loggedIn and authMethod and adds fields; `auth logout` is unchanged.

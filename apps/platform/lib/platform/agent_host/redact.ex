@@ -32,7 +32,9 @@ defmodule Platform.AgentHost.Redact do
   @login_markers [
     "Select login method",
     "Paste code here",
+    # Claude Code up to 2.1.295, then 2.1.354.
     "Browser didn't open? Use the url below to sign in",
+    "Browser didn't open? Use the URL below to sign in",
     "/oauth/authorize",
     "/oauth/code/callback",
     "Detected a custom API key in your environment"

@@ -24,8 +24,9 @@ Runs a Burrow install's native agents (core task 01a10322). TypeScript on bun.
 - Claude subscription login (core task 01a1b365, `src/claude_login.ts`;
   until then this daemon never handled a Claude login code). On
   `agent.claude_login_start` it runs the agent's own `claude auth login` as
-  the agent, over a plain pipe (measured on 2.1.295: no tty is needed), and
-  answers with the claude.com sign-in URL in that ref'd reply only. On
+  the agent, over a plain pipe (measured on 2.1.295 and 2.1.354: no tty is
+  needed), and answers with the claude.ai or claude.com sign-in URL in that
+  ref'd reply only. On
   `agent.claude_login_code` it writes the owner's pasted code to that child's
   stdin and nowhere else (no argv, no log, no tmux, no status file), lets
   `claude auth status --json` decide, and on `ok` restarts the agent's unit.
@@ -49,6 +50,61 @@ Runs a Burrow install's native agents (core task 01a10322). TypeScript on bun.
   image update or a container restart needs no owner action. Who may open the
   terminal is core's decision alone (TerminalViewChannel, on the runtime's
   current owner).
+
+## Which model a Claude agent runs on (core task 01a29a85)
+
+A resumed Claude Code session keeps the model it was on, so a new
+`CLAUDE_CODE_VERSION` with a newer default model does not move an existing
+agent by itself. At every start the runner decides `--model`
+(`src/claude_model.ts`), in this order:
+
+1. `ANTHROPIC_MODEL` is set (an agent on Burrow credits): no argument.
+2. `ANTHROPIC_MODEL` is set in the `env` block of any Claude Code settings file
+   below: that is somebody's choice, so no argument. In Claude Code 2.1.354 it
+   beats a saved `model` in every file, and `--model` would beat it. An `env`
+   that is not an object, or a value that is not a string, counts as a choice.
+3. A `model` saved in a settings file is somebody's choice. The first of these
+   that has one decides: `/etc/claude-code/managed-settings.json`,
+   `<work dir>/.claude/settings.local.json`, `<work dir>/.claude/settings.json`,
+   `~/.claude/settings.json`. It is passed as `--model <that value>`, because a
+   resumed conversation otherwise stays on the model of its last turn and
+   ignores a choice nobody has used yet. An alias (`opus`, `sonnet`, ...) so
+   means today's release of that family. A full model id is passed only when
+   it is in `KNOWN_MODELS` (`src/claude_model.ts`): the ids the pinned Claude
+   Code knows and does not call retired or about to retire. Any other value is
+   not passed.
+4. Any of those files cannot be read or parsed: no argument.
+5. Otherwise `--model default`: the agent follows Claude Code's default. This
+   includes an agent on the install's starter allowance.
+
+The rule is one line in the agent's journal at each start. To list the agents a
+saved choice keeps on an Opus 5.5 id:
+
+    journalctl -u 'burrow-agent@*' -g 'left alone \(claude-opus-5-5'
+
+A line that also says `passed at launch` means the agent was started on that
+model. The line names the file, says when the model came from its `env` block, and
+gives the model when it is a plain Claude model name. Any other value reads
+`unrecognised value`; nothing else in the file is printed.
+
+- **When `CLAUDE_CODE_VERSION` changes**, read `KNOWN_MODELS` again from the new
+  CLI and set `KNOWN_MODELS_VERSION`; a test fails until both match.
+- **A saved id that is not passed** (`not one this host passes`) is up to Claude
+  Code: a new conversation uses it, and a resumed one stays on the model of its
+  last turn. Passing an unknown or retired id would make every turn of a
+  resumed agent fail.
+- To follow the default again, type `/model default` in the agent's terminal.
+  That removes the saved `model`. An `ANTHROPIC_MODEL` in an `env` block has to
+  be removed from its file.
+- **Known limit:** a model picked for one session only, without saving it, is
+  not visible to the host. That agent returns to the default at its next
+  restart. Settings Claude Code gets from elsewhere (`managed-settings.d`, an
+  organisation's remote settings) are not read either, their `env` included.
+  An empty `ANTHROPIC_MODEL` in one file hides a lower file's value from Claude
+  Code; the host still counts the lower one as a choice and passes nothing.
+- **Enterprise logins:** by the 2.1.354 changelog, an Enterprise login may stay
+  on Opus 5.5 until its administrator allows Opus 5.6, whatever the argument.
+  Read the model an agent's next turn really ran on before calling it moved.
 
 ## The sandboxed harness: `openai_compatible` (core task 01a2337d)
 

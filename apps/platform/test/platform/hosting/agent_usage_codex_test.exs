@@ -202,9 +202,13 @@ defmodule Platform.Hosting.AgentUsageCodexTest do
       assert NativeLogin.start_env(agent) |> Map.keys() |> Enum.sort() == [
                "ANTHROPIC_API_KEY",
                "ANTHROPIC_BASE_URL",
+               "ANTHROPIC_DEFAULT_FABLE_MODEL",
                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+               "ANTHROPIC_DEFAULT_OPUS_MODEL",
+               "ANTHROPIC_DEFAULT_SONNET_MODEL",
                "ANTHROPIC_MODEL",
                "ANTHROPIC_SMALL_FAST_MODEL",
+               "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
                "ENABLE_TOOL_SEARCH"
              ]
     end

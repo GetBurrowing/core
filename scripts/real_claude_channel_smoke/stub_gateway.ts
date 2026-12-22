@@ -30,7 +30,7 @@
  * token counts, the request's anthropic-beta values, anthropic-version,
  * user-agent, which auth it carried (never the value), tool types and names,
  * how many tools are deferred (`defer_loading: true`), the body size in
- * bytes, and the channel message ids the request carried. Never a key, never message
+ * bytes, the request's max_tokens, and the channel message ids the request carried. Never a key, never message
  * text. The smoke's `ledger.redacted.jsonl` is this, minus timestamps and ids.
  *
  * Env: STUB_PORT, STUB_LEDGER, STUB_LINK_TOKEN (the bearer the link must
@@ -246,6 +246,8 @@ function requestFacts(req: Request, body: Record<string, unknown>, raw: string) 
     // ENABLE_TOOL_SEARCH, and the request body's size in bytes.
     deferred_tool_count: tools.filter((t) => t?.defer_loading === true).length,
     body_bytes: Buffer.byteLength(raw),
+    // Task 01a29bbf: what the usage gateway sizes a request's hold from.
+    max_tokens: typeof body.max_tokens === "number" ? body.max_tokens : null,
     tool_types: [...new Set(tools.map((t) => (typeof t?.type === "string" ? t.type : "custom")))].sort(),
     tool_names: tools.map((t) => t?.name).filter((n): n is string => typeof n === "string").sort(),
     stream: body.stream === true,
