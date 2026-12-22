@@ -7,7 +7,7 @@
 #   scripts/agent-guard-outage-e2e.sh [--case N]... [--ref REF]
 #       [--elixir-image IMAGE] [--mix-cache DIR] [--core-build DIR] [--out DIR]
 #
-#   --case N              1 to 5, or hang; repeatable; default 1 to 5
+#   --case N              1 to 5, silent or unreachable; repeatable; default 1 to 5
 #   --ref REF             test core at this commit instead of HEAD, with this
 #                         checkout's rig and agent host (for the control on main)
 #   --elixir-image IMAGE  Elixir 1.20 / OTP 28 with git, CA certificates and a C
@@ -31,8 +31,9 @@
 #      1000 failed calls, then 180 s. 4 to 9 min.
 #   4. 61 successful calls in a minute still pause the agent, on both routes.
 #   5. Real Claude Code against an agent that waits.
-#   hang  A measurement: the gateway takes every request and never answers. When
-#      does a Codex user read a line, and after how many calls? Up to 20 min.
+#   silent, unreachable   Two measurements, each on its own: the gateway takes
+#      every request and never answers (35 min), or no connection to it is ever
+#      made (12 min). When does a Codex user read a line, after how many calls?
 #
 # RUN IT AGAIN when CODEX_VERSION, CLAUDE_CODE_VERSION or BURROW_CLI_REF in
 # services/agent-host/versions.env changes: the limit's size and what people read
@@ -51,7 +52,8 @@
 # the call the admin page makes, not a click.
 #
 # Everything runs in containers on a network of its own with a throwaway
-# Postgres; the providers' names lead to 127.0.0.1 in the agents' container.
+# Postgres; the providers' names lead to 127.0.0.1 in the agents' container, where
+# a small stand-in tells Claude Code that channels are switched on.
 # All of it is removed at the end, except the logs. Needs podman, and the
 # network for the image's tools and the agents' channel plugin.
 set -euo pipefail
@@ -74,7 +76,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ ${#CASES[@]} -gt 0 ] || CASES=(1 2 3 4 5)
-for c in "${CASES[@]}"; do case "$c" in [1-5]|hang) ;; *) echo "--case is 1 to 5, or hang" >&2; exit 2 ;; esac; done
+for c in "${CASES[@]}"; do case "$c" in [1-5]|silent|unreachable) ;; *) echo "--case is 1 to 5, silent or unreachable" >&2; exit 2 ;; esac; done
 command -v podman >/dev/null || { echo "podman is required" >&2; exit 2; }
 SHA="$(git -C "$ROOT" rev-parse --verify "$REF^{commit}")"
 CORE_KEY="$(git -C "$ROOT" rev-parse "$SHA:apps")"
@@ -109,7 +111,7 @@ say "core under test: $SHA ($REF)"
 say "the rig itself:  $(git -C "$ROOT" rev-parse HEAD)$([ -z "$(git -C "$ROOT" status --porcelain -- scripts)" ] || echo ' plus uncommitted changes'), agent host tree $AH_TREE"
 say "cases: ${CASES[*]}; load $(load)"
 git -C "$ROOT" archive HEAD services/agent-host | tar -x -C "$WORK/ah"
-cp "$ROOT/scripts/agent_guard_outage_e2e/core_rig.exs" "$WORK/rig/"
+cp "$ROOT"/scripts/agent_guard_outage_e2e/{core_rig.exs,anthropic_flags.ts} "$WORK/rig/"
 
 say "building the agent host's image"
 podman build --build-arg "AGENT_HOST_TREE=$AH_TREE" -t "localhost/$ID-ah" "$WORK/ah/services/agent-host" >"$OUT/build.log" 2>&1 ||
@@ -141,7 +143,8 @@ fi
 TOKEN="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 podman network create "$ID" >/dev/null
 podman run -d --name "$ID-pg" --network "$ID" --network-alias pg -e POSTGRES_PASSWORD=postgres "$PG_IMAGE" >/dev/null
-podman run -d --name "$ID-core" --network "$ID" --network-alias core-platform "${core_args[@]}" \
+# k8s-file: journald, the default, drops lines when core's log comes fast.
+podman run -d --log-driver k8s-file --name "$ID-core" --network "$ID" --network-alias core-platform "${core_args[@]}" \
   -e PGHOST=pg -e PGUSER=postgres -e PGPASSWORD=postgres -e PLATFORM_DEV_DATABASE=core -e PORT=4000 -e PHX_BIND_IP=0.0.0.0 \
   -e AGENT_HOST_TOKEN="$TOKEN" -e AGENT_HOST_CORE_URL=http://core-platform:4000 -e "E2E_CASES=${CASES[*]}" \
   "$ELIXIR_IMAGE" bash -c '
@@ -152,6 +155,8 @@ providers=()
 for h in api.anthropic.com platform.claude.com console.anthropic.com claude.ai claude.com api.openai.com auth.openai.com chatgpt.com; do providers+=(--add-host "$h:127.0.0.1"); done
 podman run -d --name "$ID-ah" --network "$ID" --systemd=always "${providers[@]}" \
   -e AGENT_HOST_TOKEN="$TOKEN" -e BURROW_CORE_URL=http://core-platform:4000 "localhost/$ID-ah" >/dev/null
+podman cp "$WORK/rig/anthropic_flags.ts" "$ID-ah:/opt/burrow/anthropic_flags.ts"
+podman exec -d "$ID-ah" bun run /opt/burrow/anthropic_flags.ts
 
 set +e
 podman logs -f "$ID-core" 2>&1 | sed -u -n 's/^E2E \{0,1\}//p' | while IFS= read -r line; do say "$line"; done

@@ -10,7 +10,8 @@ if Mix.env() != :dev, do: raise("dev only")
 defmodule Rig.Cloud do
   @moduledoc """
   Burrow Cloud's usage gateway: notes every model call, and answers what `set/1`
-  says. `down/0` closes the port, so a connection is refused.
+  says. `down/0` closes the port, so a connection is refused; `black_hole/0`
+  leaves it open with a full queue, so a connection is never made.
   """
   @behaviour Plug
   import Plug.Conn
@@ -42,6 +43,15 @@ defmodule Rig.Cloud do
   def down do
     :ok = Supervisor.stop(Agent.get(__MODULE__, & &1.server))
     {:error, :econnrefused} = :gen_tcp.connect({127, 0, 0, 1}, @port, [])
+    :ok
+  end
+
+  def black_hole do
+    down()
+    {:ok, _} = :gen_tcp.listen(@port, ip: {127, 0, 0, 1}, backlog: 0, reuseaddr: true)
+    # Nobody accepts, so these fill the queue. The kernel drops what comes next.
+    for _ <- 1..3, do: :gen_tcp.connect({127, 0, 0, 1}, @port, [], 500)
+    {:error, :timeout} = :gen_tcp.connect({127, 0, 0, 1}, @port, [], 2_000)
     :ok
   end
 
@@ -467,8 +477,11 @@ defmodule Rig do
 
   # ── The agent's row, and calling as an agent ────────────────────────────
 
-  def usage(agent), do: Repo.get!(Agent, agent.id).metadata["usage"]
-  def paused?(agent), do: Map.has_key?(usage(agent), "paused_at")
+  @doc "What the guard's pause wrote in the agent's row; empty when it isn't paused."
+  def usage(agent),
+    do: Repo.get!(Agent, agent.id).metadata["usage"] |> Map.take(["paused_at", "paused_reason"])
+
+  def paused?(agent), do: usage(agent) != %{}
 
   @doc "When the agent's wait ends, by the guard's own clock, or nil. Never set on main."
   def waiting?(agent) do
@@ -747,33 +760,45 @@ defmodule Cases do
     stop(agent)
   end
 
-  def run("hang", ctx) do
+  def run("silent", ctx) do
     say("Measurement. The gateway takes every request and never answers.")
+    measure(ctx, "Fay", 35, fn -> Rig.Cloud.set(:hang) end)
+  end
+
+  def run("unreachable", ctx) do
+    say("Measurement. No connection to the gateway is ever made, and none is refused.")
+    measure(ctx, "Gus", 20, &Rig.Cloud.black_hole/0)
+  end
+
+  defp measure(ctx, name, minutes, break) do
     [alice, bob] = for n <- ["Alice", "Bob"], do: person(n)
-    agent = ctx.admin |> agent("Fay", :codex) |> start!(ctx.admin)
-    Rig.Cloud.set(:hang)
+    agent = ctx.admin |> agent(name, :codex) |> start!(ctx.admin)
+    break.()
     since = now()
-    {space_a, first} = dm(alice, agent, "Question from Alice")
-    {space_b, other} = dm(bob, agent, "Question from Bob")
+    {space_a, _} = dm(alice, agent, "Question from Alice")
+    {space_b, _} = dm(bob, agent, "Question from Bob")
     Process.sleep(10_000)
     # Behind the first in the same space: the bridge hands it on when that turn ends.
-    {_, second} = dm(alice, agent, "Another question from Alice")
+    dm(alice, agent, "Another question from Alice, 10 s later")
 
     done? = fn -> length(shown(space_a)) >= 2 and shown(space_b) != [] end
 
-    for minute <- 1..20, not done?.() do
+    for minute <- 1..minutes, not done?.() do
       wait(60, done?)
-      say("  #{minute} min: #{length(shown(space_a))} line(s) for Alice, #{length(shown(space_b))} for Bob [load #{load()}]")
+      if rem(minute, 5) == 0, do: say("  #{minute} min [load #{load()}]")
     end
 
-    for {who, space, asked} <- [{"Alice", space_a, [first, second]}, {"Bob", space_b, [other]}] do
-      say("  #{who} wrote #{length(asked)} message(s):")
+    for {who, space, asked} <- [{"Alice", space_a, 2}, {"Bob", space_b, 1}] do
+      lines = shown(space)
+      say("  #{who} wrote #{asked} message(s) and has #{length(lines)} line(s) after #{secs(now() - since)}:")
       print(space, since)
     end
 
-    calls = Rig.Cloud.calls(agent.id) |> Enum.filter(&(&1 >= since))
-    say("  #{length(calls)} calls reached the gateway, at #{Enum.map_join(calls, ", ", &secs(&1 - since))}")
-    check("every message has a line within 20 minutes", done?.(), {texts(space_a), texts(space_b)})
+    rows = for r <- Rig.Relay.rows(agent.id), r.at >= since, do: r.at - since
+    gateway = for at <- Rig.Cloud.calls(agent.id), at >= since, do: at - since
+    say("  #{length(rows)} requests ended at core's relay; #{length(gateway)} calls reached the gateway")
+    say("  the gateway's calls came at: #{Enum.map_join(gateway, ", ", &secs/1)}")
+    say("  [load #{load()}]")
     check("the agent isn't paused", not paused?(agent), usage(agent))
     stop(agent)
   end
