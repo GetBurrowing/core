@@ -397,7 +397,7 @@ d("the sandboxed openai_compatible harness", () => {
     expect(await host.observe(P)).toMatchObject({ state: "crashed", detail: expect.stringContaining("is missing") });
     // CONTROL: systemd refuses a plain restart now.
     expect(sh(["systemctl", "restart", unitName(P)]).exitCode).not.toBe(0);
-    expect(text(sh(["systemctl", "show", unitName(P), "--property=Result", "--value"]).stdout).trim()).toBe("start-limit-hit");
+    expect(text(sh(["journalctl", "--unit", unitName(P), "--no-pager", "--output", "cat", "--lines", "5"]).stdout)).toContain("Start request repeated too quickly");
     await startP();
     expect((await settled()).state).toBe("ok");
     expect(await host.observe(P)).toMatchObject({ state: "running", detail: null });
