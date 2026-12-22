@@ -349,7 +349,10 @@ defmodule Platform.Agents.NativeLoginTest do
         assert Map.keys(env) |> Enum.sort() == [
                  "ANTHROPIC_API_KEY",
                  "ANTHROPIC_BASE_URL",
+                 "ANTHROPIC_DEFAULT_FABLE_MODEL",
                  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                 "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                 "ANTHROPIC_DEFAULT_SONNET_MODEL",
                  "ANTHROPIC_MODEL",
                  "ANTHROPIC_SMALL_FAST_MODEL",
                  "ENABLE_TOOL_SEARCH"
@@ -368,8 +371,19 @@ defmodule Platform.Agents.NativeLoginTest do
         assert env["ANTHROPIC_BASE_URL"] ==
                  String.trim_trailing(Platform.AgentHost.core_url(), "/") <> "/api/agents/llm"
 
-        assert env["ANTHROPIC_MODEL"] == "fake-claude"
-        assert env["ANTHROPIC_SMALL_FAST_MODEL"] == "fake-claude"
+        # Task 01a29a85: every name Claude Code reads a model from, so no
+        # alias (opus, sonnet, haiku, fable) resolves to a model not sold.
+        for name <- [
+              "ANTHROPIC_MODEL",
+              "ANTHROPIC_DEFAULT_OPUS_MODEL",
+              "ANTHROPIC_DEFAULT_SONNET_MODEL",
+              "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+              "ANTHROPIC_DEFAULT_FABLE_MODEL",
+              "ANTHROPIC_SMALL_FAST_MODEL"
+            ] do
+          assert {name, env[name]} == {name, "fake-claude"}
+        end
+
         brk? = String.starts_with?(env["ANTHROPIC_API_KEY"] || "", "brk_")
         assert brk?, "ANTHROPIC_API_KEY is not a brk_ relay key"
         assert {:ok, %{id: id}} = RelayKey.verify(env["ANTHROPIC_API_KEY"])

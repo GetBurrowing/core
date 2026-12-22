@@ -20,9 +20,10 @@ Claude Code (agent, ANTHROPIC_BASE_URL=<core>/api/agents/llm, brk_ key)
 * `NativeAgents.create/3` with `usage: :metered, model: id` records
   `agent.metadata["usage"]` and mints the agent's relay key.
 * `NativeLogin.start_env/1` gives a metered agent `ANTHROPIC_BASE_URL`,
-  `ANTHROPIC_AUTH_TOKEN` (a `brk_` key minted fresh at every start),
-  `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and
-  `ANTHROPIC_SMALL_FAST_MODEL`, and nothing else.
+  `ANTHROPIC_API_KEY` (a `brk_` key minted fresh at every start),
+  `ENABLE_TOOL_SEARCH=true`, the picked model under `ANTHROPIC_MODEL`,
+  `ANTHROPIC_SMALL_FAST_MODEL` and one `ANTHROPIC_DEFAULT_<ALIAS>_MODEL` for
+  each of `OPUS`, `SONNET`, `HAIKU` and `FABLE`, and nothing else.
 * The relay rewrites the request's `model` to the agent's chosen model, so
   cost is pinned to what the picker showed.
 

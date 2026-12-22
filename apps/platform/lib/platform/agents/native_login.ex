@@ -469,10 +469,13 @@ defmodule Platform.Agents.NativeLogin do
 
   @doc """
   A metered agent's start env: `ANTHROPIC_BASE_URL` (`<core_url>/api/agents/llm`),
-  `ANTHROPIC_API_KEY` (a fresh `brk_` relay key), and the model as
-  `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and
-  `ANTHROPIC_SMALL_FAST_MODEL`, so Claude Code's background calls use the
-  same model the owner picked. A metered Codex agent gets `CODEX_RELAY_KEY`
+  `ANTHROPIC_API_KEY` (a fresh `brk_` relay key), and the model the owner
+  picked under all six names Claude Code reads one from: `ANTHROPIC_MODEL`
+  (the main loop), `ANTHROPIC_DEFAULT_OPUS_MODEL`,
+  `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and
+  `ANTHROPIC_DEFAULT_FABLE_MODEL` (what the aliases `opus`, `sonnet`, `haiku`
+  and `fable` mean) and `ANTHROPIC_SMALL_FAST_MODEL` (background calls). See
+  "Why every alias" below. A metered Codex agent gets `CODEX_RELAY_KEY`
   (the brk_), `CODEX_RELAY_BASE_URL` (`<core_url>/api/agents/llm/openai/v1`)
   and `CODEX_RELAY_MODEL` instead (task 01a22e45). `%{}` when no key can be minted (the agent
   then waits at its login, and the relay refuses nothing it never gets).
@@ -498,6 +501,15 @@ defmodule Platform.Agents.NativeLogin do
   sits below `ANTHROPIC_API_KEY` in precedence (same page) and whose channel
   eligibility is unmeasured. Whether the prompt is cleared unattended is
   measured with the real binary in task 01a290c5 stage 3.
+
+  ## Why every alias names the sold model (task 01a29a85)
+
+  A subagent, skill or command can ask for a model by alias (`model: opus`).
+  With only `ANTHROPIC_MODEL` set, Claude Code 2.1.354 resolved `opus` to its
+  own current Opus (`claude-opus-5-6`) and built the request for that model.
+  The relay then rewrote the name to the sold model, leaving a request shaped
+  for one model and sent to another. The relay's rewrite stays: it is what
+  bounds the cost, and this only keeps the request's shape in step with it.
 
   ## Why `ENABLE_TOOL_SEARCH=true` on a metered Claude agent (task 01a2951d)
 
@@ -554,7 +566,11 @@ defmodule Platform.Agents.NativeLogin do
           "ANTHROPIC_BASE_URL" => base,
           "ANTHROPIC_API_KEY" => key,
           "ANTHROPIC_MODEL" => model,
+          # One per alias, see the @doc on `metered_env/1` (task 01a29a85).
+          "ANTHROPIC_DEFAULT_OPUS_MODEL" => model,
+          "ANTHROPIC_DEFAULT_SONNET_MODEL" => model,
           "ANTHROPIC_DEFAULT_HAIKU_MODEL" => model,
+          "ANTHROPIC_DEFAULT_FABLE_MODEL" => model,
           "ANTHROPIC_SMALL_FAST_MODEL" => model,
           # Deferred MCP tool loading, see the @doc on `metered_env/1` (task 01a2951d).
           "ENABLE_TOOL_SEARCH" => "true"

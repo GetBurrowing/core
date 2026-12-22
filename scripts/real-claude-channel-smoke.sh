@@ -32,9 +32,10 @@
 #                         one we sell; env SMOKE_MODEL also works). It reaches
 #                         Claude Code only through the agent: NativeAgents.create
 #                         stores it in metadata.usage.model and start_env/1 puts it
-#                         in ANTHROPIC_MODEL, ANTHROPIC_DEFAULT_HAIKU_MODEL and
-#                         ANTHROPIC_SMALL_FAST_MODEL, so it decides the request
-#                         shape Claude Code builds (adaptive thinking on 5.x).
+#                         in ANTHROPIC_MODEL, ANTHROPIC_SMALL_FAST_MODEL and the
+#                         ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU,FABLE}_MODEL alias
+#                         names, so it decides the request shape Claude Code builds
+#                         (adaptive thinking on 5.x).
 #   --shapes-out PATH     record /v1/messages body SHAPES (key names only, never
 #                         content or keys; stub STUB_SHAPES=1) and copy them to PATH.
 #   --seed-key-approval   DIAGNOSTIC, not the product path: pre-approve the key in
@@ -75,7 +76,11 @@
 # /v1/messages carries the advanced-tool-use-2025-11-20 beta and no tool-search*
 # beta, its tool_types are exactly ["custom"], and at least one tool is sent
 # with defer_loading: true and at least one without it. Every env prints that
-# request's tool_count, deferred count and body bytes. Restart phase: a second start mints a new key, the
+# request's tool_count, deferred count and body bytes. The model (task
+# 01a29a85): the env file names it under all six variables, the agent host's
+# launch passes no --model (Claude Code's argv has none), and every
+# /v1/messages line in the ledger, both phases, names the agent's model (what
+# core's relay sent on, after its rewrite). Restart phase: a second start mints a new key, the
 # old key gets 401 from the relay, the new one 200, and a second DM round
 # trip passes. Finally no key value appears in any log, pane capture, ledger
 # or fixture, and the literal "brk_" appears neither in this script's output
@@ -104,6 +109,22 @@
 #                         no tool-search* beta, types ["custom"]. The DM turn loads
 #                         the reply tool through ToolSearch (19 tools, 93,577 bytes),
 #                         then replies; restart 401/200.
+#
+# MEASURED 2026-12-21 (Claude Code 2.1.354, tmux 3.7b, task 01a29a85):
+#   burrow-cli 1f9ed89, claude-sonnet-5-5  FAIL: stuck at "Trust this folder?". On
+#                      tmux 3.4 and later Claude Code draws that dialog's link
+#                      without its URL, a wording that burrow-cli did not know.
+#   burrow-cli f82d1be, claude-sonnet-5-5 and claude-opus-5-5  PASS, nothing
+#                      pre-approved: every dialog answered, DM round trips, restart
+#                      401/200, no --model in the argv, all 5 /v1/messages on the
+#                      agent's model. First request: 14 tools, 1 deferred, about
+#                      78.7 KB, types ["custom"].
+#   Against the gateway's policy (burrow-cloud 1b22db9) nothing is REFUSED. New
+#                      since 2.1.295, and dropped there: fallback-credit-2026-06-01
+#                      (seen in some runs only). Gone since 2.1.295:
+#                      prompt-caching-scope-2026-01-05 and
+#                      mid-conversation-system-2026-04-07. Body fields are the same;
+#                      context_management is still the only one dropped.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -336,7 +357,7 @@ say "metered agent $AGENT_ID, DM $SPACE_ID"
 
 # ── 4/5. start the agent as the agent host does ──────────────────────────
 start_agent() { # start_agent <label>
-  local names
+  local names v
   rpc start "$AGENT_ID" "$SCRATCH/start.json" "$ENV_MODE" >/dev/null
   [ -s "$SCRATCH/start.json" ] || fail "no agent.start payload"
   bun "$SMOKE/host_shim.ts" prepare "$SCRATCH/start.json" "$HOME_DIR" "$WORK" "$ENV_FILE" "$SEED" >/dev/null
@@ -353,6 +374,9 @@ start_agent() { # start_agent <label>
       else
         ! grep -q " ENABLE_TOOL_SEARCH " <<<" $names" || fail "$1: no_tool_search env carries ENABLE_TOOL_SEARCH"
       fi
+      for v in ANTHROPIC_MODEL ANTHROPIC_SMALL_FAST_MODEL ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU,FABLE}_MODEL; do
+        grep -q " $v " <<<" $names" || fail "$1: env has no $v"
+      done
       ;;
     old_auth_token)
       grep -q " ANTHROPIC_AUTH_TOKEN " <<<" $names" || fail "$1: red control env has no ANTHROPIC_AUTH_TOKEN"
@@ -485,7 +509,7 @@ write_fixture() {
 }
 
 claude_process() { # the launched Claude Code: from the scratch prefix, and its ANTHROPIC_* / ENABLE_TOOL_SEARCH env NAMES (never values)
-  local pane_pid pid="" p exe names
+  local pane_pid pid="" p exe names args
   pane_pid="$(stmux list-panes -t "=suite-agent:" -F '#{pane_pid}' 2>/dev/null | head -1)"
   [ -n "$pane_pid" ] || fail "$1: no suite-agent pane"
   for p in "$pane_pid" $(pgrep -P "$pane_pid" || true); do
@@ -502,6 +526,20 @@ claude_process() { # the launched Claude Code: from the scratch prefix, and its 
   if [ "$ENV_MODE" = current ]; then
     grep -q " ENABLE_TOOL_SEARCH " <<<" $names" || fail "$1: the Claude Code process has no ENABLE_TOOL_SEARCH"
   fi
+  # burrow-cli hands the agent host's launch arguments to Claude Code verbatim.
+  args="$(ps -ww -o args= -p "$pid")"
+  grep -q -e "--continue" -e "--dangerously-load-development-channels" <<<"$args" || fail "$1: could not read Claude Code's argv"
+  ! grep -q -e "--model" <<<"$args" || fail "$1: the launch passed --model to a credits agent"
+  say "$1: Claude Code's argv has no --model"
+}
+
+model_check() { # every /v1/messages the gateway got names the agent's model (task 01a29a85)
+  local total others
+  total="$(grep -c '"path":"[^"]*/v1/messages"' "$LEDGER" || true)"
+  [ "$total" -gt 0 ] || fail "no /v1/messages in the ledger"
+  others="$(grep '"path":"[^"]*/v1/messages"' "$LEDGER" | grep -vF "\"model\":\"$MODEL\"" | grep -o '"model":"[^"]*"' | sort | uniq -c | tr '\n' ' ' || true)"
+  [ -z "$others" ] || fail "/v1/messages lines name another model than $MODEL: $others"
+  say "ledger: all $total /v1/messages name $MODEL"
 }
 
 tool_search_check() { # the first /v1/messages: print its size; with --env current, assert the tool-search shape (task 01a2951d)
@@ -557,6 +595,7 @@ if [ "$RESTART" = 1 ]; then
 fi
 
 say "ledger: $(wc -l <"$LEDGER" | tr -d ' ') gateway calls; claude ran $("$SCRATCH/claude/bin/claude" --version | awk '{print $1}')"
+model_check
 write_fixture
 leak_check
 if [ -n "$FIXTURE_OUT" ]; then cp "$FIXTURE" "$FIXTURE_OUT"; say "fixture copied to $FIXTURE_OUT"; fi
