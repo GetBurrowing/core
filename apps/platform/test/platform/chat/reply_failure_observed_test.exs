@@ -219,6 +219,21 @@ defmodule Platform.Chat.ReplyFailureObservedTest do
       assert notices(space) == []
     end
 
+    # The POSITIVE CONTROL of "a message nobody addressed to the agent keeps
+    # the window" below: with the window free it does get its line.
+    test "a message nobody addressed to the agent gets a line, and holds the window", ctx do
+      Application.put_env(:platform, :reply_failure_notice_dedupe_s, 300)
+      %{channel: channel, agent: agent, space: space} = ctx
+      first = delivered!(ctx, "a remark to the room", :active_agent)
+      report!(channel, agent, "needs_login", %{"detail" => "auth_error"})
+      assert told(space) == [{first.id, "needs_login"}]
+
+      report!(channel, agent, "running")
+      _ = delivered!(ctx, "another remark", :active_agent)
+      report!(channel, agent, "needs_login", %{"detail" => "auth_error"})
+      assert told(space) == [{first.id, "needs_login"}]
+    end
+
     test "a running report consumes nothing: the later failure still finds the delivery", ctx do
       %{channel: channel, agent: agent, space: space} = ctx
       _ = delivered!(ctx, "first")
@@ -330,13 +345,6 @@ defmodule Platform.Chat.ReplyFailureObservedTest do
       report!(ctx.channel, ctx.agent, "needs_login", %{"detail" => "auth_error"})
       watchdog_done!()
       assert told(ctx.space) == [{ctx.first.id, "crashed"}]
-
-      # POSITIVE CONTROL: with no window held, it does get its line.
-      Application.put_env(:platform, :reply_failure_notice_dedupe_s, 0)
-      report!(ctx.channel, ctx.agent, "running")
-      later = delivered!(ctx, "another remark", :active_agent)
-      report!(ctx.channel, ctx.agent, "needs_login", %{"detail" => "auth_error"})
-      assert told(ctx.space) == [{ctx.first.id, "crashed"}, {later.id, "needs_login"}]
     end
 
     test "a crash keeps the window, also for an addressed message", ctx do
