@@ -519,7 +519,7 @@ defmodule Rig.Real do
 
   defp not_busy(space, watch) do
     line = told_at(space)
-    busy = for {t, :busy} <- Rig.Watch.events(watch), line == nil or t > line, do: t
+    busy = busy_after(watch, line || 0)
     check("nobody was told that it is busy after the line", busy == [], busy)
   end
 

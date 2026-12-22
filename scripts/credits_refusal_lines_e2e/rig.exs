@@ -1405,9 +1405,20 @@ defmodule Rig do
   defp quiet_after(space, watch) do
     ends = for m <- messages(space), ReplyFailure.notice?(m) or m.author_agent_id != nil, do: ms(m.inserted_at)
     last = Enum.max(ends, fn -> 0 end)
-    after_it = for {t, :busy} <- Rig.Watch.events(watch), t > last, do: t - last
+    after_it = for t <- busy_after(watch, last), do: t - last
     check("never called busy after it", last > 0 and after_it == [], after_it)
     check("a page opened now shows nobody busy", Watchdog.busy_in_space(space.id) == %{}, Watchdog.busy_in_space(space.id))
+  end
+
+  @doc """
+  When busy was said after `at`, a line's time. A check of the watchdog that was
+  running already may say it once more before the line is marked as told; core
+  takes that back at once. So the first clear after `at` is what must hold.
+  """
+  def busy_after(watch, at) do
+    later = for {t, what} <- Rig.Watch.events(watch), t > at, do: {t, what}
+    cleared = Enum.find_index(later, &match?({_, :clear}, &1)) || 0
+    for {t, :busy} <- Enum.drop(later, cleared), do: t
   end
 
   # The requests of a turn that is not over: the engine knows them only then.
