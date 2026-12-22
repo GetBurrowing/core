@@ -128,7 +128,7 @@ defmodule PlatformWeb.AgentUsageCopyTest do
                "Ada can't reply: its model isn't available right now."
 
       assert Copy.refusal(:agent_paused, "Ada", :member, %{"reason" => "spend"}).text ==
-               "Ada is paused for spending too fast. Ask an admin to resume it."
+               "Ada is paused. Ask an admin to resume it."
 
       assert Copy.refusal(:gateway_provider_unavailable, "Ada", :member, %{}).text ==
                "Ada can't reply right now: the model service is down."
@@ -228,20 +228,29 @@ defmodule PlatformWeb.AgentUsageCopyTest do
              )
   end
 
-  test "only a pause for spend names credits or spending" do
-    ctx = %{"max_millicredits" => 5_000, "window_s" => 600}
+  # Mutant: an unknown reason falls back to the credits sentence -> red.
+  test "a pause says why to an admin, and never guesses" do
+    line = fn role, ctx -> Copy.refusal(:agent_paused, "Ada", role, ctx).text end
+    limits = %{"max_millicredits" => 5_000, "window_s" => 600, "max_requests_per_min" => 70}
+    reason = &Map.put(limits, "reason", &1)
 
-    for reason <- ["requests", nil], ctx = Map.put(ctx, "reason", reason) do
-      assert Copy.refusal(:agent_paused, "Ada", :admin, ctx).text == "Ada is paused."
+    assert line.(:admin, reason.("spend")) ==
+             "Ada is paused: it used more than 5 credits in 10 minutes."
+
+    assert line.(:admin, reason.("requests")) ==
+             "Ada is paused: it made more than 70 requests to its model in one minute."
+
+    # No recorded limit: the guard's own setting.
+    max = Platform.Hosting.AgentGuard.config()[:max_requests_per_min]
+    assert line.(:admin, %{"reason" => "requests"}) =~ "more than #{max} requests"
+
+    for ctx <- [limits, reason.(nil), reason.("something new"), %{}] do
+      assert line.(:admin, ctx) == "Ada is paused."
       assert Copy.refusal(:agent_paused, "Ada", :admin, ctx).action == :resume
-
-      assert Copy.refusal(:agent_paused, "Ada", :member, ctx).text ==
-               "Ada is paused. Ask an admin to resume it."
     end
 
-    # Control: the same numbers with a pause for spend.
-    assert Copy.refusal(:agent_paused, "Ada", :admin, Map.put(ctx, "reason", "spend")).text ==
-             "Ada is paused: it used more than 5 credits in 10 minutes."
+    for ctx <- [reason.("spend"), reason.("requests"), limits, %{}],
+        do: assert(line.(:member, ctx) == "Ada is paused. Ask an admin to resume it.")
   end
 
   test "no line says agent credits" do

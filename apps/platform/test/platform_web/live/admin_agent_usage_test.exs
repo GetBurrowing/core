@@ -213,9 +213,10 @@ defmodule PlatformWeb.AdminAgentUsageTest do
 
     {:ok, view, _html} = live(authed(admin), "/admin")
     paused = view |> element("[data-role=agent-usage-paused]") |> render()
-    assert paused =~ "Ada is paused."
+    max = AgentGuard.config()[:max_requests_per_min]
+    assert paused =~ "Ada is paused: it made more than #{max} requests to its model in one minute."
     refute paused =~ "credits"
-    refute paused =~ "used more than"
+    assert paused =~ "Resume"
   end
 
   describe "stage 5: the figure is spent_millicredits" do
