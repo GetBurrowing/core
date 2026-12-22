@@ -13,7 +13,7 @@
 
 unless verb == "boot" do
   {:ok, host} = :inet.gethostname()
-  IO.puts(:erpc.call(:"core@#{host}", Rig, String.to_atom(verb), args, 60_000))
+  IO.puts(:erpc.call(:"core@#{host}", Rig, :run, [String.to_atom(verb), args], 60_000))
   System.halt(0)
 end
 
@@ -24,6 +24,12 @@ defmodule Rig do
   alias Platform.AgentHost
   alias Platform.Agents.{Agent, NativeAgents}
   alias Platform.Repo
+
+  # Log to core's own output. The caller's would get it otherwise.
+  def run(verb, args) do
+    Process.group_leader(self(), Process.whereis(:user))
+    apply(__MODULE__, verb, args)
+  end
 
   def create(name) do
     n = System.unique_integer([:positive])
