@@ -36,6 +36,41 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
   @relay PlatformWeb.AgentLlmRelayController
   @root "/api/agents/llm"
 
+  defmodule BodyReads do
+    @moduledoc "The test adapter, telling the test process when the body is read."
+    @behaviour Plug.Conn.Adapter
+    alias Plug.Adapters.Test.Conn, as: Inner
+
+    @impl true
+    def read_req_body(state, opts) do
+      send(self(), :body_read)
+      Inner.read_req_body(state, opts)
+    end
+
+    @impl true
+    defdelegate send_resp(state, status, headers, body), to: Inner
+    @impl true
+    defdelegate send_file(state, status, headers, path, offset, length), to: Inner
+    @impl true
+    defdelegate send_chunked(state, status, headers), to: Inner
+    @impl true
+    defdelegate chunk(state, body), to: Inner
+    @impl true
+    defdelegate inform(state, status, headers), to: Inner
+    @impl true
+    defdelegate upgrade(state, protocol, opts), to: Inner
+    @impl true
+    defdelegate push(state, path, headers), to: Inner
+    @impl true
+    defdelegate get_peer_data(state), to: Inner
+    @impl true
+    defdelegate get_sock_data(state), to: Inner
+    @impl true
+    defdelegate get_ssl_data(state), to: Inner
+    @impl true
+    defdelegate get_http_protocol(state), to: Inner
+  end
+
   # Typed out, not built by calling the functions under test.
   @headline "Ada couldn't reply to this message.\n"
   @out_of_credits "Ada can't reply: this install has no agent credits left. Ask an admin."
@@ -354,20 +389,39 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
       {space_a, first} = waiting_message!(route.agent)
       {space_b, second} = waiting_message!(route.agent)
 
-      # Control: a call that reaches the gateway leaves nothing of its body.
-      conn = call(route, ["own work"])
-      assert {:ok, "", _} = Plug.Conn.read_body(conn)
+      # Control: a call that reaches the gateway has its body read.
+      assert_refused(route, watched_call(route, ["own work"]), 402)
       assert gateway_calls() == 1
+      assert_received :body_read
 
+      flush_body_reads()
       {:ok, _} = AgentGuard.trip(route.agent, "spend")
-      conn = call(route, ["own work"])
-      assert_refused(route, conn, 403)
+      assert_refused(route, watched_call(route, ["own work"]), 403)
       assert gateway_calls() == 0
-      {_path, sent} = body(route.name, ["own work"], [])
-      assert {:ok, ^sent, _} = Plug.Conn.read_body(conn)
+      refute_received :body_read
 
       assert told(space_a) == [first.id]
       assert told(space_b) == [second.id]
+    end
+  end
+
+  # `call/2` over an adapter that reports each read of the body.
+  defp watched_call(route, texts) do
+    {path, body} = body(route.name, texts, [])
+
+    build_conn()
+    |> put_req_header("authorization", "Bearer " <> route.key)
+    |> put_req_header("content-type", "application/json")
+    |> Plug.Adapters.Test.Conn.conn(:post, @root <> path, body)
+    |> Map.update!(:adapter, fn {_adapter, state} -> {BodyReads, state} end)
+    |> @endpoint.call(@endpoint.init([]))
+  end
+
+  defp flush_body_reads do
+    receive do
+      :body_read -> flush_body_reads()
+    after
+      0 -> :ok
     end
   end
 
