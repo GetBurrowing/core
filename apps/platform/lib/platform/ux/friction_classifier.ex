@@ -88,17 +88,16 @@ defmodule Platform.Ux.FrictionClassifier do
   def clear, do: Roles.clear_override(@key)
 
   defp lookup(value) when is_binary(value) and value != "" do
-    # `Ecto.UUID.dump/1`, not `cast/1`: `cast/1` also accepts any 16-byte
-    # binary as a raw UUID, so a 16-character slug would be read as an id.
-    case Ecto.UUID.dump(value) do
-      {:ok, _raw} ->
-        case Repo.get(Agent, value) do
-          %Agent{} = agent -> {:ok, agent}
-          nil -> {:error, :not_found}
-        end
-
-      :error ->
-        SlugLookup.resolve(value)
+    # `Platform.UUID.valid?/1` (canonical 36-char form only), not
+    # `Ecto.UUID.cast/1`, which also accepts any 16-byte binary as a raw UUID
+    # and would read a 16-character slug as an id.
+    if Platform.UUID.valid?(value) do
+      case Repo.get(Agent, value) do
+        %Agent{} = agent -> {:ok, agent}
+        nil -> {:error, :not_found}
+      end
+    else
+      SlugLookup.resolve(value)
     end
   end
 
