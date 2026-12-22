@@ -244,6 +244,7 @@ defmodule PlatformWeb.ChatLiveAgentBusyTest do
       %{conn: conn, space: space, agent: agent, message: message} = ctx
       {:ok, view, _html} = live(conn, ~p"/chat/#{space.slug}")
       busy_on_page!(view, agent, message)
+      refute has_element?(view, ~s([data-role="reply-failure"]))
 
       assert [{:ok, _}] =
                ReplyFailure.notify_refused(
@@ -253,9 +254,8 @@ defmodule PlatformWeb.ChatLiveAgentBusyTest do
                  {:carried, [message.id]}
                )
 
-      html = render(view)
-      assert busy_lines(html) == []
-      assert html =~ "Bea couldn&#39;t reply to this message."
+      assert busy_lines(render(view)) == []
+      assert has_element?(view, ~s([data-role="reply-failure"]))
 
       # A page opened before any later check: only the dropped watch keeps it
       # off here.
