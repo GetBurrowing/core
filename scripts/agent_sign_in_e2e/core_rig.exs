@@ -145,11 +145,11 @@ defmodule Rig do
   def run("restart", [id]), do: %{ok: AgentHost.restart_agent(agent(id)) == :ok}
 
   # Burrow's own sign-in, both halves from this one process, as the owner's
-  # screen makes them. The stub takes any code; the URL goes nowhere else.
+  # screen makes them. The stub takes any code. The URL goes nowhere, not even
+  # into an error: nothing here matches on it.
   def run("sign_in", [id, person]) do
-    with {:ok, url} <- AgentHost.claude_login_start(person, agent(id)),
-         %{"state" => state} <- URI.decode_query(URI.parse(url).query),
-         {:ok, code} <- Platform.AgentHost.LoginCode.new("stub##{state}"),
+    with {:ok, _url} <- AgentHost.claude_login_start(person, agent(id)),
+         {:ok, code} <- Platform.AgentHost.LoginCode.new("stubcode#stubstate"),
          {:ok, %{plan: plan}} <- AgentHost.claude_login_submit(person, agent(id), code) do
       %{ok: true, plan: plan}
     else
