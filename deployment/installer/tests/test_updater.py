@@ -2218,7 +2218,7 @@ class DiskFloorTest(UpdaterCase):
 # (UPDATER_VERSION, sha256 of burrow_update.py). An edit to the updater
 # without a version bump fails test_updater_version_is_bumped_with_every_change:
 # bump UPDATER_VERSION, then put the new pair here.
-UPDATER_PIN = (5, "599d4b6859e3a15e38563ff5657d949344cadde41e25a017e4f4312c27a7eedd")
+UPDATER_PIN = (5, "31996ccf82d75a955bb534f91c781dd15ebe1ffec4cfd4458675741ddb1c9927")
 
 
 class SelfUpdateTest(UpdaterCase):

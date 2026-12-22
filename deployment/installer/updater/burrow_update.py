@@ -29,7 +29,7 @@ bin/burrow-agent-host-install, the copy routine the boot setup script also
 runs, restarts burrow-agent-host.service and writes the tree to
 /etc/burrow-agent-host/tree, which that routine installs at boot. Timer runs
 restart each active burrow-agent@ unit once per refreshed tree, inside
-[AGENT_RESTART_HOUR, +3h) with core healthy (v5) and no live meeting: a
+[AGENT_RESTART_HOUR, +3h) with core healthy (since v5) and no live meeting: a
 working agent is not taken down for a core that is away. Since v4 every timer run, whatever
 its result, runs heal_agent_host_setup: it restarts a failed
 burrow-agent-host-setup.service and starts an enabled host that setup left
@@ -1645,7 +1645,7 @@ class Updater:
             return
         if (time.localtime(now()).tm_hour - self.cfg["restart_hour"]) % 24 > 2:
             return
-        if not self.healthy(None):  # before the meeting count, which this wait would age
+        if not self.healthy(None):  # first: the wait would age the meeting count
             info["agents_restart_error"] = "core is not healthy"
             return
         if self.live_meetings() != 0:  # None (unknowable) waits too
