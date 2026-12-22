@@ -191,6 +191,27 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
       refute Map.has_key?(body, "previous_response_id")
     end
 
+    # Mutant: drop `response.incomplete` from the usage tap -> this goes red.
+    test "response.incomplete streams add up until the spend limit pauses the agent",
+         %{agent: agent, key: key} do
+      Application.put_env(:platform, AgentGuard, max_millicredits: 40)
+      gateway_answers(fn conn -> sse(conn, String.replace(@sse, "completed", "incomplete")) end)
+
+      # 18 millicredits each, as in the first test: 18, 36, then 54.
+      for spent <- [18, 36] do
+        assert build_conn() |> post_responses(key) |> Map.get(:status) == 200
+        assert AgentGuard.window_spend(agent.id) == spent
+        refute AgentGuard.paused?(Repo.reload!(agent))
+      end
+
+      assert build_conn() |> post_responses(key) |> Map.get(:status) == 200
+      assert %{"paused_reason" => "spend"} = Repo.reload!(agent).metadata["usage"]
+      assert length(calls()) == 3
+
+      assert_clean_empty_turn(build_conn() |> post_responses(key))
+      assert calls() == []
+    end
+
     test "previous_response_id is refused 400 with zero gateway calls", %{conn: conn, key: key} do
       conn = post_responses(conn, key, codex_body(%{"previous_response_id" => "resp_0"}))
 

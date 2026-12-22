@@ -28,6 +28,27 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   Every refusal before the gateway makes ZERO gateway calls.
 
+  ## Which calls count for the guard (task 01a29bff)
+
+  Every admitted call gets one verdict, before the engine has its whole answer,
+  so its next try never meets its own last one. Judged by what the GATEWAY
+  sent, never by what the engine is then given:
+
+    * free (`AgentGuard.failed/1`): anything but a 2xx, whatever the code or
+      status, since the gateway charges for none of them; an unreachable
+      gateway or a timeout; and core's own answers after the guard (a body that
+      is too large, unreadable or not JSON, `previous_response_id`, no route),
+      where nothing was sent;
+    * counted (`AgentGuard.counted/1`): a 2xx as soon as it reported usage, or
+      once it ended properly: `message_stop`, `response.completed`,
+      `response.incomplete`, or the end of an answer that is not SSE;
+    * free too: a 2xx that broke, or an SSE one that just ended, with neither.
+      An outage at the provider often looks like that.
+
+  Known and accepted: a stream that reported no usage and was charged later
+  (the gateway may look an OpenRouter cost up afterwards) is treated as free.
+  The monthly limit at the gateway still bounds it.
+
   ## Refusals
 
   A refusal answers in Anthropic's error shape, `{"type": "error",
@@ -198,25 +219,37 @@ defmodule PlatformWeb.AgentLlmRelayController do
   defp relay_for(conn, agent, path, kind) do
     with :ok <- not_paused(agent),
          :ok <- available(),
-         :ok <- admit(agent),
-         {:ok, raw, conn} <- read_all(conn, []),
-         {:ok, body} <- pin_model(raw, agent),
-         {:gateway, base_url, token} <- route() do
-      forward(conn, agent, kind, String.trim_trailing(base_url, "/") <> path, token, body)
+         {:ok, call} <- admit(agent) do
+      relay_admitted(conn, agent, call, path, kind)
     else
-      {:refuse, code} ->
-        refuse(conn, agent, code)
-
-      {:error, :too_large, conn} ->
-        anthropic_error(conn, 413, "request_too_large", "Request body is too large.")
-
-      {:error, :read_failed, conn} ->
-        anthropic_error(conn, 400, "invalid_request_error", "Request body is unreadable.")
-
-      {:error, :invalid_json} ->
-        anthropic_error(conn, 400, "invalid_request_error", "Request body must be a JSON object.")
+      {:refuse, code} -> refuse(conn, agent, code)
     end
   end
+
+  # From here on the call has its place in the guard's count, and every end
+  # gives it one verdict (see the moduledoc).
+  defp relay_admitted(conn, agent, call, path, kind) do
+    with {:ok, raw, conn} <- read_all(conn, []),
+         {:ok, body} <- pin_model(raw, agent),
+         {:gateway, base_url, token} <- route() do
+      forward(conn, agent, call, kind, String.trim_trailing(base_url, "/") <> path, token, body)
+    else
+      not_sent ->
+        AgentGuard.failed(call)
+        relay_not_sent(conn, agent, not_sent)
+    end
+  end
+
+  defp relay_not_sent(conn, agent, {:refuse, code}), do: refuse(conn, agent, code)
+
+  defp relay_not_sent(_conn, _agent, {:error, :too_large, conn}),
+    do: anthropic_error(conn, 413, "request_too_large", "Request body is too large.")
+
+  defp relay_not_sent(_conn, _agent, {:error, :read_failed, conn}),
+    do: anthropic_error(conn, 400, "invalid_request_error", "Request body is unreadable.")
+
+  defp relay_not_sent(conn, _agent, {:error, :invalid_json}),
+    do: anthropic_error(conn, 400, "invalid_request_error", "Request body must be a JSON object.")
 
   # Codex's route: the same order as `relay_for/4`, plus the harness check
   # and the stateless body rules, before ANY gateway call.
@@ -224,12 +257,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
     with :ok <- codex(agent),
          :ok <- not_paused(agent),
          :ok <- available(),
-         :ok <- admit(agent),
-         {:ok, raw, conn} <- read_all(conn, []),
-         {:ok, body} <- pin_responses(raw, agent),
-         {:gateway, base_url, token} <- route() do
-      url = String.trim_trailing(base_url, "/") <> "/openai/v1/responses"
-      forward(conn, agent, :responses, url, token, body)
+         {:ok, call} <- admit(agent) do
+      responses_admitted(conn, agent, call)
     else
       {:refuse, code} ->
         refuse(conn, agent, code, :openai)
@@ -242,43 +271,62 @@ defmodule PlatformWeb.AgentLlmRelayController do
           "wrong_route",
           "This agent's model is not served on this route."
         )
-
-      :previous_response_id ->
-        openai_error(
-          conn,
-          400,
-          "invalid_request_error",
-          "previous_response_id_unsupported",
-          "previous_response_id is not supported: send the whole conversation."
-        )
-
-      {:error, :too_large, conn} ->
-        openai_error(
-          conn,
-          413,
-          "invalid_request_error",
-          "request_too_large",
-          "Request body is too large."
-        )
-
-      {:error, :read_failed, conn} ->
-        openai_error(
-          conn,
-          400,
-          "invalid_request_error",
-          "unreadable_body",
-          "Request body is unreadable."
-        )
-
-      {:error, :invalid_json} ->
-        openai_error(
-          conn,
-          400,
-          "invalid_request_error",
-          "invalid_json",
-          "Request body must be a JSON object."
-        )
     end
+  end
+
+  defp responses_admitted(conn, agent, call) do
+    with {:ok, raw, conn} <- read_all(conn, []),
+         {:ok, body} <- pin_responses(raw, agent),
+         {:gateway, base_url, token} <- route() do
+      url = String.trim_trailing(base_url, "/") <> "/openai/v1/responses"
+      forward(conn, agent, call, :responses, url, token, body)
+    else
+      not_sent ->
+        AgentGuard.failed(call)
+        responses_not_sent(conn, agent, not_sent)
+    end
+  end
+
+  defp responses_not_sent(conn, agent, {:refuse, code}), do: refuse(conn, agent, code, :openai)
+
+  defp responses_not_sent(conn, _agent, :previous_response_id) do
+    openai_error(
+      conn,
+      400,
+      "invalid_request_error",
+      "previous_response_id_unsupported",
+      "previous_response_id is not supported: send the whole conversation."
+    )
+  end
+
+  defp responses_not_sent(_conn, _agent, {:error, :too_large, conn}) do
+    openai_error(
+      conn,
+      413,
+      "invalid_request_error",
+      "request_too_large",
+      "Request body is too large."
+    )
+  end
+
+  defp responses_not_sent(_conn, _agent, {:error, :read_failed, conn}) do
+    openai_error(
+      conn,
+      400,
+      "invalid_request_error",
+      "unreadable_body",
+      "Request body is unreadable."
+    )
+  end
+
+  defp responses_not_sent(conn, _agent, {:error, :invalid_json}) do
+    openai_error(
+      conn,
+      400,
+      "invalid_request_error",
+      "invalid_json",
+      "Request body must be a JSON object."
+    )
   end
 
   defp codex(agent) do
@@ -315,7 +363,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   defp admit(agent) do
     case AgentGuard.admit(agent) do
-      :ok -> :ok
+      {:ok, call} -> {:ok, call}
       {:error, :agent_paused} -> {:refuse, :agent_paused}
     end
   end
@@ -436,11 +484,12 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   # ── Forward and stream ────────────────────────────────────────────────
 
-  defp forward(conn, agent, kind, url, token, body) do
+  defp forward(conn, agent, call, kind, url, token, body) do
     headers = forward_headers(conn, kind, token, agent)
 
     initial = %{
       conn: conn,
+      call: call,
       started: false,
       tap: "",
       raw: [],
@@ -458,6 +507,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
     case Req.post(req(), url: url, body: body, headers: headers, into: into) do
       {:ok, %Req.Response{status: status} = resp} when status in 200..299 ->
         state = Map.get(resp.private, :relay, initial)
+        # `tap_line/2` has counted an SSE answer that cost something already.
+        if sse?(resp), do: AgentGuard.failed(call), else: AgentGuard.counted(call)
         conn = finish_ok(state, resp)
         _ = Gateway.impl().clear_refusal()
         if kind in [:messages, :responses], do: settle(agent, kind, state)
@@ -465,10 +516,14 @@ defmodule PlatformWeb.AgentLlmRelayController do
         conn
 
       {:ok, %Req.Response{} = resp} ->
+        AgentGuard.failed(call)
         state = Map.get(resp.private, :relay, initial)
         gateway_error(conn, agent, kind, resp, IO.iodata_to_binary(state.raw))
 
+      # Also a stream that broke: Req hands back nothing of it, but if it had
+      # reported usage, `tap_line/2` has counted it already.
       {:error, _exception} ->
+        AgentGuard.failed(call)
         Logger.warning("[agent_llm_relay] gateway unreachable agent=#{agent.id}")
         unreachable(conn, kind)
     end
@@ -540,6 +595,12 @@ defmodule PlatformWeb.AgentLlmRelayController do
     %{state | conn: Plug.Conn.send_chunked(conn, resp.status), started: true}
   end
 
+  defp sse?(resp) do
+    resp
+    |> Req.Response.get_header("content-type")
+    |> Enum.any?(&(&1 |> String.downcase() |> String.starts_with?("text/event-stream")))
+  end
+
   defp finish_ok(%{started: true, conn: conn}, _resp), do: conn
 
   defp finish_ok(%{conn: conn}, resp) do
@@ -548,7 +609,9 @@ defmodule PlatformWeb.AgentLlmRelayController do
   end
 
   # Usage tap: SSE `data:` lines (message_start, message_delta) or, for a
-  # non-streaming answer, the JSON body's `usage`.
+  # non-streaming answer, the JSON body's `usage`. The first usage, or the
+  # stream's proper end, is also the guard's verdict, given here because this
+  # state is lost when the stream breaks later.
   defp tap_usage(state, data) do
     buffer = state.tap <> data
 
@@ -566,15 +629,25 @@ defmodule PlatformWeb.AgentLlmRelayController do
   defp tap_line("data:" <> json, state) do
     case Jason.decode(String.trim(json)) do
       {:ok, %{"type" => "message_start", "message" => %{"usage" => %{} = usage}}} ->
+        AgentGuard.counted(state.call)
         %{state | start: usage}
 
       {:ok, %{"type" => "message_delta", "usage" => %{} = usage}} ->
+        AgentGuard.counted(state.call)
         %{state | delta: Map.merge(state.delta, usage)}
 
+      {:ok, %{"type" => "message_stop"}} ->
+        AgentGuard.counted(state.call)
+        state
+
       # OpenAI Responses: usage only on the terminal event.
-      {:ok, %{"type" => type, "response" => %{"usage" => %{} = usage}}}
-      when type in ["response.completed", "response.incomplete"] ->
-        %{state | responses: usage}
+      {:ok, %{"type" => type} = event} when type in ["response.completed", "response.incomplete"] ->
+        AgentGuard.counted(state.call)
+
+        case event do
+          %{"response" => %{"usage" => %{} = usage}} -> %{state | responses: usage}
+          _ -> state
+        end
 
       _ ->
         state

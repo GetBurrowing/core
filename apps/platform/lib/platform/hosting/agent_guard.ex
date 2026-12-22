@@ -8,9 +8,12 @@ defmodule Platform.Hosting.AgentGuard do
       approximate spend inside the trailing window passes the maximum is
       paused;
     * `max_requests_per_min` (60): an agent making more relay calls than
-      this in one minute is paused;
+      this in one minute is paused. A call that cost nothing does not count
+      (see below);
     * `micros_per_credit` (1_000_000): converts the gateway's marked-up
-      micro prices to credits for the spend estimate.
+      micro prices to credits for the spend estimate;
+    * `now_ms` (nil, the system clock): a function returning milliseconds,
+      for a test to move the time.
 
   Spend is tapped by the relay from the SSE usage and priced with
   `Platform.Hosting.AgentUsage.models/0`'s marked-up prices. It is an
@@ -20,6 +23,25 @@ defmodule Platform.Hosting.AgentGuard do
   survives a restart and every node sees it. The relay checks it BEFORE any
   gateway call (`admit/1`) and refuses with `agent_paused`. Only an install
   admin clears it (`resume/2`).
+
+  ## Which calls count (task 01a29bff)
+
+  A call counts from its START, so calls still running count too: counting at
+  the end would let any number of long ones slip past the limit. `admit/1`
+  hands out a call, and its caller gives it ONE verdict:
+
+    * `counted/1`: it cost something, or may have. The count stays;
+    * `failed/1`: it cost nothing. It is taken off the minute it was counted
+      in, so an outage of the model service, which makes an engine retry many
+      times a minute, does not pause the agent.
+
+  The first verdict is final; a later one does nothing. A call refused by
+  `admit/1` was never sent, so it does not count either.
+
+  A request process that dies gives no verdict. Its call keeps counting,
+  because nobody knows whether the gateway charged it, and stops mattering
+  when its minute is over. So nothing has to watch the process: its row is
+  pruned after an hour, and nothing is ever given back twice.
 
   A rooted agent can bypass this (it can read the install's secrets): it is
   a guard against a looping agent, not a security bound. The bound is the
@@ -40,8 +62,15 @@ defmodule Platform.Hosting.AgentGuard do
     window_s: 600,
     max_millicredits: 5_000,
     max_requests_per_min: 60,
-    micros_per_credit: 1_000_000
+    micros_per_credit: 1_000_000,
+    now_ms: nil
   ]
+
+  # Longer than any relayed call can take.
+  @call_minutes 60
+
+  @typedoc "One admitted call: whose, which, and the minute it was counted in."
+  @opaque call :: {agent_id :: binary(), reference(), minute :: integer()}
 
   # ── Config ────────────────────────────────────────────────────────────
 
@@ -60,23 +89,44 @@ defmodule Platform.Hosting.AgentGuard do
   end
 
   @doc """
-  Admit one relay call for `agent`, BEFORE any gateway call: `:ok`, or
+  Admit one relay call for `agent`, BEFORE any gateway call: `{:ok, call}`, or
   `{:error, :agent_paused}` when it is paused or this call takes it over
-  `max_requests_per_min` (which pauses it).
+  `max_requests_per_min` (which pauses it). Give the `call` one verdict when it
+  ends: `counted/1` or `failed/1`.
   """
-  @spec admit(Agent.t()) :: :ok | {:error, :agent_paused}
+  @spec admit(Agent.t()) :: {:ok, call()} | {:error, :agent_paused}
   def admit(%Agent{} = agent) do
     if paused?(agent) do
       {:error, :agent_paused}
     else
-      count = bump_requests(agent.id)
+      {call, count} = start_call(agent.id)
 
       if count > config()[:max_requests_per_min] do
         _ = trip(agent, "requests")
+        failed(call)
         {:error, :agent_paused}
       else
-        :ok
+        {:ok, call}
       end
+    end
+  end
+
+  @doc "The verdict on a call that cost something, or may have: it stays counted."
+  @spec counted(call()) :: :ok
+  def counted(call) do
+    _ = take_call(call)
+    :ok
+  end
+
+  @doc """
+  The verdict on a call that cost nothing: it no longer counts toward
+  `max_requests_per_min`. Does nothing after an earlier verdict.
+  """
+  @spec failed(call()) :: :ok
+  def failed({agent_id, _ref, _minute} = call) do
+    case take_call(call) do
+      [{_key, minute}] -> give_back({:rpm, agent_id, minute})
+      [] -> :ok
     end
   end
 
@@ -155,7 +205,10 @@ defmodule Platform.Hosting.AgentGuard do
   def clear(agent_id) do
     if table?() do
       :ets.delete(@table, {:spend, agent_id})
+      # The counters before the calls: `start_call/1` writes them the other way
+      # round, so no call can outlive the counter it is in.
       :ets.match_delete(@table, {{:rpm, agent_id, :_}, :_})
+      :ets.match_delete(@table, {{:call, agent_id, :_}, :_})
     end
 
     :ok
@@ -171,14 +224,33 @@ defmodule Platform.Hosting.AgentGuard do
     |> Repo.update()
   end
 
-  defp bump_requests(agent_id) do
-    minute = div(now_ms(), 60_000)
+  defp start_call(agent_id) do
+    minute = minute()
+    ref = make_ref()
+    _ = insert({{:call, agent_id, ref}, minute})
+    {{agent_id, ref, minute}, bump_requests(agent_id, minute)}
+  end
 
+  defp bump_requests(agent_id, minute) do
     if table?() do
       :ets.update_counter(@table, {:rpm, agent_id, minute}, {2, 1}, {{:rpm, agent_id, minute}, 0})
     else
       0
     end
+  end
+
+  # Taking the row is what makes the first verdict the only one.
+  defp take_call({agent_id, ref, _minute}) do
+    if table?(), do: :ets.take(@table, {:call, agent_id, ref}), else: []
+  end
+
+  # Never below 0. A counter that was pruned or cleared is not made again:
+  # without a default, `update_counter` raises when the key is missing.
+  defp give_back(counter) do
+    _ = :ets.update_counter(@table, counter, {2, -1, 0, 0})
+    :ok
+  rescue
+    ArgumentError -> :ok
   end
 
   defp lookup(key) do
@@ -194,9 +266,16 @@ defmodule Platform.Hosting.AgentGuard do
 
   defp table?, do: :ets.whereis(@table) != :undefined
 
-  defp now_ms, do: System.system_time(:millisecond)
+  defp minute, do: div(now_ms(), 60_000)
 
-  # ── Server: owns the table, prunes old minute counters ────────────────
+  defp now_ms do
+    case config()[:now_ms] do
+      nil -> System.system_time(:millisecond)
+      now_ms -> now_ms.()
+    end
+  end
+
+  # ── Server: owns the table, prunes old minute counters and calls ──────
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -217,8 +296,14 @@ defmodule Platform.Hosting.AgentGuard do
 
   @impl GenServer
   def handle_info(:prune, state) do
-    minute = div(now_ms(), 60_000)
-    _ = :ets.select_delete(@table, [{{{:rpm, :_, :"$1"}, :_}, [{:<, :"$1", minute - 1}], [true]}])
+    minute = minute()
+
+    _ =
+      :ets.select_delete(@table, [
+        {{{:rpm, :_, :"$1"}, :_}, [{:<, :"$1", minute - 1}], [true]},
+        {{{:call, :_, :_}, :"$1"}, [{:<, :"$1", minute - @call_minutes}], [true]}
+      ])
+
     Process.send_after(self(), :prune, 60_000)
     {:noreply, state}
   end
