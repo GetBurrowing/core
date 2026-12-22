@@ -67,10 +67,8 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
 
   Known limits:
 
-    * CUT FILE WRITES get no line from here. Claude Code repeats them without
-      end and never gives up. Such a turn ends by a smaller write, by
-      `AgentGuard`, the install's limit or credits, or a person who stops the
-      agent; whoever waits reads that line, or the watchdog's;
+    * a cut file write isn't counted here: Claude Code goes on with the turn. Its
+      limit is separate;
     * an agent that first posts "On it" and then runs out of room has replied,
       by the one rule for ANSWERED (`Platform.Chat.ReplyFailure`): no line;
     * when a turn gives up while a background sub-agent still runs, Claude Code

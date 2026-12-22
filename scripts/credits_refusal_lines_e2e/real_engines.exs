@@ -1,4 +1,5 @@
-# Cases 8 and 9 of scripts/credits-refusal-lines-e2e.sh (task 01a29c1b): the same
+# Cases 8 and 9 (task 01a29c1b) and 11 (task 01a29e0c) of
+# scripts/credits-refusal-lines-e2e.sh: the same
 # relay and stub gateway as rig.exs, with a REAL Claude Code and a REAL Codex. They
 # run in the agent host's own image, started by core as every hosted agent is, so
 # their environment, key and channel are the product's. Core's limits are the
@@ -29,6 +30,78 @@ defmodule Rig.Model do
 
   def half("messages"),
     do: %{type: "text", text: "HALF"} |> message() |> Enum.take(3) |> events()
+
+  @doc """
+  A whole answer that was cut at the output limit the request asked for: it ends
+  as every answer does, with `message_stop`. The numbers in it are the request's.
+  """
+  def cut_off(conn, "responses", _body, _kind, _input) do
+    n = System.unique_integer([:positive])
+
+    response = %{
+      id: "resp_#{n}",
+      status: "incomplete",
+      incomplete_details: %{reason: "max_output_tokens"},
+      output: [],
+      usage: %{input_tokens: 10, output_tokens: 1024, total_tokens: 1034}
+    }
+
+    sse(conn, [{"response.incomplete", %{response: response}}])
+  end
+
+  def cut_off(conn, "messages", body, kind, input) do
+    {empty, delta} =
+      case kind do
+        :thinking ->
+          {%{type: "thinking", thinking: "", signature: ""}, %{type: "thinking_delta", thinking: "Step after step"}}
+
+        :text ->
+          {%{type: "text", text: ""}, %{type: "text_delta", text: "Half a sentence that is"}}
+
+        :write ->
+          {%{type: "tool_use", id: "toolu_#{System.unique_integer([:positive])}", name: "Write", input: %{}},
+           %{type: "input_json_delta", partial_json: ~s({"file_path":"/tmp/half.txt","content":"half a fi)}}
+      end
+
+    signed =
+      if kind == :thinking,
+        do: [{"content_block_delta", %{index: 0, delta: %{type: "signature_delta", signature: "c2ln"}}}],
+        else: []
+
+    usage = %{input_tokens: input, output_tokens: 1}
+    start = %{whole(%{type: "text"}) | content: [], stop_reason: nil, usage: usage}
+
+    sse(
+      conn,
+      [
+        {"message_start", %{message: start}},
+        {"content_block_start", %{index: 0, content_block: empty}},
+        {"content_block_delta", %{index: 0, delta: delta}}
+      ] ++
+        signed ++
+        [
+          {"content_block_stop", %{index: 0}},
+          {"message_delta",
+           %{delta: %{stop_reason: "max_tokens", stop_sequence: nil}, usage: %{output_tokens: body["max_tokens"]}}},
+          {"message_stop", %{}}
+        ]
+    )
+  end
+
+  @doc "A call of the reply tool, whatever the request holds. For the stand-in engine."
+  def reply(conn, _body), do: sse(conn, message(use_tool("burrow_reply", %{content: "On it."})))
+
+  @doc "A real engine's reply through its tool. Once it has posted: cut thinking."
+  def reply_then_cut(conn, body) do
+    if body["tools"] not in [nil, []] and next(body) == %{type: "text", text: "Done."},
+      do: cut_off(conn, "messages", body, :thinking, 10),
+      else: answer(conn, "messages", body)
+  end
+
+  def summary(conn, body) do
+    block = %{type: "text", text: "<summary>Pat asked a question. It is not answered yet.</summary>"}
+    if body["stream"], do: sse(conn, message(block)), else: json(conn, whole(block))
+  end
 
   def answer(conn, "responses", body) do
     tools =
@@ -75,6 +148,12 @@ defmodule Rig.Model do
   end
 
   def answer(conn, "messages", body) do
+    block = next(body)
+    if body["stream"], do: sse(conn, message(block)), else: json(conn, whole(block))
+  end
+
+  # What the model would do next: reply to the newest channel message, then stop.
+  defp next(body) do
     {since, before} =
       (body["messages"] || [])
       |> Enum.reverse()
@@ -89,24 +168,21 @@ defmodule Rig.Model do
     tool = Enum.find(tools, &(&1["name"] =~ @reply))
     searched? = "ToolSearch" in used
 
-    block =
-      cond do
-        before == [] or Enum.any?(used, &(&1 =~ @reply)) ->
-          %{type: "text", text: "Done."}
+    cond do
+      before == [] or Enum.any?(used, &(&1 =~ @reply)) ->
+        %{type: "text", text: "Done."}
 
-        tool != nil and (searched? or tool["defer_loading"] != true) ->
-          use_tool(tool["name"], %{space_id: space(hd(before)), content: "On it."})
+      tool != nil and (searched? or tool["defer_loading"] != true) ->
+        use_tool(tool["name"], %{space_id: space(hd(before)), content: "On it."})
 
-        not searched? and Enum.any?(tools, &(&1["name"] == "ToolSearch")) ->
-          named = Regex.run(~r/mcp__[A-Za-z0-9_-]+__burrow_reply/, Jason.encode!(body))
-          query = if named, do: "select:" <> hd(named), else: "burrow_reply"
-          use_tool("ToolSearch", %{query: query, max_results: 5})
+      not searched? and Enum.any?(tools, &(&1["name"] == "ToolSearch")) ->
+        named = Regex.run(~r/mcp__[A-Za-z0-9_-]+__burrow_reply/, Jason.encode!(body))
+        query = if named, do: "select:" <> hd(named), else: "burrow_reply"
+        use_tool("ToolSearch", %{query: query, max_results: 5})
 
-        true ->
-          %{type: "text", text: "Done."}
-      end
-
-    if body["stream"], do: sse(conn, message(block)), else: json(conn, whole(block))
+      true ->
+        %{type: "text", text: "Done."}
+    end
   end
 
   defp space(term) do
@@ -168,7 +244,7 @@ defmodule Rig.Model do
 end
 
 defmodule Rig.Real do
-  @moduledoc "Cases 8 and 9. See the header of the script."
+  @moduledoc "Cases 8, 9 and 11. See the header of the script."
   import Rig, except: [wait: 2, wait: 3, agent: 3, pass: 1]
 
   alias Platform.AgentHost
@@ -283,6 +359,177 @@ defmodule Rig.Real do
     end)
   end
 
+  # When the line may come, in ms after the last answer. Core's own limit is 10 s.
+  @after_cut 10_000..15_000
+
+  def pass("11") do
+    say("Case 11. Real Claude Code, answers that were cut off, core's real limits: #{limits()}.")
+    begin()
+    [pat, robin] = for name <- ["Pat", "Robin"], do: person(name)
+    thinking = {:cut_off, :thinking}
+
+    for {name, title, second_turn} <- [
+          {"Ada", "Robin writes in the middle of Pat's turn, and Robin's own turn is cut too", {:after, 3_000, thinking}},
+          {"Bea", "Robin writes in the middle of Pat's turn, and Robin's own turn is answered", :real_answer}
+        ] do
+      with_agent(name, :claude, title, fn agent ->
+        # Robin's message is in the request: that is Robin's turn.
+        {:ok, robins} = Agent.start_link(fn -> nil end)
+
+        Rig.Cloud.script(agent.id, fn ids ->
+          if Agent.get(robins, & &1) in ids, do: second_turn, else: {:after, 3_000, thinking}
+        end)
+
+        {space_p, first, watch_p, since} = ask(pat, agent)
+        Process.sleep(4_000)
+        {:ok, space_r} = Platform.Chat.find_or_create_dm(robin.id, "agent", agent.id)
+        watch_r = Rig.Watch.start(space_r)
+        {_, second} = dm(robin, agent, "Question from Robin")
+        Agent.update(robins, fn _ -> second.id end)
+        wait(90, fn -> lines(space_p) != [] and (lines(space_r) != [] or mine(space_r, agent, second) != []) end)
+        Process.sleep(60_000)
+        calls = timeline(agent, since, %{first.id => "Pat", second.id => "Robin"}, [space_p, space_r])
+        {pats, later} = Enum.split_with(calls, &(second.id not in &1.ids))
+        check("Robin wrote during Pat's turn", ms(second.inserted_at) in hd(pats).at..List.last(pats).at, ms(second.inserted_at) - since)
+        check("Pat's turn: 4 requests, then Claude Code gave it up", length(pats) == 4, length(pats))
+        check("Robin's turn is one of its own, with Pat's tag in it too", later != [] and Enum.all?(later, &(first.id in &1.ids)), Enum.map(later, & &1.ids))
+        check("one line under Pat's message, never a second", told(space_p) == [{first.id, ran_out(agent.name)}], told(space_p))
+        line = told_at(space_p)
+        check("it came when Robin's turn began", line != nil and later != [] and (line - hd(later).at) in 0..2_000, line && later != [] && line - hd(later).at)
+        check("the agent posted nothing to Pat", mine(space_p, agent, first) == [], texts(space_p))
+
+        if second_turn == :real_answer do
+          check("Robin has the model's answer, and no line, a minute later too", {told(space_r), mine(space_r, agent, second)} == {[], ["On it."]}, texts(space_r))
+        else
+          check("Robin's turn: 4 requests", length(later) == 4, length(later))
+          check("one line under Robin's", told(space_r) == [{second.id, ran_out(agent.name)}], told(space_r))
+          check_line(agent, space_r, later)
+          not_busy(space_r, watch_r)
+        end
+
+        not_busy(space_p, watch_p)
+        note_pauses(agent, pats, later)
+      end)
+    end
+
+    for {name, title, kind} <- [{"Cleo", "four cut thinking answers", :thinking}, {"Dina", "four cut text answers", :text}] do
+      with_agent(name, :claude, title, fn agent ->
+        Rig.Cloud.script(agent.id, [{:cut_off, kind}])
+        {space, message, watch, since} = ask(pat, agent)
+        wait(60, fn -> lines(space) != [] end)
+        Process.sleep(60_000)
+        calls = timeline(agent, since, %{message.id => "Pat"}, [space])
+        pane(agent)
+        check("4 requests and none after them", length(calls) == 4, length(calls))
+        check("one line", told(space) == [{message.id, ran_out(agent.name)}], told(space))
+        check_line(agent, space, calls)
+        not_busy(space, watch)
+        note_pauses(agent, calls)
+      end)
+    end
+
+    with_agent("Eve", :claude, "three cut and then a good one", fn agent ->
+      # The good one is slower than core's limit.
+      Rig.Cloud.script(agent.id, [thinking, thinking, thinking, {:after, 12_000, :real_answer}, :real_answer])
+      {space, message, _watch, since} = ask(pat, agent)
+      wait(120, fn -> mine(space, agent, message) != [] end)
+      Process.sleep(60_000)
+      calls = timeline(agent, since, %{message.id => "Pat"}, [space])
+      check("the fourth request went through", length(calls) >= 4, length(calls))
+      check("Pat has the model's answer", mine(space, agent, message) == ["On it."], texts(space))
+      check("and no line, a minute later too", told(space) == [], told(space))
+      note_pauses(agent, Enum.take(calls, 4))
+    end)
+
+    with_agent("Fay", :claude, "a reply through the real reply tool, then four cut answers", fn agent ->
+      Rig.Cloud.script(agent.id, [:reply_then_cut])
+      {space, message, _watch, since} = ask(pat, agent)
+      wait(60, fn -> mine(space, agent, message) != [] end)
+      Process.sleep(60_000)
+      calls = timeline(agent, since, %{message.id => "Pat"}, [space])
+      check("4 cut answers after the reply", length(calls) >= 5, length(calls))
+      check("Pat has the reply and no line: a post counts as the answer", {told(space), mine(space, agent, message)} == {[], ["On it."]}, texts(space))
+      note_pauses(agent, Enum.take(calls, -4))
+    end)
+
+    with_agent("Gus", :claude, "eight cut file writes, then a good answer", fn agent ->
+      Rig.Cloud.script(agent.id, List.duplicate({:cut_off, :write}, 8) ++ [:real_answer])
+      {space, message, _watch, since} = ask(pat, agent)
+      wait(120, fn -> mine(space, agent, message) != [] end)
+      Process.sleep(60_000)
+      calls = timeline(agent, since, %{message.id => "Pat"}, [space])
+      check("it went on after each of the eight", length(calls) >= 9, length(calls))
+      check("Pat has the model's answer and no line", {told(space), mine(space, agent, message)} == {[], ["On it."]}, texts(space))
+    end)
+
+    with_agent("Hal", :claude, "a compaction between cut answers, itself cut once, then a good answer", fn agent ->
+      {:ok, seen} = Agent.start_link(fn -> {0, 0} end)
+
+      # The first cut answer reports a full context, which makes Claude Code
+      # compact (the script lowers its threshold).
+      Rig.Cloud.script(agent.id, fn _ids, call ->
+        Agent.get_and_update(seen, fn {turns, compactions} ->
+          cond do
+            not call.main? -> {:real_answer, {turns, compactions}}
+            call.compaction? and compactions == 0 -> {{:cut_off, :text}, {turns, 1}}
+            call.compaction? -> {:summary, {turns, compactions + 1}}
+            turns == 0 -> {{:cut_off, :text, 190_000}, {1, compactions}}
+            turns < 3 -> {{:cut_off, :text}, {turns + 1, compactions}}
+            true -> {:real_answer, {turns + 1, compactions}}
+          end
+        end)
+      end)
+
+      {space, message, _watch, since} = ask(pat, agent)
+      wait(120, fn -> mine(space, agent, message) != [] or lines(space) != [] end)
+      Process.sleep(60_000)
+      calls = timeline(agent, since, %{message.id => "Pat"}, [space])
+      {turns, compactions} = Agent.get(seen, & &1)
+      say("  requests of the turn: #{turns}; of the compaction: #{compactions}")
+      check("it did compact, and that was cut too", compactions >= 2, compactions)
+      check("4 answers without a tool call were cut", turns >= 4, turns)
+      check("the compaction's requests carried Pat's tag", Enum.all?(calls, &(not &1.compaction? or message.id in &1.ids)), calls)
+      check("Pat has the model's answer and no line", {told(space), mine(space, agent, message)} == {[], ["On it."]}, texts(space))
+    end)
+
+    longest = Enum.max(Process.get(:pauses, []), fn -> nil end)
+    say()
+    say("the longest pause after a cut answer without a tool call: #{longest} ms")
+    check("it is nowhere near core's 10 s", longest != nil and longest < 2_500, longest)
+  end
+
+  # The line's time, from the end of the last answer.
+  defp check_line(agent, space, calls) do
+    late = with line when is_integer(line) <- told_at(space), do: line - over(agent, List.last(calls))
+    if late, do: say("  the line came #{secs(late)} after the last answer")
+    check("10 to 15 s after the last answer", late != nil and late in @after_cut, late)
+  end
+
+  defp not_busy(space, watch) do
+    line = told_at(space)
+    busy = for {t, :busy} <- Rig.Watch.events(watch), line == nil or t > line, do: t
+    check("nobody was told that it is busy after the line", busy == [], busy)
+  end
+
+  # From the end of each cut answer to the next request, also when that is a
+  # held message's.
+  defp note_pauses(agent, calls, later \\ []) do
+    pauses =
+      for [call, next] <- Enum.chunk_every(calls ++ Enum.take(later, 1), 2, 1, :discard),
+          do: next.at - over(agent, call)
+
+    say("  pauses after a cut answer (ms): #{inspect(pauses)}")
+    Process.put(:pauses, Process.get(:pauses, []) ++ pauses)
+  end
+
+  # When core's relay was done with the request.
+  defp over(agent, call) do
+    case row(agent, call) do
+      nil -> call.at
+      row -> row.over
+    end
+  end
+
   # ── The agents ──────────────────────────────────────────────────────────
 
   defp begin do
@@ -353,14 +600,14 @@ defmodule Rig.Real do
 
   # Prints every request and every line with its time. Returns the main calls.
   defp timeline(agent, since, names, spaces) do
-    rows = Rig.Relay.rows(agent.id)
     calls = for call <- Rig.Cloud.log(agent.id), call.at >= since, do: call
 
     requests =
       for call <- calls do
-        row = rows |> Enum.filter(&(&1.at <= call.at and call.at <= &1.over)) |> Enum.max_by(& &1.at, fn -> nil end)
+        row = row(agent, call)
         who = for {id, name} <- names, id in call.ids, do: name
         kind = if call.main?, do: "main call", else: "side request, no tools"
+        kind = if call.main? and call.compaction?, do: "compaction", else: kind
         got = if row, do: "#{row.status}#{if row.should_retry == "false", do: ", told to stop"}", else: "?"
         {call.at, "#{kind}, carries #{inspect(Enum.sort(who))}: #{got}"}
       end
@@ -372,6 +619,14 @@ defmodule Rig.Real do
 
     for {at, what} <- Enum.sort(requests ++ posts), do: say("  +#{secs(at - since)}  #{what}")
     Enum.filter(calls, & &1.main?)
+  end
+
+  # The relay's own record of `call`, which the gateway logged.
+  defp row(agent, call) do
+    agent.id
+    |> Rig.Relay.rows()
+    |> Enum.filter(&(&1.at <= call.at and call.at <= &1.over))
+    |> Enum.max_by(& &1.at, fn -> nil end)
   end
 
   # Requests the relay ended by closing the connection.
