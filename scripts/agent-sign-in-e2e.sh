@@ -4,7 +4,7 @@
 # Only Anthropic is faked, and every login is made up.
 #
 #   scripts/agent-sign-in-e2e.sh [--case N]... [--agent-host-ref REF]
-#       [--elixir-image IMAGE] [--mix-cache DIR] [--out DIR]
+#       [--elixir-image IMAGE] [--mix-cache DIR] [--core-build DIR] [--out DIR]
 #
 #   --case N              1 to 7, repeatable; default all seven (about 60 min)
 #   --agent-host-ref REF  build the agent host from this commit instead of HEAD
@@ -13,7 +13,9 @@
 #                         keeps reading running). Core is always HEAD.
 #   --elixir-image IMAGE  Elixir 1.20 / OTP 28 with git, CA certificates and a C
 #                         compiler (default docker.io/library/elixir:1.20.4-otp-28)
-#   --mix-cache DIR       holds mix/ and hex/, copied in to save downloads
+#   --mix-cache DIR       holds mix/ and hex/, and maybe rustler_precompiled/ and
+#                         elixir_make/ (~/.cache), copied in to save downloads
+#   --core-build DIR      keep the compiled core here, by the tree of apps/, and use it again
 #   --out DIR             where the logs go (default: a temp dir, printed)
 #
 # THE CASES
@@ -43,7 +45,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
-AH_REF="HEAD" MIX_CACHE="" OUT=""
+AH_REF="HEAD" MIX_CACHE="" CORE_BUILD="" OUT=""
 ELIXIR_IMAGE="docker.io/library/elixir:1.20.4-otp-28"
 PG_IMAGE="docker.io/pgvector/pgvector:pg16"
 CASES=()
@@ -53,6 +55,7 @@ while [ $# -gt 0 ]; do
     --agent-host-ref) AH_REF="$2"; shift 2 ;;
     --elixir-image) ELIXIR_IMAGE="$2"; shift 2 ;;
     --mix-cache) MIX_CACHE="$2"; shift 2 ;;
+    --core-build) CORE_BUILD="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
     -h|--help) awk 'NR > 1 && /^set -euo/ { exit } NR > 1' "$0"; exit 0 ;;
     *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
@@ -63,14 +66,18 @@ for c in "${CASES[@]}"; do case "$c" in [1-7]) ;; *) echo "--case is 1 to 7" >&2
 command -v podman >/dev/null || { echo "podman is required" >&2; exit 2; }
 SHA="$(git -C "$ROOT" rev-parse --verify "HEAD^{commit}")"
 AH_SHA="$(git -C "$ROOT" rev-parse --verify "$AH_REF^{commit}")"
+CORE_KEY="$(git -C "$ROOT" rev-parse "$SHA:apps")"
 AH_TREE="$(git -C "$ROOT" rev-parse "$AH_SHA:services/agent-host")"
 
 ID="sign-in-e2e-$$"
 WORK="$(mktemp -d)"
 OUT="${OUT:-$(mktemp -d)}"
-mkdir -p "$OUT" "$WORK/core" "$WORK/ah" "$WORK/rig" "$WORK/mix" "$WORK/hex"
+mkdir -p "$OUT" "$WORK/core" "$WORK/ah" "$WORK/rig" "$WORK/mix" "$WORK/hex" "$WORK/cache"
 say() { echo "$(date -u +%H:%M:%S) $*"; }
 load() { cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || true; }
+
+# Files a container wrote belong to its root: under rootless podman, a uid of the user's own range.
+as_container_root() { if [ "$(id -u)" = 0 ]; then "$@"; else podman unshare "$@"; fi; }
 
 cleanup() {
   rc=$?
@@ -80,8 +87,7 @@ cleanup() {
   podman rm -f -t 5 "$ID-ah" "$ID-core" "$ID-pg" >/dev/null 2>&1
   podman network rm -f "$ID" >/dev/null 2>&1
   podman rmi "localhost/$ID-ah" >/dev/null 2>&1
-  # Files the containers wrote belong to their root.
-  podman unshare rm -rf "$WORK" 2>/dev/null || rm -rf "$WORK"
+  as_container_root rm -rf "$WORK"
   say "removed the containers, the network, the image tag and the work dir; logs: $OUT"
   exit "$rc"
 }
@@ -91,22 +97,37 @@ trap 'exit 130' INT TERM HUP
 say "core and script: $SHA$([ -z "$(git -C "$ROOT" status --porcelain -- scripts apps services)" ] || echo ' (the checkout has uncommitted changes; only commits are tested, except the rig itself)')"
 say "agent host:      $AH_SHA ($AH_REF), tree $AH_TREE"
 say "cases: ${CASES[*]}; load $(load)"
-git -C "$ROOT" archive "$SHA" | tar -x -C "$WORK/core"
+BUILT=""
+if [ -n "$CORE_BUILD" ] && [ -f "$CORE_BUILD/$CORE_KEY.tar" ]; then
+  tar -x -C "$WORK" -f "$CORE_BUILD/$CORE_KEY.tar"
+  BUILT=1
+else
+  git -C "$ROOT" archive "$SHA" | tar -x -C "$WORK/core"
+fi
 git -C "$ROOT" archive "$AH_SHA" services/agent-host | tar -x -C "$WORK/ah"
 cp "$ROOT"/scripts/agent_sign_in_e2e/{core_rig.exs,driver.ts} "$WORK/rig/"
 if [ -n "$MIX_CACHE" ]; then cp -a "$MIX_CACHE/mix/." "$WORK/mix/"; cp -a "$MIX_CACHE/hex/." "$WORK/hex/"; fi
+for d in rustler_precompiled elixir_make; do [ -z "$MIX_CACHE" ] || [ ! -d "$MIX_CACHE/$d" ] || cp -a "$MIX_CACHE/$d" "$WORK/cache/"; done
 
 say "building the agent host's image"
 podman build --build-arg "AGENT_HOST_TREE=$AH_TREE" -t "localhost/$ID-ah" "$WORK/ah/services/agent-host" >"$OUT/build.log" 2>&1 ||
   { tail -20 "$OUT/build.log"; say "RESULT: FAIL (the image did not build)"; exit 1; }
 
-core_args=(-v "$WORK/core:/app:z" -v "$WORK/rig:/rig:z" -v "$WORK/mix:/root/.mix:z" -v "$WORK/hex:/root/.hex:z"
+core_args=(-v "$WORK/core:/app:z" -v "$WORK/rig:/rig:z" -v "$WORK/mix:/root/.mix:z" -v "$WORK/hex:/root/.hex:z" -v "$WORK/cache:/root/.cache:z"
   -w /app/apps/platform -e MIX_HOME=/root/.mix -e HEX_HOME=/root/.hex -e MIX_ENV=dev -e LANG=C.UTF-8)
-say "compiling core; load $(load)"
-podman run --rm --name "$ID-build" "${core_args[@]}" "$ELIXIR_IMAGE" bash -c '
-  set -e
-  mix local.hex --force --if-missing; mix local.rebar --force --if-missing; mix deps.get; mix compile' >"$OUT/compile.log" 2>&1 ||
-  { tail -20 "$OUT/compile.log"; say "RESULT: FAIL (core did not compile)"; exit 1; }
+if [ -n "$BUILT" ]; then
+  say "core: compiled before, from $CORE_BUILD"
+else
+  say "compiling core; load $(load)"
+  podman run --rm --name "$ID-build" "${core_args[@]}" "$ELIXIR_IMAGE" bash -c '
+    set -e
+    mix local.hex --force --if-missing; mix local.rebar --force --if-missing; mix deps.get; mix compile' >"$OUT/compile.log" 2>&1 ||
+    { tail -20 "$OUT/compile.log"; say "RESULT: FAIL (core did not compile)"; exit 1; }
+  if [ -n "$CORE_BUILD" ]; then
+    mkdir -p "$CORE_BUILD"
+    as_container_root tar -c -C "$WORK" -f "$CORE_BUILD/$CORE_KEY.tar" core mix hex cache
+  fi
+fi
 
 TOKEN="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 podman network create --internal "$ID" >/dev/null
