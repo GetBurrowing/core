@@ -1327,7 +1327,8 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
 
     {space, message} = waiting_message!(route.agent)
     main_call(route, [message])
-    assert_eventually(fn -> told(space) == [message.id] end)
+    # The line is there a moment before its mark is.
+    assert_eventually(fn -> Dedupe.told?(route.agent.id, message.id) end)
     assert watchdog.(message) == :none
     assert [%{content: @cut_line}] = notices(space)
 
