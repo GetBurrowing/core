@@ -137,20 +137,32 @@ async function asAgent(id: string, argv: string[], stdin = ""): Promise<number> 
   return await p.exited;
 }
 
-async function onCredits(round: string, key: string): Promise<void> {
+/** `resumed`: the space has a thread from the own login, which keeps its model. Core's relay sets the model of every request. */
+async function onCredits(round: string, key: string, resumed = false): Promise<void> {
   const s = await start(AGENT, credits(key));
   check(`${round}: on credits it runs`, s.state === "running", `${s.state} ${s.detail ?? ""}`);
   check(`${round}: the login is reported as the relay's`, s.kind === "relay", String(s.kind));
   const m = await message(AGENT);
-  check(`${round}: a message is answered with the credits model and this start's key`, m.finished && m.request?.path === `${RELAY}/responses` && m.request.model === CREDITS_MODEL && m.request.key === sha(key));
+  check(`${round}: a message goes to the relay with this start's key and is answered`, m.finished && m.request?.path === `${RELAY}/responses` && m.request.key === sha(key));
+  check(`${round}: Codex asks for ${resumed ? "the thread's" : "the credits"} model`, (m.request?.model === CREDITS_MODEL) !== resumed, String(m.request?.model));
+}
+
+/** config.toml above its first table, where Burrow writes, and the rest, which is the owner's. */
+function parts(id: string): { top: string; tables: string } {
+  const all = text(config(id));
+  const at = all.search(/^\[/m);
+  return at === -1 ? { top: all, tables: "" } : { top: all.slice(0, at), tables: all.slice(at) };
 }
 
 async function leaves(round: string): Promise<void> {
+  const owners = parts(AGENT);
   const before = requests.length;
   const s = await start(AGENT, {});
   check(`${round}: it asks for a ChatGPT sign-in, with a code`, s.state === "needs_login" && s.code, s.state);
   check(`${round}: it was never reported running`, !observed.get(AGENT)!.some((o) => o.state === "running" && o.kind !== "relay"));
-  check(`${round}: no relay address and no credits model in the config`, !text(config(AGENT)).includes(RELAY) && !text(config(AGENT)).includes(CREDITS_MODEL));
+  const left = parts(AGENT);
+  const lines = owners.top.split("\n");
+  check(`${round}: the config had Burrow's two lines, and lost exactly those`, lines[0]!.includes(RELAY) && lines[1]!.includes(CREDITS_MODEL) && left.top === lines.slice(2).join("\n") && left.tables === owners.tables);
   check(`${round}: its conversations are set aside`, !existsSync(`${home(AGENT)}/.burrow-codex/threads.json`) && aside(AGENT) > 0);
   check(`${round}: nothing went to a model service`, requests.length === before);
 }
@@ -188,7 +200,7 @@ for (const round of ["own login", "own login, started again"]) {
 }
 
 // An agent that left credits on an older host: no marker.
-await onCredits("stuck since an older host", "brk_MADE-UP-old");
+await onCredits("stuck since an older host", "brk_MADE-UP-old", true);
 unlinkSync(`${home(AGENT)}/.codex/burrow-relay.json`);
 await leaves("stuck since an older host");
 
