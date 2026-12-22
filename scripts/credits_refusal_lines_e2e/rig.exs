@@ -63,7 +63,7 @@ defmodule Rig.Cloud do
       context as well. A call without tools gets a normal answer instead;
     * `:reply`, a call of the reply tool, for the stand-in engine;
       `:reply_then_cut`, the same from a real one, then only cut thinking;
-    * `:summary`, plain text, for a compaction;
+    * `:summary`, for a compaction;
     * `{:after, ms, mode}`, that answer after `ms`;
       `{:trip, agent, mode}`, that answer once the guard has paused the agent.
   """

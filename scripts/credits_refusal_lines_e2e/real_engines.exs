@@ -98,8 +98,15 @@ defmodule Rig.Model do
       else: answer(conn, "messages", body)
   end
 
+  @doc "A compaction's summary. It quotes the newest channel message, tag and all, as a model does."
   def summary(conn, body) do
-    block = %{type: "text", text: "<summary>Pat asked a question. It is not answered yet.</summary>"}
+    texts =
+      for %{"content" => content} <- body["messages"],
+          text <- if(is_list(content), do: Enum.map(content, &(&1["text"] || "")), else: [content]),
+          do: text
+
+    quoted = ~r{<channel .*?</channel>}s |> Regex.scan(Enum.join(texts, "\n")) |> List.last() |> List.wrap()
+    block = %{type: "text", text: "<summary>Not answered yet: #{quoted}</summary>"}
     if body["stream"], do: sse(conn, message(block)), else: json(conn, whole(block))
   end
 
@@ -493,7 +500,7 @@ defmodule Rig.Real do
       say("  requests of the turn: #{turns}; of the compaction: #{compactions}")
       check("it did compact, and that was cut too", compactions >= 2, compactions)
       check("4 answers without a tool call were cut", turns >= 4, turns)
-      check("the compaction's requests carried Pat's tag", Enum.all?(calls, &(not &1.compaction? or message.id in &1.ids)), calls)
+      check("every request carried Pat's tag, the compaction's and those after it too", Enum.all?(calls, &(message.id in &1.ids)), Enum.map(calls, & &1.ids))
       check("Pat has the model's answer and no line", {told(space), mine(space, agent, message)} == {[], ["On it."]}, texts(space))
     end)
 
