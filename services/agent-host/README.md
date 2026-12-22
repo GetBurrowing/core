@@ -143,7 +143,8 @@ agent gets one restart it did not need.
   | Waiting for a first token, up to 4 minutes (28 runs) | 16 s |
   | Waiting between retries, 529 and 503, with and without `retry-after` | under 1 s |
   | Thinking, or a long call to an MCP tool | 1 s |
-  | A silent shell command, or a sub-agent running one | under 1 s |
+  | A silent shell command for 65 minutes | 6 s |
+  | A sub-agent running a silent shell command | under 1 s |
   | Nothing: the turn is over, a background shell runs | without end |
 
   The first row is most often 5 s; the 16 s are the time before Claude Code
