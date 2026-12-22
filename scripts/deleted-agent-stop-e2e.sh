@@ -19,7 +19,7 @@
 #                         use it again
 #   --out DIR             where the logs go (default: a temp dir, printed)
 #
-# THE CHECKS (about 12 min after the builds)
+# THE CHECKS (about 6 min after the builds)
 #   1. Delete while running: the unit is down, its processes are gone, one record.
 #   2. Then restart the host service, then the container (a machine reboot): still
 #      down 60 s after the host joined.
