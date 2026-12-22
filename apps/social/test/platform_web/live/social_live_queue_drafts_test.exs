@@ -354,6 +354,9 @@ defmodule PlatformWeb.SocialLiveQueueDraftsTest do
       do: view |> element("#queue-draft-card-#{post.id}") |> render()
 
     defp assert_hidden(html) do
+      # Ids out first: a random one can contain "2031".
+      html = String.replace(html, ~r/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/, "")
+
       for secret <- [@caption, @yt_title, @file_name, "/files/blob/", "Publish", "2031"] do
         refute html =~ secret
       end

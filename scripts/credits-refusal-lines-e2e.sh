@@ -43,7 +43,8 @@
 #      One explanation per message, when it comes relative to the engine's last
 #      try, and no "is busy" after it. With NATIVE_REPLY_WATCHDOG_S=2 and
 #      NATIVE_REPLY_BUSY_MAX_S=25. The engines retry as the real ones were
-#      measured to, on a scale of 1 to 10, and core's limits are scaled the same:
+#      measured to, on a scale of 1 to 10, and so do core's limits (the 5 s after a
+#      400 are only halved):
 #        scripts/credits-refusal-lines-e2e.sh --case 6
 #      The control on main from before that task ends in RESULT: FAIL: on the
 #      Claude route no line comes after the last try, only the watchdog's at its
