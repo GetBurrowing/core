@@ -224,7 +224,9 @@ function rig(
     }
   };
   // No runuser here: the `runuser -u <agent> --` prefix is checked, then dropped.
-  const strip = (argv: string[]) => {
+  const strip = (argv: string[]): string[] => {
+    // The status call with no network: its time limit stays, and nonet.ts really runs.
+    if (argv[0] === "timeout") return [...argv.slice(0, 3), ...strip(argv.slice(3))];
     expect(argv.slice(0, 4)).toEqual(["runuser", "-u", userName(A), "--"]);
     return argv.slice(4);
   };
@@ -256,6 +258,8 @@ function rig(
     secrets,
     log,
     claudeBin: STUB,
+    // nonet.ts is Linux only; elsewhere the stub, which has no network anyway, runs without it.
+    ...(process.platform === "linux" ? {} : { blocker: [] }),
     home: () => home,
     urlWaitMs: 3_000,
     submitWaitMs: opts.submitWaitMs ?? 3_000,

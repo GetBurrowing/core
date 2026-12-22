@@ -1,0 +1,12 @@
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Opus 5.6 · Claude Max
+ ▝▝   ▝▝   ~/work
+
+← burrow-channel: hello
+
+∷ Please run /login · API Error: 401 OAuth token has expired.
+
+────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

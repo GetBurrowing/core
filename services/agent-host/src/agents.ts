@@ -696,8 +696,10 @@ export function observePi(agentId: string, unit: UnitState, status: PiStatus | n
   return { ...base, state: "starting", detail: state };
 }
 
-export async function observeAgent(deps: AgentsDeps, agentId: string): Promise<Observation> {
-  const r = await deps.runner.run(["systemctl", "show", unitName(agentId), "--property=ActiveState,SubState"]);
+/** `launch` gets the unit's InvocationID, which is another one after every (re)start; it is not part of what core is told. */
+export async function observeAgent(deps: AgentsDeps, agentId: string, launch?: (invocation: string) => void): Promise<Observation> {
+  const r = await deps.runner.run(["systemctl", "show", unitName(agentId), "--property=ActiveState,SubState,InvocationID"]);
+  launch?.(/^InvocationID=(\S*)$/m.exec(r.stdout)?.[1] ?? "");
   const env = readAgentEnv(agentId);
   const obs =
     env?.BURROW_AGENT_HARNESS === SANDBOXED_HARNESS

@@ -1,0 +1,14 @@
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Opus 5.6 · Claude Max
+ ▝▝   ▝▝   ~/work
+
+← burrow-channel: hello
+
+● All good.
+
+✻ Worked for 1s · done 10:04 AM
+
+────────────────────────────────────────────────────────────────────────────────
+❯ Login expired · Please run /login Not logged in · run /login
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

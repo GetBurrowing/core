@@ -1,0 +1,14 @@
+← burrow-channel: can you check the build
+
+∷ Login expired · Please run /login
+
+✻ Sautéed for 0s · done 4:46 AM
+
+← burrow-channel: are you there
+
+∷ Login expired · Please run /login
+                                                    Not logged in · run /login
+────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

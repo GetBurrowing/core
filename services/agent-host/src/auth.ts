@@ -26,9 +26,13 @@
  * above answers `unknown`. Its sign-in can still expire: every turn then
  * ends in "Login expired · Please run /login" while the unit, and the
  * status file, read running. For that agent the host reads the agent's PANE
- * (the same read-only capture as "Recent output", pane.ts) and answers
- * `rejected` when the last turn above the input box failed with one of
- * Claude Code's auth errors ({@link paneAuthFailure}). The pane is read; the
+ * (the same read-only capture as "Recent output", pane.ts), at every watch
+ * and not only on check_auth (task 01a29d2c), and asks Claude Code itself
+ * whether it is signed in when the pane gives a reason to (sign_in.ts, which
+ * says when and why). The pane alone decides only what Claude Code's own
+ * answer cannot: check_auth is `rejected` too when the last turn above the
+ * input box failed with an auth error a signed-in agent can have
+ * ({@link paneAuthFailure}, host.ts `handleCheckAuth`). The pane is read; the
  * credential never is: Claude Code's OAuth credentials are never read, sent
  * or checked here, that login stays the person's, through Anthropic's own
  * flow. Pane text never leaves the host on this path: only the enum does,
@@ -147,13 +151,61 @@ export const PANE_AUTH_LINES = 60;
 
 const PANE_RULE = /^─{10,}$/;
 
+/** The pane's last {@link PANE_AUTH_LINES} lines, and its input box as [upper rule, lower rule], or null. */
+function readPane(pane: string): { lines: string[]; box: [number, number] | null } {
+  const all = pane.split("\n").map((l) => l.trimEnd());
+  while (all.length > 0 && all[all.length - 1]!.trim() === "") all.pop();
+  const lines = all.slice(-PANE_AUTH_LINES);
+  const rules: number[] = [];
+  for (let i = lines.length - 1; i >= 0 && rules.length < 2; i--) {
+    if (PANE_RULE.test(lines[i]!.trim())) rules.push(i);
+  }
+  return { lines, box: rules.length === 2 ? [rules[1]!, rules[0]!] : null };
+}
+
+/** The lines above the input box; all of them when there is none. Pure. */
+export function aboveInput(pane: string): string[] {
+  const { lines, box } = readPane(pane);
+  return box === null ? lines : lines.slice(0, box[0]);
+}
+
+/**
+ * Claude Code's signed-out mark, at the end of a line. Both spellings are
+ * burrow-cli's (src/claude_login.ts `notLoggedIn`): 2.1.295 writes `Run`,
+ * 2.1.354 `run`.
+ */
+const SIGNED_OUT_MARK = /Not logged in · [Rr]un \/login$/;
+
+export type SignInEvidence = PaneAuthError | "signed-out mark";
+
+/**
+ * A reason to ask Claude Code whether it is signed in, or null. Pure. Never
+ * the answer: an agent can quote every one of these words (sign_in.ts).
+ *
+ * {@link paneAuthFailure}'s error, or the signed-out mark. The mark counts at
+ * the end of a line below the input box (its own line, or the footer's), or
+ * alone on the line directly above the box's upper rule. A reply is always
+ * kept apart from the box by a blank line, which is what tells a quote of the
+ * mark from the mark. The box counts only with its input line, which is `❯`
+ * and a no-break space.
+ */
+export function paneSignInEvidence(pane: string): SignInEvidence | null {
+  const error = paneAuthFailure(pane);
+  if (error !== null) return error;
+  const { lines, box } = readPane(pane);
+  if (box === null || !/^❯(?:[\u00a0 ]|$)/.test(lines[box[0] + 1] ?? "")) return null;
+  if (lines.slice(box[1] + 1).some((l) => SIGNED_OUT_MARK.test(l))) return "signed-out mark";
+  const above = (lines[box[0] - 1] ?? "").trimStart();
+  return SIGNED_OUT_MARK.test(above) && above.startsWith("Not logged in") ? "signed-out mark" : null;
+}
+
 /**
  * The auth error of the last turn above Claude Code's input box, or null. Pure.
  *
  * Deliberately looser than burrow-cli's `authError`, and with no launch
- * baseline: core asks only after a delivered, addressed message got no reply
- * and no turn activity, so a stale error from before the launch is not the
- * question here.
+ * baseline. It says what the last turn did, not whether the agent is signed
+ * in: Claude Code draws an old error again after a good sign-in and a restart.
+ * Its callers know that (sign_in.ts `isRedrawn`).
  *
  * The pane's bottom is the input box: a rule line, the `❯` line (which may
  * hold text the person typed and never sent, or, on 2.1.354, a placeholder
@@ -163,8 +215,9 @@ const PANE_RULE = /^─{10,}$/;
  * lines bottom-up:
  *   - passed over (neither a match nor a stop): blank lines, rule lines, an
  *     empty `❯`, `✻` lines (a turn's "done" line or a spinner; 2.1.354 may
- *     draw none after a failed turn) and `←` lines
- *     (an inbound channel message);
+ *     draw none after a failed turn);
+ *   - a `←` line (an inbound channel message) reached before any error is a
+ *     newer turn that has not failed: null;
  *   - a line that contains an auth error (a leading `⎿`, `●` or `⏺` stripped)
  *     is the answer. This test comes BEFORE the reply stop: Claude Code draws
  *     a failed channel turn's error as a `●` line (measured on a field pane);
@@ -174,19 +227,12 @@ const PANE_RULE = /^─{10,}$/;
  *     than any error above it: null.
  */
 export function paneAuthFailure(pane: string): PaneAuthError | null {
-  const all = pane.split("\n").map((l) => l.trimEnd());
-  while (all.length > 0 && all[all.length - 1]!.trim() === "") all.pop();
-  const lines = all.slice(-PANE_AUTH_LINES);
-  const rules: number[] = [];
-  for (let i = lines.length - 1; i >= 0 && rules.length < 2; i--) {
-    if (PANE_RULE.test(lines[i]!.trim())) rules.push(i);
-  }
-  // Two rules: the input box sits between them. Otherwise scan it all.
-  const end = rules.length === 2 ? rules[1]! : lines.length;
+  const lines = aboveInput(pane);
   let output = false;
-  for (let i = end - 1; i >= 0; i--) {
+  for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!.trim();
-    if (line === "" || PANE_RULE.test(line) || line === "❯" || line.startsWith("←")) continue;
+    if (line === "" || PANE_RULE.test(line) || line === "❯") continue;
+    if (line.startsWith("←")) return null;
     const body = line.replace(/^[⎿●⏺]\s*/, "").trim();
     const error = PANE_AUTH_ERRORS.find((a) => body.includes(a));
     if (error !== undefined) return error;

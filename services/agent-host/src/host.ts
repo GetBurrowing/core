@@ -22,8 +22,8 @@
  *        agent.pane                   {ref, agent_id, lines, hidden}
  *        agent.file                   {ref, agent_id, content, sha256} | {ref, agent_id, error}
  *        agent.auth                   {ref, agent_id, result}             ok | rejected | unknown
- *                                     rejected: an API key's 401, or a subscription login's pane
- *                                     ending in a Claude auth error (never the credential itself)
+ *                                     rejected: an API key's 401, or a subscription login Claude Code
+ *                                     says is gone or whose pane ends in an auth error (checkSignIn)
  *        agent.restarted              {ref, agent_id, outcome, before, after}   tool snapshots, names only
  *        agent.claude_login           {ref, agent_id, result, url?, account?, plan?}
  *                                     url (start only) | ok (+ account, plan) | bad_code |
@@ -47,11 +47,16 @@
  *
  * An agent whose key a check found `rejected` reads `needs_login` (detail
  * `auth_error`) until its next start, which is the only thing that can give
- * it a new key. A subscription-login Claude Code agent whose PANE a check
- * found showing an auth error (auth.ts `paneAuthFailure`) reads the same,
- * but not stickily: every observation re-reads its pane and it returns to
- * `running` once the error is no longer the last turn (the owner ran
- * `/login`, or a later turn succeeded).
+ * it a new key.
+ *
+ * A subscription-login Claude Code agent is looked at on every watch, not only
+ * when core asks (sign_in.ts, core task 01a29d2c). While Claude Code itself
+ * says it is signed out it reads `needs_login`: detail `auth_error` when its
+ * pane shows a sign-in that failed, else `not_logged_in` (core tells the
+ * admins about the first, which for a first-time setup would be wrong). It
+ * returns to `running` by itself. An auth error in its pane that a signed-in
+ * agent can have (`OAuth token revoked`) still counts on check_auth alone, and
+ * until the error is no longer the last turn.
  *
  * The host REPORTS its profile (`AGENT_HOST_PROFILE`, set by packaging); core
  * displays it and never branches on it.
@@ -75,6 +80,7 @@ import {
   type Observation,
   type StartCommand,
 } from "./agents.ts";
+import { SignIn } from "./sign_in.ts";
 import { authHeaders, checkApiKey, paneAuthFailure, PANE_AUTH_LINES, piAuthResult, readAgentEnv, type AuthResult, type Fetch } from "./auth.ts";
 import { isFileKey, readAgentFileRaw, redactForRead, sha256Hex } from "./files.ts";
 import { SANDBOXED_HARNESS, homeDir, isAgentId, userName, workDir } from "./ids.ts";
@@ -111,9 +117,10 @@ export class Host {
   /** Agents whose API key a check found rejected since their last start. */
   private readonly authRejected = new Set<string>();
   /**
-   * Subscription-login agents whose pane a check found showing an auth error.
-   * Not sticky: {@link observe} re-reads the pane and drops the agent once
-   * the error is no longer the last turn.
+   * Subscription-login agents whose pane a check found showing an auth error
+   * although Claude Code did not say it is signed out. Not sticky:
+   * {@link observe} re-reads the pane and drops the agent once the error is
+   * no longer the last turn. A pane that cannot be read drops nothing.
    */
   private readonly paneRejected = new Set<string>();
 
@@ -129,7 +136,15 @@ export class Host {
     claude?: ClaudeLogin,
     /** The BUILD_TREE tree id (build.ts `readBuildTree`), advertised in the hello. */
     private readonly build: string = UNKNOWN_BUILD,
+    watch?: Partial<WatchDeps>,
   ) {
+    this.watchDeps = {
+      agents: knownAgents,
+      observe: observeAgent,
+      now: () => Date.now(),
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      ...watch,
+    };
     this.claude =
       claude ??
       new ClaudeLogin({ spawn: liveLoginSpawn(deps.secrets, assertNoSecretsInArgv), runner: deps.runner, secrets: deps.secrets, log: deps.log });
@@ -141,10 +156,19 @@ export class Host {
       startAgent,
       ...restart,
     };
+    this.signIn = new SignIn({
+      now: this.watchDeps.now,
+      sleep: this.watchDeps.sleep,
+      status: async (id) => (await this.claude.statusOffline(id))?.loggedIn ?? null,
+      log: deps.log,
+      changed: (id) => void this.enqueue(id, async () => this.report(await this.observe(id))),
+    });
   }
 
   private readonly restartDeps: RestartDeps;
   private readonly claude: ClaudeLogin;
+  private readonly watchDeps: WatchDeps;
+  private readonly signIn: SignIn;
 
   /**
    * The host's hello: its profile, whether full root is on, the commands it
@@ -192,15 +216,37 @@ export class Host {
 
   /** What the host reports: the unit and status file, then a rejected key or sign-in on top. */
   async observe(agentId: string): Promise<Observation> {
-    const o = await observeAgent(this.deps, agentId);
-    if (this.paneRejected.has(agentId) && (await this.paneFailure(agentId)) === null) this.paneRejected.delete(agentId);
-    return withAuth(o, this.authRejected.has(agentId) || this.paneRejected.has(agentId));
+    const o = await this.watchDeps.observe(this.deps, agentId);
+    return this.withVerdicts(o, this.paneRejected.has(agentId) ? await this.readPane(agentId) : null);
   }
 
-  /** The auth error the agent's pane shows, or null (also when it cannot be read). Pane text stays here. */
-  private async paneFailure(agentId: string): Promise<string | null> {
-    const pane = this.auth.readPane ? await this.auth.readPane(agentId) : await capturePane(this.deps.runner, agentId);
-    return pane === null ? null : paneAuthFailure(pane);
+  /** `o` with what the checks found on top. `pane` is the one just read, null when it was not. */
+  private withVerdicts(o: Observation, pane: string | null): Observation {
+    const id = o.agent_id;
+    if (pane !== null && this.paneRejected.has(id) && paneAuthFailure(pane) === null) this.paneRejected.delete(id);
+    if (this.authRejected.has(id) || this.paneRejected.has(id)) return withAuth(o, true);
+    const held = this.signIn.held(id);
+    return held === null ? o : withAuth(o, true, held);
+  }
+
+  /** The agent's pane, or null when it cannot be read. Pane text stays here. */
+  private readPane(agentId: string): Promise<string | null> {
+    return this.auth.readPane ? this.auth.readPane(agentId) : capturePane(this.deps.runner, agentId);
+  }
+
+  /**
+   * One look at an agent for {@link watch}. The pane of a subscription agent
+   * that is up is read and handed to the sign-in check, which may ask Claude
+   * Code in the background. The pane and the login of any other agent (an API
+   * key, Burrow credits, Codex, sandboxed) are never read here.
+   */
+  private async look(agentId: string): Promise<Observation> {
+    let launch = "";
+    const o = await this.watchDeps.observe(this.deps, agentId, (id) => (launch = id));
+    const ready = o.state === "running" && subscriptionClaude(this.auth.readEnv(agentId));
+    const pane = ready ? await this.readPane(agentId) : null;
+    this.signIn.look(agentId, { ready, launch, pane });
+    return this.withVerdicts(o, pane);
   }
 
   /** Serialise work per agent. */
@@ -215,7 +261,7 @@ export class Host {
 
   async inventory(): Promise<void> {
     const agents: Observation[] = [];
-    for (const id of knownAgents()) agents.push(await this.observe(id));
+    for (const id of this.watchDeps.agents()) agents.push(await this.observe(id));
     for (const o of agents) this.last.set(o.agent_id, key(o));
     await this.transport.push("host.inventory", { profile: this.profile, agents: agents as unknown as Payload[] });
   }
@@ -229,8 +275,8 @@ export class Host {
 
   /** One pass over every known agent, reporting what changed. */
   async watch(): Promise<void> {
-    for (const id of knownAgents()) {
-      await this.enqueue(id, async () => this.report(await this.observe(id)));
+    for (const id of this.watchDeps.agents()) {
+      await this.enqueue(id, async () => this.report(await this.look(id)));
     }
   }
 
@@ -257,6 +303,7 @@ export class Host {
     // A start is the only way an agent gets a new key: forget the old verdict.
     this.authRejected.delete(cmd.agent_id);
     this.paneRejected.delete(cmd.agent_id);
+    this.signIn.forget(cmd.agent_id);
     await this.report({ agent_id: cmd.agent_id, state: "starting", detail: null, files_applied: null }, true);
     try {
       await this.restartDeps.startAgent(this.deps, cmd);
@@ -332,6 +379,7 @@ export class Host {
     const agentId = payload.agent_id;
     if (!isAgentId(agentId)) return Promise.resolve();
     return this.enqueue(agentId, async () => {
+      this.signIn.forget(agentId);
       await stopAgent(this.deps, agentId);
       await this.report(await this.observe(agentId), true);
     });
@@ -386,37 +434,65 @@ export class Host {
    * answer goes back first; a rejected key then changes the observed state
    * (needs_login), which is reported as any change is.
    *
-   * A Claude Code agent on a subscription login has no key to check
-   * (`checkApiKey` says `unknown`): its pane is read instead (auth.ts
-   * `paneAuthFailure`), and an auth error there is `rejected`. The result
-   * enum is unchanged, so an older core reads the answer as it always has.
-   * The log names the matched constant, never a pane line.
+   * A Claude Code agent on a subscription login has no key to check:
+   * {@link checkSignIn}. The result enum is unchanged, so an older core reads
+   * the answer as it always has.
    */
   handleCheckAuth(payload: Payload): Promise<void> {
     const { agent_id: agentId, ref } = payload;
     if (!isAgentId(agentId) || typeof ref !== "string") return Promise.resolve();
+    if (subscriptionClaude(this.auth.readEnv(agentId))) {
+      return this.checkSignIn(agentId, ref).catch((error: unknown) => {
+        this.deps.log(`agent ${agentId}: sign-in check failed: ${error instanceof Error ? error.name : "error"}`);
+      });
+    }
     return this.enqueue(agentId, async () => {
       const env = this.auth.readEnv(agentId);
-      let result: AuthResult;
-      let paneError: string | null = null;
-      if (env?.BURROW_AGENT_HARNESS === SANDBOXED_HARNESS) {
-        result = piAuthResult((this.auth.readPiStatus ?? readPiStatus)(agentId));
-      } else {
-        result = await checkApiKey(env, this.auth.fetch);
-        if (result === "unknown" && subscriptionClaude(env)) {
-          paneError = await this.paneFailure(agentId);
-          if (paneError !== null) result = "rejected";
-        }
-      }
-      if (paneError !== null) this.deps.log(`agent ${agentId}: sign-in check: rejected (${paneError})`);
-      else if (subscriptionClaude(env)) this.deps.log(`agent ${agentId}: sign-in check: ${result}`);
-      else this.deps.log(`agent ${agentId}: API key check: ${result}`);
+      const result =
+        env?.BURROW_AGENT_HARNESS === SANDBOXED_HARNESS
+          ? piAuthResult((this.auth.readPiStatus ?? readPiStatus)(agentId))
+          : await checkApiKey(env, this.auth.fetch);
+      this.deps.log(`agent ${agentId}: API key check: ${result}`);
       await this.transport.push("agent.auth", { ref, agent_id: agentId, result });
       if (result === "rejected") {
-        if (paneError !== null) this.paneRejected.add(agentId);
-        else this.authRejected.add(agentId);
+        this.authRejected.add(agentId);
         await this.report(await this.observe(agentId));
       }
+    });
+  }
+
+  /**
+   * check_auth for a subscription agent. `rejected` when Claude Code says it
+   * is signed out, or when the last turn failed with an auth error its answer
+   * does not settle: any error when there was no answer, and one a signed-in
+   * agent can have (`OAuth token revoked`) when it says it is signed in. Not
+   * when that same screen was there at this launch's first check: that is an
+   * old error drawn again.
+   *
+   * Outside the agent's queue, because it waits for the answer; core waits 10 s
+   * for this one. The log names the matched constant, never a pane line.
+   */
+  private async checkSignIn(agentId: string, ref: string): Promise<void> {
+    const life = this.signIn.life(agentId);
+    const pane = await this.readPane(agentId);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const signedIn = await Promise.race([
+      this.signIn.ask(agentId, "core", pane),
+      new Promise<null>((r) => (timer = setTimeout(() => r(null), CHECK_AUTH_WAIT_MS))),
+    ]);
+    clearTimeout(timer);
+    let paneError = pane === null ? null : paneAuthFailure(pane);
+    if (paneError !== null && signedIn === true && SIGNED_OUT_ERRORS.has(paneError)) paneError = null;
+    if (paneError !== null && signedIn !== false && this.signIn.isRedrawn(agentId, pane!)) paneError = null;
+    const result: AuthResult = signedIn === false || paneError !== null ? "rejected" : "unknown";
+    this.deps.log(`agent ${agentId}: sign-in check: ${result}${paneError === null ? "" : ` (${paneError})`}`);
+    await this.transport.push("agent.auth", { ref, agent_id: agentId, result });
+    if (result !== "rejected") return;
+    await this.enqueue(agentId, async () => {
+      // A start or stop since then voids what this check saw.
+      if (this.signIn.life(agentId) !== life) return;
+      if (signedIn !== false) this.paneRejected.add(agentId);
+      await this.report(await this.observe(agentId));
     });
   }
 
@@ -461,6 +537,8 @@ export class Host {
       const reply = await this.claude.submit(t.agentId, code);
       await this.transport.push("agent.claude_login", { ref: t.ref, agent_id: t.agentId, ...reply });
       if (reply.result !== "ok") return;
+      this.signIn.forget(t.agentId);
+      this.paneRejected.delete(t.agentId);
       const r = await this.deps.runner.run(restartArgv(t.agentId));
       if (r.exitCode !== 0) this.deps.log(`agent ${t.agentId}: restart after claude login failed: ${r.stderr.trim()}`);
       await this.report(await this.observe(t.agentId), true);
@@ -479,6 +557,20 @@ export class Host {
 }
 
 export const RESTART_WAIT_MS = 90_000;
+
+/** Core gives check_auth 10 s (`Platform.AgentHost` @auth_timeout_ms). */
+export const CHECK_AUTH_WAIT_MS = 8_000;
+
+/** Errors that mean "signed out": Claude Code saying it is signed in since then settles them. */
+const SIGNED_OUT_ERRORS: ReadonlySet<string> = new Set(["Login expired · Please run /login", "Not logged in · Please run /login"]);
+
+/** What the watch reads and how it tells time; a test seam. */
+export interface WatchDeps {
+  agents(): string[];
+  observe(deps: AgentsDeps, agentId: string, launch?: (invocation: string) => void): Promise<Observation>;
+  now(): number;
+  sleep(ms: number): Promise<void>;
+}
 
 /** `{agent_id, ref}` of a Claude login command, or null when either is not there. */
 function loginTarget(payload: Payload): { agentId: string; ref: string } | null {
@@ -529,12 +621,13 @@ export const liveAuthDeps: AuthDeps = {
 };
 
 /**
- * A rejected key overrides a live observation: the unit is up and the pane
- * reads ready, but no turn can run. A stopped or crashed agent reads as itself.
+ * A rejected key or sign-in overrides a live observation: the unit is up and
+ * the pane reads ready, but no turn can run. A stopped or crashed agent reads
+ * as itself, and so does one burrow-cli already reports as needs_login.
  */
-export function withAuth(o: Observation, rejected: boolean): Observation {
+export function withAuth(o: Observation, rejected: boolean, detail: "auth_error" | "not_logged_in" = "auth_error"): Observation {
   if (!rejected || (o.state !== "running" && o.state !== "starting")) return o;
-  return { ...o, state: "needs_login", detail: "auth_error", login: { step: "auth_error" } };
+  return { ...o, state: "needs_login", detail, login: { step: detail } };
 }
 
 export type { AuthResult };
