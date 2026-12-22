@@ -38,6 +38,7 @@ const CASES: Record<string, { what: string; idle?: boolean; later?: boolean }> =
   MCP: { what: "a long call to an MCP tool" },
   // `later`: Claude answers at once and goes on waiting for the sub-agent.
   SUBAGENT: { what: "a sub-agent running a silent command", later: true },
+  COMPACT: { what: "/compact, and the provider sends nothing until the end" },
   BACKGROUND: { what: "the turn is over, a background shell still runs", idle: true },
 };
 
@@ -98,6 +99,7 @@ function serveApi(): void {
   const fail = (status: number, type: string, headers: Record<string, string> = {}) =>
     Response.json({ type: "error", error: { type, message: "Overloaded" } }, { status, headers });
   let requests = 0;
+  let compactions = 0;
   Bun.serve({
     hostname: "127.0.0.1",
     port: PORT,
@@ -105,6 +107,7 @@ function serveApi(): void {
     async fetch(req) {
       const url = new URL(req.url);
       if (url.pathname === "/requests") return Response.json(requests);
+      if (url.pathname === "/compactions") return Response.json(compactions);
       if (!url.pathname.endsWith("/v1/messages")) return Response.json({ input_tokens: 10, data: [] });
       const body = (await req.json()) as { stream?: boolean; model: string; tools?: { name: string }[]; messages: { content: string | { type: string; text?: string }[] }[] };
       const last = body.messages.at(-1)!.content;
@@ -112,6 +115,12 @@ function serveApi(): void {
       const word = /\bRUN_([A-Z]+)\b/.exec(parts.map((p) => p.text ?? "").join("\n"))?.[1] ?? "";
       if (body.stream !== true) {
         return Response.json({ id: "m", type: "message", role: "assistant", model: body.model, content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } });
+      }
+      // Claude Code's own words for a compaction; `compactions` shows that they still fit.
+      if (/detailed summary of (the|this|our) conversation/i.test(parts.map((p) => p.text ?? "").join("\n"))) {
+        compactions++;
+        await sleep(HOLD * 1000);
+        return answer([{ type: "text", text: "<summary>Nothing much.</summary>" }]);
       }
       if (word === "" || parts.some((p) => p.type === "tool_result")) return done();
       requests++;
@@ -175,9 +184,19 @@ async function measure(name: string, home: string): Promise<boolean> {
   sh(["tmux", "new-session", "-d", "-s", SESSION, ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), "-c", work, ...claude]);
   for (let i = 0; i < 60 && !/bypass permissions on/.test(capture()); i++) await sleep(500);
   await sleep(3000);
-  sh(["tmux", "send-keys", "-t", `=${SESSION}:`, "-l", `RUN_${name}`]);
-  await sleep(500);
-  sh(["tmux", "send-keys", "-t", `=${SESSION}:`, "Enter"]);
+  const type = async (text: string) => {
+    sh(["tmux", "send-keys", "-t", `=${SESSION}:`, "-l", text]);
+    await sleep(500);
+    sh(["tmux", "send-keys", "-t", `=${SESSION}:`, "Enter"]);
+  };
+  if (name === "COMPACT") {
+    // Something to compact first.
+    for (const text of ["hello", "hello again"]) {
+      await type(text);
+      await sleep(5000);
+    }
+  }
+  await type(name === "COMPACT" ? "/compact" : `RUN_${name}`);
   // A turn that ends in the background case first has to end; the others are on screen after a moment.
   await sleep(idle ? 15_000 : 300);
   const started = Date.now();
@@ -191,7 +210,7 @@ async function measure(name: string, home: string): Promise<boolean> {
     await sleep(Math.max(0, started + i * 1000 - Date.now()));
     const now = capture();
     // The turn is over once Claude says so: the case's answer, or its giving up on the provider.
-    if (!idle && !later && (/Finished\./.test(now) || (/API Error/.test(now) && !/retry/i.test(now)))) {
+    if (!idle && !later && ((name !== "COMPACT" && /Finished\./.test(now)) || (/API Error/.test(now) && !/retry/i.test(now)))) {
       ended = `; the turn ended after ${i} s`;
       break;
     }
@@ -204,6 +223,11 @@ async function measure(name: string, home: string): Promise<boolean> {
     previous = now;
   }
   const requests = await (await fetch(`${API}/requests`)).text();
+  if (name === "COMPACT" && (await (await fetch(`${API}/compactions`)).json()) === 0) {
+    console.log("LONG COMPACT: no compaction was seen, so nothing was measured");
+    sh(["tmux", "kill-server"]);
+    return false;
+  }
   const ok = idle === true || longest * 2 <= QUIET_MS;
   console.log(`${ok ? "ok  " : "LONG"} ${name} (${what}): unchanged for at most ${(longest / 1000).toFixed(1)} s, at second ${at}${ended}; model requests so far ${requests}`);
   for (const line of screen.split("\n").filter((l) => l.trim() !== "").slice(-9)) console.log(`     | ${line.slice(0, 110)}`);

@@ -146,12 +146,12 @@ agent gets one restart it did not need.
   | Thinking, or a long call to an MCP tool | 1 s |
   | A silent shell command for 65 minutes | 6 s |
   | A sub-agent running a silent shell command | under 1 s |
+  | Compacting the conversation, up to 3 minutes | 1 s |
   | Nothing: the turn is over, a background shell runs | without end |
 
   The first row is most often 5 s; the 16 s are the time before Claude Code
   starts to show a clock. Without reduced motion that row is under 1 s too.
-  The last row is why processes are looked at. Not measured: a conversation
-  being compacted.
+  The last row is why processes are looked at.
 
 - **`CODEX_VERSION`:** run burrow-cli's `test/codex_live.test.ts` against the
   new Codex. A Codex agent's bridge waits for Burrow and restarts Codex by

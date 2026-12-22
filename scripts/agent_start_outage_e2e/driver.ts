@@ -126,6 +126,16 @@ const mine = (a: Agent, from = 0) => hits.filter((h) => h.uid === a.uid && h.at 
 /** The engine asking for its tools: not burrow-cli's own questions, and not `claude mcp list`. */
 const listings = (a: Agent, from = 0) => mine(a, from).filter((h) => h.method === "tools/list" && h.passed && !h.probe && !/\(sdk-/.test(h.agent));
 
+/** Core's side of this wire is another task's; the agent's env file is where it ends up. Core writes that anew at each start it makes. */
+async function googleWire(a: Agent): Promise<void> {
+  const f = envFile(a.id);
+  const env = readFileSync(f, "utf8");
+  if (env.includes("OPENAI_COMPATIBLE_API=")) return;
+  const changed = env.replace(/^OPENAI_COMPATIBLE_BASE_URL=.*$/m, "OPENAI_COMPATIBLE_BASE_URL='http://models:4912/v1beta'").replace(/^OPENAI_COMPATIBLE_MODEL=.*$/m, "OPENAI_COMPATIBLE_MODEL='gemini-4-carbon'");
+  writeFileSync(f, `${changed.trimEnd()}\nOPENAI_COMPATIBLE_API='google-generative-ai'\n`);
+  await sh("systemctl", "restart", a.unit);
+}
+
 /** The host makes the user; the plugin is put where burrow-cli would clone it, and there is no way out here. */
 async function create(owner: string, name: string, kind: Kind): Promise<Agent> {
   const made = await core("agent", owner, name, kind === "google" ? "pi" : kind);
@@ -140,13 +150,7 @@ async function create(owner: string, name: string, kind: Kind): Promise<Agent> {
   await core("start", made.id);
   if (!(await until(60, async () => (await sh("id", "-u", user)).trim() !== "" && existsSync(envFile(made.id))))) stop(`${name} was not prepared`);
   const a: Agent = { name, kind, id: made.id, slug: made.slug, unit: unitName(made.id), uid: Number((await sh("id", "-u", user)).trim()), tools: 0 };
-  if (kind === "google") {
-    // Core's side of this wire is another task's; the agent's env file is where it ends up.
-    const f = envFile(a.id);
-    const env = readFileSync(f, "utf8").replace(/^OPENAI_COMPATIBLE_BASE_URL=.*$/m, "OPENAI_COMPATIBLE_BASE_URL='http://models:4912/v1beta'").replace(/^OPENAI_COMPATIBLE_MODEL=.*$/m, "OPENAI_COMPATIBLE_MODEL='gemini-4-carbon'");
-    writeFileSync(f, `${env.trimEnd()}\nOPENAI_COMPATIBLE_API='google-generative-ai'\n`);
-    await sh("systemctl", "restart", a.unit);
-  }
+  if (kind === "google") await googleWire(a);
   return a;
 }
 
@@ -230,7 +234,10 @@ async function calm(): Promise<void> {
   if (!(await coreAnswers())) await container("start");
   await coreReady();
   for (const a of agents) {
-    if ((await unit(a)).ActiveState !== "active") await core("restart", a.id);
+    if ((await unit(a)).ActiveState === "active") continue;
+    await core("restart", a.id);
+    await settled(a);
+    if (a.kind === "google") await googleWire(a);
   }
   await together(agents, (a) => settled(a, 180));
   await sleep(3_000);
@@ -397,8 +404,9 @@ const CASES: Record<string, () => Promise<void>> = {
     await together(agents, async (a) => {
       await core("restart", a.id);
       await settled(a);
+      if (a.kind === "google") await googleWire(a);
+      await settled(a);
     });
-    await fixGoogle();
     await sleep(5_000);
     await together(agents, (a) => works(a, "Restart gives it a new token, and it has its tools", 150));
   },
@@ -499,18 +507,6 @@ async function page(a: Agent): Promise<string> {
   await sh("curl", "-s", "-o", "/dev/null", "-c", jar, "http://core-real:4000/dev/login?as=rig");
   return await sh("curl", "-sL", "-b", jar, "-c", jar, `http://core-real:4000/control/${a.slug}`);
 }
-/** Core wrote the Google agent's env file anew, without the wire core does not know yet. */
-async function fixGoogle(): Promise<void> {
-  const a = by("google");
-  if (a === undefined) return;
-  const f = envFile(a.id);
-  const env = readFileSync(f, "utf8");
-  if (env.includes("OPENAI_COMPATIBLE_API=")) return;
-  writeFileSync(f, `${env.replace(/^OPENAI_COMPATIBLE_BASE_URL=.*$/m, "OPENAI_COMPATIBLE_BASE_URL='http://models:4912/v1beta'").replace(/^OPENAI_COMPATIBLE_MODEL=.*$/m, "OPENAI_COMPATIBLE_MODEL='gemini-4-carbon'").trimEnd()}\nOPENAI_COMPATIBLE_API='google-generative-ai'\n`);
-  await sh("systemctl", "restart", a.unit);
-  await settled(a);
-}
-
 for (const c of cases) {
   try {
     await CASES[c]!();
