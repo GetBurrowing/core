@@ -22,6 +22,8 @@
 #      The control on main, where only the first message of each DM gets a line
 #      (the run ends in RESULT: FAIL, which is what the control must show):
 #        scripts/credits-refusal-lines-e2e.sh --case 1 --ref origin/main
+#      Fetch first and check the commit it prints: origin/main in an old clone,
+#      or in a clone of a mirror, can be weeks behind.
 #   2. Two people; two messages in one request; the agent's own work:
 #        scripts/credits-refusal-lines-e2e.sh --case 2
 #   3. 20 messages nobody addressed, then a mention; and, in a second start with
