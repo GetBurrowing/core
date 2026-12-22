@@ -416,6 +416,13 @@ const CASES: Record<string, () => Promise<void>> = {
     // The page's Restart button: a new token.
     await together(agents, async (a) => {
       await core("restart", a.id);
+      if (!(await until(30, async () => (await unit(a)).ActiveState === "active"))) {
+        // systemd's own limit, 5 starts in 300 s, holds for a person's Restart too
+        // unless the agent host clears it (task 01a29ad3).
+        say(`note ${LABEL[a.kind]}: Restart is refused until 5 minutes after the first of the refused starts; pressed again then`);
+        await sleep(Math.max(0, from + 310_000 - Date.now()));
+        await core("restart", a.id);
+      }
       await settled(a);
       if (a.kind === "google") await googleWire(a);
       await settled(a);
