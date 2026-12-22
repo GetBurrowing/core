@@ -32,7 +32,7 @@ defmodule Platform.Chat.ReplyFailure.CutAnswer do
   @doc "Take in one decoded event, or one decoded JSON answer. Others are ignored."
   @spec read(t(), term()) :: t()
   def read(answer, %{"type" => "content_block_start", "content_block" => %{"type" => "tool_use"}}),
-    do: %{answer | tool_use: true}
+      do: %{answer | tool_use: true}
 
   def read(answer, %{"type" => "message_delta", "delta" => %{"stop_reason" => reason}}),
     do: %{answer | cut: reason in @cut_reasons}

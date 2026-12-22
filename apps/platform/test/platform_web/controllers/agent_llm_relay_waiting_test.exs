@@ -1076,7 +1076,10 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
       usage: %{output_tokens: 16_384}
     }
 
-    lines = for event <- events ++ [delta], do: "event: #{event.type}\ndata: #{Jason.encode!(event)}\n\n"
+    lines =
+      for event <- events ++ [delta],
+          do: "event: #{event.type}\ndata: #{Jason.encode!(event)}\n\n"
+
     IO.iodata_to_binary([@message_start, lines, @message_stop])
   end
 

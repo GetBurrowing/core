@@ -249,7 +249,7 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
   end
 
   defp restart_cause?(cause),
-    do: cause not in ["needs_login", "stopped"] ++ @one_line_causes ++ @usage_causes
+    do: cause not in (["needs_login", "stopped"] ++ @one_line_causes ++ @usage_causes)
 
   # The posted text is the record of what was true when it was posted; fall
   # back to the canvas copy when the body is not the shape its cause has.
