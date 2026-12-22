@@ -270,6 +270,8 @@ export class Host {
     const k = key(o);
     if (!force && this.last.get(o.agent_id) === k) return;
     this.last.set(o.agent_id, k);
+    // Already scrubbed (agents.ts observePi). The agent's own journal has it too.
+    if (o.state === "crashed" && o.detail?.startsWith("sandbox_unavailable")) this.deps.log(`agent ${o.agent_id}: ${o.detail}`);
     await this.transport.push("agent.state", o as unknown as Payload);
   }
 
