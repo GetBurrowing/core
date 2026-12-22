@@ -202,6 +202,24 @@ defmodule PlatformWeb.AgentUsageCopyTest do
     end
   end
 
+  # Mutant: round before comparing -> 0.005 and 0.009 read "0.01".
+  test "a tiny amount never reads as nothing or as 0.01; large ones have separators" do
+    for {millicredits, text} <- [
+          {0, "0 credits"},
+          {1, "under 0.01 credits"},
+          {4, "under 0.01 credits"},
+          {5, "under 0.01 credits"},
+          {9, "under 0.01 credits"},
+          {10, "0.01 credits"},
+          {999, "1.00 credits"},
+          {1_234_500, "1,234.50 credits"},
+          {2_234_567_890, "2,234,567.89 credits"},
+          {5_000_000_000, "5,000,000 credits"}
+        ] do
+      assert Copy.credits(millicredits) == text
+    end
+  end
+
   test "amounts read in credits" do
     assert Copy.credits(12_400) == "12.40 credits"
     assert Copy.credits(50_000) == "50 credits"

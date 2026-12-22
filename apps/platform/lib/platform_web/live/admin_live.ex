@@ -53,6 +53,8 @@ defmodule PlatformWeb.AdminLive do
      # agent credits off gets the device-only lines; a suspended one keeps
      # its figures.
      |> assign(:agent_usage, AgentUsagePanel.load())
+     # Task 01a29583 stage 2: the usage card names what its page counts.
+     |> assign(:usage_card, usage_card(Platform.Hosting.UsageMode.mode()))
      # Task 01a10315 stage 5 / 01a19505: "Connect your AI" until the Burrow
      # agent is connected, for root admins (the only ones who can open it). It
      # stays while Burrow runs on the starter allowance: the owner's own plan
@@ -83,6 +85,14 @@ defmodule PlatformWeb.AdminLive do
       {0, failed} -> failed_phrase(failed) <> ". See Plugins."
       {off, failed} -> off_phrase(off) <> " and " <> failed_phrase(failed) <> ". See Plugins."
     end
+  end
+
+  # The usage page counts credits, or the calls on the install's own keys.
+  defp usage_card(:credits), do: {"Usage", "Credits used this month, by agent."}
+
+  defp usage_card(:api_key) do
+    {"Usage / Cost Metering",
+     "Per-task and per-agent usage events, latency, and cost rollups."}
   end
 
   defp notice_count(n) when is_integer(n) and n > 0, do: n

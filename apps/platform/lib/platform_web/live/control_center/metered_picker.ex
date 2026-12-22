@@ -357,7 +357,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
           id="native-agent-name"
           name="native[name]"
           value={@picker.name}
-          class="input input-bordered w-full"
+          class="input input-bordered min-h-11 w-full"
           autocomplete="off"
           autofocus
           aria-invalid={@picker.name_error && "true"}

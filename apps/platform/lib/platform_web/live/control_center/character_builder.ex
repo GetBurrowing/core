@@ -617,7 +617,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
               <button
                 id="ba-models-back"
                 type="button"
-                class="ba-link"
+                class="ba-link min-h-11"
                 style="padding:4px"
                 phx-click="models_back"
                 phx-target={@myself}

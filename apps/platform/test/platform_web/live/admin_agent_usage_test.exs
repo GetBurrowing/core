@@ -83,6 +83,23 @@ defmodule PlatformWeb.AdminAgentUsageTest do
     refute html =~ "Agent usage"
   end
 
+  # Mutant: one text in both modes -> red.
+  test "the usage card says what the usage page counts", %{admin: admin} do
+    card = fn ->
+      {:ok, view, _html} = live(authed(admin), "/admin")
+      view |> element("[data-admin-card=usage]") |> render()
+    end
+
+    unlink!()
+    assert card.() =~ "Usage / Cost Metering"
+    assert card.() =~ "Per-task and per-agent usage events, latency, and cost rollups."
+
+    gateway!(link!(%{}, @postpaid), @postpaid)
+    assert card.() =~ ">Usage</h3>"
+    assert card.() =~ "Credits used this month, by agent."
+    refute card.() =~ ~r/cost/i
+  end
+
   test "postpaid: the spend figure, the limit, Raise limit, the by-agent list", %{admin: admin} do
     state = link!(%{}, @postpaid)
     owner = user!("owner")

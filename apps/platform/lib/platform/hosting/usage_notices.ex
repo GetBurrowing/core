@@ -142,15 +142,36 @@ defmodule Platform.Hosting.UsageNotices do
 
   defp ceiling_tail(_answer), do: ""
 
-  @doc "Millicredits as people read them: `50 credits`, `12.40 credits`, `1 credit`."
+  @doc """
+  Millicredits as people read them: `50 credits`, `1 credit`, `12.40 credits`,
+  `2,234,567.89 credits`, and `under 0.01 credits` for less than that.
+  """
   @spec credits(integer()) :: String.t()
   def credits(1000), do: "1 credit"
 
   def credits(millicredits) when is_integer(millicredits) do
     if rem(millicredits, 1000) == 0,
-      do: "#{div(millicredits, 1000)} credits",
-      else: "#{:erlang.float_to_binary(millicredits / 1000, decimals: 2)} credits"
+      do: "#{thousands(div(millicredits, 1000))} credits",
+      else: "#{two_decimals(millicredits)} credits"
   end
+
+  @doc """
+  The number of `credits/1` alone, always with two decimals, for a column of
+  amounts. Above zero and below 0.01 it is `under 0.01`, never a rounded 0.00
+  or 0.01.
+  """
+  @spec two_decimals(integer()) :: String.t()
+  def two_decimals(millicredits) when millicredits in 1..9, do: "under 0.01"
+  def two_decimals(millicredits) when millicredits < 0, do: "-" <> two_decimals(-millicredits)
+
+  def two_decimals(millicredits) do
+    hundredths = div(millicredits + 5, 10)
+    rest = hundredths |> rem(100) |> Integer.to_string() |> String.pad_leading(2, "0")
+    "#{thousands(div(hundredths, 100))}.#{rest}"
+  end
+
+  # 1234567 -> "1,234,567"
+  defp thousands(n), do: n |> Integer.to_string() |> String.replace(~r/\B(?=(\d{3})+$)/, ",")
 
   defp claim(period, threshold, pct) do
     now = DateTime.utc_now()

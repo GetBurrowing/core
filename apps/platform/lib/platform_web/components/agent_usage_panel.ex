@@ -287,7 +287,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
                   step="1"
                   max={div(@balance["ceiling_millicredits"] || 0, 1000)}
                   value={div(@balance["monthly_limit_millicredits"] || 0, 1000)}
-                  class="input input-bordered input-sm w-32 tabular-nums"
+                  class="input input-bordered input-sm min-h-11 w-32 tabular-nums"
                 />
                 <span class="text-sm text-base-content">credits</span>
               </span>
@@ -324,8 +324,8 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
               :for={row <- @panel.by_agent}
               class="flex justify-between gap-4 text-sm text-base-content"
             >
-              <span class="truncate">{row.name}</span>
-              <span class="tabular-nums">
+              <span class="min-w-0 break-words">{row.name}</span>
+              <span class="shrink-0 whitespace-nowrap tabular-nums">
                 {Copy.credits(row.millicredits)} · {row.calls} {if row.calls == 1,
                   do: "call",
                   else: "calls"}

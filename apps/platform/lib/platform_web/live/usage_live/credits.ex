@@ -18,7 +18,7 @@ defmodule PlatformWeb.UsageLive.Credits do
   import PlatformWeb.AgentPortrait, only: [agent_portrait: 1]
   import PlatformWeb.Components.ChatMessage, only: [local_time: 1]
 
-  alias Platform.Hosting.AgentUsage
+  alias Platform.Hosting.{AgentUsage, UsageNotices}
   alias Platform.Tenancy
   alias PlatformWeb.AgentUsageCopy, as: Copy
   alias PlatformWeb.Components.AgentUsagePanel
@@ -175,12 +175,11 @@ defmodule PlatformWeb.UsageLive.Credits do
           <span class="min-w-0 break-words">{@name}</span>
         </span>
       </th>
-      <td class="whitespace-nowrap pl-4 text-right tabular-nums">{two_decimals(@millicredits)}</td>
+      <td class="whitespace-nowrap pl-4 text-right tabular-nums">
+        {UsageNotices.two_decimals(@millicredits)}
+      </td>
       <td class="hidden whitespace-nowrap pl-4 text-right tabular-nums sm:table-cell">{@calls}</td>
     </tr>
     """
   end
-
-  defp two_decimals(millicredits),
-    do: :erlang.float_to_binary(millicredits / 1000, decimals: 2)
 end
