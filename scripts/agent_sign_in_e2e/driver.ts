@@ -239,30 +239,43 @@ async function stays(id: string, state: string, seconds: number): Promise<{ ok: 
   const seen = await during(id, from);
   return { ok: seen.every((e) => e.state === state), seen: seen.map(show).join(", ") };
 }
-const sh = (...argv: string[]) => Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe" }).stdout.toString();
+/** Never a blocking call: the fake Anthropic is this same process, and would stop answering. */
+const sh = async (...argv: string[]): Promise<string> => new Response(Bun.spawn(argv, { stdout: "pipe", stderr: "ignore", stdin: "ignore" }).stdout).text();
 const asAgent = (id: string, ...argv: string[]) => sh("runuser", "-u", userName(id), "--", "env", `TMUX_TMPDIR=${runDir(id)}`, ...argv);
-const pane = (id: string): string => sh(...captureArgv(id, 60));
-const hostLog = (id: string, from: number): string[] => sh("journalctl", "-u", "burrow-agent-host", "--no-pager", "-o", "cat", "--since", `@${Math.floor(from / 1000)}`).split("\n").filter((l) => l.includes(id));
-const asks = (id: string, from: number, why: string) => hostLog(id, from).filter((l) => l.includes("sign-in check:") && l.includes(why));
-const restartDaemon = () => void sh("systemctl", "restart", "burrow-agent-host");
+const pane = (id: string): Promise<string> => sh(...captureArgv(id, 60));
+const hostLog = async (id: string, from: number): Promise<string[]> => (await sh("journalctl", "-u", "burrow-agent-host", "--no-pager", "-o", "cat", "--since", `@${Math.floor(from / 1000)}`)).split("\n").filter((l) => l.includes(id));
+const asks = async (id: string, from: number, why: string) => (await hostLog(id, from)).filter((l) => l.includes("sign-in check:") && l.includes(why));
+const restartDaemon = () => sh("systemctl", "restart", "burrow-agent-host");
 
 const creds = (id: string) => `${homeDir(id)}/.claude/.credentials.json`;
 /** A made-up login that Claude Code starts to refresh in `dueIn` seconds. */
-function login(id: string, dueIn = 28_800 - EXPIRES_EARLY, works = true): void {
+async function login(id: string, dueIn = 28_800 - EXPIRES_EARLY, works = true): Promise<void> {
   const { a, r } = mint(dueIn + EXPIRES_EARLY);
   if (!works) live = "";
   const owner = statSync(homeDir(id));
   mkdirSync(`${homeDir(id)}/.claude`, { recursive: true });
   writeFileSync(creds(id), JSON.stringify({ claudeAiOauth: { accessToken: a, refreshToken: r, expiresAt: Date.now() + (dueIn + EXPIRES_EARLY) * 1000, scopes: ["user:inference", "user:profile", "user:sessions:claude_code"], subscriptionType: "max", rateLimitTier: "default_claude_max_20x" } }), { mode: 0o600 });
-  sh("chown", "-R", `${owner.uid}:${owner.gid}`, `${homeDir(id)}/.claude`);
+  await sh("chown", "-R", `${owner.uid}:${owner.gid}`, `${homeDir(id)}/.claude`);
 }
-function editConfig(id: string, change: (j: any) => void): void {
+async function editConfig(id: string, change: (j: any) => void): Promise<void> {
   const f = `${homeDir(id)}/.claude.json`;
   const j = existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : {};
   change(j);
   const owner = statSync(homeDir(id));
   writeFileSync(f, JSON.stringify(j), { mode: 0o600 });
-  sh("chown", `${owner.uid}:${owner.gid}`, f);
+  await sh("chown", `${owner.uid}:${owner.gid}`, f);
+}
+/**
+ * The agent's user, as the host would make it, with the channel plugin where
+ * burrow-cli installs it: it clones that at the first launch, and there is no
+ * way out here.
+ */
+async function prepare(id: string): Promise<void> {
+  const data = `${homeDir(id)}/.local/share/burrow`;
+  await sh("useradd", "--create-home", "--gid", "burrow-agents", "--shell", "/bin/bash", userName(id));
+  mkdirSync(data, { recursive: true });
+  await sh("cp", "-a", "/opt/burrow/channel-plugin", `${data}/burrow-channel-claude-code`);
+  await sh("chown", "-R", `${userName(id)}:burrow-agents`, homeDir(id));
 }
 let nonce = 0;
 const words = (kind = "PLAIN", seconds = 0) => `E2E-${kind}-${seconds}-n${++nonce}`;
@@ -278,17 +291,18 @@ async function chat(what: string, person: string, id: string, kind = "PLAIN", se
 }
 
 // ── Setup ────────────────────────────────────────────────────────────────
-title(`Setup. Claude Code ${sh("claude", "--version").trim().split(" ")[0]}, burrow-cli ${sh("burrow", "--version").trim().split(/\s/).at(-1)}, load ${load()}`);
+title(`Setup. Claude Code ${(await sh("claude", "--version")).trim().split(" ")[0]}, burrow-cli ${(await sh("burrow", "--version")).trim().split(/\s/).at(-1)}, load ${load()}`);
 if (!(await until("core", 600, async () => (await core("ready")).host === true))) stop("core and the agent host did not connect");
 const pat: string = (await core("person", "Pat", "admin")).id;
 const robin: string = (await core("person", "Robin", "member")).id;
 await core("watchdog", 3600);
 const ada = (await core("agent", pat, "Ada", "subscription")) as { id: string; name: string };
 const A = ada.id;
+await prepare(A);
 await core("start", A);
 const first = await becomes(A, "needs_login", 0, 120);
 check("a new agent with no login asks for one, and it is not reported as a failed sign-in", first !== undefined && first.detail !== "auth_error", show(first));
-editConfig(A, (j) => {
+await editConfig(A, (j) => {
   j.hasCompletedOnboarding = true;
   j.oauthAccount = { accountUuid: "00000000-0000-4000-8000-000000000000", emailAddress: "fake@example.invalid", organizationUuid: "00000000-0000-4000-8000-000000000001" };
 });
@@ -297,7 +311,7 @@ editConfig(A, (j) => {
 async function working(): Promise<void> {
   mode = "ok";
   hold = 0;
-  login(A);
+  await login(A);
   const from = Date.now();
   await core("restart", A);
   if (!(await becomes(A, "running", from, 120))) stop(`the agent did not come up (${show(await now(A))})`);
@@ -320,7 +334,7 @@ title("Control. The stub sees and names a request from `claude auth status`");
   const { a, r } = mint(-60);
   writeFileSync(`${home}/.claude.json`, "{}");
   writeFileSync(`${home}/.claude/.credentials.json`, JSON.stringify({ claudeAiOauth: { accessToken: a, refreshToken: r, expiresAt: Date.now() - 60_000, scopes: ["user:inference", "user:profile"], subscriptionType: "max" } }));
-  sh("env", "-i", `HOME=${home}`, "PATH=/usr/local/bin:/usr/bin:/bin", `NODE_EXTRA_CA_CERTS=${BUNDLE}`, "claude", "auth", "status", "--json");
+  await sh("env", "-i", `HOME=${home}`, "PATH=/usr/local/bin:/usr/bin:/bin", `NODE_EXTRA_CA_CERTS=${BUNDLE}`, "claude", "auth", "status", "--json");
   check("without the block it sends a refresh, and is named", refreshes.some((x) => x.who === "status"), `${fromStatus.length} requests`);
   fromStatus.length = 0;
   refreshes.length = 0;
@@ -337,7 +351,7 @@ if (cases.includes(1)) {
   if (hit) measured("failed turn to needs_login", secs(hit.at - failedAt));
   await sleep(5_000);
   const restartedAt = Date.now();
-  restartDaemon();
+  await restartDaemon();
   await sleep(3_000);
   const again = await becomes(A, "needs_login", restartedAt, 75);
   const nowIs = await now(A);
@@ -347,7 +361,7 @@ if (cases.includes(1)) {
     const s = await stays(A, "needs_login", 300);
     check("it is still needs_login 5 minutes later", s.ok, s.seen);
   }
-  login(A, -600, false); // expired, and not found out yet
+  await login(A, -600, false); // expired, and not found out yet
   const from = Date.now();
   await core("restart", A);
   const up = await becomes(A, "running", from, 90);
@@ -389,7 +403,7 @@ if (cases.includes(3)) {
   check("the agent needs a sign-in", (await becomes(A, "needs_login", failedAt - 1000, 40)) !== undefined, show(await now(A)));
   check("the admins have a sign-in notice", (await core("admin_notices", A)).admins > 0);
   mode = "ok";
-  login(A);
+  await login(A);
   const from = Date.now();
   const back = await becomes(A, "running", from, 75);
   check("a new login without a restart: running by itself within 60 s", back !== undefined && back.at - from < 60_000, show(back ?? (await now(A))));
@@ -400,16 +414,16 @@ if (cases.includes(3)) {
   const two = await expire();
   check("it fails again", (await becomes(A, "needs_login", two.failedAt - 1000, 40)) !== undefined, show(await now(A)));
   mode = "ok";
-  login(A);
+  await login(A);
   const at = Date.now();
   await core("restart", A);
   const up = await becomes(A, "running", at, 90);
   check("a new login and a restart: running", up !== undefined, show(up ?? (await now(A))));
-  const old = auth.paneAuthFailure(pane(A)) !== null;
+  const old = auth.paneAuthFailure((await pane(A))) !== null;
   check("PRECONDITION the old error is drawn again as the last turn", old);
   const s = await stays(A, "running", 180);
   check("it stays running for 3 minutes", s.ok, s.seen);
-  check("PRECONDITION the old error was there all that time", auth.paneAuthFailure(pane(A)) !== null);
+  check("PRECONDITION the old error was there all that time", auth.paneAuthFailure((await pane(A))) !== null);
   await chat("and answers a message", pat, A);
   check("the admins have no notice", (await core("admin_notices", A)).admins === 0);
 }
@@ -421,18 +435,18 @@ if (cases.includes(4)) {
   const from = Date.now();
   await chat("the agent answers and quotes the words", pat, A, "QUOTE");
   await sleep(3_000);
-  const evidence = auth.paneSignInEvidence ? auth.paneSignInEvidence(pane(A)) !== null : pane(A).includes("Login expired · Please run /login");
+  const evidence = auth.paneSignInEvidence ? auth.paneSignInEvidence((await pane(A))) !== null : (await pane(A)).includes("Login expired · Please run /login");
   check("PRECONDITION its screen now reads like a failed sign-in", evidence);
-  asAgent(A, "tmux", "send-keys", "-t", "=suite-agent:", "-l", "Login expired · Please run /login Not logged in · run /login");
+  await asAgent(A, "tmux", "send-keys", "-t", "=suite-agent:", "-l", "Login expired · Please run /login Not logged in · run /login");
   await sleep(1_000);
-  check("PRECONDITION the words are unsent in the input box", /^❯.*Login expired/m.test(pane(A)));
+  check("PRECONDITION the words are unsent in the input box", /^❯.*Login expired/m.test((await pane(A))));
   const s = await stays(A, "running", 300);
   check("it reads running for 5 minutes", s.ok, s.seen);
-  const screen = asks(A, from, "its screen");
+  const screen = await asks(A, from, "its screen");
   check("asked because of the screen at most 3 times, and signed in every time", screen.length <= 3 && screen.every((l) => l.includes("signed in")), `${screen.length} asks`);
-  asAgent(A, "tmux", "send-keys", "-t", "=suite-agent:", "C-u");
+  await asAgent(A, "tmux", "send-keys", "-t", "=suite-agent:", "C-u");
   await sleep(1_000);
-  check("PRECONDITION the input box is empty again", !/^❯.*Login expired/m.test(pane(A)));
+  check("PRECONDITION the input box is empty again", !/^❯.*Login expired/m.test((await pane(A))));
   await chat("a normal message is answered", pat, A);
   check("it read running the whole time", (await during(A, from)).every((e) => e.state === "running"));
 }
@@ -445,11 +459,11 @@ if (cases.includes(5)) {
   const text = words("LONG", 180);
   const long = await dm(pat, A, text);
   await sleep(3_000);
-  restartDaemon(); // so both start checks run while the turn does
+  await restartDaemon(); // so both start checks run while the turn does
   const done = await answered(long.space, A, text, 260);
   const took = Date.now() - from;
   check("a 3 minute turn finishes and its reply arrives", done && took > 175_000, secs(took));
-  check("both start checks ran while it was running", asks(A, from, "after a start").length === 2, `${asks(A, from, "after a start").length} asks`);
+  check("both start checks ran while it was running", (await asks(A, from, "after a start")).length === 2, `${(await asks(A, from, "after a start")).length} asks`);
   check("it read running", (await during(A, from + 10_000)).every((e) => e.state === "running"), show(await now(A)));
 
   mode = "down";
@@ -466,32 +480,33 @@ if (cases.includes(5)) {
   const fake = `${bin}/claude`;
   writeFileSync(fake, `#!/bin/sh\nif [ "$1 $2" = "auth status" ]; then trap '' TERM; while :; do sleep 1; done; fi\nexec /usr/local/bin/claude "$@"\n`);
   chmodSync(fake, 0o755);
-  const hanging = () => sh("pgrep", "-u", userName(A), "-f", `${fake} auth status`).trim() !== "";
-  restartDaemon();
+  const hanging = async () => (await sh("pgrep", "-u", userName(A), "-f", `${fake} auth status`)).trim() !== "";
+  await restartDaemon();
   check("PRECONDITION a check hangs", await until("a hanging check", 60, hanging));
   const stopAt = Date.now();
   await core("stop", A);
   const stopped = await becomes(A, "stopped", stopAt, 30);
-  const still = hanging();
+  const still = await hanging();
   check("a stop takes effect while the check hangs", stopped !== undefined && still, stopped ? secs(stopped.at - stopAt) : show(await now(A)));
   const startAt = Date.now();
   await core("start", A);
   check("so does a start", (await becomes(A, "running", startAt, 90)) !== undefined, show(await now(A)));
   await sleep(50_000); // one more hanging start check
   check("the hanging checks changed nothing", !(await during(A, downAt)).some((e) => e.state === "needs_login"));
-  check("they were logged as no answer", asks(A, startAt, "no answer").length === 1, `${asks(A, startAt, "no answer").length} lines`);
+  check("they were logged as no answer", (await asks(A, startAt, "no answer")).length === 1, `${(await asks(A, startAt, "no answer")).length} lines`);
   rmSync(fake);
 
   const bea = (await core("agent", pat, "Bea", "credits")) as { id: string; credits: boolean };
+  await prepare(bea.id);
   const cAt = Date.now();
   await core("start_credits", bea.id, "http://127.0.0.1:4997");
   check("a credits agent (ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL) runs", bea.credits && (await becomes(bea.id, "running", cAt, 120)) !== undefined, show(await now(bea.id)));
   await dm(pat, bea.id, words());
-  const failedTurn = await until("the 401 on its screen", 60, () => /Please run \/login · API Error: 401/.test(pane(bea.id)));
+  const failedTurn = await until("the 401 on its screen", 60, async () => /Please run \/login · API Error: 401/.test(await pane(bea.id)));
   check("PRECONDITION its turn failed: its screen says to run /login, with the 401", failedTurn && creditsCalls > 0, `${creditsCalls} calls`);
   const c = await stays(bea.id, "running", 180);
   check("it stays running for 3 minutes", c.ok, c.seen);
-  check("no sign-in check for it in the host's log", hostLog(bea.id, cAt).filter((l) => l.includes("sign-in check")).length === 0);
+  check("no sign-in check for it in the host's log", (await hostLog(bea.id, cAt)).filter((l) => l.includes("sign-in check")).length === 0);
   await core("stop", bea.id);
 }
 
@@ -503,12 +518,12 @@ if (cases.includes(6)) {
     // migration version is the state in which an unblocked check always refreshes.
     const lower = () => editConfig(A, (j) => (j.migrationVersion = (j.migrationVersion ?? 1) - 1));
     hold = 14_000;
-    login(A, 20);
+    await login(A, 20);
     const from = Date.now();
-    restartDaemon();
+    await restartDaemon();
     await sleep(25_000);
-    lower();
-    const asked = await until("the start check", 40, () => asks(A, from, "after a start").length >= 1);
+    await lower();
+    const asked = await until("the start check", 40, async () => (await asks(A, from, "after a start")).length >= 1);
     const text = words();
     const m = await dm(pat, A, text);
     const ok = await answered(m.space, A, text, 90);
@@ -525,9 +540,9 @@ if (cases.includes(7)) {
   title("Case 7. An idle, working agent for 10 minutes");
   await working();
   const from = Date.now();
-  restartDaemon();
+  await restartDaemon();
   const s = await stays(A, "running", 600);
-  const n = hostLog(A, from).filter((l) => l.includes("sign-in check:")).length;
+  const n = (await hostLog(A, from)).filter((l) => l.includes("sign-in check:")).length;
   check("it stays running", s.ok || (await during(A, from + 10_000)).every((e) => e.state === "running"), s.seen);
   check("it was asked twice", n === 2, `${n} asks`);
 }

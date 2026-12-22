@@ -72,7 +72,7 @@ AH_TREE="$(git -C "$ROOT" rev-parse "$AH_SHA:services/agent-host")"
 ID="sign-in-e2e-$$"
 WORK="$(mktemp -d)"
 OUT="${OUT:-$(mktemp -d)}"
-mkdir -p "$OUT" "$WORK/core" "$WORK/ah" "$WORK/rig" "$WORK/mix" "$WORK/hex" "$WORK/cache"
+mkdir -p "$OUT" "$WORK/core" "$WORK/ah" "$WORK/rig" "$WORK/mix" "$WORK/hex" "$WORK/cache" "$WORK/plugin"
 say() { echo "$(date -u +%H:%M:%S) $*"; }
 load() { cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || true; }
 
@@ -113,6 +113,16 @@ say "building the agent host's image"
 podman build --build-arg "AGENT_HOST_TREE=$AH_TREE" -t "localhost/$ID-ah" "$WORK/ah/services/agent-host" >"$OUT/build.log" 2>&1 ||
   { tail -20 "$OUT/build.log"; say "RESULT: FAIL (the image did not build)"; exit 1; }
 
+# burrow-cli clones the channel plugin at an agent's first launch. The run has no
+# way out, so fetch the commit this burrow-cli pins now, from its own source.
+podman run --rm --name "$ID-plugin" -v "$WORK/plugin:/out:z" --entrypoint sh "localhost/$ID-ah" -c '
+  set -e
+  ref="$(grep -rhoE "CLAUDE_CODE_CHANNEL_REF = \"[0-9a-f]{40}\"" /usr/local/share/burrow --include=init.ts | grep -oE "[0-9a-f]{40}" | head -1)"
+  git clone -q https://github.com/GetBurrowing/burrow-channel-claude-code.git /out/p
+  git -C /out/p checkout -q --detach "$ref"
+  cd /out/p && bun install --frozen-lockfile --production' >"$OUT/plugin.log" 2>&1 ||
+  { tail -20 "$OUT/plugin.log"; say "RESULT: FAIL (the channel plugin did not install)"; exit 1; }
+
 core_args=(-v "$WORK/core:/app:z" -v "$WORK/rig:/rig:z" -v "$WORK/mix:/root/.mix:z" -v "$WORK/hex:/root/.hex:z" -v "$WORK/cache:/root/.cache:z"
   -w /app/apps/platform -e MIX_HOME=/root/.mix -e HEX_HOME=/root/.hex -e MIX_ENV=dev -e LANG=C.UTF-8)
 if [ -n "$BUILT" ]; then
@@ -141,7 +151,7 @@ podman run -d --name "$ID-core" --network "$ID" --network-alias core-platform "$
 
 hosts=()
 for h in api.anthropic.com platform.claude.com console.anthropic.com claude.ai claude.com mcp-proxy.anthropic.com; do hosts+=(--add-host "$h:127.0.0.1"); done
-podman run -d --name "$ID-ah" --network "$ID" --systemd=always --cap-add SYS_PTRACE "${hosts[@]}" \
+podman run -d --name "$ID-ah" --network "$ID" --systemd=always --cap-add SYS_PTRACE "${hosts[@]}" -v "$WORK/plugin/p:/opt/burrow/channel-plugin:ro,z" \
   -e AGENT_HOST_TOKEN="$TOKEN" -e BURROW_CORE_URL=http://core-platform:4000 "localhost/$ID-ah" >/dev/null
 podman cp "$WORK/rig/driver.ts" "$ID-ah:/opt/burrow/driver.ts"
 say "driving the cases; load $(load)"
