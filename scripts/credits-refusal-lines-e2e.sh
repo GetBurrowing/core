@@ -53,8 +53,9 @@
 #      that queue behind a failing turn; the agent's own work. Settings of case 6:
 #        scripts/credits-refusal-lines-e2e.sh --case 7
 #   8. REAL Claude Code at core's real limits: 502 for every call, with a second
-#      person writing meanwhile; a 400; three 502 and then an answer; a provider's
-#      401. Prints the time of every request and line. About 9 min:
+#      person writing meanwhile; a 400; three 502 and then an answer; answers that
+#      all break off; a provider's 401. Prints the time of every request and line.
+#      About 15 min:
 #        scripts/credits-refusal-lines-e2e.sh --case 8
 #   9. REAL Codex, and streams that break partway. About 4 min:
 #        scripts/credits-refusal-lines-e2e.sh --case 9
@@ -167,7 +168,7 @@ start_agents() {
   podman run -d --name "$ID-ah" --network "$ID" --systemd=always "${hosts[@]}" \
     -e "AGENT_HOST_TOKEN=$TOKEN" -e BURROW_CORE_URL=http://core-platform:4000 "localhost/$ID-ah" >/dev/null
   podman cp "$ROOT/scripts/agent_guard_outage_e2e/anthropic_flags.ts" "$ID-ah:/opt/burrow/anthropic_flags.ts"
-  podman exec -d "$ID-ah" bun run /opt/burrow/anthropic_flags.ts
+  podman exec -d "$ID-ah" bun run /opt/burrow/anthropic_flags.ts >/dev/null
 }
 
 podman network create "$ID" >/dev/null

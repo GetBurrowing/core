@@ -227,6 +227,18 @@ defmodule Rig.Real do
       check("and no line, a minute later too", told(space) == [], told(space))
     end)
 
+    with_agent("Eve", :claude, "every answer breaks off after its first bytes", fn agent ->
+      Rig.Cloud.script(agent.id, [:cut])
+      {space, message, _watch, since} = ask(pat, agent)
+      wait(480, fn -> lines(space) != [] end)
+      Process.sleep(60_000)
+      calls = timeline(agent, since, %{message.id => "Pat"}, [space])
+      check("one line", told(space) == [{message.id, wrong.(agent.name)}], told(space))
+      line = told_at(space)
+      last = List.last(calls).at
+      check("a minute after the last try: no header could be sent", line != nil and (line - last) in 59_000..65_000, line && line - last)
+    end)
+
     with_agent("Dina", :claude, "provider_error at 401", fn agent ->
       Rig.Cloud.script(agent.id, [{:provider_error, 401}])
       {space, message, _watch, since} = ask(pat, agent)
@@ -255,6 +267,7 @@ defmodule Rig.Real do
       Process.sleep(20_000)
       calls = timeline(agent, since, %{message.id => "Pat"}, [space])
       check("Codex tried again", length(calls) >= 2, length(calls))
+      check("core had closed the first connection", closed(agent, since) == 1, closed(agent, since))
       check("Pat has the answer, and nothing else", {told(space), mine(space, agent, message)} == {[], ["On it."]}, texts(space))
     end)
 
@@ -265,6 +278,7 @@ defmodule Rig.Real do
       Process.sleep(60_000)
       calls = timeline(agent, since, %{message.id => "Pat"}, [space])
       check("Codex tried again", length(calls) >= 2, length(calls))
+      check("core closed each connection", closed(agent, since) == length(calls), closed(agent, since))
       check("Pat has exactly one line, the bridge's", {told(space), mine(space, agent, message)} == {[], [Rig.Engine.bridge()]}, texts(space))
     end)
   end
@@ -360,6 +374,10 @@ defmodule Rig.Real do
     Enum.filter(calls, & &1.main?)
   end
 
+  # Requests the relay ended by closing the connection.
+  defp closed(agent, since),
+    do: Enum.count(Rig.Relay.rows(agent.id), &(&1.at >= since and is_binary(&1.status)))
+
   defp told_at(space) do
     case lines(space) do
       [line | _] -> ms(line.inserted_at)
@@ -400,7 +418,11 @@ defmodule Rig.Real do
 end
 
 defmodule Rig.Relay do
-  @moduledoc "What core's relay answered, seen through Phoenix's telemetry."
+  @moduledoc """
+  What core's relay answered, seen through Phoenix's telemetry. A connection the
+  relay closed shows as an exception, whose conn is the one from before the
+  relay: no agent in it. One agent runs at a time, so those are its own.
+  """
 
   def start do
     {:ok, _} = Agent.start_link(fn -> [] end, name: __MODULE__)
@@ -409,15 +431,20 @@ defmodule Rig.Relay do
   end
 
   def handle([_, _, last], %{duration: duration}, %{conn: conn}, _config) do
-    with "/api/agents/llm/" <> _ <- conn.request_path,
-         {:ok, agent} <- conn.private[:agent_llm_relay_agent] do
+    if String.starts_with?(conn.request_path, "/api/agents/llm/") do
       over = System.os_time(:millisecond)
 
+      agent_id =
+        case conn.private[:agent_llm_relay_agent] do
+          {:ok, agent} -> agent.id
+          _ -> nil
+        end
+
       row = %{
-        agent: agent.id,
+        agent: agent_id,
         at: over - System.convert_time_unit(duration, :native, :millisecond) - 1,
         over: over,
-        status: if(last == :exception, do: "broken off", else: conn.status),
+        status: if(last == :exception, do: "broken off, connection closed", else: conn.status),
         should_retry: List.first(Plug.Conn.get_resp_header(conn, "x-should-retry"))
       }
 
@@ -425,5 +452,5 @@ defmodule Rig.Relay do
     end
   end
 
-  def rows(agent_id), do: for(row <- Agent.get(__MODULE__, &Enum.reverse/1), row.agent == agent_id, do: row)
+  def rows(agent_id), do: for(row <- Agent.get(__MODULE__, &Enum.reverse/1), row.agent in [agent_id, nil], do: row)
 end
