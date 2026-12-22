@@ -1,0 +1,877 @@
+# The core side of scripts/agent-guard-outage-e2e.sh (task 01a29bff): core's dev
+# server, a stub usage gateway on 127.0.0.1, and the cases named in E2E_CASES.
+# The agents are real: they run in the agent host's container, which connects
+# here. Lines starting `E2E ` are the result; the rest is core's own log. Exits
+# non-zero when a check failed.
+#
+# It uses only functions main also has, so it runs against main as the control.
+if Mix.env() != :dev, do: raise("dev only")
+
+defmodule Rig.Cloud do
+  @moduledoc """
+  Burrow Cloud's usage gateway: notes every model call, and answers what `set/1`
+  says. `down/0` closes the port, so a connection is refused; `black_hole/0`
+  leaves it open with a full queue, so a connection is never made.
+  """
+  @behaviour Plug
+  import Plug.Conn
+
+  @port 4999
+  @reply ~r/(^|_)burrow_reply$/
+  @tag ~r/<channel [^>]*space_id=\\?"([0-9a-f-]{36})/
+
+  def base_url, do: "http://127.0.0.1:#{@port}/api/gateway/v1"
+
+  def start do
+    {:ok, _} = Agent.start_link(fn -> %{mode: :answer, calls: [], server: nil} end, name: __MODULE__)
+    up()
+  end
+
+  def up do
+    {:ok, server} =
+      Bandit.start_link(
+        plug: __MODULE__,
+        ip: {127, 0, 0, 1},
+        port: @port,
+        startup_log: false,
+        thousand_island_options: [shutdown_timeout: 100]
+      )
+
+    Agent.update(__MODULE__, &%{&1 | server: server})
+  end
+
+  def down do
+    :ok = Supervisor.stop(Agent.get(__MODULE__, & &1.server))
+    {:error, :econnrefused} = :gen_tcp.connect({127, 0, 0, 1}, @port, [])
+    :ok
+  end
+
+  def black_hole do
+    down()
+    {:ok, _} = :gen_tcp.listen(@port, ip: {127, 0, 0, 1}, backlog: 0, reuseaddr: true)
+    # Nobody accepts, so these fill the queue. The kernel drops what comes next.
+    for _ <- 1..3, do: :gen_tcp.connect({127, 0, 0, 1}, @port, [], 500)
+    {:error, :timeout} = :gen_tcp.connect({127, 0, 0, 1}, @port, [], 2_000)
+    :ok
+  end
+
+  @doc "`:answer`, `:hang` (take the request, never answer), or `{status, code}`."
+  def set(mode), do: Agent.update(__MODULE__, &%{&1 | mode: mode})
+
+  @doc "When each model call of `agent_id` arrived, in ms, oldest first."
+  def calls(agent_id) do
+    for {^agent_id, at} <- Agent.get(__MODULE__, &Enum.reverse(&1.calls)), do: at
+  end
+
+  @impl true
+  def init(opts), do: opts
+
+  @impl true
+  def call(%{method: "GET", path_info: path} = conn, _opts) do
+    case List.last(path) do
+      "models" -> json(conn, 200, %{default_model: "claude-sonnet-5-5", models: models()})
+      "balance" -> json(conn, 200, %{used_pct: 0, monthly_limit_millicredits: 50_000})
+      "usage" -> json(conn, 200, %{by_agent: []})
+      _ -> json(conn, 404, %{})
+    end
+  end
+
+  def call(conn, _opts) do
+    {:ok, body, conn} = read_body(conn, length: 40_000_000)
+    [agent_id] = get_req_header(conn, "x-burrow-agent-ref")
+    call = {agent_id, System.os_time(:millisecond)}
+    mode = Agent.get_and_update(__MODULE__, &{&1.mode, %{&1 | calls: [call | &1.calls]}})
+
+    case mode do
+      {status, code} -> json(conn, status, %{error: %{code: code, message: "stub"}})
+      :hang -> Process.sleep(:infinity)
+      :answer -> answer(conn, List.last(conn.path_info), Jason.decode!(body))
+    end
+  end
+
+  # The model answers the newest channel message with one `burrow_reply`, then
+  # ends the turn.
+  defp answer(conn, "responses", body) do
+    tools =
+      Enum.flat_map(body["tools"] || [], fn
+        %{"type" => "namespace"} = t -> Enum.map(t["tools"], &Map.put(&1, "ns", t["name"]))
+        t -> [t]
+      end)
+
+    reply = Enum.find(tools, &(&1["name"] == "burrow_reply"))
+
+    {after_message, _} =
+      (body["input"] || [])
+      |> List.wrap()
+      |> Enum.reverse()
+      |> Enum.split_while(&(not is_map(&1) or &1["role"] != "user"))
+
+    answered? = Enum.any?(after_message, &(&1["type"] == "function_call_output"))
+    n = System.unique_integer([:positive])
+
+    call =
+      with false <- answered? or is_nil(reply), space when is_binary(space) <- space(body["input"]) do
+        item = %{
+          type: "function_call",
+          id: "fc_#{n}",
+          call_id: "call_#{n}",
+          name: "burrow_reply",
+          status: "completed",
+          arguments: Jason.encode!(%{space_id: space, content: "On it."})
+        }
+
+        item = if reply["ns"], do: Map.put(item, :namespace, reply["ns"]), else: item
+        [{"response.output_item.done", %{output_index: 0, item: item}}]
+      else
+        _ -> []
+      end
+
+    usage = %{input_tokens: 10, output_tokens: 2, total_tokens: 12}
+
+    sse(
+      conn,
+      [{"response.created", %{response: %{id: "resp_#{n}"}}}] ++
+        call ++ [{"response.completed", %{response: %{id: "resp_#{n}", usage: usage}}}]
+    )
+  end
+
+  defp answer(conn, "messages", body) do
+    {since, before} =
+      (body["messages"] || [])
+      |> Enum.reverse()
+      |> Enum.split_while(&(&1["role"] != "user" or is_nil(space(&1))))
+
+    used =
+      for %{"content" => [_ | _] = blocks} <- since,
+          %{"type" => "tool_use", "name" => name} <- blocks,
+          do: name
+
+    tools = body["tools"] || []
+    tool = Enum.find(tools, &(&1["name"] =~ @reply))
+    searched? = "ToolSearch" in used
+
+    block =
+      cond do
+        before == [] or Enum.any?(used, &(&1 =~ @reply)) ->
+          %{type: "text", text: "Done."}
+
+        tool != nil and (searched? or tool["defer_loading"] != true) ->
+          use_tool(tool["name"], %{space_id: space(hd(before)), content: "On it."})
+
+        not searched? and Enum.any?(tools, &(&1["name"] == "ToolSearch")) ->
+          named = Regex.run(~r/mcp__[A-Za-z0-9_-]+__burrow_reply/, Jason.encode!(body))
+          query = if named, do: "select:" <> hd(named), else: "burrow_reply"
+          use_tool("ToolSearch", %{query: query, max_results: 5})
+
+        true ->
+          %{type: "text", text: "Done."}
+      end
+
+    if body["stream"], do: sse(conn, message(block)), else: json(conn, 200, whole(block))
+  end
+
+  defp answer(conn, _count_tokens, _body), do: json(conn, 200, %{input_tokens: 10})
+
+  defp space(term) do
+    case Regex.scan(@tag, Jason.encode!(term)) do
+      [] -> nil
+      found -> found |> List.last() |> List.last()
+    end
+  end
+
+  defp use_tool(name, input),
+    do: %{type: "tool_use", id: "toolu_#{System.unique_integer([:positive])}", name: name, input: input}
+
+  defp stop(%{type: "tool_use"}), do: "tool_use"
+  defp stop(_), do: "end_turn"
+
+  defp whole(block) do
+    %{
+      id: "msg_#{System.unique_integer([:positive])}",
+      type: "message",
+      role: "assistant",
+      model: "claude-sonnet-5-5",
+      content: [block],
+      stop_reason: stop(block),
+      stop_sequence: nil,
+      usage: %{input_tokens: 10, output_tokens: 2}
+    }
+  end
+
+  defp message(block) do
+    {empty, delta} =
+      if block.type == "tool_use",
+        do:
+          {%{block | input: %{}},
+           %{type: "input_json_delta", partial_json: Jason.encode!(block.input)}},
+        else: {%{block | text: ""}, %{type: "text_delta", text: block.text}}
+
+    start = %{whole(block) | content: [], stop_reason: nil}
+
+    [
+      {"message_start", %{message: start}},
+      {"content_block_start", %{index: 0, content_block: empty}},
+      {"content_block_delta", %{index: 0, delta: delta}},
+      {"content_block_stop", %{index: 0}},
+      {"message_delta",
+       %{delta: %{stop_reason: stop(block), stop_sequence: nil}, usage: %{output_tokens: 2}}},
+      {"message_stop", %{}}
+    ]
+  end
+
+  defp sse(conn, events) do
+    body =
+      Enum.map(events, fn {type, data} ->
+        "event: #{type}\ndata: #{Jason.encode!(Map.put(data, :type, type))}\n\n"
+      end)
+
+    conn |> put_resp_content_type("text/event-stream", nil) |> send_resp(200, body)
+  end
+
+  defp json(conn, status, body),
+    do: conn |> put_resp_content_type("application/json") |> send_resp(status, Jason.encode!(body))
+
+  # Made-up prices, so low that no case comes near the guard's spend limit.
+  defp models do
+    for {provider, label, wire, model} <- [
+          {"anthropic", "Anthropic", "anthropic_messages", "claude-sonnet-5-5"},
+          {"openai", "OpenAI", "openai_responses", "stub-gpt"}
+        ] do
+      %{
+        provider: provider,
+        provider_label: label,
+        wire: wire,
+        model: model,
+        label: model,
+        good_for: "Tests",
+        is_default: provider == "anthropic",
+        price_per_million_micros: %{input_token: "1000000", output_token: "1000000"}
+      }
+    end
+  end
+end
+
+defmodule Rig.Relay do
+  @moduledoc """
+  What reached core's relay, seen from outside it through Phoenix's telemetry:
+  one row per finished request. It also keeps each agent's newest relay key, in
+  memory only, so that a plain client can call as a running agent.
+  """
+
+  def start do
+    {:ok, _} = Agent.start_link(fn -> %{rows: [], keys: %{}} end, name: __MODULE__)
+
+    :telemetry.attach(
+      "rig-relay",
+      [:phoenix, :router_dispatch, :stop],
+      &__MODULE__.handle/4,
+      nil
+    )
+  end
+
+  def handle(_event, %{duration: duration}, %{conn: conn}, _config) do
+    with "/api/agents/llm/" <> _ <- conn.request_path,
+         {:ok, agent} <- conn.private[:agent_llm_relay_agent] do
+      now = System.os_time(:millisecond)
+
+      row = %{
+        agent: agent.id,
+        at: now - System.convert_time_unit(duration, :native, :millisecond),
+        path: List.last(conn.path_info),
+        status: conn.status,
+        carried: conn.private[:agent_llm_relay_carried] || [],
+        should_retry: List.first(Plug.Conn.get_resp_header(conn, "x-should-retry"))
+      }
+
+      key =
+        case {Plug.Conn.get_req_header(conn, "authorization"), Plug.Conn.get_req_header(conn, "x-api-key")} do
+          {["Bearer " <> key], _} -> key
+          {_, [key]} -> key
+        end
+
+      Agent.update(__MODULE__, fn state ->
+        %{state | rows: [row | state.rows], keys: Map.put(state.keys, agent.id, key)}
+      end)
+    end
+  end
+
+  def key(agent_id), do: Agent.get(__MODULE__, & &1.keys[agent_id])
+
+  @doc "The agent's requests, oldest first, without Claude Code's token counting."
+  def rows(agent_id) do
+    for row <- Agent.get(__MODULE__, &Enum.reverse(&1.rows)),
+        row.agent == agent_id and row.path != "count_tokens",
+        do: row
+  end
+end
+
+defmodule Rig do
+  @moduledoc "People, agents, messages, and what each space shows."
+  import Ecto.Query
+
+  alias Platform.{AgentHost, Chat, Repo, Tenancy}
+  alias Platform.Agents.{Agent, NativeAgents}
+  alias Platform.Chat.{AttentionRouter, Message, ReplyFailure}
+  alias Platform.Hosting.{AgentGuard, GatewayRoute}
+  alias Platform.Hosting.AgentUsage.RelayKey
+
+  # Typed out: what people read. The first is burrow-cli's, posted as the agent.
+  @bridge "Something went wrong and I couldn't finish that. Please try again in a few minutes."
+
+  def bridge, do: @bridge
+
+  def service_down(name),
+    do:
+      "#{name} couldn't reply to this message.\n" <>
+        "#{name} can't reply right now: the model service is down."
+
+  def paused_line(name),
+    do:
+      "#{name} couldn't reply to this message.\n" <>
+        "#{name} is paused for spending too fast. Ask an admin to resume it."
+
+  # ── Output ──────────────────────────────────────────────────────────────
+
+  def say(line \\ ""), do: IO.puts("E2E " <> line)
+
+  def check(what, ok?, seen \\ nil) do
+    Process.put(:checks, Process.get(:checks, 0) + 1)
+    unless ok?, do: Process.put(:failed, Process.get(:failed, 0) + 1)
+    say("  #{if ok?, do: "ok  ", else: "FAIL"} #{what}#{unless ok?, do: "; got " <> inspect(seen)}")
+    ok?
+  end
+
+  def time(what, ms), do: say("  time #{what}: #{secs(ms)} [load #{load()}]")
+  def secs(ms), do: "#{Float.round(ms / 1000, 1)} s"
+
+  def load do
+    case File.read("/proc/loadavg") do
+      {:ok, text} -> text |> String.split() |> Enum.take(3) |> Enum.join(" ")
+      _ -> "?"
+    end
+  end
+
+  def now, do: System.os_time(:millisecond)
+
+  def wait(seconds, fun) do
+    deadline = now() + seconds * 1000
+    poll(deadline, fun)
+  end
+
+  defp poll(deadline, fun) do
+    cond do
+      value = fun.() ->
+        value
+
+      now() > deadline ->
+        nil
+
+      true ->
+        Process.sleep(100)
+        poll(deadline, fun)
+    end
+  end
+
+  # ── People and agents ───────────────────────────────────────────────────
+
+  def link do
+    {:ok, {:stored, _}} =
+      GatewayRoute.apply_link(%{
+        agent_credits: true,
+        gateway: %{base_url: Rig.Cloud.base_url(), token: "bgw_stub_" <> String.duplicate("0", 32)}
+      })
+
+    :ok
+  end
+
+  def person(name, role \\ "member") do
+    n = "#{System.os_time()}-#{System.unique_integer([:positive])}"
+
+    user =
+      Repo.insert!(%Platform.Accounts.User{
+        email: "rig-#{n}@example.com",
+        name: name,
+        oidc_sub: "rig-#{n}"
+      })
+
+    %Tenancy.OrgMembership{}
+    |> Tenancy.OrgMembership.changeset(%{
+      user_id: user.id,
+      org_id: Tenancy.get_root_org().id,
+      role: role
+    })
+    |> Repo.insert!()
+
+    user
+  end
+
+  @doc "A credits agent on Codex or Claude Code. Not started."
+  def agent(owner, name, engine) do
+    model = if engine == :codex, do: "stub-gpt", else: "claude-sonnet-5-5"
+    {:ok, agent, _} = NativeAgents.create(owner.id, %{name: name, usage: :metered, model: model})
+    %{id: agent.id, name: agent.name, engine: engine, row: agent}
+  end
+
+  @doc "Start `agent` on the agent host, and see it answer a message."
+  def start!(agent, owner) do
+    :ok = AgentHost.start_agent(agent.row)
+    began = now()
+
+    unless wait(180, fn -> match?(%{state: "running"}, status(agent)) end),
+      do: raise("#{agent.name} did not start: #{inspect(status(agent))}")
+
+    # A message that arrives while the engine is still launching is lost.
+    ready? =
+      Enum.any?(1..6, fn _ ->
+        {space, _} = dm(owner, agent, "Are you there?")
+        wait(30, fn -> Enum.any?(shown(space), &(&1.from == :agent)) end)
+      end)
+
+    unless ready?, do: raise("#{agent.name} runs but does not answer")
+
+    # Its turn goes on after the answer. The case must not break into that.
+    wait(60, fn -> now() - List.last(Rig.Cloud.calls(agent.id)) > 5_000 end)
+    say("  #{agent.name} (#{agent.engine}) runs and answered, #{secs(now() - began)} after its start")
+    agent
+  end
+
+  def stop(agent), do: AgentHost.stop_agent(agent.row)
+
+  defp status(agent) do
+    case AgentHost.status(agent.id) do
+      nil -> nil
+      status -> %{status | state: to_string(status.state)}
+    end
+  end
+
+  def mint(agent) do
+    {:ok, key, _} = RelayKey.mint(agent.row)
+    key
+  end
+
+  # ── Messages ────────────────────────────────────────────────────────────
+
+  def dm(person, agent, text) do
+    {:ok, space, message} = Chat.post_to_agent_dm(person.id, agent.id, text)
+    :ok = GenServer.call(AttentionRouter, :__drain__, 60_000)
+    {space, message}
+  end
+
+  @doc "All a space shows that its people did not write, oldest first."
+  def shown(space) do
+    people =
+      for p <- Chat.list_participants(space.id), p.participant_type == "user", do: p.id
+
+    for m <- Repo.all(from(m in Message, where: m.space_id == ^space.id, order_by: m.id)),
+        m.participant_id not in people do
+      %{
+        at: DateTime.to_unix(m.inserted_at, :millisecond),
+        from: if(ReplyFailure.notice?(m), do: :core, else: :agent),
+        of: m.metadata["message_id"],
+        text: m.content
+      }
+    end
+  end
+
+  def print(space, since) do
+    for m <- shown(space),
+        do: say("      +#{secs(m.at - since)} #{m.from}: #{inspect(m.text)}")
+  end
+
+  # ── The agent's row, and calling as an agent ────────────────────────────
+
+  @doc "What the guard's pause wrote in the agent's row; empty when it isn't paused."
+  def usage(agent),
+    do: Repo.get!(Agent, agent.id).metadata["usage"] |> Map.take(["paused_at", "paused_reason"])
+
+  def paused?(agent), do: usage(agent) != %{}
+
+  @doc "When the agent's wait ends, by the guard's own clock, or nil. Never set on main."
+  def waiting?(agent) do
+    case :ets.lookup(AgentGuard, {:wait, agent.id}) do
+      [{_, until, _}] -> until > System.monotonic_time(:millisecond)
+      _ -> false
+    end
+  end
+
+  def guard(opts), do: Application.put_env(:platform, AgentGuard, opts)
+  def guard_defaults, do: Application.delete_env(:platform, AgentGuard)
+
+  @doc "One request of a plain HTTP client, with no message of anybody's in it."
+  def client(agent, key) do
+    {path, headers, body} =
+      if agent.engine == :codex,
+        do:
+          {"/openai/v1/responses", [{"authorization", "Bearer " <> key}],
+           %{model: "x", stream: true, input: [%{type: "message", role: "user", content: "work"}]}},
+        else:
+          {"/v1/messages", [{"x-api-key", key}],
+           %{model: "x", max_tokens: 64, stream: true, messages: [%{role: "user", content: "work"}]}}
+
+    Req.post!("http://127.0.0.1:4000/api/agents/llm" <> path,
+      headers: [{"content-type", "application/json"} | headers],
+      body: Jason.encode!(body),
+      decode_body: false,
+      retry: false,
+      receive_timeout: 60_000
+    )
+  end
+
+  @doc "True once fewer than `spent` ms of the clock's `step` have gone by."
+  def early_in?(step, spent), do: rem(now(), step) < spent
+end
+
+defmodule Cases do
+  @moduledoc "The cases of scripts/agent-guard-outage-e2e.sh. See its header."
+  import Rig
+
+  alias Platform.Hosting.AgentGuard
+  alias Platform.Repo
+
+  def run("1", ctx) do
+    say("Case 1. An outage at the default limits: three people, one Codex agent.")
+    people = for name <- ["Alice", "Bob", "Carol"], do: person(name)
+
+    rounds =
+      for {what, down, up} <- [
+            {"refused connections", &Rig.Cloud.down/0, &Rig.Cloud.up/0},
+            {"HTTP 500", fn -> Rig.Cloud.set({500, "internal"}) end, fn -> Rig.Cloud.set(:answer) end}
+          ] do
+        agent = agent(ctx.admin, "Ada #{length(Process.get(:rounds, [])) + 1}", :codex)
+        Process.put(:rounds, [agent | Process.get(:rounds, [])])
+        say(" The gateway answers with #{what}.")
+        start!(agent, ctx.admin)
+        # The guard counts by the clock's minute: the whole burst goes into one.
+        wait(70, fn -> early_in?(60_000, 3_000) end)
+        down.()
+        since = now()
+        spaces = for p <- people, do: p |> dm(agent, "Question from #{p.name}") |> elem(0)
+        wait(240, fn -> Enum.all?(spaces, &(shown(&1) != [])) end)
+        Process.sleep(5_000)
+
+        rows = for r <- Rig.Relay.rows(agent.id), r.at >= since, do: r
+        in_minute = Enum.count(rows, &(div(&1.at, 60_000) == div(since, 60_000)))
+        {first, last} = rows |> Enum.map(& &1.at) |> Enum.min_max()
+        time("#{length(rows)} tries from first to last, #{in_minute} in one minute", last - first)
+        for space <- spaces, do: print(space, since)
+
+        check("more than 60 tries fell into one minute", in_minute > 60, in_minute)
+        check("the agent isn't paused", not paused?(agent), usage(agent))
+
+        for {space, p} <- Enum.zip(spaces, people) do
+          texts = for m <- shown(space), do: {m.from, m.text}
+          check("#{p.name} has one line, the bridge's", texts == [{:agent, bridge()}], texts)
+        end
+
+        up.()
+        again = now()
+
+        for {p, space} <- Enum.zip(people, spaces) do
+          {^space, _} = p |> dm(agent, "And now, says #{p.name}") |> same_space(space)
+        end
+
+        answered = fn space ->
+          Enum.any?(shown(space), &(&1.at >= again and &1.from == :agent and &1.text == "On it."))
+        end
+
+        wait(90, fn -> Enum.all?(spaces, answered) end)
+
+        for {space, p} <- Enum.zip(spaces, people),
+            do: check("#{p.name} writes again and is answered", answered.(space), texts(space))
+
+        {agent, spaces, since}
+      end
+
+    say(" Three more minutes, for late second lines.")
+    Process.sleep(180_000)
+
+    for {agent, spaces, since} <- rounds do
+      for {space, p} <- Enum.zip(spaces, people) do
+        texts = texts(space)
+
+        ok? =
+          texts == [bridge(), "On it."] and
+            not Enum.any?(texts, &(&1 =~ ~r/paused|spending too fast/))
+
+        check("#{agent.name}, #{p.name}: one line, one answer, nothing about a pause", ok?, texts)
+        unless ok?, do: print(space, since)
+      end
+
+      check("#{agent.name} still isn't paused", not paused?(agent), usage(agent))
+      stop(agent)
+    end
+  end
+
+  def run("2", ctx) do
+    say("Case 2. The limit for failed calls, scaled down to 40 calls and a 30 s wait.")
+    [alice, bob, carol, dave] = for n <- ["Alice", "Bob", "Carol", "Dave"], do: person(n)
+    agent = ctx.admin |> agent("Bea", :codex) |> start!(ctx.admin)
+    guard(max_failed: 40, failed_wait_s: 30)
+    # Not at the edge of the guard's 5-minute step.
+    wait(120, fn -> early_in?(300_000, 200_000) end)
+    Rig.Cloud.set({500, "internal"})
+    since = now()
+    {space_a, a} = dm(alice, agent, "Question from Alice")
+    {space_b, b} = dm(bob, agent, "Question from Bob")
+
+    waiting? = wait(90, fn -> waiting?(agent) end) == true
+    began = now()
+    check("two failing turns reach the limit", waiting?, usage(agent))
+    time("the first message to the start of the wait", began - since)
+
+    {space_c, c} = dm(carol, agent, "Question from Carol")
+    {space_d, d} = dm(dave, agent, "Question from Dave")
+    all = [{space_a, a, "Alice"}, {space_b, b, "Bob"}, {space_c, c, "Carol"}, {space_d, d, "Dave"}]
+    wait(25, fn -> Enum.all?(all, fn {space, _, _} -> shown(space) != [] end) end)
+    Process.sleep(3_000)
+    calls = Enum.count(Rig.Cloud.calls(agent.id), &(&1 >= since))
+    Rig.Cloud.set(:answer)
+    for {space, _, _} <- all, do: print(space, since)
+
+    # One call of the other turn can be on its way when the limit is reached.
+    check("the gateway got 40 calls, and none after the limit", calls in 40..41, calls)
+    lines = for {space, _, name} <- all, do: {name, for(m <- shown(space), do: {m.from, m.text})}
+
+    for {name, line} <- lines,
+        do: check("#{name} has one line, core's", line == [{:core, service_down(agent.name)}], line)
+
+    for {_, message, name} <- [{space_c, c, "Carol"}, {space_d, d, "Dave"}] do
+      statuses = for r <- Rig.Relay.rows(agent.id), message.id in r.carried, r.at < began + 28_000, do: r.status
+      check("#{name}'s message, sent during the wait, made one request", statuses == [200], statuses)
+    end
+
+    check("the agent isn't paused", not paused?(agent), usage(agent))
+
+    wait(60, fn -> not waiting?(agent) end)
+    time("the wait", now() - began)
+    again = now()
+    for {p, {space, _, _}} <- Enum.zip([alice, bob, carol, dave], all), do: p |> dm(agent, "And now?") |> same_space(space)
+
+    answered = fn space ->
+      Enum.any?(shown(space), &(&1.at >= again and &1.from == :agent and &1.text == "On it."))
+    end
+
+    wait(60, fn -> Enum.all?(all, fn {space, _, _} -> answered.(space) end) end)
+    Process.sleep(20_000)
+
+    for {space, _, name} <- all do
+      texts = texts(space)
+
+      check(
+        "#{name} writes again and is answered; nobody resumed anything",
+        texts == [service_down(agent.name), "On it."],
+        texts
+      )
+    end
+
+    guard_defaults()
+    stop(agent)
+  end
+
+  def run("3", ctx) do
+    say("Case 3. The default limit, on both routes: 1000 failed calls, then 180 s.")
+    agents = for {n, e} <- [{"Cleo", :claude}, {"Cody", :codex}], do: agent(ctx.admin, n, e)
+    # All of it in one 5-minute step of the guard.
+    wait(320, fn -> early_in?(300_000, 30_000) end)
+    Rig.Cloud.set({500, "internal"})
+
+    agents
+    |> Enum.map(fn agent -> Task.async(fn -> limit_and_wait(agent, mint(agent)) end) end)
+    |> Task.await_many(600_000)
+    |> Enum.zip(agents)
+    |> Enum.each(fn {seen, agent} ->
+      say(" #{agent.name} (#{agent.engine})")
+      time("1000 failed calls", seen.loop_ms)
+      check("the gateway got 1000 calls", seen.calls == 1000, seen.calls)
+      check("calls went on during the wait and none reached it", seen.refused > 100 and seen.during == 0, seen)
+      time("the wait, while calls kept coming", seen.wait_ms || 0)
+      check("the next call went through after 180 s", (seen.wait_ms || 0) in 178_000..184_000, seen.wait_ms)
+      check("the agent was never paused", not paused?(agent), usage(agent))
+    end)
+
+    Rig.Cloud.set(:answer)
+  end
+
+  def run("4", ctx) do
+    say("Case 4. The default limit for successful calls, on both routes.")
+    member = person("Mia")
+
+    for {name, engine} <- [{"Dora", :codex}, {"Dina", :claude}] do
+      agent = ctx.admin |> agent(name, engine) |> start!(ctx.admin)
+      say(" #{name} (#{engine})")
+      key = Rig.Relay.key(agent.id)
+      wait(70, fn -> early_in?(60_000, 1_000) end)
+      since = now()
+      # One after the other, as a loop would.
+      for _ <- 1..61, do: client(agent, key)
+      time("61 calls", now() - since)
+      calls = Enum.count(Rig.Cloud.calls(agent.id), &(&1 >= since))
+      check("60 reached the gateway, the 61st didn't", calls == 60, calls)
+      check("the agent is paused for \"requests\"", usage(agent)["paused_reason"] == "requests", usage(agent))
+
+      asked = now()
+      {space, message} = dm(member, agent, "Hello?")
+      wait(60, fn -> shown(space) != [] end)
+      Process.sleep(60_000)
+      print(space, asked)
+      check("a person reads the paused line once, also a minute later", texts(space) == [paused_line(name)], texts(space))
+      tries = Enum.count(Rig.Relay.rows(agent.id), &(&1.at >= asked and &1.status in [200, 403]))
+      say("  the engine made #{tries} request(s) for #{String.slice(message.id, 0, 8)}")
+      check("it is still paused", paused?(agent), usage(agent))
+      check("a member can't resume it", AgentGuard.resume(member, agent.row) == {:error, :forbidden})
+      {:ok, _} = AgentGuard.resume(ctx.admin, Repo.get!(Platform.Agents.Agent, agent.id))
+      again = now()
+      dm(member, agent, "And now?")
+      answered = fn -> Enum.any?(shown(space), &(&1.at >= again and &1.text == "On it.")) end
+      wait(90, answered)
+      check("after an admin's Resume it answers", answered.(), texts(space))
+      stop(agent)
+    end
+  end
+
+  def run("5", ctx) do
+    say("Case 5. Real Claude Code against a waiting agent (40 failed calls, a 60 s wait).")
+    agent = ctx.admin |> agent("Eve", :claude) |> start!(ctx.admin)
+    alice = person("Alice")
+    guard(max_failed: 40, failed_wait_s: 60)
+    wait(120, fn -> early_in?(300_000, 200_000) end)
+    Rig.Cloud.set({500, "internal"})
+    key = Rig.Relay.key(agent.id)
+    for _ <- 1..40, do: client(agent, key)
+    began = now()
+    check("40 failed calls make the agent wait", waiting?(agent))
+    calls = length(Rig.Cloud.calls(agent.id))
+
+    {space, message} = dm(alice, agent, "Question from Alice")
+    wait(30, fn -> shown(space) != [] end)
+    # Claude Code's own retries of a 503 would come within seconds.
+    Process.sleep(max(50_000 - (now() - began), 0))
+    print(space, began)
+    rows = for r <- Rig.Relay.rows(agent.id), message.id in r.carried, do: {r.status, r.should_retry}
+    check("Claude Code made one request, told not to retry", rows == [{503, "false"}], rows)
+    check("Alice has one line, core's", texts(space) == [service_down(agent.name)], texts(space))
+    check("no call reached the gateway", length(Rig.Cloud.calls(agent.id)) == calls)
+
+    Rig.Cloud.set(:answer)
+    wait(60, fn -> not waiting?(agent) end)
+    dm(alice, agent, "And now?")
+    wait(90, fn -> length(texts(space)) > 1 end)
+    Process.sleep(10_000)
+    check("after the wait it answers, with nobody resuming it", texts(space) == [service_down(agent.name), "On it."], texts(space))
+    check("the agent was never paused", not paused?(agent), usage(agent))
+    guard_defaults()
+    stop(agent)
+  end
+
+  def run("silent", ctx) do
+    say("Measurement. The gateway takes every request and never answers.")
+    measure(ctx, "Fay", 35, fn -> Rig.Cloud.set(:hang) end)
+  end
+
+  def run("unreachable", ctx) do
+    say("Measurement. No connection to the gateway is ever made, and none is refused.")
+    measure(ctx, "Gus", 20, &Rig.Cloud.black_hole/0)
+  end
+
+  defp measure(ctx, name, minutes, break) do
+    [alice, bob] = for n <- ["Alice", "Bob"], do: person(n)
+    agent = ctx.admin |> agent(name, :codex) |> start!(ctx.admin)
+    break.()
+    since = now()
+    {space_a, _} = dm(alice, agent, "Question from Alice")
+    {space_b, _} = dm(bob, agent, "Question from Bob")
+    Process.sleep(10_000)
+    # Behind the first in the same space: the bridge hands it on when that turn ends.
+    dm(alice, agent, "Another question from Alice, 10 s later")
+
+    done? = fn -> length(shown(space_a)) >= 2 and shown(space_b) != [] end
+
+    for minute <- 1..minutes, not done?.() do
+      wait(60, done?)
+      if rem(minute, 5) == 0, do: say("  #{minute} min [load #{load()}]")
+    end
+
+    for {who, space, asked} <- [{"Alice", space_a, 2}, {"Bob", space_b, 1}] do
+      lines = shown(space)
+      say("  #{who} wrote #{asked} message(s) and has #{length(lines)} line(s) after #{secs(now() - since)}:")
+      print(space, since)
+    end
+
+    rows = for r <- Rig.Relay.rows(agent.id), r.at >= since, do: r.at - since
+    gateway = for at <- Rig.Cloud.calls(agent.id), at >= since, do: at - since
+    say("  #{length(rows)} requests ended at core's relay; #{length(gateway)} calls reached the gateway")
+    say("  the gateway's calls came at: #{Enum.map_join(gateway, ", ", &secs/1)}")
+    say("  [load #{load()}]")
+    check("the agent isn't paused", not paused?(agent), usage(agent))
+    stop(agent)
+  end
+
+  # 1000 calls, 20 at once, then one a second until the gateway gets one again.
+  defp limit_and_wait(agent, key) do
+    since = now()
+
+    1..1000
+    |> Task.async_stream(fn _ -> client(agent, key).status end, max_concurrency: 20, timeout: 60_000)
+    |> Stream.run()
+
+    began = now()
+    calls = length(Rig.Cloud.calls(agent.id))
+    {refused, wait_ms} = until_through(agent, key, calls, began, 0)
+
+    during = Enum.count(Rig.Cloud.calls(agent.id), &(&1 > began and &1 < began + 178_000))
+    %{loop_ms: began - since, calls: calls, refused: refused, during: during, wait_ms: wait_ms}
+  end
+
+  defp until_through(agent, key, calls, began, refused) do
+    client(agent, key)
+
+    cond do
+      length(Rig.Cloud.calls(agent.id)) > calls ->
+        {refused, now() - began}
+
+      now() - began > 240_000 ->
+        {refused, nil}
+
+      true ->
+        Process.sleep(1_000)
+        until_through(agent, key, calls, began, refused + 1)
+    end
+  end
+
+  defp texts(space), do: for(m <- shown(space), do: m.text)
+
+  defp same_space({%{id: id}, message}, %{id: id} = space), do: {space, message}
+end
+
+config = Application.get_env(:platform, PlatformWeb.Endpoint)
+
+Application.put_env(
+  :platform,
+  PlatformWeb.Endpoint,
+  Keyword.merge(config, server: true, watchers: [], code_reloader: false)
+)
+
+{:ok, _} = Application.ensure_all_started(:platform)
+Rig.Cloud.start()
+Rig.Relay.start()
+Application.put_env(:platform, :burrow_cloud_link, url: "http://127.0.0.1:4999", token: "blt_unused")
+Rig.link()
+
+unless Rig.wait(180, &Platform.AgentHost.connected?/0), do: raise("the agent host did not connect")
+Rig.say("core is up and the agent host is connected [load #{Rig.load()}]")
+ctx = %{admin: Rig.person("Pat", "admin")}
+
+for name <- String.split(System.fetch_env!("E2E_CASES")) do
+  try do
+    Cases.run(name, ctx)
+  rescue
+    error -> Rig.check("case #{name} ran to its end", false, Exception.message(error))
+  end
+
+  Rig.guard_defaults()
+  Rig.say("Case #{name} done")
+end
+
+{checks, failed} = {Process.get(:checks, 0), Process.get(:failed, 0)}
+Rig.say(if failed == 0, do: "ALL PASSED (#{checks} checks)", else: "#{failed} of #{checks} checks FAILED")
+System.halt(if failed == 0, do: 0, else: 1)

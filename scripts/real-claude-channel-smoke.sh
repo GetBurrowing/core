@@ -39,10 +39,11 @@
 #   --shapes-out PATH     record /v1/messages body SHAPES (key names only, never
 #                         content or keys; stub STUB_SHAPES=1) and copy them to PATH.
 #   --max-tokens N        the output cap every /v1/messages must carry. Default: the
-#                         value core ships, read from @claude_max_output_tokens in
+#                         value core ships for --model, read from the
+#                         @claude_max_output_tokens table (or its default) in
 #                         apps/platform/lib/platform/agents/native_login.ex (what
 #                         start_env/1 sets as CLAUDE_CODE_MAX_OUTPUT_TOKENS; task
-#                         01a29bbf). The smoke stops if it cannot read that line.
+#                         01a29bbf). The smoke stops if it cannot read the table.
 #   --seed-key-approval   DIAGNOSTIC, not the product path: pre-approve the key in
 #                         ~/.claude.json (customApiKeyResponses.approved = its last
 #                         20 chars, UNDOCUMENTED by Anthropic) before launch, as the
@@ -177,20 +178,28 @@ while [ $# -gt 0 ]; do
 done
 case "$ENV_MODE" in current|old_auth_token|no_tool_search) ;; *) echo "--env must be current, old_auth_token or no_tool_search" >&2; exit 2 ;; esac
 
-# The output cap core ships (task 01a29bbf). No fallback: a guess here would
-# check the ledger against a number nobody ships.
+# The output cap core ships for $MODEL (task 01a29bbf): its line in the
+# @claude_max_output_tokens table, else @claude_max_output_tokens_default. No
+# other fallback: a guess here would check the ledger against a number nobody
+# ships. Anything in the table it cannot read is an error, not an unlisted model.
 shipped_max_tokens() {
-  local v
-  v="$(sed -nE 's/^[[:space:]]*@claude_max_output_tokens[[:space:]]+([^[:space:]].*)$/\1/p' "$NATIVE_LOGIN")" || v=""
-  if [ -z "$v" ]; then
-    echo "real-claude-channel-smoke: no @claude_max_output_tokens line in $NATIVE_LOGIN; fix the script or pass --max-tokens N" >&2
-    return 1
-  fi
-  if ! [[ "$v" =~ ^[1-9][0-9_]*$ ]]; then
-    echo "real-claude-channel-smoke: @claude_max_output_tokens in $NATIVE_LOGIN is not one plain number: $v" >&2
-    return 1
-  fi
-  echo "${v//_/}"
+  awk -v model="$MODEL" '
+    function die(why) { print "real-claude-channel-smoke: " why " in " FILENAME "; fix the script or pass --max-tokens N" > "/dev/stderr"; bad = 1; exit 1 }
+    function number(v) { sub(/[[:space:]]+$/, "", v); if (v !~ /^[1-9][0-9_]*$/) die("not one plain number: " v); gsub(/_/, "", v); return v }
+    /^[[:space:]]*@claude_max_output_tokens[[:space:]]+%[{][[:space:]]*$/ { if (tables++) die("two @claude_max_output_tokens tables"); inside = 1; next }
+    /^[[:space:]]*@claude_max_output_tokens_default[[:space:]]/ { if (def != "") die("two @claude_max_output_tokens_default lines"); v = $0; sub(/^[[:space:]]*@claude_max_output_tokens_default[[:space:]]+/, "", v); def = number(v); next }
+    inside && /^[[:space:]]*[}][[:space:]]*$/ { inside = 0; next }
+    inside {
+      if ($0 !~ /^[[:space:]]*"[^"]+"[[:space:]]*=>[[:space:]]*[^[:space:]]/) die("cannot read this line of @claude_max_output_tokens: " $0)
+      split($0, part, "\""); v = $0; sub(/^[^=]*=>[[:space:]]*/, "", v); sub(/,[[:space:]]*$/, "", v); v = number(v); rows++
+      if (part[2] == model) { if (own != "") die("two lines for " model); own = v }
+    }
+    END {
+      if (bad) exit 1
+      if (tables != 1 || inside || rows == 0) die("no @claude_max_output_tokens table")
+      if (def == "") die("no @claude_max_output_tokens_default line")
+      print (own != "" ? own : def)
+    }' "$NATIVE_LOGIN"
 }
 [ -n "$MAX_TOKENS" ] || MAX_TOKENS="$(shipped_max_tokens)" || exit 2
 [[ "$MAX_TOKENS" =~ ^[1-9][0-9]*$ ]] || { echo "real-claude-channel-smoke: --max-tokens must be a whole number, got: $MAX_TOKENS" >&2; exit 2; }
