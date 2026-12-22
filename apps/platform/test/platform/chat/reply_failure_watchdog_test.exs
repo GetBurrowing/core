@@ -224,6 +224,46 @@ defmodule Platform.Chat.ReplyFailureWatchdogTest do
     end
   end
 
+  # Both claim the same per-message key; the zero window here holds nothing.
+  describe "a refused model call for the same message (task 01a29c15)" do
+    test "refused first: the watchdog's verdict adds no second line", ctx do
+      %{channel: channel, agent: agent, space: space} = ctx
+      message = delivered!(ctx, "hello")
+
+      assert [{:ok, _}] =
+               ReplyFailure.notify_refused(
+                 agent.id,
+                 :out_of_credits,
+                 %{},
+                 {:carried, [message.id]}
+               )
+
+      # The verdict is reached: it asks the host, then settles the watch.
+      answer_auth!(channel, agent, "ok")
+      assert_eventually(fn -> Watchdog.watches() == [] end)
+
+      assert [notice] = notices(space)
+      assert notice.metadata["cause"] == "out_of_credits"
+    end
+
+    test "the watchdog first: the refused call adds no second line", ctx do
+      %{channel: channel, agent: agent, space: space} = ctx
+      message = delivered!(ctx, "hello")
+      answer_auth!(channel, agent, "ok")
+      [notice] = assert_eventually(fn -> notices(space) |> then(&(&1 != [] && &1)) end)
+      assert notice.metadata["cause"] == "unknown"
+
+      assert ReplyFailure.notify_refused(
+               agent.id,
+               :out_of_credits,
+               %{},
+               {:carried, [message.id]}
+             ) == [:deduped]
+
+      assert [_one] = notices(space)
+    end
+  end
+
   describe "POSITIVE CONTROLS: what holds the notice off" do
     test "a reply inside the window: no notice, and the host is never asked", ctx do
       %{agent: agent, space: space, agent_p: agent_p} = ctx

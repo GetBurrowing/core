@@ -461,19 +461,416 @@ defmodule Platform.Chat.ReplyFailureTest do
     {space, message}
   end
 
-  defp told(space), do: space |> notices() |> Enum.map(& &1.metadata["message_id"])
+  defp told(space),
+    do: space |> notices() |> Enum.map(& &1.metadata["message_id"]) |> Enum.sort()
+
+  defp refuse(agent, scope \\ :all, cause \\ :out_of_credits),
+    do: ReplyFailure.notify_refused(agent.id, cause, %{}, scope)
+
+  # What `AgentResponder` records after a delivery, for a reason a test picks.
+  defp deliver(agent, message, reason) do
+    :ok = ReplyFailure.remember_delivery(%{agent: agent, message: message, reason: reason})
+    message
+  end
+
+  # The live waiting record, read without consuming it.
+  defp waiting(agent, message) do
+    case :ets.lookup(:chat_reply_failure_notices, {:waiting, agent.id, message.id}) do
+      [{_key, _expires_at, info}] -> info
+      [] -> nil
+    end
+  end
+
+  defp post_as(space, participant, content, attrs \\ %{}) do
+    {:ok, message} =
+      Chat.post_message(
+        Map.merge(
+          %{
+            space_id: space.id,
+            participant_id: participant.id,
+            content_type: "text",
+            content: content
+          },
+          attrs
+        )
+      )
+
+    :ok = GenServer.call(AttentionRouter, :__drain__)
+    message
+  end
+
+  defp agent_seat(space, agent), do: Chat.get_agent_participant(space.id, agent.id)
 
   describe "refused model calls (task 01a29c15)" do
-    test "two addressed messages from one person inside the window get a line each" do
+    alias Platform.Chat.ReplyFailure.Dedupe
+
+    # Typed out, not built by calling the functions under test.
+    @headline "Ada couldn't reply to this message."
+    @lines [
+      {:monthly_cap_reached, %{},
+       "Ada can't reply: this install reached its monthly limit. Ask an admin to raise it."},
+      {:out_of_credits, %{},
+       "Ada can't reply: this install has no agent credits left. Ask an admin."},
+      {:price_not_configured, %{}, "Ada can't reply: its model isn't available right now."},
+      {:gateway_provider_unavailable, %{},
+       "Ada can't reply right now: the model service is down."},
+      {:gateway_provider_unavailable, %{"provider_label" => "OpenAI"},
+       "Ada can't reply right now: OpenAI's model service is down."},
+      {:agent_paused, %{}, "Ada is paused for spending too fast. Ask an admin to resume it."},
+      {:agent_usage_off, %{}, "Agent usage is off for this install. Ask an admin."}
+    ]
+
+    setup do
+      # The window at its default, 300 s: every test sends back to back.
+      Application.delete_env(:platform, :reply_failure_notice_dedupe_s)
+      assert ReplyFailure.dedupe_window_ms() == 300_000
+      Dedupe.reset()
+    end
+
+    test "every cause: two addressed messages from one person get a line each" do
+      assert @lines |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> Enum.sort() ==
+               Enum.sort(ReplyFailure.usage_causes())
+
+      for {cause, details, line} <- @lines do
+        ada = online_agent("Ada")
+        person = create_user()
+
+        {space, first} = dm(person, ada, "one")
+        assert [{:ok, _}] = ReplyFailure.notify_refused(ada.id, cause, details, :all)
+        {^space, second} = dm(person, ada, "two")
+        assert [{:ok, _}] = ReplyFailure.notify_refused(ada.id, cause, details, :all)
+
+        assert told(space) == [first.id, second.id], inspect(cause)
+
+        for notice <- notices(space) do
+          assert notice.content == @headline <> "\n" <> line
+          assert notice.metadata["cause"] == Atom.to_string(cause)
+          assert notice.metadata["detail"] == "llm_relay"
+        end
+      end
+    end
+
+    test "every cause: two people in two DMs get a line each" do
+      for {cause, details, line} <- @lines do
+        ada = online_agent("Ada")
+
+        for _ <- 1..2 do
+          {space, message} = dm(create_user(), ada, "hello")
+          assert [{:ok, _}] = ReplyFailure.notify_refused(ada.id, cause, details, :all)
+          assert told(space) == [message.id], inspect(cause)
+          assert [%{content: content}] = notices(space)
+          assert content == @headline <> "\n" <> line
+        end
+      end
+    end
+
+    test "each addressed reason, a thread post included, gives a line per message" do
+      ada = online_agent("Ada")
+      bea = online_agent("Bea")
+      {space, person} = channel_with_user()
+      seat_agent(space, ada)
+      seat_agent(space, bea)
+
+      question = post_as(space, agent_seat(space, ada), "which one?")
+      {:ok, thread} = Chat.create_thread_for_message(space.id, question.id)
+      reply_to = %{metadata: %{"reply_to_message_id" => question.id}}
+
+      posts = [
+        {:mention, "@#{ada.slug} look", %{}},
+        {:multi_mention, "@#{ada.slug} and @#{bea.slug} look", %{}},
+        {:reply, "the blue one", reply_to},
+        {:reply, "in the thread", %{thread_id: thread.id}}
+      ]
+
+      expected =
+        for {reason, content, attrs} <- posts, _ <- 1..2 do
+          message = post_as(space, person, content, attrs)
+          assert %{reason: ^reason} = waiting(ada, message)
+          assert [{:ok, notice}] = refuse(ada)
+          assert notice.metadata["message_id"] == message.id
+          assert notice.thread_id == message.thread_id
+          message.id
+        end
+
+      assert length(expected) == 8
+
+      # `list_messages/2` leaves thread posts out; the loop above checked them.
+      in_channel = Enum.take(expected, 6)
+      assert told(space) == in_channel
+
+      # The message naming both agents: one line per agent.
+      assert [{:ok, _}, {:ok, _}] = refuse(bea)
+
+      dm_person = create_user()
+      {_space, message} = dm(dm_person, ada, "hello")
+      assert %{reason: :directed} = waiting(ada, message)
+      assert [{:ok, _}] = refuse(ada)
+    end
+
+    test "ambient messages share one line per window, and the next window has its own" do
+      ada = online_agent("Ada")
+      {space, person} = channel_with_user()
+      seat_agent(space, ada)
+
+      {:ok, other} =
+        Chat.add_participant(space.id, %{
+          participant_type: "user",
+          participant_id: Ecto.UUID.generate(),
+          display_name: "Bob",
+          joined_at: DateTime.utc_now()
+        })
+
+      # The mention arms Ada, so what follows reaches her unaddressed.
+      mention = post_as(space, person, "@#{ada.slug} hello")
+      refuse(ada)
+
+      [first | _] =
+        for n <- 1..10, author <- [person, other] do
+          message = post_as(space, author, "chatter #{n}")
+          assert %{reason: :active_agent} = waiting(ada, message)
+          refuse(ada)
+          message
+        end
+
+      assert told(space) == [mention.id, first.id]
+
+      # Addressed inside the open window: its own line.
+      again = post_as(space, other, "@#{ada.slug} hello?")
+      refuse(ada)
+      assert told(space) == [mention.id, first.id, again.id]
+
+      # Past the window, the limit has expired.
+      Dedupe.sweep(System.monotonic_time(:millisecond) + ReplyFailure.dedupe_window_ms() + 1)
+      later = post_as(space, person, "more chatter")
+      refuse(ada)
+      assert told(space) == [mention.id, first.id, again.id, later.id]
+    end
+
+    test "two agents messaging each other: one line per agent, and a person still gets theirs" do
+      ada = online_agent("Ada")
+      bea = online_agent("Bea")
+      {space, person} = channel_with_user()
+      ada_seat = seat_agent(space, ada)
+      bea_seat = seat_agent(space, bea)
+
+      for n <- 1..10, {author, to} <- [{ada_seat, bea}, {bea_seat, ada}] do
+        # The author snapshot is the caller's to set; it makes nobody a person.
+        message = post_as(space, author, "ping #{n}", %{author_participant_type: "user"})
+        assert message.author_participant_type == "user"
+        deliver(to, message, :mention)
+        refuse(to)
+      end
+
+      assert notices(space) |> Enum.map(& &1.metadata["agent_id"]) |> Enum.sort() ==
+               Enum.sort([ada.id, bea.id])
+
+      message = post_as(space, person, "@#{ada.slug} are you there?")
+      assert [{:ok, notice}] = refuse(ada)
+      assert notice.metadata["message_id"] == message.id
+      assert length(notices(space)) == 3
+    end
+
+    test "a system author, or a participant that is gone, is not a person" do
+      ada = online_agent("Ada")
+      {space, person} = channel_with_user()
+      {:ok, system} = ExecutionSpace.ensure_system_participant(space.id)
+
+      mail = for n <- 1..2, do: post_as(space, system, "mail #{n}")
+      for message <- mail, do: deliver(ada, message, :mention)
+      assert [{:ok, _}, :deduped] = refuse(ada)
+
+      orphan = %{post_as(space, person, "hi") | participant_id: Ecto.UUID.generate()}
+      context = %{agent: ada, message: orphan, reason: :mention}
+      assert ReplyFailure.notify(context, {:usage, :out_of_credits, %{}}) == :deduped
+    end
+
+    test "30 calls for one message, five at a time: one line" do
+      ada = online_agent("Ada")
+      {space, message} = dm(create_user(), ada, "hello")
+
+      results =
+        for _ <- 1..6 do
+          1..5
+          |> Enum.map(fn _ -> Task.async(fn -> refuse(ada, {:carried, [message.id]}) end) end)
+          |> Task.await_many(10_000)
+        end
+
+      assert length(List.flatten(results)) == 1
+      assert told(space) == [message.id]
+    end
+
+    test "two waiting messages in one call: a line under each, newest told first" do
+      ada = online_agent("Ada")
+      {space_a, first} = dm(create_user(), ada, "one")
+      {space_b, second} = dm(create_user(), ada, "two")
+      test_pid = self()
+
+      details = fn ->
+        send(test_pid, :details_read)
+        %{"code" => "out_of_credits"}
+      end
+
+      assert [{:ok, newest}, {:ok, oldest}] =
+               ReplyFailure.notify_refused(
+                 ada.id,
+                 :out_of_credits,
+                 details,
+                 {:carried, [first.id, second.id]}
+               )
+
+      assert newest.metadata["message_id"] == second.id
+      assert oldest.metadata["message_id"] == first.id
+      assert newest.metadata["usage"] == %{"code" => "out_of_credits"}
+      assert told(space_a) == [first.id]
+      assert told(space_b) == [second.id]
+
+      # Read once for the call, and not at all when nobody is left to tell.
+      assert_received :details_read
+      refute_received :details_read
+      assert ReplyFailure.notify_refused(ada.id, :out_of_credits, details, :all) == []
+      refute_received :details_read
+    end
+
+    test "only the carried messages are told; an empty set tells nobody" do
+      ada = online_agent("Ada")
+      {space_a, first} = dm(create_user(), ada, "one")
+      {space_b, second} = dm(create_user(), ada, "two")
+
+      assert refuse(ada, {:carried, []}) == []
+      assert [{:ok, _}] = refuse(ada, {:carried, [second.id, Ecto.UUID.generate()]})
+      assert told(space_a) == []
+      assert told(space_b) == [second.id]
+
+      # Another agent's call takes nothing of Ada's.
+      assert refuse(online_agent("Bea"), {:carried, [first.id]}) == []
+      assert ReplyFailure.notify_refused(ada.id, :something_else, %{}, :all) == []
+      assert [{:ok, _}] = refuse(ada)
+      assert told(space_a) == [first.id]
+    end
+
+    test "a message that cannot be read, or details that raise, cost nobody else a line" do
+      ada = online_agent("Ada")
+      {space, message} = dm(create_user(), ada, "one")
+      :ok = Dedupe.put_waiting(ada.id, %{message_id: "not-a-uuid", reason: :mention})
+
+      raising = fn -> raise "no details" end
+      results = ReplyFailure.notify_refused(ada.id, :monthly_cap_reached, raising, :all)
+
+      assert [{:ok, _}] = results
+      assert told(space) == [message.id]
+    end
+
+    test "answered: the agent posted after a call carried the message" do
+      ada = online_agent("Ada")
+      {space, message} = dm(create_user(), ada, "one")
+
+      :ok = ReplyFailure.note_carried(ada.id, [message.id])
+      post_as(space, agent_seat(space, ada), "done")
+
+      assert refuse(ada) == []
+      assert told(space) == []
+    end
+
+    test "a reply to message 1 does not answer message 2, which no call had carried" do
       ada = online_agent("Ada")
       person = create_user()
-
       {space, first} = dm(person, ada, "one")
-      ReplyFailure.notify_pending(ada.id, :out_of_credits)
+      :ok = ReplyFailure.note_carried(ada.id, [first.id])
       {^space, second} = dm(person, ada, "two")
-      ReplyFailure.notify_pending(ada.id, :out_of_credits)
+      post_as(space, agent_seat(space, ada), "the answer to one")
 
-      assert Enum.sort(told(space)) == [first.id, second.id]
+      # The next call carries both, and is refused.
+      :ok = ReplyFailure.note_carried(ada.id, [first.id, second.id])
+      assert [{:ok, _}] = refuse(ada, {:carried, [first.id, second.id]})
+      assert told(space) == [second.id]
+    end
+
+    test "a message no call ever carried is unanswered, whatever the agent posted" do
+      ada = online_agent("Ada")
+      {space, message} = dm(create_user(), ada, "one")
+      post_as(space, agent_seat(space, ada), "about something else")
+
+      assert [{:ok, _}] = refuse(ada)
+      assert told(space) == [message.id]
+    end
+
+    test "a redelivery keeps when the message was first carried" do
+      ada = online_agent("Ada")
+      {space, message} = dm(create_user(), ada, "one")
+      :ok = ReplyFailure.note_carried(ada.id, [message.id])
+      assert %{seen_at: %DateTime{} = seen_at} = waiting(ada, message)
+
+      deliver(ada, message, :directed)
+      :ok = ReplyFailure.note_carried(ada.id, [message.id])
+      assert %{seen_at: ^seen_at} = waiting(ada, message)
+
+      post_as(space, agent_seat(space, ada), "done")
+      assert refuse(ada) == []
+    end
+
+    test "a call refused more than ten minutes after the message still gives its line" do
+      ada = online_agent("Ada")
+      {space, message} = dm(create_user(), ada, "a long one")
+
+      # The same delivery, made eleven minutes ago.
+      [info] = Dedupe.take_waiting(ada.id, :all)
+      then_ms = System.monotonic_time(:millisecond) - 11 * 60_000
+      :ok = Dedupe.put_pending(ada.id, info, then_ms)
+      :ok = Dedupe.put_waiting(ada.id, info, then_ms)
+      Dedupe.sweep()
+
+      assert Dedupe.take_pending(ada.id) == nil
+      assert [{:ok, _}] = refuse(ada, {:carried, [message.id]})
+      assert told(space) == [message.id]
+    end
+  end
+
+  describe "Dedupe waiting records (task 01a29c15)" do
+    alias Platform.Chat.ReplyFailure.{Dedupe, Watchdog}
+
+    test "one outlives the pending delivery and dies at its own limit" do
+      id = Ecto.UUID.generate()
+      ttl = Dedupe.waiting_ttl_ms()
+      assert ttl == Watchdog.busy_max_ms() + 5 * 60_000
+      put = fn -> Dedupe.put_waiting(id, %{message_id: "m", reason: :mention}, 0) end
+
+      put.()
+      Dedupe.sweep(Dedupe.pending_ttl_ms() + 1)
+      assert [%{message_id: "m", reason: :mention, seen_at: nil}] = Dedupe.take_waiting(id, :all, ttl - 1)
+      assert Dedupe.take_waiting(id, :all, 1) == []
+
+      for scope <- [:all, {:carried, ["m"]}] do
+        put.()
+        assert Dedupe.take_waiting(id, scope, ttl) == []
+      end
+
+      put.()
+      assert Dedupe.sweep(ttl) >= 1
+      assert Dedupe.take_waiting(id, :all, 1) == []
+    end
+
+    test "a live record is kept and an expired one replaced" do
+      id = Ecto.UUID.generate()
+      ttl = Dedupe.waiting_ttl_ms()
+      :ok = Dedupe.put_waiting(id, %{message_id: "m", reason: :mention}, 0)
+      :ok = Dedupe.mark_seen(id, ["m", "unknown"], 1)
+
+      :ok = Dedupe.put_waiting(id, %{message_id: "m", reason: :watch}, ttl - 1)
+      :ok = Dedupe.mark_seen(id, ["m"], ttl)
+      assert [%{reason: :mention, seen_at: %DateTime{}}] = Dedupe.take_waiting(id, :all, 1)
+
+      :ok = Dedupe.put_waiting(id, %{message_id: "m", reason: :mention}, 0)
+      :ok = Dedupe.mark_seen(id, ["m"], 1)
+      :ok = Dedupe.put_waiting(id, %{message_id: "m", reason: :watch}, ttl)
+      assert [%{reason: :watch, seen_at: nil}] = Dedupe.take_waiting(id, :all, ttl)
+    end
+
+    test "marking a message that was just taken does not bring it back" do
+      id = Ecto.UUID.generate()
+      :ok = Dedupe.put_waiting(id, %{message_id: "m", reason: :mention})
+      assert [_] = Dedupe.take_waiting(id, {:carried, ["m", "m"]})
+      :ok = Dedupe.mark_seen(id, ["m"])
+      assert Dedupe.take_waiting(id, :all) == []
     end
   end
 end
