@@ -201,8 +201,10 @@ const CATALOGUE = {
 
 export async function answer(req: Request): Promise<Response> {
   const path = new URL(req.url).pathname;
-  // Claude Code listens to a channel only when Anthropic's flags say so and
-  // its organisation's settings have been asked for: 404 is "there are none".
+  // Claude Code listens to a channel only when Anthropic's flags say so and its
+  // organisation's policy has loaded: here one without any restriction, and no
+  // managed settings.
+  if (path === "/api/claude_code/policy_limits") return Response.json({ restrictions: {} });
   if (path.startsWith("/api/claude_code/")) return Response.json({ error: { type: "not_found_error" } }, { status: 404 });
   if (path.startsWith("/api/eval/")) return Response.json({ features: { tengu_harbor: { defaultValue: true }, tengu_harbor_permissions: { defaultValue: true } } });
   if (path.endsWith("/responses") && req.method !== "POST") return new Response("", { status: 404 }); // Codex tries a socket first
