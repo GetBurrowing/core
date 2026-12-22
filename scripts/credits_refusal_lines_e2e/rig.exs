@@ -996,8 +996,10 @@ defmodule Rig do
     end
   end
 
-  # Core's three times on the engines' scale of 1 to 10. A key main does not read.
-  @scaled [retry_ms: 6_000, decide_ms: 500, quiet_ms: 6_000]
+  # Core's times on the engines' scale of 1 to 10. A key main does not read.
+  # `decide_ms`, really 5 s, is only halved: the tries after a 400 come "at once",
+  # so what lies between them is the machine's own time, which does not scale.
+  @scaled [retry_ms: 6_000, decide_ms: 2_500, quiet_ms: 6_000]
 
   def pass("6") do
     say("Case 6. A failed call is explained once, soon after the engine's last try, and the")
@@ -1202,7 +1204,7 @@ defmodule Rig do
       check("and no line from core", lines == [], told(space))
     end
 
-    soon = if kind == :decide and agent.route == :claude, do: 2_500, else: 1_500
+    soon = if kind == :decide and agent.route == :claude, do: @scaled[:decide_ms] + 2_000, else: 1_500
     check("it came with the last try or right after, never before it", at != nil and (at - last.at) in 0..soon, at && at - last.at)
 
     if agent.route == :claude do
