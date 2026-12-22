@@ -38,7 +38,7 @@ import {
   type ExecFs,
   type ExecStat,
 } from "../src/sandbox_exec.ts";
-import { refreshSandboxExecs, stopAgent } from "../src/agents.ts";
+import { refreshSandboxExecs, restartUnit, stopAgent } from "../src/agents.ts";
 import { ENV_DIR, RUN_DIR, sandboxExecFile } from "../src/ids.ts";
 import { SELF_TEST, SELF_TEST_OK, passwdFor, sandboxArgv, sandboxScript, selfTestProbes, selfTestVerdict, type PathKind } from "../src/sandbox.ts";
 import { CONFIG_INVALID_EXIT, SANDBOX_UNAVAILABLE_EXIT, SCRIPT_MISSING_EXIT, SELF_TEST_ENV, livePiRunnerIo, bridgeArgv, runPiAgent, type PiRunnerIo, type PiRunnerState } from "../src/pi_runner.ts";
@@ -367,6 +367,20 @@ describe("the sandbox script (sandbox_exec.ts)", () => {
     const r = await livePiRunnerIo(A, (l) => void lines.push(l)).capture([import.meta.path], {});
     expect(r.exitCode).toBe(126);
     expect(selfTestVerdict(r.exitCode, r.stdout, r.stderr)).toContain(`the sandbox did not start (exit 126): cannot execute ${import.meta.path}`);
+  });
+
+  test("a start clears the unit's failed state first, so systemd's start limit cannot refuse a person's Restart", async () => {
+    const h = host({ [A]: "failed" });
+    await restartUnit(h.runner, A);
+    expect(h.calls).toEqual([
+      ["systemctl", "reset-failed", `burrow-agent@${A}.service`],
+      ["systemctl", "restart", `burrow-agent@${A}.service`],
+    ]);
+    // A unit systemd does not know yet has nothing to reset; that is no failure.
+    const fresh: Runner = { run: async (argv) => ({ exitCode: argv[1] === "reset-failed" ? 1 : 0, stdout: "", stderr: "not loaded" }) };
+    await restartUnit(fresh, A);
+    const refused: Runner = { run: async (argv) => ({ exitCode: argv[1] === "restart" ? 1 : 0, stdout: "", stderr: "no" }) };
+    await expect(restartUnit(refused, A)).rejects.toThrow("systemctl restart failed: no");
   });
 
   test("the host's log says why a sandboxed agent did not start", async () => {

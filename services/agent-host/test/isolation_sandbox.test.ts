@@ -390,6 +390,19 @@ d("the sandboxed openai_compatible harness", () => {
     expect((await settled()).state).toBe("ok");
   }, 150_000);
 
+  test("a Restart works at once after an agent used up systemd's start limit, and the old reason is gone", async () => {
+    rmSync(sandboxExecFile(P));
+    sh(["systemctl", "kill", "--signal=KILL", unitName(P)]);
+    await until("the unit to give up", () => text(sh(["systemctl", "is-active", unitName(P)]).stdout).trim() === "failed");
+    expect(await host.observe(P)).toMatchObject({ state: "crashed", detail: expect.stringContaining("is missing") });
+    // CONTROL: systemd refuses a plain restart now.
+    expect(sh(["systemctl", "restart", unitName(P)]).exitCode).not.toBe(0);
+    expect(text(sh(["systemctl", "show", unitName(P), "--property=Result", "--value"]).stdout).trim()).toBe("start-limit-hit");
+    await startP();
+    expect((await settled()).state).toBe("ok");
+    expect(await host.observe(P)).toMatchObject({ state: "running", detail: null });
+  }, 200_000);
+
   test("a script on a noexec mount: sandbox_unavailable, in words, in the agent's journal and in what core is told", async () => {
     // This container may not mount anything, so the directory moves to the
     // noexec mount it has.
