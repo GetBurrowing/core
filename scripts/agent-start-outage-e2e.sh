@@ -51,7 +51,10 @@
 # to core: a proxy that can cut it at a chosen moment. "Core restarts" is a real
 # restart of its container. The containers' network has no route out.
 #
-# Needs podman. Everything it makes is removed at the end, except the logs.
+# Needs podman; on a host whose AppArmor keeps user namespaces from everybody
+# (Ubuntu 24.04), root too: pi's sandbox needs one, so the agent host's
+# container gets an AppArmor profile of this run's own. Nothing else on the host
+# changes. Everything it makes is removed at the end, except the logs.
 # Its output holds no pane text and no token.
 set -euo pipefail
 
@@ -114,6 +117,7 @@ cleanup() {
   podman rm -f -t 5 "$ID-ah" "$ID-core" "$ID-pg" "$ID-plugin" "$ID-build" >/dev/null 2>&1
   podman network rm -f "$ID" >/dev/null 2>&1
   podman rmi "localhost/$ID-ah" >/dev/null 2>&1
+  [ ! -e "$WORK/apparmor" ] || apparmor_parser -R "$WORK/apparmor"
   as_container_root rm -rf "$WORK"
   say "removed the containers, the network, the image tag and the work dir; logs: $OUT"
   exit "$rc"
@@ -185,11 +189,19 @@ podman run -d --name "$ID-core" --network "$ID" --ip "$NET.12" "${names[@]}" "${
     until mix ecto.create >/dev/null 2>&1; do sleep 1; done
     mix ecto.migrate && exec mix run --no-start /rig/core_rig.exs' >/dev/null
 
+sandbox=(--security-opt label=disable --security-opt 'unmask=/proc/*')
+if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ]; then
+  [ "$(id -u)" = 0 ] || { say "RESULT: FAIL (this host's AppArmor keeps user namespaces from pi's sandbox; run it as root)"; exit 1; }
+  printf 'abi <abi/4.0>,\nprofile %s flags=(unconfined) {\n  userns,\n}\n' "$ID" >"$WORK/apparmor"
+  apparmor_parser -r "$WORK/apparmor"
+  sandbox+=(--security-opt "apparmor=$ID")
+fi
+
 # `core-platform` is the proxy in driver.ts, in this container; `core-real` is core.
 # The driver reads other users' /proc to name who is asking (SYS_PTRACE), and
 # the sandboxed harness needs /proc unmasked, as in services/agent-host/test/isolation.
 podman run -d --name "$ID-ah" --network "$ID" --ip "$NET.13" "${names[@]}" --systemd=always --cap-add SYS_PTRACE \
-  --security-opt label=disable --security-opt 'unmask=/proc/*' \
+  "${sandbox[@]}" \
   --add-host core-platform:127.0.0.1 --add-host api.anthropic.com:127.0.0.1 \
   -v "$WORK/plugin/p:/opt/burrow/channel-plugin:ro" -v "$WORK/ctl:/ctl" -v "$WORK/rig:/rig:ro" \
   -e AGENT_HOST_TOKEN="$TOKEN" -e BURROW_CORE_URL=http://core-platform:4000 "localhost/$ID-ah" >/dev/null
