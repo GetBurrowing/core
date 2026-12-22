@@ -113,7 +113,9 @@ defmodule Rig.Cloud do
     {:ok, body, conn} = read_body(conn, length: 40_000_000)
     [agent_id] = get_req_header(conn, "x-burrow-agent-ref")
     call = {agent_id, System.os_time(:millisecond)}
-    mode = Agent.get_and_update(__MODULE__, &take(&1, call, self()))
+    # Not inside the function: that runs in the Agent.
+    pid = self()
+    mode = Agent.get_and_update(__MODULE__, &take(&1, call, pid))
 
     case mode do
       {status, code} -> json(conn, status, %{error: %{code: code, message: "stub"}})
@@ -581,7 +583,7 @@ defmodule Rig do
   def guard(opts), do: Application.put_env(:platform, AgentGuard, opts)
   def guard_defaults, do: Application.delete_env(:platform, AgentGuard)
 
-  @doc "The guard's count of `agent`'s failed calls, in the steps it still knows."
+  @doc "The guard's count of `agent`'s failed calls. It deletes a 5-minute step that is over."
   def failed_calls(agent),
     do: AgentGuard |> :ets.match({{:failed, agent.id, :_}, :"$1"}) |> List.flatten() |> Enum.sum()
 
@@ -896,7 +898,7 @@ defmodule Cases do
     Process.sleep(5_000)
     tries = for r <- Rig.Relay.rows(agent.id), r.at >= since, do: r
     {first, last} = tries |> Enum.map(& &1.at) |> Enum.min_max(fn -> {since, since} end)
-    say("  #{length(tries)} tries at core's relay, #{failed_calls(agent)} failed calls in the guard's count")
+    say("  #{length(tries)} tries at core's relay, #{failed_calls(agent)} failed calls in the guard's current 5-minute step")
     time("the first try to the last", last - first)
 
     for {space, p} <- Enum.zip(spaces, people) do
@@ -1094,6 +1096,9 @@ for name <- String.split(System.fetch_env!("E2E_CASES")) do
     Cases.run(name, ctx)
   rescue
     error -> Rig.check("case #{name} ran to its end", false, Exception.message(error))
+  catch
+    :exit, reason ->
+      Rig.check("case #{name} ran to its end", false, reason |> inspect() |> String.slice(0, 300))
   end
 
   Rig.guard_defaults()
