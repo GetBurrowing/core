@@ -99,7 +99,9 @@ defmodule PlatformWeb.ControlCenter.LeaveCreditsLiveTest do
   test "T2 the old relay key is refused after the switch", %{conn: conn, admin: admin} do
     agent = credits_character!(admin)
     old_key = start_and_stop!(agent)
-    for route <- @routes, do: assert(relay(route, old_key).status == 200)
+    for route <- @anthropic_routes, do: assert(relay(route, old_key).status == 200)
+    # The key is good here too; the route is for Codex agents only.
+    assert relay(@codex_route, old_key).status == 403
     assert AgentGuard.window_spend(agent.id) > 0
     AgentGuard.clear(agent.id)
 
