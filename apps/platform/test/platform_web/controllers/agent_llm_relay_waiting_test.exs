@@ -26,6 +26,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
   import Platform.AgentUsageFixtures
   import Platform.WaitingMessageFixtures
 
+  alias Platform.Agents.Agent
   alias Platform.Chat
   alias Platform.Chat.ReplyFailure
   alias Platform.Chat.ReplyFailure.Dedupe
@@ -120,10 +121,14 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
   # A fresh agent called Ada for each route.
   defp routes(owner) do
     for {name, create} <- [messages: &metered_agent!/2, responses: &metered_codex_agent!/2],
-        do: route(name, create.(owner, "Ada"))
+        do: route(name, create.(owner, unique("Ada")))
   end
 
+  # Slugs are unique, names are not: the lines all name Ada.
+  defp unique(name), do: "#{name} #{System.unique_integer([:positive])}"
+
   defp route(name, {agent, _runtime}) do
+    agent = agent |> Agent.changeset(%{name: "Ada"}) |> Repo.update!()
     {:ok, key, agent} = RelayKey.mint(agent)
     on_exit(fn -> AgentGuard.clear(agent.id) end)
     %{name: name, agent: agent, key: key}
@@ -339,7 +344,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
       assert call(route, tags).status == 200
 
       seat = seat!(space, route.agent)
-      {other_agent, _} = metered_agent!(owner, "Bea")
+      {other_agent, _} = metered_agent!(owner, unique("Bea"))
       for message <- [first, second, removed], do: react!(message, seat)
       react!(by_others, person!(space, "Bob"))
       react!(by_others, seat!(space, other_agent))

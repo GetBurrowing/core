@@ -352,9 +352,13 @@ defmodule Rig do
   def agent(owner, name, route) do
     model = if route == :claude, do: "stub-claude", else: "stub-gpt"
 
-    {:ok, agent, runtime} =
-      NativeAgents.create(owner.id, %{name: name, usage: :metered, model: model})
+    # Slugs are unique across the passes' one database; the name is what people read.
+    unique = "#{name} #{System.os_time(:millisecond)}#{System.unique_integer([:positive])}"
 
+    {:ok, agent, runtime} =
+      NativeAgents.create(owner.id, %{name: unique, usage: :metered, model: model})
+
+    agent = agent |> Platform.Agents.Agent.changeset(%{name: name}) |> Repo.update!()
     {:ok, key, agent} = RelayKey.mint(agent)
     engine = Rig.Engine.start(agent, runtime.runtime_id, route, key)
     %{id: agent.id, name: name, slug: agent.slug, row: agent, route: route, engine: engine}
