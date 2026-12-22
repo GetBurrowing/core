@@ -108,10 +108,10 @@ export const QUOTED = `The pane said:\n\nLogin expired · Please run /login\n\n$
 /** What the model does: answer a channel message with Burrow's reply tool (loading it first when it is deferred), then end the turn. */
 function decide(body: { messages?: Msg[]; tools?: { name?: string }[] }): { text?: string; tool?: { name: string; input: object }; wait: number } {
   const messages = body.messages ?? [];
-  const last = messages.filter((m) => m.role === "user").at(-1);
-  const results = Array.isArray(last?.content) && last.content.some((b) => b?.type === "tool_result");
-  const said = messages.filter((m) => m.role === "user").map((m) => textOf(m.content));
-  const tagText = results ? said.findLast((t) => t.match(TAG) !== null) : textOf(last?.content);
+  // Everything since the model last spoke: Claude Code may add a note of its own after the message.
+  const fresh = messages.slice(messages.findLastIndex((m) => m.role === "assistant") + 1);
+  const results = fresh.some((m) => Array.isArray(m.content) && m.content.some((b) => b?.type === "tool_result"));
+  const tagText = (results ? messages : fresh).filter((m) => m.role === "user").map((m) => textOf(m.content)).findLast((t) => t.match(TAG) !== null);
   const tag = [...(tagText ?? "").matchAll(TAG)].at(-1);
   if (tag === undefined) return { text: "ok", wait: 0 };
   const order = /E2E-(\w+)-(\d+)-(\w+)/.exec(tag[2]!);
@@ -120,6 +120,7 @@ function decide(body: { messages?: Msg[]; tools?: { name?: string }[] }): { text
   const answered = messages.some((m) => m.role === "assistant" && JSON.stringify(m.content).includes(`pong ${order?.[3]}`));
   if (answered) return { text: kind === "QUOTE" ? QUOTED : "Done.", wait: 0 };
   if (reply === undefined) {
+    if (!body.tools?.some((t) => t.name === "ToolSearch")) return { text: "ok", wait: 0 };
     const name = /\b(mcp__[A-Za-z0-9_-]+__(?:burrow|suite)_reply)\b/.exec(JSON.stringify(body))?.[1];
     return { tool: { name: "ToolSearch", input: { query: name ? `select:${name}` : "burrow_reply", max_results: 5 } }, wait: 0 };
   }
@@ -208,7 +209,7 @@ Bun.serve({
 
 // ── Core, the host, the agent ────────────────────────────────────────────
 async function core(...command: unknown[]): Promise<any> {
-  const r = await fetch("http://core-platform:4998/", { method: "POST", body: JSON.stringify(command) });
+  const r = await fetch("http://core-platform:4998/", { method: "POST", body: JSON.stringify(command), signal: AbortSignal.timeout(60_000) });
   if (r.status !== 200) throw new Error(`core could not ${command[0]}: ${await r.text()}`);
   return r.json();
 }

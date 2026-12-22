@@ -141,7 +141,8 @@ fi
 
 TOKEN="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 podman network create --internal "$ID" >/dev/null
-podman run -d --name "$ID-pg" --network "$ID" --network-alias pg -e POSTGRES_PASSWORD=postgres "$PG_IMAGE" >/dev/null
+podman run -d --name "$ID-pg" --network "$ID" --network-alias pg -e POSTGRES_PASSWORD=postgres "$PG_IMAGE" \
+  -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
 podman run -d --name "$ID-core" --network "$ID" --network-alias core-platform "${core_args[@]}" \
   -e PGHOST=pg -e PGUSER=postgres -e PGPASSWORD=postgres -e PLATFORM_DEV_DATABASE=core -e PORT=4000 -e PHX_BIND_IP=0.0.0.0 \
   -e AGENT_HOST_TOKEN="$TOKEN" -e AGENT_HOST_CORE_URL=http://core-platform:4000 \
@@ -163,7 +164,7 @@ say "load $(load)"
 if [ "$rc" = 0 ] && grep -q '^ALL PASSED' "$OUT/driver.log"; then
   say "RESULT: PASS (agent host $AH_SHA, cases ${CASES[*]})"
 else
-  grep -q 'PASSED\|checks FAILED' "$OUT/driver.log" || { tail -20 "$OUT/driver.err"; podman logs --tail 20 "$ID-core" 2>&1; }
+  grep -q 'PASSED\|checks FAILED' "$OUT/driver.log" || tail -20 "$OUT/driver.err"
   say "RESULT: FAIL (agent host $AH_SHA, cases ${CASES[*]})"
   exit 1
 fi

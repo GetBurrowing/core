@@ -241,6 +241,10 @@ defmodule Rig.Port do
         error ->
           IO.puts("RIG #{command} failed: " <> Exception.format(:error, error, __STACKTRACE__))
           {500, %{error: inspect(error.__struct__)}}
+      catch
+        :exit, reason ->
+          IO.puts("RIG #{command} exited: " <> Exception.format_exit(reason))
+          {500, %{error: "exit"}}
       end
 
     conn |> put_resp_content_type("application/json") |> send_resp(status, Jason.encode!(body))
