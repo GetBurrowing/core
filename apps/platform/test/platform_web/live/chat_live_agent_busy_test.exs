@@ -16,6 +16,10 @@ defmodule PlatformWeb.ChatLiveAgentBusyTest do
   line goes when the agent posts, when it starts typing (it has turned to
   this space), and on a `busy: nil` clear; a broadcast for another space
   does nothing (anti-vacuity: the same payload with this space's id does).
+
+  With a REAL watch (task 01a29c1b): the watchdog's own check puts the line on
+  the page, and once the message has its failure line it is gone for good,
+  after a later check and on a page opened then too.
   """
 
   use PlatformWeb.ConnCase, async: false
@@ -24,8 +28,11 @@ defmodule PlatformWeb.ChatLiveAgentBusyTest do
   import Platform.AsyncAssertions
 
   alias Platform.Accounts.User
-  alias Platform.Agents.Agent
+  alias Platform.Agents.{Agent, NativeAgents}
   alias Platform.Chat
+  alias Platform.Chat.ReplyFailure
+  alias Platform.Chat.ReplyFailure.Watchdog
+  alias Platform.Federation.RuntimePresence
   alias Platform.Repo
 
   setup %{conn: conn} do
@@ -66,7 +73,7 @@ defmodule PlatformWeb.ChatLiveAgentBusyTest do
       })
 
     conn = init_test_session(conn, current_user_id: user.id)
-    %{conn: conn, space: space, agent_p: agent_p}
+    %{conn: conn, space: space, agent_p: agent_p, user: user}
   end
 
   defp busy_lines(html) do
@@ -167,5 +174,124 @@ defmodule PlatformWeb.ChatLiveAgentBusyTest do
     refute text =~ "Ada is busy ·"
 
     assert busy!(view, space, agent_p.id, nil) |> busy_lines() == []
+  end
+
+  describe "with a real watch" do
+    setup %{user: user, space: space} do
+      previous = Application.fetch_env(:platform, :native_reply_watchdog_ms)
+      # Far longer than a test: each check is driven by hand (`check!/2`).
+      Application.put_env(:platform, :native_reply_watchdog_ms, 60_000)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:platform, :native_reply_watchdog_ms, value)
+          :error -> Application.delete_env(:platform, :native_reply_watchdog_ms)
+        end
+      end)
+
+      {:ok, agent, runtime} =
+        NativeAgents.create(user.id, %{name: "Bea", harness: "claude_code"})
+
+      {:ok, agent_p} = Chat.add_agent_participant(space.id, agent, display_name: agent.name)
+      RuntimePresence.track(runtime.runtime_id)
+
+      on_exit(fn ->
+        Watchdog.disarm(agent.id)
+        RuntimePresence.untrack(runtime.runtime_id)
+      end)
+
+      person = Enum.find(Chat.list_participants(space.id), &(&1.participant_id == user.id))
+
+      {:ok, message} =
+        Chat.post_message(%{
+          space_id: space.id,
+          participant_id: person.id,
+          content_type: "text",
+          content: "a quick question"
+        })
+
+      :ok =
+        ReplyFailure.remember_delivery(%{
+          agent: agent,
+          message: message,
+          agent_participant: agent_p,
+          reason: :mention
+        })
+
+      %{agent: agent, message: message}
+    end
+
+    # Positive control for the test below: without a failure line the busy
+    # line does come, stays at the next check, and a page opened then has it.
+    test "no failure line: busy shows after a check and stays", ctx do
+      %{conn: conn, space: space, agent: agent, message: message} = ctx
+      {:ok, view, _html} = live(conn, ~p"/chat/#{space.slug}")
+      assert busy_lines(render(view)) == []
+
+      busy_on_page!(view, agent, message)
+
+      # Taken off this page only, so that the line can only come from a check.
+      clear_on_page!(view, space)
+      check!(agent, message)
+      assert_eventually(fn -> match?([{["busy"], _}], busy_lines(render(view))) end)
+
+      {:ok, second, _html} = live(conn, ~p"/chat/#{space.slug}")
+      assert [{["busy"], text}] = busy_lines(render(second))
+      assert text =~ "Bea is busy"
+    end
+
+    test "the failure line ends busy: gone, still gone after a check, not on a new page", ctx do
+      %{conn: conn, space: space, agent: agent, message: message} = ctx
+      {:ok, view, _html} = live(conn, ~p"/chat/#{space.slug}")
+      busy_on_page!(view, agent, message)
+
+      assert [{:ok, _}] =
+               ReplyFailure.notify_refused(
+                 agent.id,
+                 :out_of_credits,
+                 %{},
+                 {:carried, [message.id]}
+               )
+
+      html = render(view)
+      assert busy_lines(html) == []
+      assert html =~ "Bea couldn&#39;t reply to this message."
+
+      # A page opened before any later check: only the dropped watch keeps it
+      # off here.
+      {:ok, second, _html} = live(conn, ~p"/chat/#{space.slug}")
+      assert busy_lines(render(second)) == []
+
+      check!(agent, message)
+      # A check that did say busy would do so well inside this time.
+      Process.sleep(300)
+      assert busy_lines(render(view)) == []
+      assert busy_lines(render(second)) == []
+
+      {:ok, third, _html} = live(conn, ~p"/chat/#{space.slug}")
+      assert busy_lines(render(third)) == []
+    end
+  end
+
+  # Run one check of `message`'s watch now, as its timer would. No agent host
+  # is connected here, so a verdict does not wait for one.
+  defp check!(agent, message),
+    do: send(Process.whereis(Watchdog), {:check, {agent.id, message.id}})
+
+  defp busy_on_page!(view, agent, message) do
+    check!(agent, message)
+
+    assert_eventually(fn ->
+      match?([{["busy"], "" <> _}], busy_lines(render(view))) and
+        match?([%{busy: %{}}], Watchdog.watches())
+    end)
+
+    assert [{["busy"], text}] = busy_lines(render(view))
+    assert text =~ "Bea is busy"
+  end
+
+  defp clear_on_page!(view, space) do
+    [{pid, _busy}] = Map.to_list(Watchdog.busy_in_space(space.id))
+    assert busy_lines(busy!(view, space, pid, nil)) == []
   end
 end

@@ -86,6 +86,23 @@ defmodule Platform.Chat.ReplyFailure do
   count as agents here, and so does a message whose participant is gone.
 
   The state is ephemeral (`Platform.Chat.ReplyFailure.Dedupe`, ETS, per node).
+  CLAIMED IS NOT TOLD (task 01a29c1b). A claim only says who may post. The
+  window can hold the line back after the message was claimed, and a post can
+  fail after it, so a claimed message may have no line. `notify/2` therefore
+  marks a message TOLD (`Dedupe.mark_told/3`) once its line is posted, and
+  only that ends "is busy" for it: its watch is dropped, and no later check or
+  running verdict says busy because of it. Someone whose line was held back
+  still reads busy, which is all they see.
+
+  THE ORDER THAT MAKES THIS SAFE. `notify/2` posts, marks told, drops the
+  watch, and THEN broadcasts `busy: nil`. `busy/3` broadcasts busy and THEN
+  reads the mark. If that read finds the mark, `busy/3` broadcasts nil itself.
+  If it does not, the mark was written after the read, so `notify/2`'s nil
+  comes after the busy broadcast. Either way nil is the last word. The
+  watchdog's own entry follows the same rule: its `{:busy, ...}` cast reads
+  the mark, and `settle/2` is cast after the mark is written. This holds on
+  one node, which is the scope of the dedupe state and the watches.
+
   A restart may let one extra notice through for a message already told, and
   forgets which messages were waiting, so a message in flight may get no line
   from a refused call. Both are the cheaper failure.
@@ -232,6 +249,12 @@ defmodule Platform.Chat.ReplyFailure do
           :duplicate -> :deduped
         end
       end
+
+    # Told, not claimed, and marked before `stop_typing/2` clears busy: the
+    # moduledoc's Dedupe section has the reason for both. A duplicate of a
+    # told message settles its watch too: a redelivery arms a new one.
+    if match?({:ok, _notice}, result), do: Dedupe.mark_told(agent.id, message.id)
+    if Dedupe.told?(agent.id, message.id), do: Watchdog.settle(agent.id, message.id)
 
     # Whatever happened to the notice, this agent is not replying to this
     # message, so its typing indicator goes.
@@ -556,8 +579,11 @@ defmodule Platform.Chat.ReplyFailure do
   (`{:busy, busy}`, see `busy_info/2`) and the watchdog keeps watching. A
   watch with `final: true` (the busy cap) posts the notice regardless.
 
+  A message that already has its failure line (`Dedupe.told?/3`) is over: busy
+  is cleared for the agent and the host is not asked anything.
+
   Returns what `notify/2` returns, `{:busy, busy}`, or `:none` when the
-  message was answered (or is gone).
+  message was answered, has its failure line, or is gone.
   """
   @spec no_response(map()) ::
           {:ok, Message.t()}
@@ -567,7 +593,16 @@ defmodule Platform.Chat.ReplyFailure do
           | :none
           | {:error, term()}
   def no_response(%{agent_id: agent_id, message_id: message_id} = watch) do
-    case unanswered(agent_id, message_id) do
+    waiting =
+      if Dedupe.told?(agent_id, message_id),
+        do: :told,
+        else: unanswered(agent_id, message_id)
+
+    case waiting do
+      :told ->
+        clear_busy(watch[:agent_participant_id], watch[:space_id])
+        :none
+
       {:ok, agent, message} ->
         context = %{
           agent: agent,
@@ -728,11 +763,18 @@ defmodule Platform.Chat.ReplyFailure do
       _ = ChatPubSub.broadcast_agent_busy(message.space_id, participant_id, busy)
     end
 
-    Logger.info(
-      "[ReplyFailure] native agent=#{agent.id} is busy (runtime connected); message=#{message.id} waits"
-    )
+    # Read again AFTER the broadcast: a line posted while this verdict ran has
+    # cleared busy already, and the broadcast above just brought it back.
+    if Dedupe.told?(agent.id, message.id) do
+      clear_busy(participant_id, message.space_id)
+      :none
+    else
+      Logger.info(
+        "[ReplyFailure] native agent=#{agent.id} is busy (runtime connected); message=#{message.id} waits"
+      )
 
-    {:busy, busy}
+      {:busy, busy}
+    end
   end
 
   defp clear_busy(participant_id, space_id)
