@@ -208,8 +208,8 @@ nobody reads a line.
 * A message that arrives in the middle waits until the turn is over, and then goes
   out in a request of its own that still carries the earlier tag. At that moment the
   first person gets the line. The second gets an answer, or a line of their own.
-* A cut file write isn't counted here. Claude Code goes on with the turn. Its limit
-  is separate.
+* A cut file write isn't counted here. Claude Code goes on with the turn. It has a
+  limit of its own: the next section.
 * Codex and Gemini: no line from core. Their bridges post one themselves.
 
 **Known limits.**
@@ -225,12 +225,66 @@ nobody reads a line.
   "Something went wrong before <Agent> could reply.", comes first and is the only
   one.
 
+### Turns that core ends itself (task 01a29e24)
+
+Every answer is charged, a cut one too. So core's relay bounds how many of them one
+message can cause on the Claude route (`Platform.Hosting.CutAnswerLimit`):
+
+* **6 in a row**, or
+* **20 for one message**, with good answers between them or not.
+
+Then the engine's next request gets a short, normal answer from core itself. It
+ends the turn, reaches no gateway and is free, also for the guard. Everyone the turn
+was for reads the line above, once, whichever of the two rules comes first. The
+text of core's answer is for the agent alone: it stays in its conversation as its
+own last words ("Long content goes in several smaller parts, one call each.") and
+never appears in chat.
+
+**What counts.** An answer is cut when it stopped at the output limit or for lack of
+context, with a tool call in it or without. A GOOD answer is one that ended by
+itself. One with a tool call starts the 6 again, because the work goes on; the 20
+only start again with a new message. A good answer without a tool call changes
+nothing: it is the end of the turn, or a compaction's. A long file written in several
+calls is a row of good answers. A stream that broke counts toward the 6 and not
+toward the 20, and never ends a turn by itself.
+
+**Why 6 and 20.** In 160,442 answers of ordinary work none was cut, and of the few
+long ones no two came in a row. A model changes its approach after one or two cut
+answers, and Claude Code itself then allows three more before a good one. That row
+is 5 and must still arrive. The 20 are far above what a long healthy job needs. The
+numbers are `config :platform, Platform.Hosting.CutAnswerLimit, max: 6, max_total: 20`.
+
+**A compaction is never answered by core.** Claude Code would take the text for its
+summary and lose the conversation. Its request goes to the gateway, and the turn is
+ended with the request after it. So only a request that brings a tool's result is
+ended. At 12 in a row any request is, with a 503 that Claude Code does not retry.
+
+* A sub-agent has a count of its own. When it is ended, the main agent goes on, and
+  nobody reads a line for it.
+* The agent's own work is ended in the same way, without a line.
+* Codex and Gemini stop such a turn by themselves after a few tries, and their
+  bridges post the line. Core does not count there.
+
+**Known limits.**
+
+* A long job is never stopped for its length, but it is at 20 cut answers.
+* An agent that works for itself gets no new message, so its counts run on from one
+  turn into the next until an hour has passed without a call. A turn can then end
+  after fewer cut answers than its own.
+* A main agent that starts one sub-agent after another: each has its own 6. The
+  guard and the monthly limit are the bound.
+* A restart of core forgets the counts, and with two nodes each counts for itself:
+  at most as many again. A restart also forgets who is waiting, so that turn may end
+  without a line.
+* The engine's next request can overtake the count: then it is one call more.
+
 ### Checking it
 
 `scripts/credits-refusal-lines-e2e.sh` runs the whole path, post to line,
-against a stub gateway; its cases 8, 9 and 11 with the real Claude Code and Codex.
-Cases 10 and 11 are the answers that were cut off. Run 8, 9 and 11 again when the
-Claude Code or Codex pin changes.
+against a stub gateway; its cases 8, 9, 11 and 13 with the real Claude Code and Codex.
+Cases 10 and 11 are the answers that were cut off, 12 and 13 the turns that core
+ends. Run 8, 9, 11 and 13 again when the Claude Code pin changes, and 9 and 12 when the
+Codex pin does.
 `scripts/agent-guard-outage-e2e.sh` does it for an
 outage, with the real Codex, Claude Code and burrow-cli. Run it again when one of
 their versions in `services/agent-host/versions.env` changes: the limit's size and
