@@ -90,6 +90,27 @@ defmodule Rig do
     %{id: user.id}
   end
 
+  def run("other", _) do
+    n = System.unique_integer([:positive])
+
+    user =
+      Repo.insert!(%Platform.Accounts.User{
+        email: "rig-#{n}@example.com",
+        name: "Robin",
+        oidc_sub: "rig-#{System.os_time()}-#{n}"
+      })
+
+    %Platform.Tenancy.OrgMembership{}
+    |> Platform.Tenancy.OrgMembership.changeset(%{
+      user_id: user.id,
+      org_id: Platform.Tenancy.get_root_org().id,
+      role: "member"
+    })
+    |> Repo.insert!()
+
+    %{id: user.id}
+  end
+
   def run("agent", [owner, name, kind]) do
     attrs =
       case kind do

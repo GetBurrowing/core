@@ -159,10 +159,10 @@ interface Said {
   n: string;
   space: string;
 }
-async function tell(a: Agent, kind = "PLAIN", seconds = 0): Promise<Said> {
+async function tell(a: Agent, kind = "PLAIN", seconds = 0, from = person): Promise<Said> {
   const n = `n${++count}`;
   const at = Date.now();
-  const m = await core("dm", person, a.id, `E2E-${kind}-${seconds}-${n}`);
+  const m = await core("dm", from, a.id, `E2E-${kind}-${seconds}-${n}`);
   return { a, at, n, space: m.space };
 }
 interface Answer {
@@ -362,12 +362,15 @@ const CASES: Record<string, () => Promise<void>> = {
     await set("no_mcp");
     const others = agents.filter((a) => a.kind !== "codex");
     await kick(others);
-    // Codex keeps running, with its conversation: a message now has to wait, not open a new one without tools.
+    // Codex keeps running. The conversation it has open keeps its tools; a second
+    // person's message needs a new one, and that has to wait.
+    const open = codex === undefined ? null : await answer(await tell(codex), 60);
+    if (open !== null) check("Codex: an open conversation goes on, and still has its tools", open.times === 1 && open.tools === codex!.tools && !open.called, shown(open));
     const asked = Date.now();
-    const said = codex === undefined ? null : await tell(codex);
+    const said = codex === undefined ? null : await tell(codex, "PLAIN", 0, (await core("other")).id);
     await sleep(60_000);
     for (const a of others) check(`${LABEL[a.kind]}: no engine runs without /mcp`, (await engine(a)).length === 0 && show(await now(a)) === "starting waiting_for_burrow", show(await now(a)));
-    if (said !== null) check("Codex: a message waits, no turn starts without tools", (await answer(said, 1)).times === 0 && !modelRequests.some((r) => r.at > asked && r.path.endsWith("/responses")));
+    if (said !== null) check("Codex: a new conversation is not opened without tools: the message waits", (await answer(said, 1)).times === 0 && !modelRequests.some((r) => r.at > asked && r.path.endsWith("/responses")));
     const back = Date.now();
     await set("up");
     if (said !== null) {
