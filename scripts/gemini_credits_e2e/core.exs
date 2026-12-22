@@ -300,6 +300,54 @@ for model <- String.split(System.fetch_env!("E2E_MODELS")) do
   check.("three at once: nothing from the agent", not Enum.any?(posted.(hd(sent)), &match?({:agent, _}, &1)), posted.(hd(sent)))
   check.("three at once: no hold left open", books.()["holds"] == 0, books.()["holds"])
 
+  # Streams that end with no finish reason. Google bills what such a call
+  # reported, and the engine asks again: 4 times for each step of a turn, by its
+  # own default (retry.maxRetries 3). The usage differs per call here, so a line
+  # that charged the hold, or another call's usage, cannot pass.
+  cut_turn = fn name, text, plan, want ->
+    before = %{calls: fake_get.("/_calls")["calls"], lines: length(books.()["lines"])}
+    fake.(Map.put(hd(plan), :delay_ms, 1_500))
+
+    {:ok, m} =
+      Chat.post_message(%{
+        space_id: space.id,
+        participant_id: me.id,
+        content_type: "text",
+        content: text
+      })
+
+    held =
+      for {next, n} <- Enum.with_index(tl(plan) ++ [nil], 1) do
+        wait.(wait, "request #{n} of #{name}", fn -> fake_get.("/_calls")["calls"] == before.calls + n end, 60_000)
+        # The hold is open while the provider takes its time.
+        held = books.()["held"]
+        if next, do: fake.(next)
+        held
+      end
+
+    wait.(wait, "the end of #{name}", fn -> posted.(m.id) end, 60_000)
+    Process.sleep(12_000)
+    after_ = books.()
+    lines = Enum.drop(after_["lines"], before.lines)
+    deltas = Enum.map(lines, & &1["delta"])
+    say.("#{name}: provider requests #{length(plan)}, charged #{inspect(deltas)}, held meanwhile #{inspect(held)}")
+    check.("#{name}: no more requests than that", fake_get.("/_calls")["calls"] == before.calls + length(plan), fake_get.("/_calls"))
+    check.("#{name}: each line is the charge for the usage THAT call reported", deltas == want, deltas)
+    check.("#{name}: and far from the amount held for it", Enum.zip(held, want) |> Enum.all?(fn {h, w} -> h > 10 * -w end), {held, want})
+    check.("#{name}: no hold left open, no model disabled", {after_["holds"], after_["disabled"]} == {0, []}, after_["holds"])
+    check.("#{name}: the bridge says so, once", posted.(m.id) == [{:agent, "I can't reach my model right now."}], posted.(m.id))
+    fake.(%{delay_ms: 0})
+  end
+
+  # (prompt - 200) x 2 + 200 x 0.1 + (50 + 38) x 10 micros: a cut stream has
+  # reported half of its 100 answer tokens, and its thinking.
+  cut = fn prompt -> Map.merge(counts, %{answer: "cut", prompt_tokens: prompt}) end
+  cut_turn.("cut streams", "eight", Enum.map([1000, 2000, 3000, 4000], cut), [-25, -45, -65, -85])
+
+  # A tool call that worked starts the engine's count again.
+  tool = Map.merge(counts, %{answer: "function_call", function_calls: [%{name: "tool_search", args: %{query: "spaces"}}]})
+  cut_turn.("cut after a tool call", "nine", [tool | Enum.map([1000, 2000, 3000, 4000], cut)], [charge, -25, -45, -65, -85])
+
   :ok = Platform.AgentHost.stop_agent(agent)
 end
 

@@ -102,6 +102,12 @@ defmodule Rig do
                 from(r in "credit_reservations", where: r.install_id == type(^install, :binary_id)),
                 :count
               ),
+            held:
+              Repo.aggregate(
+                from(r in "credit_reservations", where: r.install_id == type(^install, :binary_id)),
+                :sum,
+                :millicredits
+              ) || 0,
             disabled:
               Repo.all(from(m in "gateway_models", where: not is_nil(m.disabled_at), select: m.model))
           }
