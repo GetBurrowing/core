@@ -35,9 +35,8 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
 
   import ExUnit.CaptureLog
   import Platform.AgentUsageFixtures
+  import Platform.WaitingMessageFixtures
 
-  alias Platform.Chat
-  alias Platform.Chat.ReplyFailure
   alias Platform.Chat.ReplyFailure.Dedupe
   alias Platform.Hosting.{AgentGuard, UsageNotices}
   alias Platform.Hosting.AgentUsage.{GatewayStub, RelayKey}
@@ -147,36 +146,11 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
     end
   end
 
-  defp pending_message!(agent) do
-    {:ok, space} =
-      Chat.create_space(%{
-        name: "Relay",
-        slug: "relay-#{System.unique_integer([:positive])}",
-        kind: "channel"
-      })
-
-    {:ok, person} =
-      Chat.add_participant(space.id, %{
-        participant_type: "user",
-        participant_id: Ecto.UUID.generate(),
-        display_name: "Alice",
-        joined_at: DateTime.utc_now()
-      })
-
-    {:ok, message} =
-      Chat.post_message(%{
-        space_id: space.id,
-        participant_id: person.id,
-        content_type: "text",
-        content: "hello there"
-      })
-
-    :ok = Dedupe.put_pending(agent.id, %{message_id: message.id, agent_participant_id: nil})
-    {space, message}
-  end
-
-  defp notices(space) do
-    space.id |> Chat.list_messages(limit: 100) |> Enum.filter(&ReplyFailure.notice?/1)
+  # A request that carries `message`, as the bridge hands it to Codex.
+  defp carrying(message) do
+    codex_body(%{
+      "input" => [%{"type" => "message", "role" => "user", "content" => channel_tag(message)}]
+    })
   end
 
   describe "a metered codex agent's call" do
@@ -324,10 +298,10 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
     test "a paused or limited codex agent makes zero gateway calls",
          %{conn: conn, agent: agent, key: key} do
       # Paused.
-      {space, _} = pending_message!(agent)
+      {space, message} = waiting_message!(agent)
       {:ok, _} = AgentGuard.trip(agent, "spend")
 
-      conn = post_responses(conn, key)
+      conn = post_responses(conn, key, carrying(message))
 
       assert_clean_empty_turn(conn)
       assert calls() == []
@@ -354,9 +328,9 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
       for state <- [%{linked: false}, %{ai_usage_suspended: true}, %{agent_credits: false}] do
         Dedupe.reset()
         GatewayStub.set(Map.merge(GatewayStub.linked(), state))
-        {space, _} = pending_message!(agent)
+        {space, message} = waiting_message!(agent)
 
-        conn = post_responses(build_conn(), key)
+        conn = post_responses(build_conn(), key, carrying(message))
 
         assert_clean_empty_turn(conn)
         assert calls() == []
@@ -368,7 +342,7 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
   describe "refusals" do
     test "a refused metered Responses call is a clean empty turn and posts ONE chat line",
          %{conn: conn, agent: agent, key: key} do
-      {space, _} = pending_message!(agent)
+      {space, message} = waiting_message!(agent)
 
       gateway_answers(
         refusal("monthly_cap_reached", 402, %{
@@ -378,7 +352,7 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
         })
       )
 
-      conn = post_responses(conn, key)
+      conn = post_responses(conn, key, carrying(message))
 
       assert_clean_empty_turn(conn)
       assert [_] = calls()
@@ -390,13 +364,13 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
 
       # A second call (no retry is expected now, but any later call) still
       # posts no second line and is still a clean turn.
-      assert_clean_empty_turn(post_responses(build_conn(), key))
+      assert_clean_empty_turn(post_responses(build_conn(), key, carrying(message)))
       assert [_] = notices(space)
     end
 
     test "a refusal that names the provider stores provider_label with the cause; one that does not stores none",
          %{agent: agent, key: key} do
-      {space, _} = pending_message!(agent)
+      {space, message} = waiting_message!(agent)
 
       gateway_answers(
         refusal("gateway_provider_unavailable", 503, %{
@@ -405,7 +379,7 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
         })
       )
 
-      conn = post_responses(build_conn(), key)
+      conn = post_responses(build_conn(), key, carrying(message))
 
       assert_clean_empty_turn(conn)
 
@@ -417,9 +391,9 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
       assert notice.content =~ "can't reply right now: OpenRouter's model service is down."
 
       Dedupe.reset()
-      {space, _} = pending_message!(agent)
+      {space, message} = waiting_message!(agent)
       gateway_answers(refusal("gateway_provider_unavailable", 503))
-      assert_clean_empty_turn(post_responses(build_conn(), key))
+      assert_clean_empty_turn(post_responses(build_conn(), key, carrying(message)))
       assert [notice] = notices(space)
       assert notice.metadata["cause"] == "gateway_provider_unavailable"
       refute Map.has_key?(notice.metadata["usage"] || %{}, "provider_label")
@@ -435,10 +409,10 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
             {"gateway_provider_unavailable", 503, "gateway_provider_unavailable"}
           ] do
         Dedupe.reset()
-        {space, _} = pending_message!(agent)
+        {space, message} = waiting_message!(agent)
         gateway_answers(refusal(code, status))
 
-        conn = post_responses(build_conn(), key)
+        conn = post_responses(build_conn(), key, carrying(message))
 
         assert_clean_empty_turn(conn)
 
@@ -450,7 +424,7 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
       agent: agent,
       key: key
     } do
-      {space, _} = pending_message!(agent)
+      {space, message} = waiting_message!(agent)
 
       gateway_answers(fn conn ->
         conn
@@ -461,7 +435,7 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
         )
       end)
 
-      conn = post_responses(build_conn(), key)
+      conn = post_responses(build_conn(), key, carrying(message))
       assert %{"error" => %{"code" => "invalid_request"}} = json_response(conn, 400)
       assert notices(space) == []
     end
