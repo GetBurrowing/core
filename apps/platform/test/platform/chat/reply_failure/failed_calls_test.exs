@@ -10,7 +10,8 @@ defmodule Platform.Chat.ReplyFailure.FailedCallsTest do
 
     * keep the timer in `started/2` -> "a newer call stops the timer" goes red;
     * keep the run on a success -> "a success ends the run" goes red;
-    * a run per message -> "a queued message" goes red.
+    * a run per message -> "a queued message" goes red;
+    * let a `:decide` failure start the run -> "a refused request" goes red.
   """
   use Platform.DataCase, async: false
 
@@ -215,6 +216,28 @@ defmodule Platform.Chat.ReplyFailure.FailedCallsTest do
       # Control: without a success in between, that was long enough.
       Process.sleep(60)
       assert fail(agent, [message]) == :give_up
+    end
+
+    test "a refused request (a 400) neither starts the run nor prolongs it", %{agent: agent} do
+      times!(retry_ms: 300, decide_ms: 60_000, quiet_ms: 300)
+      {_space, first} = waiting_message!(agent)
+      {_space, second} = waiting_message!(agent)
+      # Close enough together that the quiet time never ends a run by itself.
+      assert fail(agent, [first], :decide, :unknown) == :wait
+      Process.sleep(200)
+      assert fail(agent, [first], :decide, :unknown) == :wait
+      Process.sleep(200)
+      assert fail(agent, [second]) == :wait
+
+      # Control: the same times with the service failing.
+      other = agent!(user!("other"))
+      {_space, third} = waiting_message!(other)
+      {_space, fourth} = waiting_message!(other)
+      assert fail(other, [third]) == :wait
+      Process.sleep(200)
+      assert fail(other, [third]) == :wait
+      Process.sleep(200)
+      assert fail(other, [fourth]) == :give_up
     end
 
     test "a quiet time ends the run", %{agent: agent} do

@@ -27,6 +27,9 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     * post at the first failed try, or never send `x-should-retry` -> "every
       failure" goes red;
     * send it on the agent's own work -> "an answered message" goes red;
+    * send it for a provider's 401, 402 or 403 only when somebody waits -> "a
+      provider's 401, 402 or 403" goes red;
+    * let a 400 start the minute -> "a 400, a minute later one 500" goes red;
     * track calls without tools -> "a side request" goes red;
     * read a 402 `provider_error` as out of credits, or know `provider_error` by
       its 502 only -> "every failure" goes red;
@@ -713,8 +716,10 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     end
   end
 
-  test "a provider's 401, 402 or 403 is a 502 on every call; the header only for a waiting person",
-       %{owner: owner} do
+  # No retry repairs our account with the provider, whoever waits.
+  test "a provider's 401, 402 or 403 is a 502 with the header on every call, also own work", %{
+    owner: owner
+  } do
     route = claude(owner)
     limit!(:passed)
     {space, message} = waiting_message!(route.agent)
@@ -733,10 +738,31 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
                    "error" => %{"type" => "api_error", "message" => @our_words}
                  }
 
-        refute stopped?(conn)
+        assert stopped?(conn)
       end
     end
 
+    assert told(space) == []
+  end
+
+  test "a 400, a minute later one 500, then an answer: no line and no header", %{owner: owner} do
+    route = claude(owner)
+    times!(retry_ms: 300, decide_ms: 100, quiet_ms: 300)
+    gateway_answers(own_error(400))
+    {first_space, first} = waiting_message!(route.agent)
+    refute stopped?(main_call(route, [first]))
+    assert_eventually(fn -> told(first_space) == [first.id] end)
+    # Another, so that no quiet time lies between the first 400 and the 500.
+    {_space, other} = waiting_message!(route.agent)
+    refute stopped?(main_call(route, [other]))
+    Process.sleep(250)
+
+    {space, message} = waiting_message!(route.agent)
+    gateway_answers(own_error(500))
+    refute stopped?(main_call(route, [message]))
+    gateway_works()
+    assert main_call(route, [message]).status == 200
+    settle()
     assert told(space) == []
   end
 
@@ -766,7 +792,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
     {space, message} = waiting_message!(route.agent)
 
-    for answer <- [own_error(500), own_error(400), own_error(401), unreachable()] do
+    for answer <- [own_error(500), own_error(400), unreachable()] do
       gateway_answers(answer)
       refute stopped?(call(route, [channel_tag(message)]))
     end
@@ -793,7 +819,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     assert main_call(route, [message]).status == 200
     post!(space, seat!(space, route.agent), "on it")
 
-    for answer <- [unreachable(), own_error(500), provider_error(402)] do
+    for answer <- [unreachable(), own_error(500), own_error(400), provider_error(429)] do
       gateway_answers(answer)
       refute stopped?(main_call(route, [message]))
       refute stopped?(main_call(route, []))

@@ -36,8 +36,10 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
 
   ## The failure run is per agent
 
-  It starts at the first failed tracked call after a success, and ends on a
-  success, or after `quiet_ms` with no tracked call in progress or failing.
+  It starts at the first tracked call after a success that the SERVICE failed,
+  and ends on a success, or after `quiet_ms` with no tracked call in progress or
+  failing that way. A `:decide` failure neither starts nor prolongs it: it says
+  something about one request, not about an outage.
   Messages that arrive while Claude Code retries wait in its queue and go out
   together when the turn ends. By then the outage is known: they get their line
   on their own turn's first failure, not a minute later.
@@ -220,7 +222,7 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
         state =
           state
           |> forget(agent_id, call.ids -- waiting)
-          |> note_failure(agent_id)
+          |> note_failure(agent_id, class)
 
         due = due(class, state, agent_id, waiting)
 
@@ -244,7 +246,7 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
     case Enum.find(state.calls, fn {_ref, call} -> call.monitor == monitor end) do
       {ref, _call} ->
         {call, state} = pop_call(state, ref)
-        state = note_failure(state, call.agent_id)
+        state = note_failure(state, call.agent_id, :broken)
 
         # A dead process says nothing about the cause: keep what is known.
         state =
@@ -315,7 +317,9 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
     {call, %{state | calls: calls}}
   end
 
-  defp note_failure(state, agent_id) do
+  defp note_failure(state, _agent_id, :decide), do: state
+
+  defp note_failure(state, agent_id, _class) do
     now = now()
     run = state.runs[agent_id] || %{since: now}
     put_in(state, [:runs, agent_id], Map.put(run, :last, now))

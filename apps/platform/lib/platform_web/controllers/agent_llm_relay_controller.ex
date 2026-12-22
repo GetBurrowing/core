@@ -100,9 +100,11 @@ defmodule PlatformWeb.AgentLlmRelayController do
   give up. The answer then carries `x-should-retry: false`, which Claude Code
   2.1.354 obeys at once, and the line is in chat.
 
-    * 401, 402, 403: our key or account with the provider. Give up at once. The
-      engine gets a 502 instead, on every call: after a 401 its screen would read
-      "Please run /login", and the agent be taken for one that must sign in;
+    * 401, 402, 403: our key or account with the provider. Give up at once, and
+      on every call, waited for or not: no retry repairs our account, and Claude
+      Code would try the 502 it gets instead 11 times. It gets a 502 because after
+      a 401 its screen would read "Please run /login", and the agent be taken for
+      one that must sign in;
     * 408, 409, 429, 5xx, an unreachable gateway: give up after a minute;
     * a 200 without its end (`message_stop`, or a JSON answer): the same, but
       with no header left to send;
@@ -871,9 +873,14 @@ defmodule PlatformWeb.AgentLlmRelayController do
     message = "The model service returned an error."
 
     cond do
-      status in @provider_account -> anthropic_error(conn, 502, "api_error", message)
-      anthropic_error?(body) -> passthrough(conn, status, resp, body)
-      true -> anthropic_error(conn, status, error_type(status), message)
+      status in @provider_account ->
+        conn |> no_retry() |> anthropic_error(502, "api_error", message)
+
+      anthropic_error?(body) ->
+        passthrough(conn, status, resp, body)
+
+      true ->
+        anthropic_error(conn, status, error_type(status), message)
     end
   end
 
