@@ -246,10 +246,15 @@ defmodule Platform.AgentHost.Reconciler do
     end
   end
 
-  @doc "`stop_deleted/1` for every agent last observed as anything but stopped."
+  @doc """
+  `stop_deleted/1` for every agent last observed as anything but stopped. The
+  observations are the full node's: a web node with a peer reads them there,
+  and stops nothing while the peer is out of reach.
+  """
   @spec stop_deleted_observed() :: :ok
   def stop_deleted_observed do
-    stop_deleted(for {agent_id, %{state: state}} <- State.all(), state != :stopped, do: agent_id)
+    observed = if Peer.remote?(), do: Peer.read(State, :all, [], %{}), else: State.all()
+    stop_deleted(for {agent_id, %{state: state}} <- observed, state != :stopped, do: agent_id)
   end
 
   defp notify(message) do

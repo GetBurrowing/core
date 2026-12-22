@@ -381,6 +381,9 @@ defmodule Platform.AgentHost.DeletedAgentsRetryTest do
       Application.put_env(:platform, :role, :web)
     end
 
+    defp out_of_reach(_node, _module, _fun, _args, _timeout),
+      do: :erlang.error({:erpc, :noconnection})
+
     # A running agent whose stop was lost, seen by the peer and not here.
     defp seen_by_the_peer!(owner) do
       agent = native!(owner)
@@ -405,7 +408,7 @@ defmodule Platform.AgentHost.DeletedAgentsRetryTest do
       owner: owner
     } do
       {agent, channel, observed} = seen_by_the_peer!(owner)
-      web_node!(node(), fn _, _, _, _, _ -> :erlang.error({:erpc, :noconnection}) end)
+      web_node!(node(), &out_of_reach/5)
 
       log = capture_log(fn -> tick!(channel) end)
 
@@ -423,7 +426,7 @@ defmodule Platform.AgentHost.DeletedAgentsRetryTest do
     } do
       agent = native!(owner)
       channel = join_host!() |> inventory!([reported(agent.id, "running")])
-      web_node!(:unreachable@nowhere, fn _, _, _, _, _ -> :erlang.error({:erpc, :noconnection}) end)
+      web_node!(:unreachable@nowhere, &out_of_reach/5)
 
       assert :ok = AgentData.delete_agent(agent)
 
