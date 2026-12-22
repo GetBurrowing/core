@@ -185,6 +185,19 @@ defmodule Platform.Hosting.AgentUsage do
   def gemini_wire?(%{"wire" => @gemini_wire}), do: true
   def gemini_wire?(_), do: false
 
+  @doc """
+  The name to show for the model a metered agent runs: the gateway's label as
+  it was when the agent was made, else the model's id. Nil for an agent that is
+  not metered. Read from the agent's own row, never from the gateway: pages call
+  it for every agent they list (task 01a29ad3 stage 5).
+  """
+  @spec agent_model_label(map() | nil) :: String.t() | nil
+  def agent_model_label(%{metadata: %{"usage" => %{"mode" => "metered"} = usage}}) do
+    Enum.find([usage["model_label"], usage["model"]], "Model", &(is_binary(&1) and &1 != ""))
+  end
+
+  def agent_model_label(_agent), do: nil
+
   @doc "The hello feature of an agent host that can run a metered Gemini agent."
   @spec gemini_feature() :: String.t()
   def gemini_feature, do: @gemini_feature

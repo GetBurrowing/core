@@ -22,7 +22,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
   When two or more providers have listed models, the one set of radios
   (all named `native[model]`) sits in an outer fieldset with the legend
   "Model" and one nested fieldset per provider, its legend the group
-  heading, in the fixed order Anthropic, OpenAI, "Other labs, via
+  heading, in the fixed order Anthropic, OpenAI, Google, "Other labs, via
   OpenRouter" (by `provider`; any other provider after, under its
   `provider_label`). Each group shows at most
   `config :platform, :agent_picker_models_per_group` models (default 3, in
@@ -119,8 +119,16 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
     end
   end
 
-  @doc "The price hint for one model: \"about <cur>X a short reply\"."
+  # Google's models show no price anywhere in the app (task 01a29ad3).
+  @unpriced_providers ["google"]
+
+  @doc """
+  The price hint for one model: \"about <cur>X a short reply\", or nil when
+  there is none to show (always, for Google's models).
+  """
   @spec price_hint(map()) :: String.t() | nil
+  def price_hint(%{"provider" => provider}) when provider in @unpriced_providers, do: nil
+
   def price_hint(%{"short_reply_charged_micros" => micros}) when not is_nil(micros),
     do: "about #{Copy.micros(micros)} a short reply"
 
@@ -153,7 +161,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
     end
   end
 
-  @group_order ["anthropic", "openai", "openrouter"]
+  @group_order ["anthropic", "openai", "google", "openrouter"]
 
   @doc "Models shown per provider group before its Show all button."
   @spec per_group() :: pos_integer()
@@ -261,6 +269,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
 
   defp default_label("anthropic"), do: "Anthropic"
   defp default_label("openai"), do: "OpenAI"
+  defp default_label("google"), do: "Google"
   defp default_label(provider), do: provider
 
   defp show_all_label("openrouter", group), do: "Show all #{length(group)} models from other labs"
@@ -273,6 +282,11 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
   defp radio_id(picker, model) do
     "metered-model-#{Enum.find_index(picker.models, &(&1["model"] == model["model"]))}"
   end
+
+  defp priced_groups(%{status: :ready} = picker),
+    do: Enum.reject(groups(picker), &(&1.provider in @unpriced_providers))
+
+  defp priced_groups(_picker), do: []
 
   defp openrouter_listed?(picker), do: Enum.any?(picker.models, &(&1["provider"] == "openrouter"))
 
@@ -289,6 +303,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
       |> assign(:stopped?, Copy.stopped(picker.usage) != nil)
       |> assign(:stop_action, stop_action(picker.usage))
       |> assign(:grouped?, grouped?(picker))
+      |> assign(:priced_groups, priced_groups(picker))
 
     ~H"""
     <form
@@ -391,9 +406,9 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
       <p :if={@picker.status == :ready} class="text-xs text-subtle">
         Long conversations and tool use cost more per reply.
       </p>
-      <details :if={@picker.status == :ready} data-role="price-disclosure" class="text-xs text-subtle">
+      <details :if={@priced_groups != []} data-role="price-disclosure" class="text-xs text-subtle">
         <summary class="cursor-pointer">How prices work</summary>
-        <div :for={group <- groups(@picker)}>
+        <div :for={group <- @priced_groups}>
           <div :for={model <- group.models} class="mt-2">
             <p class="font-medium">{display_name(model)}, per million tokens:</p>
             <p :for={{unit, price} <- unit_prices(model)} class="tabular-nums">

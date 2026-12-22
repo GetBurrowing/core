@@ -24,7 +24,9 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
   running agent whose detail says `endpoint_unreachable` is tagged "Endpoint
   unreachable" (warning). A metered Gemini agent the connected host cannot run
   is `stopped` with detail `host_outdated` and tagged "Host needs update"
-  (warning), with no button (task 01a29ad3).
+  (warning), with no button (task 01a29ad3). A metered agent on that harness has
+  no endpoint of its own: it is named by its model, and an unreachable model is
+  tagged "Model unreachable".
 
   Tags appear on exceptions only, and at most one shows: the order above
   (needs login, crashed, stopped / starting, restart to apply) is the
@@ -42,6 +44,7 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
   """
 
   alias Platform.AgentHost.Condition
+  alias Platform.Hosting.AgentUsage
 
   @type tone :: :warning | :error | :muted
   @type action :: :log_in | :start | :restart | :starting | nil
@@ -92,7 +95,7 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
         # the sandbox could not be created, or the engine refused its
         # endpoint settings. The tag names that instead of a bare "Crashed".
         tag =
-          case Condition.of(observed) do
+          case condition(entry) do
             {kind, _reason} -> Condition.tag(kind)
             nil -> "Crashed"
           end
@@ -102,7 +105,7 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
       :stopped ->
         # Meant to be running, but this agent host cannot run it (task 01a29ad3).
         # No Start button: it would be refused again, and none is needed.
-        if match?({:host_outdated, _}, Condition.of(observed)),
+        if match?({:host_outdated, _}, condition(entry)),
           do: %{stopped() | tag: {:warning, Condition.tag(:host_outdated)}, action: nil},
           else: stopped()
 
@@ -110,15 +113,15 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
         starting()
 
       :running ->
-        cond do
+        case {condition(entry), restart_to_apply?(entry)} do
           # Up, and answering that it cannot reach its model (task 01a2337d).
-          match?({:endpoint_unreachable, _}, Condition.of(observed)) ->
-            %{quiet(:running, true) | tag: {:warning, Condition.tag(:endpoint_unreachable)}}
+          {{kind, _reason}, _} ->
+            %{quiet(:running, true) | tag: {:warning, Condition.tag(kind)}}
 
-          restart_to_apply?(entry) ->
+          {nil, true} ->
             %{quiet(:running, true) | tag: {:muted, "Restart to apply"}, action: :restart}
 
-          true ->
+          {nil, false} ->
             quiet(:running, true)
         end
 
@@ -129,6 +132,12 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
           true -> %{quiet(:host_offline, false) | tag: {:muted, "Host offline"}}
         end
     end
+  end
+
+  @doc "The condition the host reported for this entry, in the words that fit its agent."
+  @spec condition(map()) :: Condition.t() | nil
+  def condition(entry) do
+    entry |> Map.get(:observed) |> Condition.of() |> Condition.for_agent(Map.get(entry, :agent))
   end
 
   @doc """
@@ -169,11 +178,21 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
     end
   end
 
-  @doc "The harness as the meta line names it."
-  @spec harness_label(String.t() | nil) :: String.t()
-  def harness_label("codex"), do: "Codex CLI"
-  def harness_label("openai_compatible"), do: "OpenAI-compatible endpoint"
-  def harness_label(_), do: "Claude Code"
+  @doc """
+  The harness as the meta line names it. A metered agent on `openai_compatible`
+  is named by `metered_model`, its model's label: the endpoint is Burrow's, not
+  the owner's.
+  """
+  @spec harness_label(String.t() | nil, String.t() | nil) :: String.t()
+  def harness_label(harness, metered_model \\ nil)
+  def harness_label("codex", _), do: "Codex CLI"
+  def harness_label("openai_compatible", model) when is_binary(model), do: model
+  def harness_label("openai_compatible", _), do: "OpenAI-compatible endpoint"
+  def harness_label(_, _), do: "Claude Code"
+
+  @doc "The label of the model a metered agent runs, or nil for any other agent."
+  @spec metered_model(map()) :: String.t() | nil
+  def metered_model(entry), do: AgentUsage.agent_model_label(Map.get(entry, :agent))
 
   @doc "The host's reported capability profile, as the header names it."
   @spec profile_label(String.t() | nil) :: String.t() | nil
@@ -185,13 +204,19 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
   @doc """
   The row's one meta line: "Claude Code on this server · <model>" for a
   native agent, "Federated from <runtime>" for a federated one, the primary
-  model and source for a built-in one.
+  model and source for a built-in one. A metered agent on `openai_compatible`
+  shows its model once, as the harness.
   """
   @spec meta_line(map()) :: String.t()
   def meta_line(%{managed?: true} = entry) do
-    base = harness_label(Map.get(entry, :harness)) <> " on this server"
+    harness = Map.get(entry, :harness)
+    metered = metered_model(entry)
+    base = harness_label(harness, metered) <> " on this server"
 
     case Map.get(entry, :primary_model) do
+      _model when harness == "openai_compatible" and is_binary(metered) ->
+        base
+
       model when is_binary(model) and model not in ["", "no primary model"] ->
         base <> " · " <> model
 

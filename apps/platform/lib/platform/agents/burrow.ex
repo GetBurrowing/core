@@ -413,9 +413,9 @@ defmodule Platform.Agents.Burrow do
   Burrow's instructions file (`CLAUDE.md` or `AGENTS.md`) for `harness`: the
   shared native-agent identity, its role and bundles, and the setup guide.
   """
-  @spec identity_template(String.t(), String.t()) :: String.t()
-  def identity_template(name, harness) do
-    NativeAgents.identity_template(name, harness) <>
+  @spec identity_template(String.t(), String.t(), String.t() | nil) :: String.t()
+  def identity_template(name, harness, model_label \\ nil) do
+    NativeAgents.identity_template(name, harness, model_label) <>
       """
 
       ## Your role

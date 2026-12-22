@@ -14,12 +14,20 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
     * name the harness on a card -> "the picker never names the harness"
       goes red;
     * drop ", typical" from OpenRouter cards -> "OpenRouter prices say
-      typical" goes red.
+      typical" goes red;
+    * return a price hint for Google -> "Google's cards and the price list name
+      no price" goes red;
+    * preselect the first Google model -> "Google's group comes after Anthropic
+      and changes no default" goes red;
+    * skip `AgentUsage.harness_for/1` in the offer -> "with no agent host that
+      can run them, Google's models are nowhere" goes red.
   """
   use PlatformWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
-  import Platform.AgentUsageFixtures, only: [link!: 2, models_body: 0]
+
+  import Platform.AgentUsageFixtures,
+    only: [gemini_models_body: 0, link!: 2, models_body: 0]
 
   alias Platform.Accounts.User
   alias Platform.AgentHost.Reconciler
@@ -58,7 +66,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
 
   defp as(conn, user), do: init_test_session(conn, current_user_id: user.id)
 
-  setup do
+  setup context do
     previous = Application.get_env(:platform, :agent_host_token)
     Application.put_env(:platform, :agent_host_token, "agent-host-token-01a22e45-s4")
 
@@ -77,7 +85,8 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
         else: Application.delete_env(:platform, :agent_picker_models_per_group)
     end)
 
-    :ok = Reconciler.host_joined(self(), %{"profile" => "contained"})
+    hello = %{"profile" => "contained", "features" => context[:host_features] || []}
+    :ok = Reconciler.host_joined(self(), hello)
     %{admin: user!("admin")}
   end
 
@@ -408,6 +417,127 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
 
       refute html =~ "search"
       refute html =~ "<img"
+    end
+  end
+
+  # What a hosted install is offered: Anthropic's models and Google's three.
+  defp anthropic_and_google do
+    body = gemini_models_body()
+    %{body | "models" => Enum.filter(body["models"], &(&1["provider"] in ~w(anthropic google)))}
+  end
+
+  @gemini ["gemini-helium", "gemini-4-neon", "gemini-4-carbon"]
+
+  describe "Google's models (task 01a29ad3)" do
+    @describetag host_features: ["claude_login", "gemini_wire"]
+
+    test "Google's group comes after Anthropic and changes no default", %{
+      conn: conn,
+      admin: admin
+    } do
+      body = anthropic_and_google()
+      # Served first on purpose: neither the order nor the default follows it.
+      stub_models!(%{body | "models" => Enum.reverse(body["models"])})
+      view = open_native(conn, admin)
+      doc = doc(view)
+
+      assert texts(doc, "[data-role=model-groups] > legend") == ["Model"]
+      assert texts(doc, "[data-role=model-group] > legend") == ["Anthropic", "Google"]
+
+      assert doc |> LazyHTML.query("input[type=radio][checked]") |> LazyHTML.attribute("value") ==
+               ["fake-claude"]
+
+      cards = "[data-role=model-group][data-provider=google] [data-role=model-card]"
+      assert Enum.sort(card_models(doc, cards)) == Enum.sort(@gemini)
+
+      assert Enum.sort(texts(doc, "[data-provider=google] [data-role=model-name]")) ==
+               ["Gemini 4 Carbon", "Gemini 4 Neon", "Gemini Helium"]
+
+      # Three fit the group: nothing is hidden behind a button.
+      refute has_element?(view, "[data-role=show-all]")
+      refute form_html(view) =~ ~r/harness|endpoint|openai.compatible/i
+    end
+
+    test "between OpenAI and the other labs, under Google with no provider_label", %{
+      conn: conn,
+      admin: admin
+    } do
+      Application.put_env(:platform, :agent_picker_models_per_group, 2)
+      body = gemini_models_body()
+
+      stub_models!(%{
+        body
+        | "models" => Enum.map(body["models"], &Map.delete(&1, "provider_label"))
+      })
+
+      view = open_native(conn, admin)
+      doc = doc(view)
+
+      assert texts(doc, "[data-role=model-group] > legend") ==
+               ["Anthropic", "OpenAI", "Google", "Other labs, via OpenRouter"]
+
+      assert texts(doc, "[data-role=show-all]") == ["Show all 3 Google models"]
+    end
+
+    test "Google's cards and the price list name no price", %{conn: conn, admin: admin} do
+      stub_models!(anthropic_and_google())
+      doc = conn |> open_native(admin) |> doc()
+
+      card = fn model ->
+        doc
+        |> LazyHTML.query(~s([data-role=model-card][data-model="#{model}"]))
+        |> LazyHTML.to_html()
+      end
+
+      # The control: the same render does show a price, for another provider.
+      assert card.("fake-claude") =~ "$"
+      assert card.("fake-claude") =~ "a short reply"
+
+      for model <- @gemini do
+        html = card.(model)
+        assert html =~ "Everyday chat"
+
+        for word <- ["$", "short reply", "per million"],
+            do: refute(html =~ word, "#{model}: #{word}")
+      end
+
+      assert doc
+             |> LazyHTML.query(~s(input[value="gemini-4-neon"]))
+             |> LazyHTML.attribute("aria-label") ==
+               ["Gemini 4 Neon"]
+
+      [prices] = texts(doc, "[data-role=price-disclosure]")
+      assert prices =~ "Fake Claude, per million tokens:"
+      refute prices =~ "Gemini"
+    end
+
+    test "with only Google's models there is no price list at all", %{conn: conn, admin: admin} do
+      body = anthropic_and_google()
+
+      stub_models!(%{
+        body
+        | "models" => Enum.filter(body["models"], &(&1["provider"] == "google"))
+      })
+
+      view = open_native(conn, admin)
+
+      assert Enum.sort(card_models(doc(view))) == Enum.sort(@gemini)
+      refute has_element?(view, "[data-role=price-disclosure]")
+      refute form_html(view) =~ "per million"
+    end
+
+    # Connected, but too old to say it can run the wire.
+    @tag host_features: ["claude_login"]
+    test "with no agent host that can run them, Google's models are nowhere", %{
+      conn: conn,
+      admin: admin
+    } do
+      stub_models!(anthropic_and_google())
+      view = open_native(conn, admin)
+
+      assert card_models(doc(view)) == ["fake-claude", "fake-claude-big"]
+      refute has_element?(view, "[data-role=model-groups]")
+      refute form_html(view) =~ ~r/google|gemini/i
     end
   end
 

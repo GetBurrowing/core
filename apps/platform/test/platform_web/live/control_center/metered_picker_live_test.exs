@@ -20,11 +20,19 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
   use PlatformWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
-  import Platform.AgentUsageFixtures, only: [link!: 0, link!: 2, unlink!: 0, models_body: 0]
+
+  import Platform.AgentUsageFixtures,
+    only: [
+      link!: 0,
+      link!: 2,
+      link_gemini!: 0,
+      models_body: 0,
+      unlink!: 0
+    ]
 
   alias Platform.Accounts.User
   alias Platform.AgentHost.Reconciler
-  alias Platform.Agents.Agent
+  alias Platform.Agents.{Agent, NativeAgents}
   alias Platform.Hosting.AgentUsage
   alias Platform.Repo
   alias Platform.Tenancy.OrgMembership
@@ -60,7 +68,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
 
   defp as(conn, user), do: init_test_session(conn, current_user_id: user.id)
 
-  setup do
+  setup context do
     previous = Application.get_env(:platform, :agent_host_token)
     Application.put_env(:platform, :agent_host_token, "agent-host-token-01a22e24-s4")
 
@@ -79,7 +87,8 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
         else: Application.delete_env(:platform, :agent_usage_provider)
     end)
 
-    :ok = Reconciler.host_joined(self(), %{"profile" => "contained"})
+    hello = %{"profile" => "contained", "features" => context[:host_features] || []}
+    :ok = Reconciler.host_joined(self(), hello)
     %{admin: user!("admin"), member: user!("member")}
   end
 
@@ -293,6 +302,27 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
       view = open_native(build_conn(), admin)
       view |> form("#native-agent-form", native: %{name: "Ada"}) |> render_submit()
       assert has_element?(view, "[data-role=name-error]", "An agent called Ada already exists.")
+    end
+
+    for model <- ["gemini-helium", "gemini-4-neon", "gemini-4-carbon"] do
+      @tag host_features: ["claude_login", "gemini_wire"]
+      test "creates a metered agent on #{model}, on openai_compatible (task 01a29ad3)",
+           %{conn: conn, admin: admin} do
+        link_gemini!()
+        view = open_native(conn, admin)
+
+        view
+        |> form("#native-agent-form", native: %{name: "Gem", model: unquote(model)})
+        |> render_submit()
+
+        agent = Repo.get_by!(Agent, name: "Gem")
+        assert_patch(view, ~p"/control/#{agent.slug}")
+        assert %{"mode" => "metered", "model" => unquote(model)} = agent.metadata["usage"]
+        assert NativeAgents.get_managed_runtime(agent).harness == "openai_compatible"
+        assert_receive {:agent_host_push, "agent.start", %{"agent_id" => id} = payload}
+        assert id == agent.id
+        assert payload["endpoint"]["model"] == unquote(model)
+      end
     end
 
     test "Use your own model subscription instead opens today's harness form", %{

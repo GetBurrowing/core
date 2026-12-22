@@ -32,6 +32,7 @@ defmodule PlatformWeb.AgentConfigLive do
   alias Platform.Chat.ContentRenderer
   alias Platform.Federation
   alias Platform.Federation.RuntimePresence
+  alias Platform.Hosting.AgentUsage
   alias Platform.Repo
   alias PlatformWeb.AgentConfig.{Session, SessionStrip}
 
@@ -726,7 +727,12 @@ defmodule PlatformWeb.AgentConfigLive do
 
   # ── render ─────────────────────────────────────────────────────────
 
-  defp harness_name(harness), do: Map.get(@harness_names, harness, harness)
+  # A metered agent on openai_compatible shows its model: it has no endpoint of
+  # its own (task 01a29ad3).
+  defp harness_name("openai_compatible" = harness, agent),
+    do: AgentUsage.agent_model_label(agent) || @harness_names[harness]
+
+  defp harness_name(harness, _agent), do: Map.get(@harness_names, harness, harness)
 
   defp dirty?(%{draft: d, original: o}), do: d != o
   defp dirty?(_), do: false
@@ -756,7 +762,7 @@ defmodule PlatformWeb.AgentConfigLive do
             <.icon name="hero-arrow-left" class="size-5" />
           </.link>
           <h1 class="min-w-0 truncate text-xl font-semibold text-base-content">
-            {@agent.name}<span :if={@info}> · {harness_name(@info.harness)}</span>
+            {@agent.name}<span :if={@info}> · {harness_name(@info.harness, @agent)}</span>
           </h1>
         </header>
 

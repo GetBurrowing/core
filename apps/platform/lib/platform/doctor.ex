@@ -226,7 +226,7 @@ defmodule Platform.Doctor do
   defp unwell_agents do
     for %{agent: agent, runtime: runtime} <- NativeAgents.list(),
         %{state: state} = status <- [AgentHost.status(agent)],
-        condition <- [Condition.of(status)],
+        condition <- [status |> Condition.of() |> Condition.for_agent(agent)],
         state in [:crashed, :needs_login] or not is_nil(condition) do
       %{
         agent_id: agent.id,

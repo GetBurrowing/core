@@ -718,7 +718,7 @@ defmodule PlatformWeb.ConnectAiLive do
 
     socket
     |> assign(:observed, observed)
-    |> assign(:condition, Condition.of(observed))
+    |> assign(:condition, condition(agent, observed))
     |> assign(:host_connected?, AgentHost.connected?())
     |> assign(:running?, running?)
     |> assign(:login, agent && NativeLogin.login_view(agent, socket.assigns.claude.login))
@@ -726,16 +726,18 @@ defmodule PlatformWeb.ConnectAiLive do
     |> maybe_getting_started(agent, running?)
   end
 
+  defp condition(agent, observed), do: observed |> Condition.of() |> Condition.for_agent(agent)
+
   defp failure(nil, _observed), do: if(AgentHost.connected?(), do: nil, else: :host_offline)
 
-  defp failure(_agent, observed) do
+  defp failure(agent, observed) do
     cond do
       not AgentHost.connected?() ->
         :host_offline
 
       match?(%{state: :crashed}, observed) ->
         # An openai_compatible agent that could not start says why (task 01a2337d).
-        case Condition.of(observed) do
+        case condition(agent, observed) do
           {kind, reason} -> {:condition, kind, reason}
           nil -> {:crashed, observed[:detail]}
         end

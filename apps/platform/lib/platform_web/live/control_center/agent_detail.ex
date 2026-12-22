@@ -324,6 +324,8 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
     assigns =
       assigns
       |> assign(:kind, kind)
+      # Up, but its model does not answer: a warning. The rest did not start.
+      |> assign(:running?, kind in [:endpoint_unreachable, :model_unreachable])
       |> assign(:explanation, Condition.explanation(kind, reason, assigns.name))
       |> assign(:fix, Condition.fix(kind))
 
@@ -333,15 +335,15 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
       data-condition={@kind}
       class={[
         "mt-2 max-w-prose space-y-1 rounded-box border p-3 text-sm text-base-content",
-        @kind == :endpoint_unreachable && "border-warning/40 bg-warning/10",
-        @kind != :endpoint_unreachable && "border-error/40 bg-error/10"
+        @running? && "border-warning/40 bg-warning/10",
+        !@running? && "border-error/40 bg-error/10"
       ]}
     >
       <p class="flex items-start gap-2">
         <span class={[
           "mt-0.5 size-4 shrink-0",
-          @kind == :endpoint_unreachable && "hero-exclamation-triangle text-warning",
-          @kind != :endpoint_unreachable && "hero-exclamation-circle text-error"
+          @running? && "hero-exclamation-triangle text-warning",
+          !@running? && "hero-exclamation-circle text-error"
         ]} />
         <span id="native-agent-condition-explanation">{@explanation}</span>
       </p>
@@ -354,7 +356,7 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
   # profile is what the host REPORTED; core never configures or branches on it.
   defp native_meta_line(native) do
     [
-      NativeStatus.harness_label(native.harness) <> " on this server",
+      NativeStatus.harness_label(native.harness, native.model_label) <> " on this server",
       native.host && NativeStatus.profile_label(native.host[:profile]),
       is_nil(native.host) && Platform.AgentHost.describe(),
       native.view.state == :crashed && native.observed_at &&

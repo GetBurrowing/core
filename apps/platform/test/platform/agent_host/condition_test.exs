@@ -16,6 +16,7 @@ defmodule Platform.AgentHost.ConditionTest do
 
   alias Platform.AgentHost
   alias Platform.AgentHost.Condition
+  alias Platform.Agents.Agent
   alias PlatformWeb.ControlCenter.NativeStatus
 
   @proc_reason "bwrap: Can't mount proc on /newroot/proc: Permission denied"
@@ -79,6 +80,44 @@ defmodule Platform.AgentHost.ConditionTest do
 
       refute reason =~ "pw@"
       refute reason =~ "abcdefghijk"
+    end
+  end
+
+  describe "for_agent/2 (task 01a29ad3)" do
+    @metered %Agent{metadata: %{"usage" => %{"mode" => "metered", "model" => "m"}}}
+
+    test "a metered agent has no endpoint or setting to fix, and the reason is dropped" do
+      for {kind, metered} <- [
+            endpoint_unreachable: :model_unreachable,
+            config_invalid: :model_settings_refused
+          ] do
+        condition = {kind, "connect ECONNREFUSED http://core.test:4000/api"}
+        assert Condition.for_agent(condition, @metered) == {metered, nil}
+        # An owner's own endpoint agent, and a caller with no agent at hand.
+        assert Condition.for_agent(condition, %Agent{metadata: %{}}) == condition
+        assert Condition.for_agent(condition, nil) == condition
+
+        words =
+          Enum.join(
+            [
+              Condition.label(metered),
+              Condition.tag(metered),
+              Condition.explanation(metered, nil, "Gem"),
+              Condition.fix(metered)
+            ],
+            " "
+          )
+
+        refute words =~ ~r/endpoint|url|connect your ai|test connection|openai/i
+      end
+
+      assert Condition.explanation(:model_unreachable, nil, "Gem") ==
+               "The model service can't be reached."
+    end
+
+    test "every other condition reads the same for a metered agent" do
+      for condition <- [nil, {:sandbox_unavailable, "why"}, {:host_outdated, nil}],
+          do: assert(Condition.for_agent(condition, @metered) == condition)
     end
   end
 

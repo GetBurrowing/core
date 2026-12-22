@@ -136,7 +136,8 @@ defmodule Platform.Agents.NativeAgents do
   `openai_compatible` for `gemini_generate_content` while an agent host that
   can run it is connected (task 01a29ad3); a form harness that
   differs, or a wire with no harness, is `{:error, :unsupported_harness}`. The agent's metadata carries
-  `"usage" => %{"mode" => "metered", "model" => id, "key_id" => ...}` and a
+  `"usage" => %{"mode" => "metered", "model" => id, "model_label" => label,
+  "key_id" => ...}` (the label when the gateway sent one) and a
   per-agent relay key is minted (`Platform.Hosting.AgentUsage.RelayKey`),
   in the same transaction. No usage key means today's create, unchanged.
   """
@@ -176,13 +177,20 @@ defmodule Platform.Agents.NativeAgents do
              %{} = offered <- Platform.Hosting.AgentUsage.model(model) || {:error, :unknown_model},
              {:ok, derived} <- metered_harness(offered),
              true <- harness in [nil, derived] || {:error, :unsupported_harness} do
-          {:ok, derived, %{"mode" => "metered", "model" => model}}
+          {:ok, derived, usage_metadata(model, offered["label"])}
         end
 
       _ ->
         {:ok, harness, nil}
     end
   end
+
+  # The label is kept so that pages can name the model without asking the
+  # gateway (`AgentUsage.agent_model_label/1`).
+  defp usage_metadata(model, label) when is_binary(label) and label != "",
+    do: %{"mode" => "metered", "model" => model, "model_label" => label}
+
+  defp usage_metadata(model, _label), do: %{"mode" => "metered", "model" => model}
 
   defp metered_available do
     if Platform.Hosting.AgentUsage.metered_available?(),
@@ -336,7 +344,7 @@ defmodule Platform.Agents.NativeAgents do
       current =
         case MemoryContext.list_workspace_files(agent.id, keys: [key]) do
           [%WorkspaceFile{content: content}] -> content
-          _ -> seed_instructions(agent.name, harness, nil)
+          _ -> seed_instructions(agent, harness, nil)
         end
 
       head =
@@ -843,10 +851,12 @@ defmodule Platform.Agents.NativeAgents do
   it may do on this machine (sudo, packages, its own services) and that a
   consent step goes to a person as a link. It does not claim the agent is
   walled off from other agents: per-agent users stop accidents only.
+  `model_label` is a metered agent's model (`AgentUsage.agent_model_label/1`);
+  it is named only on the `openai_compatible` harness.
   """
-  @spec identity_template(String.t(), String.t() | nil) :: String.t()
-  def identity_template(name, harness) do
-    harness_name = harness_display_name(harness)
+  @spec identity_template(String.t(), String.t() | nil, String.t() | nil) :: String.t()
+  def identity_template(name, harness, model_label \\ nil) do
+    harness_name = harness_display_name(harness, model_label)
 
     """
     # #{name}
@@ -877,10 +887,14 @@ defmodule Platform.Agents.NativeAgents do
   end
 
   # How the identity file names the harness the agent runs. claude_code and
-  # codex read exactly as before task 01a2337d.
-  defp harness_display_name("codex"), do: "Codex CLI"
-  defp harness_display_name("openai_compatible"), do: "an OpenAI-compatible agent harness"
-  defp harness_display_name(_), do: "Claude Code"
+  # codex read exactly as before task 01a2337d. A metered agent on
+  # openai_compatible is told its model, not somebody's endpoint (01a29ad3).
+  defp harness_display_name("codex", _model_label), do: "Codex CLI"
+
+  defp harness_display_name("openai_compatible", label) when is_binary(label), do: label
+
+  defp harness_display_name("openai_compatible", _), do: "an OpenAI-compatible agent harness"
+  defp harness_display_name(_, _model_label), do: "Claude Code"
 
   @doc """
   Is `key` a file key a native agent's files may use? Relative only: no
@@ -1083,14 +1097,19 @@ defmodule Platform.Agents.NativeAgents do
   def live?(%{state: state}) when state in @live_states, do: true
   def live?(_), do: false
 
-  defp seed_instructions(name, harness, nil)
-       when name == "Burrow" and harness in @harnesses,
-       do: Platform.Agents.Burrow.identity_template(name, harness)
+  defp seed_instructions(%Agent{name: "Burrow"} = agent, harness, nil)
+       when harness in @harnesses,
+       do: Platform.Agents.Burrow.identity_template("Burrow", harness, model_label(agent))
 
-  defp seed_instructions(name, harness, nil), do: identity_template(name, harness)
+  defp seed_instructions(%Agent{name: name} = agent, harness, nil),
+    do: identity_template(name, harness, model_label(agent))
 
-  defp seed_instructions(name, harness, character_files),
-    do: identity_template(name, harness) <> "\n" <> character_section(character_files)
+  defp seed_instructions(%Agent{name: name} = agent, harness, character_files),
+    do:
+      identity_template(name, harness, model_label(agent)) <>
+        "\n" <> character_section(character_files)
+
+  defp model_label(agent), do: Platform.Hosting.AgentUsage.agent_model_label(agent)
 
   @doc """
   The section a character's native agent carries in its instructions file
@@ -1162,9 +1181,9 @@ defmodule Platform.Agents.NativeAgents do
   defp seed_runtime_files(%Agent{}, harness, _character_files) when harness not in @harnesses,
     do: {:error, {:unsupported_harness, harness}}
 
-  defp seed_runtime_files(%Agent{name: name} = agent, harness, character_files) do
+  defp seed_runtime_files(%Agent{} = agent, harness, character_files) do
     write_seeds(agent, [
-      {instructions_key(harness), seed_instructions(name, harness, character_files)},
+      {instructions_key(harness), seed_instructions(agent, harness, character_files)},
       {settings_key(harness), settings_seed(harness)}
     ])
   end

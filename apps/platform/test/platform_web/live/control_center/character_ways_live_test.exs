@@ -27,7 +27,9 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
   import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
   import Platform.AsyncAssertions
-  import Platform.AgentUsageFixtures, only: [link!: 0, link!: 2, unlink!: 0]
+
+  import Platform.AgentUsageFixtures,
+    only: [agent_host!: 0, link!: 0, link!: 2, link_gemini!: 0, unlink!: 0]
 
   alias Platform.Access.Agents, as: AccessAgents
   alias Platform.Access.Scope
@@ -290,6 +292,37 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       agent = Repo.get_by!(Agent, name: n)
       assert agent.metadata["usage"]["model"] == "fake-claude-big"
       assert_patch(view, ~p"/control/#{agent.slug}")
+    end
+
+    test "metered: Google's models are offered by name alone, and one can be picked", %{
+      conn: conn,
+      admin: a
+    } do
+      agent_host!()
+      link_gemini!()
+      n = name()
+      view = reveal(conn, a, n)
+      life(view, "metered")
+      _ = render_async(view)
+
+      # The default is unchanged, and other providers still show a price.
+      assert has_element?(view, "#ba-model-list input[value=fake-claude][checked]")
+      assert text(view, "label[for=ba-model-list-fake-claude]") =~ "$"
+
+      for {id, label} <- [
+            {"gemini-helium", "Gemini Helium"},
+            {"gemini-4-neon", "Gemini 4 Neon"},
+            {"gemini-4-carbon", "Gemini 4 Carbon"}
+          ],
+          do: assert(text(view, "label[for=ba-model-list-#{id}]") == label)
+
+      view |> form("#ba-models", %{"model" => "gemini-4-neon"}) |> render_submit()
+      agent = Repo.get_by!(Agent, name: n)
+      assert agent.metadata["usage"]["model"] == "gemini-4-neon"
+      assert %{harness: "openai_compatible"} = Repo.get!(AgentRuntime, agent.runtime_id)
+      # The start runs outside this test: it must be done before the test is.
+      assert_receive {:host_push, "agent.start", %{"agent_id" => id}}, 2_000
+      assert id == agent.id
     end
 
     test "no is-alive flash on any way", %{conn: conn, admin: a} do

@@ -19,6 +19,12 @@ defmodule Platform.AgentHost.Condition do
   agent, so `Platform.AgentHost.Reconciler` did not start it. It starts by
   itself when a host that can connects.
 
+  A METERED agent on that harness has no endpoint of its own, so nobody here can
+  fix one. `for_agent/2` turns `endpoint_unreachable` and `config_invalid` into
+  `model_unreachable` and `model_settings_refused` for it, whose words name no
+  endpoint, setting or page. The host's reason is dropped with them, because it
+  can name an address inside the install (task 01a29ad3).
+
   `of/1` parses an observation into `{kind, reason}`; `label/1`,
   `explanation/3` and `fix/1` are the words Control Center and the doctor
   show for it. The reason is the host's own text, already scrubbed there, and
@@ -32,8 +38,16 @@ defmodule Platform.AgentHost.Condition do
   """
 
   alias Platform.AgentHost.Redact
+  alias Platform.Agents.Agent
+  alias Platform.Agents.NativeLogin
 
-  @type kind :: :sandbox_unavailable | :config_invalid | :endpoint_unreachable | :host_outdated
+  @type kind ::
+          :sandbox_unavailable
+          | :config_invalid
+          | :endpoint_unreachable
+          | :host_outdated
+          | :model_unreachable
+          | :model_settings_refused
   @type t :: {kind(), String.t() | nil}
 
   @max_reason 300
@@ -70,12 +84,26 @@ defmodule Platform.AgentHost.Condition do
 
   defp condition(_kind, _other), do: nil
 
+  @doc "`of/1`'s answer as it reads for `agent`: a metered one has no endpoint."
+  @spec for_agent(t() | nil, Agent.t() | nil) :: t() | nil
+  def for_agent({kind, _reason} = condition, %Agent{} = agent)
+      when kind in [:endpoint_unreachable, :config_invalid] do
+    if NativeLogin.metered?(agent), do: {metered_kind(kind), nil}, else: condition
+  end
+
+  def for_agent(condition, _agent), do: condition
+
+  defp metered_kind(:endpoint_unreachable), do: :model_unreachable
+  defp metered_kind(:config_invalid), do: :model_settings_refused
+
   @doc "The condition in two or three words, for a status tag."
   @spec label(kind()) :: String.t()
   def label(:sandbox_unavailable), do: "Sandbox unavailable"
   def label(:config_invalid), do: "Endpoint settings refused"
   def label(:endpoint_unreachable), do: "Endpoint unreachable"
   def label(:host_outdated), do: "Agent host needs an update"
+  def label(:model_unreachable), do: "Model service unreachable"
+  def label(:model_settings_refused), do: "Model settings refused"
 
   @doc """
   The condition as a row's status tag: short enough to sit beside the name
@@ -87,6 +115,8 @@ defmodule Platform.AgentHost.Condition do
   def tag(:config_invalid), do: "Settings refused"
   def tag(:endpoint_unreachable), do: "Endpoint unreachable"
   def tag(:host_outdated), do: "Host needs update"
+  def tag(:model_unreachable), do: "Model unreachable"
+  def tag(:model_settings_refused), do: "Settings refused"
 
   @doc "What happened, in a sentence, with the host's reason when it gave one."
   @spec explanation(kind(), String.t() | nil, String.t()) :: String.t()
@@ -110,6 +140,12 @@ defmodule Platform.AgentHost.Condition do
       "This install's agent host can't run #{name}'s model yet, so #{name} was not started." <>
         reason_sentence(reason)
 
+  def explanation(:model_unreachable, _reason, _name),
+    do: "The model service can't be reached."
+
+  def explanation(:model_settings_refused, _reason, name),
+    do: "#{name}'s engine refused its model settings, so it was not started."
+
   @doc "What would change it."
   @spec fix(kind()) :: String.t()
   def fix(:sandbox_unavailable),
@@ -131,6 +167,12 @@ defmodule Platform.AgentHost.Condition do
     do:
       "Nothing is lost. The agent starts by itself once an up-to-date agent host on a " <>
         "full-machine install is connected."
+
+  def fix(:model_unreachable),
+    do: "There is nothing to change here. The agent answers again once the service is back."
+
+  def fix(:model_settings_refused),
+    do: "Burrow sets these, so there is nothing to change here. Restart the agent to try again."
 
   defp reason_sentence(nil), do: ""
 

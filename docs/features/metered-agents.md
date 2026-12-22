@@ -102,6 +102,13 @@ It is offered, and started, only with an agent host that lists `gemini_wire`.
 The relay itself never asks the host: a host that is away for a moment must not
 cut a running agent off.
 
+In the model picker Google is a group of its own, after OpenAI. Its models show
+no price, and the gateway's default model stays selected. The agent is shown by
+its model's label, kept in `agent.metadata["usage"]["model_label"]` when it was
+made (else the model's id), and never as an "OpenAI-compatible endpoint": it has
+no endpoint its owner could look at or change. When its model cannot be reached
+the page says "The model service can't be reached.", without the host's reason.
+
 What a failure becomes. Whose message gets the line is the same rule as above,
 from the tags in the request. The engine retries a 429 or a 5xx three times by
 itself, any other 4xx never (measured, pi 1.7.0), so it is never shown a 5xx:
