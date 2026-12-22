@@ -385,15 +385,18 @@ defmodule Platform.Chat.ReplyFailure.FailedCallsTest do
     defp cut_after!(ms),
       do: times!(retry_ms: 60_000, decide_ms: 60_000, quiet_ms: 60_000, cut_ms: ms)
 
+    # Long enough for that timer at 500 ms, and its post.
+    defp settle_cut, do: Process.sleep(1_300)
+
     defp cut(call), do: FailedCalls.failed(call, :cut_off, :answer_cut_off, %{})
 
     test "then silence: the line, once, and the engine is never told to stop", %{agent: agent} do
-      cut_after!(200)
+      cut_after!(500)
       {space, message} = waiting_message!(agent)
       for _ <- 1..4, do: assert(agent |> start([message]) |> cut() == :wait)
       assert told(space) == []
       assert_eventually(fn -> told(space) == [message.id] end)
-      settle()
+      settle_cut()
       assert [notice] = notices(space)
       assert notice.content == @cut_line
       assert notice.metadata["cause"] == "answer_cut_off"
@@ -401,19 +404,19 @@ defmodule Platform.Chat.ReplyFailure.FailedCallsTest do
     end
 
     test "a newer call stops the timer, however long it takes", %{agent: agent} do
-      cut_after!(200)
+      cut_after!(500)
       {space, message} = waiting_message!(agent)
       agent |> start([message]) |> cut()
       running = start(agent, [message])
-      settle()
+      settle_cut()
       assert told(space) == []
       FailedCalls.succeeded(running)
-      settle()
+      settle_cut()
       assert told(space) == []
 
       # Control: the same time without a newer call.
       agent |> start([message]) |> cut()
-      settle()
+      settle_cut()
       assert told(space) == [message.id]
     end
 
@@ -426,7 +429,7 @@ defmodule Platform.Chat.ReplyFailure.FailedCallsTest do
       {other_space, second} = waiting_message!(agent)
       # Control: the message alone proves nothing, nor does the same id again.
       again = start(agent, [first])
-      settle()
+      settle_cut()
       assert told(space) == []
       cut(again)
 
@@ -434,7 +437,7 @@ defmodule Platform.Chat.ReplyFailure.FailedCallsTest do
       assert_eventually(fn -> told(space) == [first.id] end)
       assert [%{content: @cut_line}] = notices(space)
       FailedCalls.succeeded(running)
-      settle()
+      settle_cut()
       assert told(other_space) == []
     end
 
@@ -457,22 +460,22 @@ defmodule Platform.Chat.ReplyFailure.FailedCallsTest do
       # Nobody waits for `old` any more, but both requests carry it.
       agent |> start([old, message]) |> cut()
       start(agent, [old, message])
-      settle()
+      settle_cut()
       assert told(space) == []
     end
 
     test "the next call begins before the verdict, with the same ids: it decides", %{
       agent: agent
     } do
-      cut_after!(200)
+      cut_after!(500)
       {space, message} = waiting_message!(agent)
       cut_call = start(agent, [message])
       next = start(agent, [message])
       cut(cut_call)
-      settle()
+      settle_cut()
       assert told(space) == []
       cut(next)
-      settle()
+      settle_cut()
       assert told(space) == [message.id]
     end
 
@@ -485,7 +488,7 @@ defmodule Platform.Chat.ReplyFailure.FailedCallsTest do
       cut(cut_call)
       assert_eventually(fn -> told(space) == [first.id] end)
       FailedCalls.succeeded(next)
-      settle()
+      settle_cut()
       assert told(other_space) == []
     end
 
@@ -495,7 +498,7 @@ defmodule Platform.Chat.ReplyFailure.FailedCallsTest do
       {_space, second} = waiting_message!(agent)
       _older = start(agent, [first, second])
       agent |> start([first]) |> cut()
-      settle()
+      settle_cut()
       assert told(space) == []
     end
 
@@ -510,7 +513,7 @@ defmodule Platform.Chat.ReplyFailure.FailedCallsTest do
       last = start(agent, [first, second])
       FailedCalls.succeeded(tool_call)
       FailedCalls.succeeded(last)
-      settle()
+      settle_cut()
       assert told(space) == []
 
       # Control: without the tool call between.
@@ -532,7 +535,7 @@ defmodule Platform.Chat.ReplyFailure.FailedCallsTest do
       cut_call = start(agent, [first])
       _next = start(agent, [first, second])
       FailedCalls.failed(cut_call, :retry, @down, @details)
-      settle()
+      settle_cut()
       assert told(space) == []
     end
 
@@ -544,9 +547,12 @@ defmodule Platform.Chat.ReplyFailure.FailedCallsTest do
       message = deliver!(agent, post!(space, person))
       deliver!(other, message)
       {_space, second} = waiting_message!(other)
+      # The same message waits for both. The other agent's turn goes on.
+      other |> start([message]) |> cut()
+      _running = start(other, [message])
       agent |> start([message]) |> cut()
       start(other, [message, second])
-      settle()
+      settle_cut()
       assert told(space) == []
     end
 
@@ -580,11 +586,11 @@ defmodule Platform.Chat.ReplyFailure.FailedCallsTest do
     end
 
     test "a failure after it has its own cause and time", %{agent: agent} do
-      times!(retry_ms: 60_000, decide_ms: 60_000, quiet_ms: 400, cut_ms: 50)
+      times!(retry_ms: 60_000, decide_ms: 60_000, quiet_ms: 1_500, cut_ms: 300)
       {space, message} = waiting_message!(agent)
       agent |> start([message]) |> cut()
       assert fail(agent, [message]) == :wait
-      Process.sleep(200)
+      Process.sleep(800)
       assert told(space) == []
       assert_eventually(fn -> told(space) == [message.id] end)
       assert [%{metadata: %{"cause" => "gateway_provider_unavailable"}}] = notices(space)

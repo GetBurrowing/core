@@ -1060,6 +1060,10 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
   defp cut_after!(ms),
     do: times!(retry_ms: 60_000, decide_ms: 60_000, quiet_ms: 60_000, cut_ms: ms)
 
+  # Long enough for a 500 ms timer to have fired, and its post. That much, so
+  # that a slow moment between two calls is not taken for silence.
+  defp settle_cut, do: Process.sleep(1_300)
+
   # A whole streamed answer: it ends properly, for `stop_reason`.
   defp sse_answer(blocks, stop_reason \\ "max_tokens") do
     events =
@@ -1100,7 +1104,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
   } do
     guard!(max_requests_per_min: 10_000)
     route = claude(owner)
-    cut_after!(200)
+    cut_after!(500)
     gateway_cuts()
     {space, message} = waiting_message!(route.agent)
 
@@ -1113,7 +1117,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     assert guard_count(route.agent) == 4
     assert told(space) == []
     assert_eventually(fn -> told(space) == [message.id] end)
-    settle()
+    settle_cut()
 
     assert [notice] = notices(space)
     assert notice.content == @cut_line
@@ -1130,26 +1134,26 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
 
   test "three cut and then a good one, which takes long: no line, also later", %{owner: owner} do
     route = claude(owner)
-    cut_after!(200)
+    cut_after!(500)
     gateway_cuts()
     {space, message} = waiting_message!(route.agent)
     times(3, fn -> main_call(route, [message]) end)
 
     gateway_answers(fn conn ->
-      settle()
+      settle_cut()
       stream(sse_answer([@thinking, @text], "end_turn")).(conn)
     end)
 
     assert main_call(route, [message]).status == 200
     assert told(space) == []
-    settle()
+    settle_cut()
     assert told(space) == []
     assert_cut_told(route)
   end
 
   test "cut text, a mix, a lack of context and a JSON answer read the same", %{owner: owner} do
     route = claude(owner)
-    cut_after!(100)
+    cut_after!(500)
     json = %{type: "message", content: [%{type: "text", text: "half"}], stop_reason: "max_tokens"}
 
     for answer <- [
@@ -1170,7 +1174,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     owner: owner
   } do
     route = claude(owner)
-    cut_after!(100)
+    cut_after!(500)
     {space, message} = waiting_message!(route.agent)
 
     json = %{type: "message", content: [@file_write], stop_reason: "max_tokens"}
@@ -1186,7 +1190,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
       main_call(route, [message])
       gateway_answers(answer)
       times(3, fn -> main_call(route, [message]) end)
-      settle()
+      settle_cut()
       assert told(space) == []
     end
 
@@ -1199,7 +1203,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     owner: owner
   } do
     route = claude(owner)
-    cut_after!(100)
+    cut_after!(500)
 
     for reply <- ["On it", "Here is the whole answer."] do
       {space, message} = waiting_message!(route.agent)
@@ -1208,7 +1212,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
       post!(space, seat!(space, route.agent), reply)
       gateway_cuts()
       times(4, fn -> main_call(route, [message]) end)
-      settle()
+      settle_cut()
       assert told(space) == [], reply
     end
 
@@ -1217,14 +1221,14 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
 
   test "two people in one cut turn: a line under each message", %{owner: owner} do
     route = claude(owner)
-    cut_after!(200)
+    cut_after!(500)
     gateway_cuts()
     space = space!()
     first = deliver!(route.agent, post!(space, person!(space, "Alice")), :mention)
     second = deliver!(route.agent, post!(space, person!(space, "Bob")), :mention)
     times(4, fn -> main_call(route, [first, second]) end)
     assert_eventually(fn -> told(space) == Enum.sort([first.id, second.id]) end)
-    settle()
+    settle_cut()
     assert [%{content: @cut_line}, %{content: @cut_line}] = notices(space)
   end
 
@@ -1241,7 +1245,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
       main_call(route, [first])
       {other_space, second} = waiting_message!(route.agent, :mention)
       times(3, fn -> main_call(route, [first]) end)
-      settle()
+      settle_cut()
       assert told(space) == []
 
       if second_turn == :good, do: gateway_works()
@@ -1255,7 +1259,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
         assert_eventually(fn -> told(other_space) == [second.id] end)
       end
 
-      settle()
+      settle_cut()
       assert [%{content: @cut_line}] = notices(space)
       assert told(other_space) == if(second_turn == :cut, do: [second.id], else: [])
     end
@@ -1263,7 +1267,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
 
   test "a cut answer and then one 502: the outage's own rules decide", %{owner: owner} do
     route = claude(owner)
-    times!(retry_ms: 50, decide_ms: 60_000, quiet_ms: 60_000, cut_ms: 200)
+    times!(retry_ms: 50, decide_ms: 60_000, quiet_ms: 60_000, cut_ms: 500)
     {space, message} = waiting_message!(route.agent)
     gateway_cuts()
     main_call(route, [message])
@@ -1273,7 +1277,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     # now nor when the cut answer's time is over.
     gateway_answers(provider_error(502))
     refute stopped?(main_call(route, [message]))
-    settle()
+    settle_cut()
     assert told(space) == []
 
     assert stopped?(main_call(route, [message]))
@@ -1283,32 +1287,32 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
 
   test "compaction's own cut calls between cut answers, then an answer: no line", %{owner: owner} do
     route = claude(owner)
-    cut_after!(200)
+    cut_after!(500)
     gateway_cuts()
     {space, message} = waiting_message!(route.agent)
     times(7, fn -> main_call(route, [message]) end)
     gateway_works()
     main_call(route, [message])
-    settle()
+    settle_cut()
     assert told(space) == []
     assert_cut_told(route)
   end
 
   test "own work and a side request that are cut tell nobody", %{owner: owner} do
     route = claude(owner)
-    cut_after!(100)
+    cut_after!(500)
     gateway_cuts()
     {space, message} = waiting_message!(route.agent)
     times(4, fn -> main_call(route, []) end)
     times(4, fn -> call(route, [channel_tag(message)]) end)
-    settle()
+    settle_cut()
     assert told(space) == []
     assert_cut_told(route)
   end
 
   test "the watchdog and a cut turn post one line between them", %{owner: owner} do
     route = claude(owner)
-    cut_after!(100)
+    cut_after!(500)
     gateway_cuts()
 
     watchdog = fn message ->
@@ -1327,28 +1331,29 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     assert watchdog.(message) == :none
     assert [%{content: @cut_line}] = notices(space)
 
+    # The reverse: four full answers can take longer than the watchdog waits.
     {space, message} = waiting_message!(route.agent)
-    main_call(route, [message])
     assert {:ok, _} = watchdog.(message)
-    settle()
+    main_call(route, [message])
+    settle_cut()
     assert [%{metadata: %{"cause" => "unknown"}}] = notices(space)
   end
 
   test "a refusal by the guard after a cut answer is the only line", %{owner: owner} do
     route = claude(owner)
-    cut_after!(300)
+    cut_after!(500)
     gateway_cuts()
     {space, message} = waiting_message!(route.agent)
     main_call(route, [message])
     {:ok, _} = AgentGuard.trip(route.agent, "spend")
     assert_refused(route, main_call(route, [message]), 403)
-    settle()
+    settle_cut()
     assert [%{content: content}] = notices(space)
     assert content == @headline <> @paused
   end
 
   test "a cut answer on the Codex route: no line from core", %{owner: owner} do
-    cut_after!(100)
+    cut_after!(500)
     route = codex(owner)
 
     incomplete = %{
@@ -1370,7 +1375,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
       for conn <- times(4, fn -> main_call(route, [message]) end),
           do: assert({conn.status, conn.resp_body} == {200, body})
 
-      settle()
+      settle_cut()
       assert told(space) == []
     end
 

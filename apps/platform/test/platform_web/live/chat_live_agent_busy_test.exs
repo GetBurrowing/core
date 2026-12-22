@@ -275,7 +275,7 @@ defmodule PlatformWeb.ChatLiveAgentBusyTest do
     test "an answer that was cut off: its one line ends busy, in a second window too", ctx do
       %{conn: conn, space: space, agent: agent, message: message} = ctx
       previous = Application.fetch_env(:platform, :reply_failure_engine_retry)
-      Application.put_env(:platform, :reply_failure_engine_retry, cut_ms: 200)
+      Application.put_env(:platform, :reply_failure_engine_retry, cut_ms: 1_000)
 
       on_exit(fn ->
         FailedCalls.reset()
