@@ -4,15 +4,18 @@
 //
 //   CHILD only: run `sleep <seconds>` in the agent's shell, a quiet child process
 //   find the Burrow tools, through the engine's own tool search where it hides
-//     them (Claude Code always, pi on Google's wire), and count them
+//     them (Claude Code and Codex always, pi on Google's wire), and count them
 //   call one, so that the call has to arrive at core
-//   answer with burrow_reply: `pong n<number> tools=<count>`
+//   answer `pong n<number> tools=<count>`, with burrow_reply where the engine
+//     has it (Claude Code, Codex), else as its last words, which pi's bridge posts
 //
 // A model that is not offered the tools still answers, with tools=0.
 import { readFileSync } from "node:fs";
 
 export type Call = { name: string; input: Record<string, unknown>; namespace?: string; wire?: string };
-type Next = Call | null;
+/** A tool to call, or the turn's last words. */
+type Next = Call | string;
+const DONE = "Done.";
 
 const ORDER = /E2E-([A-Z]+)-(\d+)-(n\d+)/g;
 const BURROW = /\bmcp__burrow__[a-z][a-z0-9_]*/g;
@@ -38,11 +41,11 @@ const find = (t: Talk, re: RegExp): Call | undefined => t.offered.find((c) => re
 export function next(t: Talk): Next {
   const order = [...t.before.matchAll(ORDER)].at(-1);
   const spaceMatch = [...t.before.matchAll(SPACE)].at(-1);
-  if (order === undefined || spaceMatch === undefined) return null;
+  if (order === undefined) return DONE;
   const [, kind, seconds, nonce] = order as unknown as [string, string, string, string];
-  const space = spaceMatch[1] ?? spaceMatch[2] ?? spaceMatch[3] ?? "";
+  const space = spaceMatch?.[1] ?? spaceMatch?.[2] ?? spaceMatch?.[3] ?? "";
   const called = (re: RegExp) => t.calls.some((n) => re.test(n));
-  if (called(/(burrow|suite)_reply$/)) return null;
+  if (called(/(burrow|suite)_reply$/)) return DONE;
 
   const shell = find(t, /^(Bash|bash|shell|exec_command|shell_command|local_shell)$/);
   if (kind === "CHILD" && shell !== undefined && !called(new RegExp(`^${shell.name}$`))) {
@@ -64,7 +67,7 @@ export function next(t: Talk): Next {
     return { ...search, input: { query: search.name === "ToolSearch" ? "mcp__burrow__" : "burrow", max_results: 1000, limit: 1000 } };
   }
   const found = unique(t.since);
-  const count = Math.max(direct.length, found.length);
+  const count = direct.length > 0 ? direct.length : found.length;
   const probe = find(t, new RegExp(`^mcp__burrow__${PROBE_TOOL}$`));
   if (!called(new RegExp(`${PROBE_TOOL}$`))) {
     if (probe !== undefined) return { ...probe, input: {} };
@@ -73,9 +76,11 @@ export function next(t: Talk): Next {
     }
   }
   const reply = find(t, /(^|_)(burrow|suite)_reply$/);
-  if (reply !== undefined) return { ...reply, input: { space_id: space, content: `pong ${nonce} tools=${count}` } };
-  if (search !== undefined && !t.since.includes("burrow_reply")) return { ...search, input: { query: "select:mcp__burrow-channel__burrow_reply", max_results: 5, limit: 5 } };
-  return null;
+  const pong = `pong ${nonce} tools=${count}`;
+  if (reply !== undefined) return { ...reply, input: { space_id: space, content: pong } };
+  const load = "select:mcp__burrow-channel__burrow_reply";
+  if (search?.name === "ToolSearch" && !t.since.includes(load)) return { ...search, input: { query: load, max_results: 5 } };
+  return pong;
 }
 
 const J = (v: unknown): string => JSON.stringify(v) ?? "";
@@ -97,11 +102,12 @@ function anthropic(body: any): Response {
   const offered = (body.tools ?? []).map((t: any) => ({ name: t.name ?? "", input: {} }));
   const calls = (m: any) => (m.role === "assistant" && Array.isArray(m.content) ? m.content.filter((b: any) => b.type === "tool_use").map((b: any) => b.name) : []);
   const isOrder = (m: any) => m.role === "user" && !J(m).includes('"tool_result"');
-  const step = body.stream === true ? next(talk(body.messages ?? [], isOrder, calls, offered)) : null;
+  const said = body.stream === true ? next(talk(body.messages ?? [], isOrder, calls, offered)) : DONE;
+  const step = typeof said === "string" ? null : said;
   const message = { id: id("msg"), type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 1 } };
   if (body.stream !== true) return Response.json({ ...message, content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" });
   const block = step ? { type: "tool_use", id: id("toolu"), name: step.name, input: {} } : { type: "text", text: "" };
-  const delta = step ? { type: "input_json_delta", partial_json: J(step.input) } : { type: "text_delta", text: "Done." };
+  const delta = step ? { type: "input_json_delta", partial_json: J(step.input) } : { type: "text_delta", text: said };
   return events([
     { type: "message_start", message },
     { type: "content_block_start", index: 0, content_block: block },
@@ -114,19 +120,24 @@ function anthropic(body: any): Response {
 
 /* ---- OpenAI Responses: Codex ---- */
 function responses(body: any): Response {
-  const offered: Call[] = (body.tools ?? []).flatMap((t: any) =>
+  const items = body.input ?? [];
+  // What tool_search found is not among `tools`: it stays in the conversation as the search's output.
+  const found = items.filter((e: any) => e.type === "tool_search_output").flatMap((e: any) => e.tools ?? []);
+  const offered: Call[] = [...(body.tools ?? []), ...found].flatMap((t: any) =>
     Array.isArray(t.tools)
       ? t.tools.map((x: any) => ({ name: `${t.name}${t.name.endsWith("__") ? "" : "__"}${x.name}`, namespace: t.name, wire: x.name, input: {} }))
       : [{ name: t.name ?? t.type ?? "", input: {} }],
   );
-  const items = body.input ?? [];
   const calls = (e: any) => (/_call$/.test(e.type ?? "") ? [e.namespace ? `${e.namespace}__${e.name}` : (e.name ?? e.type.replace(/_call$/, ""))] : []);
-  const step = next(talk(items, (e) => e.role === "user", calls, offered));
+  const said = next(talk(items, (e) => e.role === "user", calls, offered));
+  const step = typeof said === "string" ? null : said;
   const n = id("resp");
   const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2 };
-  const item = step
+  const item = step?.name === "tool_search"
+    ? { type: "tool_search_call", id: id("ts"), call_id: id("call"), execution: "client", arguments: { query: step.input.query, limit: 1000 }, status: "completed" }
+    : step
     ? { type: "function_call", id: id("fc"), call_id: id("call"), name: step.wire ?? step.name, ...(step.namespace ? { namespace: step.namespace } : {}), arguments: J(step.input), status: "completed" }
-    : { type: "message", id: id("msg"), role: "assistant", status: "completed", content: [{ type: "output_text", text: "Done.", annotations: [] }] };
+    : { type: "message", id: id("msg"), role: "assistant", status: "completed", content: [{ type: "output_text", text: said, annotations: [] }] };
   return events([
     { type: "response.created", response: { id: n } },
     { type: "response.output_item.done", output_index: 0, item },
@@ -137,9 +148,10 @@ function responses(body: any): Response {
 /* ---- OpenAI chat completions: pi ---- */
 function chat(body: any): Response {
   const offered = (body.tools ?? []).map((t: any) => ({ name: t.function?.name ?? "", input: {} }));
-  const step = next(talk(body.messages ?? [], (m) => m.role === "user", (m) => (m.tool_calls ?? []).map((c: any) => c.function?.name ?? ""), offered));
+  const words = next(talk(body.messages ?? [], (m) => m.role === "user", (m) => (m.tool_calls ?? []).map((c: any) => c.function?.name ?? ""), offered));
+  const step = typeof words === "string" ? null : words;
   const chunk = (delta: object, finish: string | null) => ({ id: id("chatcmpl"), object: "chat.completion.chunk", created: 1, model: body.model, choices: [{ index: 0, delta, finish_reason: finish }] });
-  const said = step ? { role: "assistant", tool_calls: [{ index: 0, id: id("call"), type: "function", function: { name: step.name, arguments: J(step.input) } }] } : { role: "assistant", content: "Done." };
+  const said = step ? { role: "assistant", tool_calls: [{ index: 0, id: id("call"), type: "function", function: { name: step.name, arguments: J(step.input) } }] } : { role: "assistant", content: words };
   if (body.stream !== true) return Response.json({ id: "x", object: "chat.completion", created: 1, model: body.model, choices: [{ index: 0, message: said, finish_reason: "stop" }] });
   return events([chunk(said, null), chunk({}, step ? "tool_calls" : "stop")], false);
 }
@@ -148,8 +160,9 @@ function chat(body: any): Response {
 function google(body: any): Response {
   const offered = (body.tools ?? []).flatMap((t: any) => (t.functionDeclarations ?? []).map((f: any) => ({ name: f.name, input: {} })));
   const names = (c: any) => (c.parts ?? []).flatMap((p: any) => (p.functionCall ? [p.functionCall.name] : []));
-  const step = next(talk(body.contents ?? [], (c) => c.role === "user" && !J(c).includes('"functionResponse"'), names, offered));
-  const part = step ? { functionCall: { name: step.name, args: step.input }, thoughtSignature: "c2ln" } : { text: "Done." };
+  const words = next(talk(body.contents ?? [], (c) => c.role === "user" && !J(c).includes('"functionResponse"'), names, offered));
+  const step = typeof words === "string" ? null : words;
+  const part = step ? { functionCall: { name: step.name, args: step.input }, thoughtSignature: "c2ln" } : { text: words };
   const out = { candidates: [{ content: { role: "model", parts: [part] }, finishReason: "STOP", index: 0 }], usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 } };
   return new Response(`data: ${J(out)}\n\n`, { headers: { "content-type": "text/event-stream" } });
 }
@@ -170,8 +183,9 @@ export interface Seen {
 }
 export const requests: Seen[] = [];
 
-async function answer(req: Request): Promise<Response> {
+export async function answer(req: Request): Promise<Response> {
   const path = new URL(req.url).pathname;
+  if (path.endsWith("/responses") && req.method !== "POST") return new Response("", { status: 404 }); // Codex tries a socket first
   if (req.method !== "POST") return Response.json({ object: "list", data: [] });
   let body: any;
   try {
