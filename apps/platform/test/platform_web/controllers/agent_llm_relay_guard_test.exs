@@ -506,7 +506,7 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
 
       assert content ==
                "#{name} couldn't reply to this message.\n" <>
-                 "#{name} can't reply: this install has no agent credits left. Ask an admin."
+                 "#{name} can't reply: this install has no Burrow credits left. Ask an admin."
     end
   end
 
