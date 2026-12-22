@@ -24,9 +24,8 @@ defmodule PlatformWeb.AgentLlmRelayTest do
 
   import ExUnit.CaptureLog
   import Platform.AgentUsageFixtures
+  import Platform.WaitingMessageFixtures
 
-  alias Platform.Chat
-  alias Platform.Chat.ReplyFailure
   alias Platform.Chat.ReplyFailure.Dedupe
   alias Platform.Hosting.{AgentGuard, UsageNotices}
   alias Platform.Hosting.AgentUsage.{GatewayStub, RelayKey}
@@ -129,37 +128,14 @@ defmodule PlatformWeb.AgentLlmRelayTest do
     end
   end
 
-  # A message the agent was answering, remembered as its pending delivery.
-  defp pending_message!(agent) do
-    {:ok, space} =
-      Chat.create_space(%{
-        name: "Relay",
-        slug: "relay-#{System.unique_integer([:positive])}",
-        kind: "channel"
-      })
-
-    {:ok, person} =
-      Chat.add_participant(space.id, %{
-        participant_type: "user",
-        participant_id: Ecto.UUID.generate(),
-        display_name: "Alice",
-        joined_at: DateTime.utc_now()
-      })
-
-    {:ok, message} =
-      Chat.post_message(%{
-        space_id: space.id,
-        participant_id: person.id,
-        content_type: "text",
-        content: "hello there"
-      })
-
-    :ok = Dedupe.put_pending(agent.id, %{message_id: message.id, agent_participant_id: nil})
-    {space, message}
-  end
-
-  defp notices(space) do
-    space.id |> Chat.list_messages(limit: 100) |> Enum.filter(&ReplyFailure.notice?/1)
+  # A request that carries `message`, as Claude Code sends it on.
+  defp carrying(message) do
+    %{
+      "model" => "claude-opus-4-1",
+      "max_tokens" => 1024,
+      "stream" => true,
+      "messages" => [%{"role" => "user", "content" => channel_tag(message)}]
+    }
   end
 
   describe "a metered agent's call" do
@@ -255,10 +231,10 @@ defmodule PlatformWeb.AgentLlmRelayTest do
 
   describe "the guard" do
     test "a paused agent's call makes zero gateway calls", %{conn: conn, agent: agent, key: key} do
-      {space, _message} = pending_message!(agent)
+      {space, message} = waiting_message!(agent)
       {:ok, _} = AgentGuard.trip(agent, "spend")
 
-      conn = post_messages(conn, key)
+      conn = post_messages(conn, key, carrying(message))
 
       assert %{"type" => "error", "error" => %{"type" => "permission_error", "message" => msg}} =
                json_response(conn, 403)
@@ -300,10 +276,10 @@ defmodule PlatformWeb.AgentLlmRelayTest do
   describe "refusals" do
     test "monthly_cap_reached: an Anthropic-shaped 402 for the harness and ONE chat line",
          %{conn: conn, agent: agent, key: key} do
-      {space, _message} = pending_message!(agent)
+      {space, message} = waiting_message!(agent)
       gateway_answers(refusal("monthly_cap_reached", 402, %{mode: "postpaid"}))
 
-      conn = post_messages(conn, key)
+      conn = post_messages(conn, key, carrying(message))
 
       assert %{"type" => "error", "error" => %{"type" => "billing_error", "message" => msg}} =
                json_response(conn, 402)
@@ -317,7 +293,7 @@ defmodule PlatformWeb.AgentLlmRelayTest do
       assert notice.metadata["agent_id"] == agent.id
 
       # The harness retries: still one line.
-      assert post_messages(build_conn(), key).status == 402
+      assert post_messages(build_conn(), key, carrying(message)).status == 402
       assert [_] = notices(space)
     end
 
@@ -329,11 +305,11 @@ defmodule PlatformWeb.AgentLlmRelayTest do
             {"price_not_configured", 404, "not_found_error", "price_not_configured"},
             {"gateway_provider_unavailable", 503, "api_error", "gateway_provider_unavailable"}
           ] do
-        Platform.Chat.ReplyFailure.Dedupe.reset()
-        {space, _} = pending_message!(agent)
+        Dedupe.reset()
+        {space, message} = waiting_message!(agent)
         gateway_answers(refusal(code, status))
 
-        conn = post_messages(build_conn(), key)
+        conn = post_messages(build_conn(), key, carrying(message))
         assert %{"error" => %{"type" => ^type}} = json_response(conn, status), code
         assert [%{metadata: %{"cause" => ^cause}}] = notices(space), code
       end
@@ -341,7 +317,7 @@ defmodule PlatformWeb.AgentLlmRelayTest do
 
     test "reload_card_declined is never a refusal: a non-refusal error passes through",
          %{conn: conn, agent: agent, key: key} do
-      {space, _} = pending_message!(agent)
+      {space, message} = waiting_message!(agent)
 
       gateway_answers(fn conn ->
         conn
@@ -352,7 +328,7 @@ defmodule PlatformWeb.AgentLlmRelayTest do
         )
       end)
 
-      conn = post_messages(conn, key)
+      conn = post_messages(conn, key, carrying(message))
       assert %{"error" => %{"type" => "invalid_request_error"}} = json_response(conn, 400)
       assert notices(space) == []
       assert GatewayStub.refusals() == []
@@ -361,11 +337,11 @@ defmodule PlatformWeb.AgentLlmRelayTest do
     test "agent usage off: an unlinked or suspended install refuses with zero gateway calls",
          %{agent: agent, key: key} do
       for state <- [%{linked: false}, %{ai_usage_suspended: true}, %{agent_credits: false}] do
-        Platform.Chat.ReplyFailure.Dedupe.reset()
+        Dedupe.reset()
         GatewayStub.set(Map.merge(GatewayStub.linked(), state))
-        {space, _} = pending_message!(agent)
+        {space, message} = waiting_message!(agent)
 
-        conn = post_messages(build_conn(), key)
+        conn = post_messages(build_conn(), key, carrying(message))
         assert %{"error" => %{"type" => "permission_error"}} = json_response(conn, 403)
         assert calls() == []
         assert [%{metadata: %{"cause" => "agent_usage_off"}}] = notices(space)

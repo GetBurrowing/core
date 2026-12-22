@@ -32,9 +32,27 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   A refusal answers in Anthropic's error shape, `{"type": "error",
   "error": {"type": ..., "message": <plain line>}}`, for the harness, and
-  posts ONE system line in chat for the message the agent was answering
-  (`Platform.Chat.ReplyFailure.notify_pending/2`). The message is not
-  re-sent automatically.
+  posts one system line in chat under each message the refused call belongs
+  to (`Platform.Chat.ReplyFailure.notify_refused/4`, task 01a29c15). No
+  message is re-sent automatically.
+
+  WHICH MESSAGES. Every engine is handed a chat message inside
+  `<channel ... message_id="<uuid>" ...>` and sends that on, so the request
+  body names the messages the call is about. `read_all/2`, which every route's
+  body passes, collects those ids; the same rule then serves every route:
+
+    * the body was read: the waiting messages whose ids it carries. Older ids
+      in the conversation are harmless, as only a message still waiting for
+      this agent counts. A call that names none is the agent's own work and
+      tells nobody; a message queued behind it is told when its own turn is
+      refused;
+    * core refused before reading the body (`agent_paused`,
+      `agent_usage_off`): every message waiting for the agent, because none of
+      its calls can succeed until someone acts. The body is not read for this.
+
+  KNOWN LIMIT: when an engine compacts its conversation in the middle of a
+  turn and the tag is lost, that message is not matched. It falls to the
+  no-reply watchdog.
 
   ## Codex: the OpenAI Responses route (task 01a22e45 stage 3)
 
@@ -53,7 +71,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   `response.incomplete` usage (and an OpenRouter row's `usage.cost`) is
   tapped for the guard. A usage refusal (the gateway's 402 limit or
   credits, 503 provider outage, 404 not set up, or core's own pause and
-  usage-off checks) posts the same ONE chat line and answers Codex with a
+  usage-off checks) posts the same chat lines and answers Codex with a
   CLEAN, EMPTY turn (task 01a22e45 stage 5): HTTP 200, an SSE
   `response.created` then `response.completed` with no output and zero
   usage. An HTTP error made Codex 0.162.0 retry (5 requests) and then fail
@@ -116,6 +134,13 @@ defmodule PlatformWeb.AgentLlmRelayController do
     agent_paused: "This agent is paused for spending too fast. An admin can resume it.",
     agent_usage_off: "Agent usage is off for this install."
   }
+
+  # conn.private keys: the key check's result, and the ids of the chat
+  # messages the request body carried.
+  @agent :agent_llm_relay_agent
+  @carried :agent_llm_relay_carried
+
+  plug(:verify_key)
 
   @doc "The refusal table: gateway code -> {status, error type, chat cause}."
   def refusals, do: @refusals
@@ -302,16 +327,18 @@ defmodule PlatformWeb.AgentLlmRelayController do
     end
   end
 
-  # One refusal: the harness gets Anthropic's error shape, the person the
-  # agent was answering gets ONE system line (deduped by ReplyFailure).
+  # One refusal: the harness gets its route's answer, and each person whose
+  # message the call belongs to gets a system line (deduped by ReplyFailure).
   defp refuse(conn, agent, code, dialect \\ :anthropic, extra \\ %{}) do
     {status, type, cause} = Map.fetch!(@refusals, code)
-    Logger.info("[agent_llm_relay] refused #{code} agent=#{agent.id}")
+    scope = refusal_scope(conn)
+    details = fn -> Map.merge(notice_details(code), extra) end
+    told = ReplyFailure.notify_refused(agent.id, cause, details, scope)
 
-    _ =
-      ReplyFailure.notify_pending(agent.id, cause, fn ->
-        Map.merge(notice_details(code), extra)
-      end)
+    Logger.info(
+      "[agent_llm_relay] refused #{code} agent=#{agent.id} carried=#{carried_count(scope)} " <>
+        "lines=#{Enum.count(told, &match?({:ok, _}, &1))}"
+    )
 
     message = Map.fetch!(@messages, cause)
 
@@ -320,6 +347,19 @@ defmodule PlatformWeb.AgentLlmRelayController do
       :openai -> responses_refusal(conn, code)
     end
   end
+
+  # The messages the call carried once its body was read, even when there are
+  # none; else every waiting message (see the moduledoc). A refusal by
+  # `route/0` comes with the conn from before the body was read: also `:all`.
+  defp refusal_scope(conn) do
+    case conn.private do
+      %{@carried => ids} -> {:carried, ids}
+      _ -> :all
+    end
+  end
+
+  defp carried_count({:carried, ids}), do: length(ids)
+  defp carried_count(:all), do: "unread"
 
   # Codex's refusal answer: a well-formed, empty, completed turn (see the
   # moduledoc). The refusal itself reaches the person as the system line.
@@ -682,12 +722,17 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   # ── Helpers ───────────────────────────────────────────────────────────
 
+  # Checked once per call, for every action. Each action answers its own 401.
+  defp verify_key(conn, _opts), do: put_private(conn, @agent, check_key(conn))
+
+  defp authenticate(conn), do: conn.private[@agent] || :error
+
   # Which header carried the key is logged at debug, never the key: the
   # real Claude Code smoke (task 01a290c5 stage 3,
   # scripts/real-claude-channel-smoke.sh) asserts on this line that Claude
   # Code's metered calls arrive via `x-api-key` (ANTHROPIC_API_KEY), not a
   # Bearer (ANTHROPIC_AUTH_TOKEN).
-  defp authenticate(conn) do
+  defp check_key(conn) do
     {via, presented} =
       case {get_req_header(conn, "authorization"), get_req_header(conn, "x-api-key")} do
         {["Bearer " <> token | _], _} -> {"bearer", String.trim(token)}
@@ -757,8 +802,45 @@ defmodule PlatformWeb.AgentLlmRelayController do
   end
 
   defp finish(conn, acc) do
-    if IO.iodata_length(acc) > @max_body,
-      do: {:error, :too_large, conn},
-      else: {:ok, IO.iodata_to_binary(acc), conn}
+    if IO.iodata_length(acc) > @max_body do
+      {:error, :too_large, conn}
+    else
+      raw = IO.iodata_to_binary(acc)
+      {:ok, raw, note_carried(conn, raw)}
+    end
   end
+
+  # Remember which chat messages this call carries, for `refuse/5`, and that
+  # the model has now been given them.
+  defp note_carried(conn, raw) do
+    ids = carried_message_ids(raw)
+
+    with {:ok, agent} <- authenticate(conn),
+         do: ReplyFailure.note_carried(agent.id, ids)
+
+    put_private(conn, @carried, ids)
+  end
+
+  @id_attribute "message_id="
+
+  # The `message_id="<uuid>"` attributes in a request body. The body is JSON,
+  # so the opening quote may be escaped, at any depth. Whitespace must come
+  # before the name, which leaves out `in_reply_to_message_id=`; a JSON field
+  # `"message_id": ...` in a tool result has no `=`. A plain search with each
+  # id copied out: the body can be 32 MB, and must be neither scanned with a
+  # regex nor kept alive by a sub-binary.
+  defp carried_message_ids(raw) do
+    for {at, length} <- :binary.matches(raw, @id_attribute),
+        at > 0 and :binary.at(raw, at - 1) in ~c" \t\r\n",
+        {:ok, id} <- [quoted_uuid(binary_part(raw, at + length, byte_size(raw) - at - length))],
+        uniq: true,
+        do: id
+  end
+
+  defp quoted_uuid(<<?\\, rest::binary>>), do: quoted_uuid(rest)
+
+  defp quoted_uuid(<<?", id::binary-size(36), _::binary>>),
+    do: if(Platform.UUID.valid?(id), do: {:ok, :binary.copy(id)}, else: :error)
+
+  defp quoted_uuid(_rest), do: :error
 end
