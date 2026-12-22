@@ -1451,6 +1451,8 @@ describe("whether a Claude agent is signed in: Claude Code is asked (task 01a29d
       state: "running" as "running" | "starting" | "stopped" | "needs_login",
       launch: "launch-1",
       now: 1_000_000,
+      /** Runs once, inside the next wait between two asks. */
+      pause: null as (() => Promise<void>) | null,
       asks: [] as number[],
       reads: 0,
       statusArgvs: [] as string[][],
@@ -1476,7 +1478,12 @@ describe("whether a Claude agent is signed in: Claude Code is asked (task 01a29d
         return { agent_id: id, detail: null, files_applied: null, state: w.state, ...(w.state === "needs_login" ? { detail: "method", login: { step: "method" } } : {}) };
       },
       now: () => w.now,
-      sleep: async (ms) => void (w.now += ms),
+      sleep: async (ms) => {
+        w.now += ms;
+        const during = w.pause;
+        w.pause = null;
+        await during?.();
+      },
     };
     const auth: AuthDeps = {
       readEnv: () => o.env ?? SUB,
@@ -1758,6 +1765,24 @@ describe("whether a Claude agent is signed in: Claude Code is asked (task 01a29d
     await h.settle();
     expect(await h.state()).toBe("running");
     expect(h.w.asks.length).toBe(1);
+    // Whatever it says: nothing is concluded from it, and nothing logged.
+    const late = rig({ pane: TICKET });
+    late.w.next = [new Promise<Answer>((r) => (answer = r))];
+    await late.run(60_000);
+    await late.host.handleStart({ ...start });
+    answer(true);
+    await late.settle();
+    expect(late.w.asks.length).toBe(1);
+    expect(late.w.logs.filter((l) => l.includes("sign-in check"))).toEqual([]);
+  });
+
+  test("a late second ask is not made once the agent was started again", async () => {
+    const h = rig({ pane: TICKET, says: false });
+    // The start arrives during the 5 s between the two asks.
+    h.w.pause = () => h.host.handleStart({ ...start });
+    await h.tick();
+    expect(h.w.asks.length).toBe(1);
+    expect(await h.state()).toBe("running");
   });
 
   // --- check_auth
@@ -1948,7 +1973,10 @@ describe("the network block itself (nonet.ts, task 01a29d2c)", () => {
   });
 
   linux("no open connection is passed in: only stdin, stdout and stderr are open", async () => {
-    // fd 9 stands for a connection the caller left open; ls itself opens one more.
+    // bun closes what it inherits by itself, so the file is opened inside the process: a copy a program would get.
+    expect((await spawn([process.execPath, "run", at("nonet-open-file.ts"), "plain"])).out).toBe("open");
+    expect((await spawn([process.execPath, "run", at("nonet-open-file.ts")])).out.split("\n")).toEqual(["0", "1", "2", "3"]);
+    // And through the command line: fd 9 stands for a connection the caller left open; ls opens one more.
     const fds = async (...via: string[]) => (await spawn(["/bin/bash", "-c", 'exec 9</dev/null; exec "$@"', "bash", ...via, "/bin/ls", "/proc/self/fd"])).out.split("\n");
     expect(await fds()).toContain("9");
     expect(await fds(process.execPath, "run", NONET)).toEqual(["0", "1", "2", "3"]);

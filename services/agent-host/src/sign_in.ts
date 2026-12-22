@@ -234,7 +234,7 @@ export class SignIn {
       if (this.agents.get(agentId) !== a) return null;
       answer = await once();
     }
-    if (answer === null || this.agents.get(agentId) !== a) return null;
+    if (answer === null) return null;
     const was = a.held;
     a.held = !answer;
     if (a.held && !was) a.failed = a.failureShown;
