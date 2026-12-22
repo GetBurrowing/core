@@ -126,6 +126,36 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
   end
 
   @doc """
+  Why a `needs_login` agent needs one, in words, from the `detail` the host
+  reported (the login step burrow-cli read off the agent's pane), or nil
+  when the step adds nothing a person can act on (Codex's device login, an
+  unknown step, any other state).
+
+  A bare "Needs login" hid the one fact that separates "the sign-in did not
+  stick" from "Claude refused the account" (legacypie, 2026-12-22: a Team
+  account signed in, Burrow accepted it, and Claude Code came straight back
+  `auth_error`; finding out needed the host's journal). Every row, the
+  detail header and the sign-in page show this line.
+  """
+  @spec login_reason(map() | nil) :: String.t() | nil
+  def login_reason(%{state: :needs_login, detail: detail}), do: login_step_reason(detail)
+  def login_reason(_observed), do: nil
+
+  defp login_step_reason("auth_error"),
+    do:
+      "The sign-in worked but Claude refused the account when the agent started. " <>
+        "Check that this Claude plan or seat includes Claude Code, then sign in again."
+
+  defp login_step_reason("not_logged_in"),
+    do: "The agent started signed out: the last sign-in did not stick. Sign in again."
+
+  defp login_step_reason(step)
+       when step in ["login", "login_method", "login_url", "api_key_confirm"],
+       do: "The agent is waiting at Claude's sign-in screen."
+
+  defp login_step_reason(_step), do: nil
+
+  @doc """
   True when the running agent has not picked up a saved file. `AgentData`
   derives `:restart_to_apply?` with `Platform.Agents.NativeAgents.restart_to_apply?/2`
   (stored versions against the host's `files_applied`), so this stays pure.

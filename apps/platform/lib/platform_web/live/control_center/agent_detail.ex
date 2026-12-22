@@ -105,6 +105,13 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
               ]}
             />
             <AgentCard.status_tag :if={@native && @native.view.tag} tag={@native.view.tag} />
+            <span
+              :if={@native && @native[:login_reason]}
+              id="native-agent-login-reason"
+              class="text-xs text-base-content/70"
+            >
+              {@native.login_reason}
+            </span>
             <span class={agent_badge_class(@agent.status)}>
               {humanize_value(@agent.status)}
             </span>
