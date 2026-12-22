@@ -15,7 +15,7 @@ defmodule Platform.AgentHost.DeletedAgentsRetryTest do
 
   alias Platform.Accounts.User
   alias Platform.AgentHost
-  alias Platform.AgentHost.{DeletedAgents, Reconciler}
+  alias Platform.AgentHost.{DeletedAgents, Reconciler, State}
   alias Platform.Agents.{Agent, AgentRuntime, NativeAgents}
   alias Platform.Repo
   alias PlatformWeb.ControlCenter.AgentData
@@ -350,6 +350,86 @@ defmodule Platform.AgentHost.DeletedAgentsRetryTest do
       join_host!() |> inventory!([reported(agent.id, "running")])
 
       assert stops() == [agent.id]
+    end
+  end
+
+  # The host's channel on a web node, the reconciler and its table on the full
+  # node. This VM stands in for both: the peer is this node, and its answers
+  # come through `:role_peer_rpc`, so what the peer observed is not in the
+  # table here.
+  describe "on a web node whose reconciler runs on the full node" do
+    setup do
+      previous =
+        Map.new(
+          [:role, :cluster_peer, :role_peer_rpc],
+          &{&1, Application.fetch_env(:platform, &1)}
+        )
+
+      on_exit(fn ->
+        for {key, value} <- previous do
+          case value do
+            {:ok, v} -> Application.put_env(:platform, key, v)
+            :error -> Application.delete_env(:platform, key)
+          end
+        end
+      end)
+    end
+
+    defp web_node!(peer, rpc) do
+      Application.put_env(:platform, :role_peer_rpc, rpc)
+      Application.put_env(:platform, :cluster_peer, peer)
+      Application.put_env(:platform, :role, :web)
+    end
+
+    # A running agent whose stop was lost, seen by the peer and not here.
+    defp seen_by_the_peer!(owner) do
+      agent = native!(owner)
+      channel = join_host!() |> inventory!([reported(agent.id, "running")])
+      observed = State.all()
+      State.clear_agents()
+      lose_stop!(agent)
+      {agent, channel, observed}
+    end
+
+    test "the timer reads what the full node observed and stops the agent", %{owner: owner} do
+      {agent, channel, observed} = seen_by_the_peer!(owner)
+      assert State.all() == %{}
+      web_node!(node(), fn _node, State, :all, [], _timeout -> observed end)
+
+      tick!(channel)
+
+      assert stops() == [agent.id]
+    end
+
+    test "with the full node out of reach the timer stops nothing, and the next tick does", %{
+      owner: owner
+    } do
+      {agent, channel, observed} = seen_by_the_peer!(owner)
+      web_node!(node(), fn _, _, _, _, _ -> :erlang.error({:erpc, :noconnection}) end)
+
+      log = capture_log(fn -> tick!(channel) end)
+
+      assert log =~ "answering the default"
+      assert stops() == []
+      assert Process.alive?(channel.channel_pid)
+
+      web_node!(node(), fn _node, State, :all, [], _timeout -> observed end)
+      tick!(channel)
+      assert stops() == [agent.id]
+    end
+
+    test "a delete there goes through and is recorded when the full node is out of reach", %{
+      owner: owner
+    } do
+      agent = native!(owner)
+      channel = join_host!() |> inventory!([reported(agent.id, "running")])
+      web_node!(:unreachable@nowhere, fn _, _, _, _, _ -> :erlang.error({:erpc, :noconnection}) end)
+
+      assert :ok = AgentData.delete_agent(agent)
+
+      assert DeletedAgents.recorded?(agent.id)
+      settled(channel)
+      assert stops() == []
     end
   end
 
