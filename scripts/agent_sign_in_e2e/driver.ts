@@ -527,7 +527,8 @@ if (cases.includes(5)) {
   await core("start_credits", bea.id, "http://127.0.0.1:4997");
   check("a credits agent (ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL) runs", bea.credits && (await launched(bea.id, cAt)) && (await becomes(bea.id, "running", cAt, 60)) !== undefined, show(await now(bea.id)));
   await dm(pat, bea.id, words());
-  const failedTurn = await until("the 401 on its screen", 60, async () => /Please run \/login · API Error: 401/.test(await pane(bea.id)));
+  // With an API key Claude Code tries 10 times first, about 3 minutes.
+  const failedTurn = await until("the 401 on its screen", 300, async () => /Please run \/login · API Error: 401/.test(await pane(bea.id)));
   check("PRECONDITION its turn failed: its screen says to run /login, with the 401", failedTurn && creditsCalls > 0, `${creditsCalls} calls`);
   const c = await stays(bea.id, "running", 180);
   check("it stays running for 3 minutes", c.ok, c.seen);
