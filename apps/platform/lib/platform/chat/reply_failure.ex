@@ -71,7 +71,8 @@ defmodule Platform.Chat.ReplyFailure do
     * `needs_login` for an addressed delivery (task 01a27560 stage 2, below);
     * a refused model call (`usage_causes/0`) for an addressed delivery of a
       message A PERSON WROTE (task 01a29c15). Everyone who addressed the agent
-      gets the line under their own message, however soon after another.
+      gets the line under their own message, however soon after another. The
+      same holds for a FAILED model call (task 01a29c1b), whatever its cause.
 
   "Addressed" is the routing reason (`addressed_reason?/1`), not the kind of
   space: a DM, an @-mention, a reply to the agent, a post in a thread it
@@ -123,6 +124,16 @@ defmodule Platform.Chat.ReplyFailure do
   A REACTION ANSWERS TOO, on this path only: an agent often acknowledges a
   message with an emoji and no post. Its own live reaction on that very
   message counts; one it removed, or anybody else's, does not.
+
+  ## A failed model call (task 01a29c1b)
+
+  A refusal is final at the first try. A failure is not: Claude Code retries it,
+  and `Platform.Chat.ReplyFailure.FailedCalls` finds out when that is over.
+  `notify_failed_call/4` then posts the line, with the same records, the same
+  idea of ANSWERED and the same one claim per message as a refused call. Two
+  causes, both with their existing words: `gateway_provider_unavailable` when
+  the model service is at fault, else `unknown`. The provider's own text never
+  gets here.
 
   ## Declined chat (task 01a1b20f)
 
@@ -244,7 +255,7 @@ defmodule Platform.Chat.ReplyFailure do
       else
         cause = cause_for(agent, reason)
 
-        case claim(agent, message, cause, context) do
+        case claim(agent, message, cause, context, reason) do
           :ok -> post(agent, message, cause, detail(reason), usage_details(reason))
           :duplicate -> :deduped
         end
@@ -273,12 +284,15 @@ defmodule Platform.Chat.ReplyFailure do
 
   # Per message, or per agent window: the moduledoc's Dedupe section has the
   # rule and its reasons.
-  defp claim(%Agent{id: agent_id}, %Message{id: message_id} = message, cause, context) do
+  defp claim(%Agent{id: agent_id}, %Message{id: message_id} = message, cause, context, reason) do
     if voice_turn?(message) or
-         (addressed_reason?(context[:reason]) and per_message_cause?(cause, message)),
+         (addressed_reason?(context[:reason]) and per_message?(reason, cause, message)),
        do: Dedupe.claim_per_message(agent_id, message_id),
        else: Dedupe.claim(agent_id, message_id, dedupe_window_ms())
   end
+
+  defp per_message?({:failed_call, _, _}, _cause, message), do: from_person?(message)
+  defp per_message?(_reason, cause, message), do: per_message_cause?(cause, message)
 
   defp per_message_cause?(:needs_login, _message), do: true
   defp per_message_cause?(cause, message) when cause in @usage_causes, do: from_person?(message)
@@ -484,16 +498,7 @@ defmodule Platform.Chat.ReplyFailure do
   def notify_refused(agent_id, cause, details, scope)
       when is_binary(agent_id) and cause in @usage_causes and
              (is_map(details) or is_function(details, 0)) do
-    waiting =
-      for record <- Dedupe.take_waiting(agent_id, scope),
-          {:ok, agent, message} <- [still_waiting(agent_id, record)] do
-        %{
-          agent: agent,
-          message: message,
-          agent_participant_id: record.agent_participant_id,
-          reason: record.reason
-        }
-      end
+    waiting = take_unanswered(agent_id, scope)
 
     if waiting == [] do
       []
@@ -511,6 +516,54 @@ defmodule Platform.Chat.ReplyFailure do
   end
 
   def notify_refused(_agent_id, _cause, _details, _scope), do: []
+
+  @doc """
+  Post the notice for each of `message_ids` that still waits for `agent_id`,
+  whose model call failed for good (`Platform.Chat.ReplyFailure.FailedCalls`).
+  Consumes the records, as `notify_refused/4` does. `details` holds our own code
+  and the provider's name, never the provider's text. Never raises.
+  """
+  @spec notify_failed_call(binary(), cause(), map(), [binary()]) ::
+          [{:ok, Message.t()} | :deduped | :skipped | {:error, term()}]
+  def notify_failed_call(agent_id, cause, details, message_ids)
+      when is_binary(agent_id) and cause in @causes and is_map(details) and is_list(message_ids) do
+    for context <- take_unanswered(agent_id, {:carried, message_ids}),
+        do: notify(context, {:failed_call, cause, details})
+  rescue
+    error ->
+      Logger.warning(
+        "[ReplyFailure] notify_failed_call failed for agent=#{agent_id}: #{Exception.message(error)}"
+      )
+
+      []
+  end
+
+  @doc """
+  Those of `message_ids` that wait for `agent_id` and that it has not answered,
+  by the rule for model calls (see the moduledoc). Consumes nothing, never raises.
+  """
+  @spec still_waiting_ids(binary(), [binary()]) :: [binary()]
+  def still_waiting_ids(agent_id, message_ids) when is_binary(agent_id) do
+    for record <- Dedupe.waiting(agent_id, message_ids),
+        {:ok, _agent, _message} <- [still_waiting(agent_id, record)],
+        do: record.message_id
+  rescue
+    # The table is gone while its owner restarts.
+    ArgumentError -> []
+  end
+
+  # The contexts for `notify/2`. The records are consumed, answered or not.
+  defp take_unanswered(agent_id, scope) do
+    for record <- Dedupe.take_waiting(agent_id, scope),
+        {:ok, agent, message} <- [still_waiting(agent_id, record)] do
+      %{
+        agent: agent,
+        message: message,
+        agent_participant_id: record.agent_participant_id,
+        reason: record.reason
+      }
+    end
+  end
 
   # One message whose lookup fails must not lose the others their line.
   defp still_waiting(agent_id, %{message_id: message_id, seen_at: seen_at}) do
@@ -901,6 +954,9 @@ defmodule Platform.Chat.ReplyFailure do
   # host observes (the agent itself is running fine).
   def cause_for(%Agent{}, {:usage, cause, _details}) when cause in @usage_causes, do: cause
 
+  # The same for a failed one, `:unknown` included.
+  def cause_for(%Agent{}, {:failed_call, cause, _details}) when cause in @causes, do: cause
+
   def cause_for(%Agent{} = agent, reason) do
     case observed_cause(agent) do
       nil -> fallback_cause(agent, reason)
@@ -999,10 +1055,12 @@ defmodule Platform.Chat.ReplyFailure do
   defp detail(:no_response), do: "no_response"
   defp detail(:auth_rejected), do: "auth_rejected"
   defp detail({:usage, _cause, _details}), do: "llm_relay"
+  defp detail({:failed_call, _cause, _details}), do: "llm_relay"
   defp detail(_reason), do: nil
 
-  defp usage_details({:usage, _cause, details}) when is_map(details) and details != %{},
-    do: details
+  defp usage_details({kind, _cause, details})
+       when kind in [:usage, :failed_call] and is_map(details) and details != %{},
+       do: details
 
   defp usage_details(_reason), do: nil
 

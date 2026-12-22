@@ -233,6 +233,19 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
   end
 
   @doc """
+  `agent_id`'s live waiting records among `message_ids`, left where they are.
+  One keyed lookup per id, like `mark_seen/3`: it runs on every model call.
+  """
+  @spec waiting(binary(), [binary()], integer()) :: [waiting()]
+  def waiting(agent_id, message_ids, now_ms \\ System.monotonic_time(:millisecond))
+      when is_binary(agent_id) and is_list(message_ids) do
+    for message_id <- message_ids,
+        {_key, expires_at, info} <- :ets.lookup(@table, {:waiting, agent_id, message_id}),
+        expires_at > now_ms,
+        do: info
+  end
+
+  @doc """
   Remove and return `agent_id`'s live waiting records, newest message first:
   those of `{:carried, message_ids}`, or `:all` of them (which scans the
   table). Each record is removed with `:ets.take/2`, so of two concurrent
