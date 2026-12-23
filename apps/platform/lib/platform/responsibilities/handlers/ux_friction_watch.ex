@@ -47,6 +47,18 @@ defmodule Platform.Responsibilities.Handlers.UxFrictionWatch do
   `Platform.People.Appearances.collect/3` reads. Details in
   `Platform.Ux.FrictionWatch`.
 
+  ## The classifier agent (task 01a29fec)
+
+  The designer is native and has no model endpoint. `gather_context/2`
+  reads the classifier the `"ux.friction_classify"` override names
+  (`Platform.Ux.FrictionClassifier.configured/0`, UNCHECKED) and passes it
+  as `classifier_agent:`; `FrictionWatch.run/2` holds the one check, so a
+  native or endpoint-less classifier is reported with its own reason. The
+  designer stays the agent for the watch's scope, the digest and the
+  morning review. The summary log line carries
+  `classifier=<ok|unset|not_external|no_endpoint>`, and a pass with no
+  usable classifier also logs a warning naming the reason.
+
   ## Threshold and variants
 
   `grouping_threshold`, `min_occurrences` and the prompt directive come from
@@ -60,6 +72,7 @@ defmodule Platform.Responsibilities.Handlers.UxFrictionWatch do
   alias Platform.Responsibilities.Responsibility
   alias Platform.Roles
   alias Platform.Ux.Digest
+  alias Platform.Ux.FrictionClassifier
   alias Platform.Ux.FrictionWatch
   alias Platform.Ux.MorningReview
 
@@ -111,7 +124,9 @@ defmodule Platform.Responsibilities.Handlers.UxFrictionWatch do
     agent = safe_assignee()
     opts = run_opts(ctx, row)
     started_at = DateTime.utc_now()
-    {:ok, summary} = FrictionWatch.run(agent, opts)
+    classifier = FrictionClassifier.configured()
+    {:ok, summary} = FrictionWatch.run(agent, [{:classifier_agent, classifier} | opts])
+    warn_no_classifier(summary)
     digest = maybe_digest(agent, ctx, opts)
     morning = maybe_morning_review(agent, ctx, row, opts, started_at)
 
@@ -119,7 +134,8 @@ defmodule Platform.Responsibilities.Handlers.UxFrictionWatch do
       "[ux.friction_watch] status=#{summary.status} signals=#{summary.signals} " <>
         "created=#{length(summary.created)} deduped=#{length(summary.deduped)} " <>
         "below_threshold=#{length(summary.below_threshold)} failed=#{length(summary.failed)} " <>
-        "digest=#{digest_tag(digest)} morning_review=#{morning_tag(morning)}"
+        "digest=#{digest_tag(digest)} morning_review=#{morning_tag(morning)} " <>
+        "classifier=#{classifier_tag(classifier)}"
     )
 
     {:handled, summary |> Map.put(:digest, digest) |> Map.put(:morning_review, morning)}
@@ -200,6 +216,27 @@ defmodule Platform.Responsibilities.Handlers.UxFrictionWatch do
       _ -> nil
     end
   end
+
+  # The same check `FrictionWatch.run/2` applies, so the tag and the
+  # summary's `classifier_reason` agree. Never an agent name, model or URL.
+  defp classifier_tag(classifier) do
+    case FrictionClassifier.check(classifier) do
+      {:ok, _} -> "ok"
+      {:error, reason} -> Atom.to_string(reason)
+    end
+  end
+
+  # A pass without a classifier makes no model call and files nothing, so it
+  # is a warning, not a routine info line (nobody read the status before).
+  defp warn_no_classifier(%{status: :no_classifier} = summary) do
+    Logger.warning(
+      "[ux.friction_watch] status=no_classifier classifier_reason=#{summary.classifier_reason} " <>
+        "signals=#{summary.signals}: no model call made; " <>
+        "set the #{FrictionClassifier.key()} override to an external agent"
+    )
+  end
+
+  defp warn_no_classifier(_summary), do: :ok
 
   defp safe_assignee do
     Roles.assignee_for(@key)

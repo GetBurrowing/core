@@ -11,6 +11,7 @@ defmodule PlatformWeb.UxDevFixtureTest do
   alias Platform.Accounts.User
   alias Platform.Repo
   alias PlatformWeb.UxDevFixture
+  alias PlatformWeb.UxDevFixtureProvider
 
   setup do
     previous = Application.get_env(:platform, :ux_friction_watch_provider)
@@ -84,5 +85,40 @@ defmodule PlatformWeb.UxDevFixtureTest do
     assert message.content =~ "1 decision sent to an inbox this week."
     assert [item] = status.inbox_items
     refute item.source_id == fyi.id
+  end
+
+  # Task 01a29fec stage 2 (d): the call goes through the seeded classifier's
+  # endpoint. The expected opts are LITERALS, not read back from the seed.
+  test "a fire calls the model with the seeded classifier's model and base_url", %{
+    user: user,
+    rig: rig
+  } do
+    assert is_binary(rig.classifier_agent_id)
+    assert Platform.Roles.assignee_for("ux.friction_classify").id == rig.classifier_agent_id
+    assert UxDevFixtureProvider.calls() == 0
+
+    assert {:ok, %{outcome: outcome}} = UxDevFixture.fire(user.id, nil)
+    assert outcome == inspect({:ok, :handled})
+
+    assert UxDevFixtureProvider.last_opts() == [
+             model: "ux-fixture-classifier",
+             base_url: "http://ux-fixture-classifier.test"
+           ]
+
+    assert UxDevFixtureProvider.calls() == 1
+
+    status = UxDevFixture.status(user.id)
+    assert status.classifier_agent_id == rig.classifier_agent_id
+    assert status.provider_calls == 1
+    assert [%{kind: "decision"}] = Enum.filter(status.findings, &(&1.kind == "decision"))
+  end
+
+  test "with the setting cleared a fire makes no provider call", %{user: user} do
+    :ok = Platform.Ux.FrictionClassifier.clear()
+
+    assert {:ok, _} = UxDevFixture.fire(user.id, nil)
+    assert UxDevFixtureProvider.calls() == 0
+    assert UxDevFixtureProvider.last_opts() == nil
+    assert UxDevFixture.status(user.id).findings == []
   end
 end
