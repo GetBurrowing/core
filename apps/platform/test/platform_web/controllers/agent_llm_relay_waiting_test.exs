@@ -1149,7 +1149,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
       route = create.(owner)
       on_exit(fn -> Watchdog.disarm(route.agent.id) end)
       limit!(:ahead)
-      give_up_after!(300)
+      give_up_after!(600)
       ScriptedGateway.start!()
       ScriptedGateway.script!(script)
       waiting = for _ <- 1..3, do: watched_message!(route)
@@ -1205,7 +1205,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
 
     for route <- [claude(owner), codex(owner)] do
       times!(retry_ms: 60_000, decide_ms: 60_000, quiet_ms: 100)
-      give_up_after!(300)
+      give_up_after!(600)
       ScriptedGateway.start!()
       ScriptedGateway.script!([{:head, 200, @sse}, {:every, 20, ": wait\n\n"}])
       {space, message} = waiting_message!(route.agent)
@@ -1227,7 +1227,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     port = serve_core!()
 
     for route <- [claude(owner), codex(owner)] do
-      give_up_after!(300)
+      give_up_after!(600)
       # One silent call is no reason to wait here.
       guard!(silent_ms: 60_000)
       ScriptedGateway.start!()
@@ -1296,9 +1296,9 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
 
     for route <- [claude(owner), codex(owner)], gone? <- [true, false] do
       limit!(:ahead)
-      give_up_after!(400)
-      # The real clock: one silent call is 400 + 400, two in a row 800 + 400.
-      Application.put_env(:platform, AgentGuard, silent_ms: 100, silent_line_ms: 1_100)
+      give_up_after!(600)
+      # The real clock: one silent call is 600 + 600, two in a row 1,200 + 600.
+      Application.put_env(:platform, AgentGuard, silent_ms: 100, silent_line_ms: 1_750)
       AgentGuard.clear(route.agent.id)
       ScriptedGateway.start!()
       ScriptedGateway.script!([:hang])

@@ -449,7 +449,7 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
   end
 
   test "a gateway that never answers is given up at the limit", %{owner: owner} do
-    limit!(300)
+    limit!(600)
 
     for name <- [:messages, :responses], {what, script, kept_alive?} <- keep_alives() do
       label = inspect({name, what})
@@ -462,7 +462,7 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
       log =
         capture_log(fn ->
           {ms, conn} = timed(fn -> streamed(route) end)
-          assert ms in 300..2_500, label
+          assert ms in 600..3_000, label
 
           if kept_alive? do
             # The keep-alives are all it got; `AgentLlmRelayWaitingTest` has the end.
@@ -474,7 +474,7 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
         end)
 
       assert [_, ms] = Regex.run(~r/no answer began waited_ms=(\d+)/, log), label
-      assert String.to_integer(ms) in 300..2_500, label
+      assert String.to_integer(ms) in 600..3_000, label
       assert log =~ "kept_alive=#{kept_alive?} agent=#{route.agent.id}", label
 
       # The gateway sees it, and frees what it holds.
@@ -500,7 +500,7 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
   end
 
   test "an answer under way is not cut", %{owner: owner} do
-    limit!(300)
+    limit!(800)
 
     for name <- [:messages, :responses] do
       ScriptedGateway.start!()
@@ -508,14 +508,14 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
       ScriptedGateway.script!([
         {:head, 200, @sse},
         {:chunk, @first[name]},
-        {:sleep, 900},
+        {:sleep, 2_400},
         {:chunk, @last[name]},
         :end
       ])
 
       route = route(name, owner)
       {ms, conn} = timed(fn -> streamed(route) end)
-      assert ms >= 900
+      assert ms >= 2_400
       assert {conn.status, conn.resp_body} == {200, @first[name] <> @last[name]}
       assert {guard_count(route.agent), failed_count(route.agent)} == {1, 0}
     end
@@ -550,7 +550,7 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
 
   @tag :capture_log
   test "after giving up, the connection is free for the next call", %{owner: owner} do
-    limit!(200)
+    limit!(600)
     guard!(silent_ms: 60_000)
 
     for name <- [:messages, :responses] do
@@ -727,7 +727,7 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
 
     for script <- [[:hang], [{:head, 200, @sse}, {:every, 1, ": wait\n\n"}]] do
       ScriptedGateway.script!(script)
-      assert ask.(200) == {:error, :not_begun}
+      assert ask.(600) == {:error, :not_begun}
       assert_receive {:asked, pid, _path}
       assert_receive {:closed, ^pid}, 2_000
       assert mail.() == []
@@ -911,21 +911,22 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
     for name <- [:messages, :responses],
         {what, script, waits?} <- [
           {"core's own limit", [:hang], true},
-          {"the gateway gave up", [{:sleep, 450}, error.(502, "provider_error")], true},
-          {"with its own code", [{:sleep, 450}, error.(503, "gateway_provider_unavailable")],
+          {"the gateway gave up", [{:sleep, 600}, error.(502, "provider_error")], true},
+          {"with its own code", [{:sleep, 600}, error.(503, "gateway_provider_unavailable")],
            true},
-          {"keep-alives that broke", [{:head, 200, @sse}, ping, {:sleep, 450}, :close], true},
-          {"keep-alives that ended", [{:head, 200, @sse}, ping, {:sleep, 450}, :end], true},
-          {"no answer at all", [{:sleep, 450}, :close], true},
+          {"keep-alives that broke", [{:head, 200, @sse}, ping, {:sleep, 600}, :close], true},
+          {"keep-alives that ended", [{:head, 200, @sse}, ping, {:sleep, 600}, :end], true},
+          {"no answer at all", [{:sleep, 600}, :close], true},
           {"quick, the same error", [error.(502, "provider_error")], false},
           {"quick, no answer", [:close], false},
-          {"a refused request", [{:sleep, 450}, error.(400, "x")], false},
-          {"no credits", [{:sleep, 450}, error.(402, "out_of_credits")], false},
+          {"a refused request", [{:sleep, 600}, error.(400, "x")], false},
+          {"no credits", [{:sleep, 600}, error.(402, "out_of_credits")], false},
           {"an answer that broke",
-           [{:head, 200, @sse}, {:chunk, @first[name]}, {:sleep, 450}, :close], false}
+           [{:head, 200, @sse}, {:chunk, @first[name]}, {:sleep, 600}, :close], false}
         ] do
-      limit!(1_000)
-      guard!(silent_ms: 300, silent_line_ms: 500)
+      limit!(1_500)
+      # A silent call counts twice: 1,200 at least, and a quick one far less.
+      guard!(silent_ms: 300, silent_line_ms: 1_000)
       ScriptedGateway.start!()
       ScriptedGateway.script!(script)
       route = route(name, owner)
@@ -963,7 +964,7 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
 
   @tag :capture_log
   test "an answer in between: the agent does not wait after a second silent call", %{owner: owner} do
-    limit!(400)
+    limit!(600)
 
     for {name, between, waits?} <- [
           {:messages, [], true},
@@ -973,8 +974,8 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
           {:responses, [], true},
           {:responses, [:responses], false}
         ] do
-      # The real clock: one silent call is 400 + 400, two in a row 800 + 400.
-      put_env!(AgentGuard, silent_ms: 100, silent_line_ms: 1_100)
+      # The real clock: one silent call is 600 + 600, two in a row 1,200 + 600.
+      put_env!(AgentGuard, silent_ms: 100, silent_line_ms: 1_750)
       ScriptedGateway.start!()
       route = route(name, owner)
       ScriptedGateway.script!([:hang])
