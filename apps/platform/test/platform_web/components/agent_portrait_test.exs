@@ -38,6 +38,17 @@ defmodule PlatformWeb.AgentPortraitTest do
     assert attr(html, ".ba-por", "data-portrait") == ["orbit"]
   end
 
+  test "an agent without a colour, or with an unknown one, has the default slot" do
+    for color <- [nil, "", "plaid"] do
+      html = render(%{agent: %Agent{name: "Lark", color: color}})
+      assert attr(html, ".ba-por", "data-agent-slot") == ["blue"]
+    end
+
+    # A colour given beside the agent still wins.
+    html = render(%{agent: %Agent{name: "Lark"}, color: "teal"})
+    assert attr(html, ".ba-por", "data-agent-slot") == ["teal"]
+  end
+
   test "an uploaded image wins over the generated face" do
     agent = %Agent{
       name: "Lark",

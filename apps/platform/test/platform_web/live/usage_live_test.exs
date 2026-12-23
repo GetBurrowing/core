@@ -222,7 +222,12 @@ defmodule PlatformWeb.UsageLiveTest do
   #   * one row per unknown ref -> T4;
   #   * Total always shown -> T5;
   #   * no role check -> T6;
-  #   * api_key on a failed read -> T7.
+  #   * api_key on a failed read -> T7;
+  #   * the read in the page's own process -> L2;
+  #   * the first render asks too -> L1;
+  #   * one call after the other -> L1;
+  #   * Retry while loading asks again -> L3;
+  #   * a face without a slot -> the colour case.
   describe "on Burrow credits" do
     import Platform.AgentUsageFixtures, only: [link!: 0, link!: 1]
 
@@ -286,6 +291,12 @@ defmodule PlatformWeb.UsageLiveTest do
       end)
     end
 
+    # The page once its figures are there, and all of its HTML.
+    defp loaded(conn) do
+      {:ok, view, _html} = live(conn, ~p"/control/usage")
+      {view, render_async(view, 5_000)}
+    end
+
     # The page alone; the shell around it is not this page's.
     defp page(view), do: view |> element("#credits-usage") |> render()
 
@@ -326,7 +337,7 @@ defmodule PlatformWeb.UsageLiveTest do
 
       link!()
       gateway!(@prepaid, a_month!())
-      {:ok, view, html} = live(admin_conn(), ~p"/control/usage")
+      {view, html} = loaded(admin_conn())
       refute html =~ "Cost"
       refute html =~ "Usage Analytics"
       refute page(view) =~ "$"
@@ -334,7 +345,7 @@ defmodule PlatformWeb.UsageLiveTest do
 
     test "T3: credits mode asks Analytics nothing" do
       create_usage_event()
-      open = fn -> {:ok, _view, _html} = live(admin_conn(), ~p"/control/usage") end
+      open = fn -> loaded(admin_conn()) end
 
       # The control: the same probe sees the dollar page's queries.
       assert analytics_queries(open) != []
@@ -347,7 +358,7 @@ defmodule PlatformWeb.UsageLiveTest do
     test "T4: rows, transcription and removed agents add up to Total" do
       link!()
       gateway!(@prepaid, a_month!())
-      {:ok, view, html} = live(admin_conn(), ~p"/control/usage")
+      {view, html} = loaded(admin_conn())
 
       assert rows(html) == [
                ["Used this month", "Credits", "Calls"],
@@ -374,7 +385,7 @@ defmodule PlatformWeb.UsageLiveTest do
         usage([used(ada.id, 6, 1), used(bo.id, 5, 1)], 4, 11)
       )
 
-      {:ok, view, html} = live(admin_conn(), ~p"/control/usage")
+      {view, html} = loaded(admin_conn())
 
       assert rows(html) == [
                ["Used this month", "Credits", "Calls"],
@@ -396,7 +407,7 @@ defmodule PlatformWeb.UsageLiveTest do
         | "by_kind" => %{"transcription" => 5_000, "messages" => 15_001}
       })
 
-      {:ok, view, html} = live(admin_conn(), ~p"/control/usage")
+      {view, html} = loaded(admin_conn())
 
       assert ["Agent A", "12.40", "31"] in rows(html)
       refute page(view) =~ "Total"
@@ -405,7 +416,7 @@ defmodule PlatformWeb.UsageLiveTest do
     test "T6: a member sees no figure", %{conn: conn} do
       link!()
       gateway!(@prepaid, a_month!())
-      {:ok, view, _html} = live(authenticated_conn(conn), ~p"/control/usage")
+      {view, _html} = loaded(authenticated_conn(conn))
 
       assert page(view) =~ "Ask an admin about credits."
       assert page(view) =~ @only
@@ -426,7 +437,7 @@ defmodule PlatformWeb.UsageLiveTest do
       for break <- [no_token, down, no_balance, no_kinds] do
         link!(%{billing_mode: "prepaid"})
         break.()
-        {:ok, view, html} = live(admin_conn(), ~p"/control/usage")
+        {view, html} = loaded(admin_conn())
 
         assert view |> element("[data-role=credits-unavailable]") |> render() =~
                  "Your balance can&#39;t be loaded right now."
@@ -438,17 +449,122 @@ defmodule PlatformWeb.UsageLiveTest do
         refute page(view) =~ "$"
       end
 
-      {:ok, view, _html} = live(admin_conn(), ~p"/control/usage")
+      {view, _html} = loaded(admin_conn())
       gateway!(@prepaid, month)
       view |> element("button", "Retry") |> render_click()
+      render_async(view, 5_000)
       assert view |> element("[data-role=credits-figure]") |> render() =~ "38.60 credits left"
       refute has_element?(view, "[data-role=credits-unavailable]")
+    end
+
+    # A gateway that answers when told to: each request says it is there and
+    # waits for `:answer`, or for `:time_out`, which is what the client's own
+    # 5 seconds end in.
+    defp held_gateway!(balance, usage) do
+      test_pid = self()
+
+      Req.Test.stub(AgentUsage, fn conn ->
+        name = Path.basename(conn.request_path)
+        send(test_pid, {:asked, name, self()})
+
+        receive do
+          :answer -> Req.Test.json(conn, if(name == "usage", do: usage, else: balance))
+          :time_out -> Req.Test.transport_error(conn, :timeout)
+        end
+      end)
+    end
+
+    defp both_asked do
+      assert_receive {:asked, one, first}, 2_000
+      assert_receive {:asked, two, second}, 2_000
+      assert Enum.sort([one, two]) == ["balance", "usage"]
+      [first, second]
+    end
+
+    test "L1: the first render asks the gateway nothing; connecting asks once, both calls at a time" do
+      link!()
+      held_gateway!(@prepaid, a_month!())
+
+      html = admin_conn() |> get(~p"/control/usage") |> html_response(200)
+      assert html =~ "Loading credits…"
+      refute_receive {:asked, _, _}, 100
+
+      {:ok, view, _html} = live(admin_conn(), ~p"/control/usage")
+      # Neither has been answered yet, so neither waits for the other.
+      asked = both_asked()
+      refute_receive {:asked, _, _}, 100
+      Enum.each(asked, &send(&1, :answer))
+      assert render_async(view, 2_000) =~ "38.60 credits left"
+      refute_receive {:asked, _, _}, 100
+    end
+
+    test "L2: with a gateway that never answers the page works at once, and shows no figure" do
+      link!(%{billing_mode: "prepaid"})
+      held_gateway!(@prepaid, a_month!())
+      {:ok, view, _html} = live(admin_conn(), ~p"/control/usage")
+      asked = both_asked()
+
+      # It answers while both calls hang, so it isn't the page that waits.
+      assert has_element?(view, "#credits-usage[data-status=loading]", "Loading credits…")
+      assert page(view) =~ @only
+      refute page(view) =~ "No credits used this month."
+      refute page(view) =~ "can&#39;t be loaded"
+      refute has_element?(view, "[data-role=credits-figure]")
+      refute has_element?(view, "#credits-used")
+
+      Enum.each(asked, &send(&1, :time_out))
+      render_async(view, 2_000)
+      assert page(view) =~ "Your balance can&#39;t be loaded right now."
+      refute page(view) =~ "Loading credits"
+    end
+
+    test "L3: Retry reacts at once and asks once, however often it is pressed" do
+      link!()
+      Req.Test.stub(AgentUsage, &Plug.Conn.send_resp(&1, 503, "{}"))
+      {view, _html} = loaded(admin_conn())
+
+      held_gateway!(@prepaid, a_month!())
+      html = view |> element("button", "Retry") |> render_click()
+      assert html =~ "Loading credits…"
+      refute has_element?(view, "button", "Retry")
+      for _ <- 1..3, do: render_click(view, "credits_retry", %{})
+
+      asked = both_asked()
+      refute_receive {:asked, _, _}, 100
+      Enum.each(asked, &send(&1, :answer))
+      assert render_async(view, 2_000) =~ "38.60 credits left"
+
+      # With the figures there, a late press changes nothing.
+      render_click(view, "credits_retry", %{})
+      refute_receive {:asked, _, _}, 100
+    end
+
+    test "L4: closing the page while it loads ends both calls" do
+      link!()
+      held_gateway!(@prepaid, a_month!())
+      {:ok, view, _html} = live(admin_conn(), ~p"/control/usage")
+      refs = for pid <- both_asked(), do: Process.monitor(pid)
+
+      GenServer.stop(view.pid)
+      for ref <- refs, do: assert_receive({:DOWN, ^ref, :process, _, _}, 2_000)
+    end
+
+    test "an agent without a colour has the first slot's face; a long name breaks; calls are grouped" do
+      agent = create_agent(%{name: String.duplicate("w", 54)})
+      assert agent.color == nil
+      link!()
+      gateway!(@prepaid, usage([used(agent.id, 1_234_567_890, 41_234)], 0, 1_234_567_890))
+      {view, html} = loaded(admin_conn())
+
+      assert has_element?(view, "#credits-used .ba-por[data-agent-slot=blue]")
+      assert has_element?(view, "#credits-used th .wrap-anywhere", agent.name)
+      assert [agent.name, "1,234,567.89", "41,234"] in rows(html)
     end
 
     test "nothing used: one line under the figure and no table" do
       link!()
       gateway!(%{@prepaid | "balance_millicredits" => 50_000}, usage([], 0, 0))
-      {:ok, view, _html} = live(admin_conn(), ~p"/control/usage")
+      {view, _html} = loaded(admin_conn())
 
       assert view |> element("[data-role=credits-figure]") |> render() =~ "50 credits left"
       assert page(view) =~ "No credits used this month."
@@ -459,7 +575,7 @@ defmodule PlatformWeb.UsageLiveTest do
     test "postpaid: the admin panel's figure and caption, not a balance" do
       link!()
       gateway!(@postpaid, a_month!())
-      {:ok, view, _html} = live(admin_conn(), ~p"/control/usage")
+      {view, _html} = loaded(admin_conn())
 
       figure = view |> element("[data-role=credits-figure]") |> render()
       assert figure =~ "12.40 credits"
