@@ -569,7 +569,6 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
   test "a call that waited for a connection when another was given up gets it at once", %{
     owner: owner
   } do
-    limit!(600)
     guard!(silent_ms: 60_000)
     report_queue!()
     json = {:whole, 200, "application/json", "{}"}
@@ -584,11 +583,13 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
       ScriptedGateway.start!(AgentLlmRelayPool.options(size: 1))
       ScriptedGateway.script!(first)
       [one, two] = for _ <- 1..2, do: route(name, owner)
+      limit!(600)
       given_up = Task.async(fn -> streamed(one).status end)
       queued!(one)
       assert_receive {:asked, _pid, _path}, 5_000
 
       ScriptedGateway.script!([json])
+      limit!(20_000)
       waiting = Task.async(fn -> timed(fn -> streamed(two).status end) end)
       queued!(two)
       assert Task.await(given_up) == status
