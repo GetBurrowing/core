@@ -24,6 +24,8 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
     * the limit also after the beginning -> "an answer under way" goes red;
     * the limit for every call -> "an answer that is not streamed" goes red;
     * no kill of the task -> "after giving up" goes red;
+    * wait for a connection in one go -> "a call that waited for a connection when
+      another was given up" goes red;
     * leave the task's messages -> "nothing of the task stays" goes red;
     * no link to the task -> "a killed request process" goes red;
     * ignore `answer_start_ms`, or no upper limit for Codex -> "how long core waits"
@@ -566,7 +568,7 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
   # `nimble_pool` 1.1.0 frees the place of a caller that died, but does not look at who
   # waits for one: only the end of another call, or a new call, does that.
   @tag :capture_log
-  test "a call that waited for a connection when another was given up gets it at once", %{
+  test "a call that waited for a connection when another was given up gets it", %{
     owner: owner
   } do
     guard!(silent_ms: 60_000)
@@ -594,8 +596,104 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
       queued!(two)
       assert Task.await(given_up) == status
       assert {ms, 200} = Task.await(waiting, 10_000)
-      assert ms < 2_000, inspect({name, first, ms})
+      # Of its 5 seconds, it waited for the first call and then one turn at most.
+      assert ms < 3_000, inspect({name, first, ms})
       assert_receive {:asked, _pid, _path}
+    end
+  end
+
+  test "a turn that ends just when a connection comes free: nothing is sent twice, no place lost" do
+    # Answers as long as a turn, and three callers for each connection.
+    put_env!(AgentLlmRelayPool, turn_ms: 10)
+    url = ScriptedGateway.start!()
+    ScriptedGateway.script!([{:sleep, 10}, {:whole, 200, "application/json", "{}"}])
+    req = Req.new([retry: false] ++ AgentLlmRelayPool.options(size: 2))
+    ask = fn -> AgentLlmRelayPool.post(req, url: url, body: "{}", into: &{:cont, add(&1, &2)}) end
+
+    test_pid = self()
+    id = {__MODULE__, make_ref()}
+    note = fn _, _, _, _ -> send(test_pid, :turn_over) end
+    :ok = :telemetry.attach(id, [:finch, :queue, :exception], note, nil)
+    on_exit(fn -> :telemetry.detach(id) end)
+
+    1..6
+    |> Enum.map(fn _ -> Task.async(fn -> for _ <- 1..100, do: ask.() end) end)
+    |> Task.await_many(60_000)
+    |> List.flatten()
+    |> Enum.each(&assert({:ok, %{status: 200}} = &1))
+
+    assert received(:turn_over) > 100
+    assert received(:asked) == 600
+
+    # Both places are there, and no third.
+    ScriptedGateway.script!([:hang])
+    held = for _ <- 1..2, do: Task.async(ask)
+    for _ <- held, do: assert_receive({:asked, _pid, _path}, 5_000)
+    third = Task.async(ask)
+    refute_receive {:asked, _pid, _path}, 300
+    for task <- [third | held], do: Task.shutdown(task, :brutal_kill)
+  end
+
+  defp add({:data, data}, acc), do: add_piece(acc, data)
+
+  defp received(what, count \\ 0) do
+    receive do
+      ^what -> received(what, count + 1)
+      message when elem(message, 0) == what -> received(what, count + 1)
+    after
+      0 -> count
+    end
+  end
+
+  test "a full pool ends after 5 seconds in all, with one line and one failed call", %{
+    owner: owner
+  } do
+    for name <- [:messages, :responses] do
+      :ets.match_delete(AgentGuard, {{:logged, :_, :_}, :_})
+      holding_gateway!(AgentLlmRelayPool.options(size: 1))
+      [held] = hold!(route(:messages, owner), 1)
+      route = route(name, owner)
+
+      log =
+        capture_log(fn ->
+          assert {ms, %{status: 502}} = timed(fn -> streamed(route) end)
+          assert ms in 5_000..6_500
+        end)
+
+      assert [_, _] = String.split(log, "pool full: all 1 connections")
+      assert log =~ "stayed busy for 5000 ms"
+      assert {guard_count(route.agent), failed_count(route.agent)} == {0, 1}
+      release!(held)
+    end
+  end
+
+  test "a request process killed while it waits for a connection asks no more", %{owner: owner} do
+    put_env!(AgentLlmRelayPool, turn_ms: 50)
+    report_queue!()
+
+    for name <- [:messages, :responses] do
+      holding_gateway!(AgentLlmRelayPool.options(size: 1))
+      [held] = hold!(route(:messages, owner), 1)
+      route = route(name, owner)
+      test_pid = self()
+
+      request =
+        spawn(fn ->
+          Process.put(:"$callers", [test_pid])
+          streamed(route)
+        end)
+
+      # In its second turn.
+      for _ <- 1..2, do: queued!(route)
+      Process.exit(request, :kill)
+      release!(held)
+      Process.sleep(20)
+      received(:queued)
+      refute_receive {:queued, _agent, _pool}, 200
+      refute_received {:held, _pid, _call}
+
+      # Control: the place is free for others.
+      release!(hd(hold!(route(name, owner), 1)))
     end
   end
 

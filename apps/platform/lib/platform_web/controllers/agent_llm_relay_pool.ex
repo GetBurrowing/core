@@ -25,6 +25,11 @@ defmodule PlatformWeb.AgentLlmRelayPool do
       queued whose engine has gone, which core cannot see, and engines try again
       by themselves: a failing Codex turn makes about 30 calls, so with this wait
       it has about 3 minutes of chances.
+      It waits IN TURNS OF 1 SECOND and asks again after each. When a call is given
+      up, its process is killed, and `nimble_pool` 1.1.0 then frees the place without
+      looking at who waits for it: only a call that asks anew, or the end of another,
+      gets the queue going. Without the turns a call could wait its 5 seconds beside
+      a free place.
     * 10 SECONDS to connect, as elsewhere in core.
 
   ## No connection
@@ -59,12 +64,13 @@ defmodule PlatformWeb.AgentLlmRelayPool do
 
   A call that is not streamed has no such limit: its first byte is its end.
 
-  Finch blocks in the request, so it runs in a linked task that hands over each
-  piece and waits for the word before it reads the next. `into:` runs in the
+  Finch blocks in the request, so every call's request runs in a linked task that
+  hands over each piece and waits for the word before it reads the next. `into:` runs in the
   caller, with its process dictionary and its connection to the engine; what it
   changes in Req's `{request, response}` is there for the next piece and in the
   result. The two processes end together. The web server keeps the caller for the
-  connection's next request, so none of the task's messages are left behind.
+  connection's next request, so none of the task's messages are left behind, nor
+  what `nimble_pool` still sends when a wait for a connection ends.
 
   A full pool is logged once a minute and node, with no agent: it is about all of
   them. To find the cause, look for the agents that hold long calls.
@@ -78,6 +84,7 @@ defmodule PlatformWeb.AgentLlmRelayPool do
   @size 50
   @pool_timeout_ms 5_000
   @connect_timeout_ms 10_000
+  @turn_ms 1_000
 
   # In ms: what the gateway waits when it does not say, how much longer core does,
   # and the least and the most.
@@ -113,11 +120,10 @@ defmodule PlatformWeb.AgentLlmRelayPool do
   """
   @spec not_begun_ms(:messages | :responses, map() | nil) :: pos_integer()
   def not_begun_ms(kind, model) do
-    case Application.get_env(:platform, __MODULE__, [])[:not_begun_ms] do
-      nil -> limit(kind, model)
-      ms -> ms
-    end
+    setting(:not_begun_ms) || limit(kind, model)
   end
+
+  defp setting(key), do: Application.get_env(:platform, __MODULE__, [])[key]
 
   defp limit(:responses, model), do: min(limit(:messages, model), @codex_most)
 
@@ -152,30 +158,36 @@ defmodule PlatformWeb.AgentLlmRelayPool do
       start: AgentLlmAnswerStart.new()
     }
 
-    case call[:not_begun_ms] do
-      nil -> whole(req, opts, state)
-      ms -> streamed(req, opts, state, now() + ms)
-    end
-  rescue
-    exception in RuntimeError ->
-      if pool_full?(exception) do
-        log_pool_full(req)
-        {:error, :pool_full}
-      else
-        reraise exception, __STACKTRACE__
-      end
-  catch
-    :exit, {_reason, {NimblePool, :checkout, _args}} -> {:error, :no_connection}
+    until = if ms = call[:not_begun_ms], do: now() + ms, else: :infinity
+    wait_ms = get_in(req.options, [:finch, :pool_timeout]) || @pool_timeout_ms
+    result = in_turns(req, wait_ms, &run(&1, opts, state, until))
+
+    if result == {:error, :pool_full}, do: log_pool_full(req)
+    result
   end
 
-  # In this process. The state goes from piece to piece in Req's response.
-  defp whole(req, opts, state) do
-    into = fn {:data, data}, {req, resp} ->
-      state = start(Map.get(resp.private, __MODULE__, state), resp, data)
-      state.into.({:data, data}, {req, Req.Response.put_private(resp, __MODULE__, state)})
-    end
+  # `fun` with a request that waits at most a turn for its connection, until it got
+  # one or `wait_ms` are over.
+  defp in_turns(req, wait_ms, fun) do
+    turn_ms = min(wait_ms, setting(:turn_ms) || @turn_ms)
 
-    Req.post(req, Keyword.put(opts, :into, into))
+    case connected(fn -> fun.(Req.merge(req, finch: turn(req, turn_ms))) end) do
+      {:error, :pool_full} when wait_ms > turn_ms -> in_turns(req, wait_ms - turn_ms, fun)
+      result -> result
+    end
+  end
+
+  defp turn(req, turn_ms), do: Keyword.put(req.options[:finch] || [], :pool_timeout, turn_ms)
+
+  defp connected(fun) do
+    fun.()
+  rescue
+    exception in RuntimeError ->
+      if pool_full?(exception),
+        do: {:error, :pool_full},
+        else: reraise(exception, __STACKTRACE__)
+  catch
+    :exit, {_reason, {NimblePool, :checkout, _args}} -> {:error, :no_connection}
   end
 
   # Tells `begun` when this piece is the beginning.
@@ -194,11 +206,11 @@ defmodule PlatformWeb.AgentLlmRelayPool do
     end
   end
 
-  # ── A streamed call ───────────────────────────────────────────────────
+  # ── The request, in a task ────────────────────────────────────────────
 
   # The task gets nothing of the caller's but the request, whose body is one shared
   # binary. What it raises is raised again here.
-  defp streamed(req, opts, state, until) do
+  defp run(req, opts, state, until) do
     caller = self()
     tag = make_ref()
 
@@ -271,6 +283,7 @@ defmodule PlatformWeb.AgentLlmRelayPool do
   end
 
   defp left(%{start: :begun}), do: :infinity
+  defp left(%{until: :infinity}), do: :infinity
   defp left(%{until: until}), do: max(until - now(), 0)
 
   # Killing the task closes its connection and frees the place in the pool.
