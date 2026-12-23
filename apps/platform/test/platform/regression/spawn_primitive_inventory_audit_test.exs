@@ -183,6 +183,14 @@ defmodule Platform.Regression.SpawnPrimitiveInventoryAuditTest do
       justification: "shell_exec branch: Task.async wrapping System.cmd/3 — no Repo touch."
     },
     %{
+      path: "lib/platform_web/controllers/agent_llm_relay_pool.ex",
+      primitive: :task_async,
+      justification:
+        "streamed/4 (task 01a29e21): Task.async around one Req.post/2 whose callback only " <>
+          "sends to the request process, where the relay's own code runs — no Repo touch. " <>
+          "Linked, and always shut down before the function returns."
+    },
+    %{
       path: "lib/platform/code_mode/runtime.ex",
       primitive: :task_start,
       justification:
