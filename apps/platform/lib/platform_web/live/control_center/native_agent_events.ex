@@ -321,7 +321,7 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
   # the next start carries it.
   defp apply_login(agent) do
     with %{desired_state: "running"} <- NativeAgents.get_managed_runtime(agent),
-         :ok <- AgentHost.restart_agent(agent) do
+         :ok <- AgentHost.restart_agent(agent, by_person: true) do
       :restarted
     else
       _ -> :not_restarted
@@ -356,7 +356,7 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
   end
 
   defp run("native_start", agent, socket) do
-    agent |> AgentHost.start_agent() |> reply(socket, "Start")
+    agent |> AgentHost.start_agent(by_person: true) |> reply(socket, "Start")
   end
 
   defp run("native_stop", agent, socket) do
@@ -364,7 +364,7 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
   end
 
   defp run("native_restart", agent, socket) do
-    case AgentHost.restart_agent(agent) do
+    case AgentHost.restart_agent(agent, by_person: true) do
       :ok -> {:noreply, assign(socket, :restarting_agent_id, agent.id) |> refresh()}
       other -> reply(other, socket, "Restart")
     end

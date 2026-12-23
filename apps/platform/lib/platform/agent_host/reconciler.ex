@@ -172,18 +172,27 @@ defmodule Platform.AgentHost.Reconciler do
 
   defp previous_state(_payload), do: nil
 
-  @doc "Converge one agent (by id), or every native agent (`:all`)."
-  @spec converge(binary() | :all) :: :ok | {:error, :not_connected}
-  def converge(target), do: GenServer.call(server(), {:converge, target})
+  @doc """
+  Converge one agent (by id), or every native agent (`:all`). `by_person`:
+  see `restart/3`.
+  """
+  @spec converge(binary() | :all, boolean()) :: :ok | {:error, :not_connected}
+  def converge(target, by_person \\ false),
+    do: GenServer.call(server(), {:converge, target, by_person})
 
   @doc """
   Restart an agent: stop it and start it again with a fresh token. With a
   `ref`, the host answers `agent.restarted` under it once the agent is back
   (or the wait ran out), carrying the tool snapshots taken before and after
   (task 01a17b1c stage 4).
+
+  `by_person`: a person asked for it. Only then the push carries
+  `by_person: true`, and the host clears systemd's start limit, which ends a
+  crash loop (task 01a29e5b).
   """
-  @spec restart(binary(), String.t() | nil) :: :ok | {:error, term()}
-  def restart(agent_id, ref \\ nil), do: GenServer.call(server(), {:restart, agent_id, ref})
+  @spec restart(binary(), String.t() | nil, boolean()) :: :ok | {:error, term()}
+  def restart(agent_id, ref \\ nil, by_person \\ false),
+    do: GenServer.call(server(), {:restart, agent_id, ref, by_person})
 
   @doc "Ask the host for the last `lines` log lines of an agent, answered under `ref`."
   @spec request_logs(binary(), pos_integer(), String.t()) :: :ok | {:error, :not_connected}
@@ -335,26 +344,27 @@ defmodule Platform.AgentHost.Reconciler do
     end
   end
 
-  defp do_call({:converge, _target}, _from, %{host: nil} = state),
+  defp do_call({:converge, _target, _by_person}, _from, %{host: nil} = state),
     do: {:reply, {:error, :not_connected}, state}
 
-  defp do_call({:converge, :all}, _from, state) do
+  defp do_call({:converge, :all, _by_person}, _from, state) do
     converge_all(state.host)
     {:reply, :ok, state}
   end
 
-  defp do_call({:converge, agent_id}, _from, state) do
+  defp do_call({:converge, agent_id, by_person}, _from, state) do
     case native_entry(agent_id) do
       nil -> {:reply, {:error, :not_managed}, state}
-      entry -> {:reply, converge_one(state.host, entry), state}
+      entry -> {:reply, converge_one(state.host, entry, asked_by(by_person)), state}
     end
   end
 
-  defp do_call({:restart, _agent_id, _ref}, _from, %{host: nil} = state),
+  defp do_call({:restart, _agent_id, _ref, _by_person}, _from, %{host: nil} = state),
     do: {:reply, {:error, :not_connected}, state}
 
-  defp do_call({:restart, agent_id, ref}, _from, state) do
+  defp do_call({:restart, agent_id, ref, by_person}, _from, state) do
     extra = if is_binary(ref), do: %{"ref" => ref}, else: %{}
+    extra = Map.merge(extra, asked_by(by_person))
 
     case native_entry(agent_id) do
       nil -> {:reply, {:error, :not_managed}, state}
@@ -654,15 +664,18 @@ defmodule Platform.AgentHost.Reconciler do
     :ok
   end
 
-  defp converge_one(host, %{agent: %Agent{id: agent_id}, runtime: runtime} = entry) do
+  defp converge_one(host, %{agent: %Agent{id: agent_id}, runtime: runtime} = entry, extra \\ %{}) do
     observed = observed_state(agent_id)
 
     case {runtime.desired_state, observed} do
-      {"running", state} when state in [nil, :stopped] -> send_start(host, entry, "agent.start")
+      {"running", state} when state in [nil, :stopped] -> send_start(host, entry, "agent.start", extra)
       {"stopped", state} when state not in [nil, :stopped] -> send_stop(host, agent_id)
       _ -> :ok
     end
   end
+
+  defp asked_by(true), do: %{"by_person" => true}
+  defp asked_by(_), do: %{}
 
   defp observed_state(agent_id) do
     case State.get(agent_id) do

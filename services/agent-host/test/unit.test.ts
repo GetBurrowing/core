@@ -21,7 +21,7 @@ import {
   statusFile,
   toolsStateFile,
 } from "../src/ids.ts";
-import { loginScreenStatus, observe, observePi, overlayTools, parseShow, parseStart, renderEnvFile } from "../src/agents.ts";
+import { loginScreenStatus, observe, observePi, overlayTools, parseShow, parseStart, renderEnvFile, restartUnit, startUnit } from "../src/agents.ts";
 import { WAIT_LOG_CHECK_MS, WaitLog, readToolsState, waitForBurrow, writeToolsState, type ToolsState, type ToolsStateFile } from "../src/burrow_ready.ts";
 import { LOOK_AFTER_MS, QUIET_MS, descendants, onlyKnown, unreadBytes, type Channel, type LookIo, type Proc } from "../src/second_look.ts";
 import { PACKAGED_RUNNER, dropIn, templateUnit } from "../src/units.ts";
@@ -1887,5 +1887,30 @@ describe("one more look after a Claude start (core task 01a29e5b)", () => {
     expect(unreadBytes(table, new Set(["41", "42"]))).toEqual({ sockets: 2, bytes: 31 });
     expect(unreadBytes(table, new Set(["41"]))).toEqual({ sockets: 1, bytes: 0 });
     expect(unreadBytes(table, new Set())).toEqual({ sockets: 0, bytes: 0 });
+  });
+});
+
+describe("systemd's start limit and who asked for a start (core task 01a29e5b)", () => {
+  test("by_person, and only that, reaches the start; without it a start and a restart leave the limit alone", async () => {
+    const asked: (boolean | undefined)[] = [];
+    const runner: Runner = { run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) };
+    const deps = { runner, secrets: new SecretRegistry(), runnerCommand: ["x"], log: () => {} };
+    const startAgent = async (_: unknown, _cmd: unknown, byPerson?: boolean) => void asked.push(byPerson);
+    const host = new Host(deps, { push: async () => "ok" }, "full_machine", undefined, false, null, { startAgent });
+    const payload = { agent_id: A, runtime_id: "burrow-native-1a2b", runtime_token: "t".repeat(43), harness: "claude_code", core_url: "http://core:4000", env: {} };
+    for (const extra of [{ by_person: true }, {}, { by_person: false }, { by_person: "true" }]) {
+      await host.handleStart({ ...payload, ...extra });
+      await host.handleRestart({ ...payload, ...extra });
+    }
+    expect(asked).toEqual([true, true, false, false, false, false, false, false]);
+  });
+
+  test("a person's start clears the unit's failed state first; any other start does not", async () => {
+    const calls: string[][] = [];
+    const runner: Runner = { run: async (argv) => (calls.push(argv), { exitCode: 0, stdout: "", stderr: "" }) };
+    await startUnit(runner, A);
+    expect(calls.splice(0)).toEqual([["systemctl", "restart", unitName(A)]]);
+    await restartUnit(runner, A);
+    expect(calls).toEqual([["systemctl", "reset-failed", unitName(A)], ["systemctl", "restart", unitName(A)]]);
   });
 });

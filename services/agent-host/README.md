@@ -62,7 +62,9 @@ limit. What ends the wait:
 - Burrow answers: the engine starts.
 - Burrow refuses the agent's token (three times over 30 s): the engine does not
   start, the runner exits 1, and systemd tries again within its start limit
-  (5 starts in 300 s).
+  (5 starts in 300 s). After that only a start with `by_person` (a person's
+  Start, Restart, new key or sign-in) clears the limit and starts at once;
+  Doctor's restart and a host that comes back do not.
 - A stop, at once.
 - A burrow-cli without the verb: the engine starts as it did before.
 

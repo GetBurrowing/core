@@ -35,6 +35,7 @@ import { createServer, type Server } from "node:net";
 import { resolve } from "node:path";
 import { SecretRegistry, liveRunner } from "../src/exec.ts";
 import { Host, type Transport } from "../src/host.ts";
+import type { ClaudeLogin } from "../src/claude_login.ts";
 import { refreshSandboxExecs, type AgentsDeps } from "../src/agents.ts";
 import { noexecMount } from "../src/sandbox_exec.ts";
 import { envFile, homeDir, piSocketDir, piStatusFile, runDir, sandboxExecFile, unitName, userName, workDir, ENV_DIR, SANDBOX_GROUP, SANDBOXED_HARNESS } from "../src/ids.ts";
@@ -159,10 +160,12 @@ async function settled(): Promise<{ state: string; detail?: string }> {
   return read();
 }
 const mainPid = () => text(sh(["systemctl", "show", unitName(P), "--property=MainPID", "--value"]).stdout).trim();
-const startP = () => {
+/** `agent.start` by default, as core also sends by itself; `restart` is Doctor's Restart or, with `byPerson`, a person's. */
+const startP = (restart = false, byPerson = false) => {
   // A status from before this start must not answer for it.
   rmSync(piStatusFile(P), { force: true });
-  return host.handleStart({
+  return (restart ? host.handleRestart : host.handleStart).call(host, {
+    ...(byPerson ? { by_person: true } : {}),
     agent_id: P,
     runtime_id: "iso-p-native-01a2337d",
     runtime_token: TOK_P,
@@ -389,6 +392,41 @@ d("the sandboxed openai_compatible harness", () => {
     expect(existsSync(`${runDir(P)}/sandbox-exec`)).toBe(false);
     expect((await settled()).state).toBe("ok");
   }, 150_000);
+
+  test("a Restart works at once after an agent used up systemd's start limit, and the old reason is gone", async () => {
+    rmSync(sandboxExecFile(P));
+    sh(["systemctl", "kill", "--signal=KILL", unitName(P)]);
+    await until("the unit to give up", () => text(sh(["systemctl", "is-active", unitName(P)]).stdout).trim() === "failed");
+    expect(await host.observe(P)).toMatchObject({ state: "crashed", detail: expect.stringContaining("is missing") });
+    // CONTROL: a start nobody asked for is refused by systemd, and stays so.
+    await startP();
+    expect(await host.observe(P)).toMatchObject({ state: "crashed" });
+    await startP(true);
+    expect(await host.observe(P)).toMatchObject({ state: "crashed" });
+    expect(text(sh(["journalctl", "--unit", unitName(P), "--no-pager", "--output", "cat", "--lines", "5"]).stdout)).toContain("Start request repeated too quickly");
+    await startP(true, true);
+    expect((await settled()).state).toBe("ok");
+    expect(await host.observe(P)).toMatchObject({ state: "running", detail: null });
+  }, 200_000);
+
+  test("a finished Claude sign-in restarts an agent that had used up systemd's start limit", async () => {
+    const state = () => text(sh(["systemctl", "is-active", unitName(C)]).stdout).trim();
+    // The stub's crash loop (suite-stub.sh): no session comes up.
+    writeFileSync("/tmp/suite-stub-fail", "");
+    try {
+      sh(["systemctl", "kill", "--signal=KILL", unitName(C)]);
+      await until("C to give up", () => state() === "failed");
+    } finally {
+      rmSync("/tmp/suite-stub-fail");
+    }
+    // CONTROL: systemd refuses a plain restart now.
+    expect(sh(["systemctl", "restart", unitName(C)]).exitCode).not.toBe(0);
+    expect(state()).toBe("failed");
+    const signedIn = { submit: async () => ({ result: "ok" }) } as unknown as ClaudeLogin;
+    const afterLogin = new Host(deps, transport, "contained", undefined, false, null, undefined, signedIn);
+    await afterLogin.handleClaudeLoginCode({ agent_id: C, ref: "c1", code: "a-code" });
+    await until("C to be up", () => state() === "active", 20_000);
+  }, 200_000);
 
   test("a script on a noexec mount: sandbox_unavailable, in words, in the agent's journal and in what core is told", async () => {
     // This container may not mount anything, so the directory moves to the

@@ -38,7 +38,7 @@ import {
   type ExecFs,
   type ExecStat,
 } from "../src/sandbox_exec.ts";
-import { refreshSandboxExecs, stopAgent } from "../src/agents.ts";
+import { refreshSandboxExecs, restartUnit, startUnit, stopAgent, type StartCommand } from "../src/agents.ts";
 import { ENV_DIR, RUN_DIR, sandboxExecFile } from "../src/ids.ts";
 import { SELF_TEST, SELF_TEST_OK, passwdFor, sandboxArgv, sandboxScript, selfTestProbes, selfTestVerdict, type PathKind } from "../src/sandbox.ts";
 import { CONFIG_INVALID_EXIT, SANDBOX_UNAVAILABLE_EXIT, SCRIPT_MISSING_EXIT, SELF_TEST_ENV, livePiRunnerIo, bridgeArgv, runPiAgent, type PiRunnerIo, type PiRunnerState } from "../src/pi_runner.ts";
@@ -366,6 +366,45 @@ describe("the sandbox script (sandbox_exec.ts)", () => {
     const r = await livePiRunnerIo(A, (l) => void lines.push(l)).capture([import.meta.path], {});
     expect(r.exitCode).toBe(126);
     expect(selfTestVerdict(r.exitCode, r.stdout, r.stderr)).toContain(`the sandbox did not start (exit 126): cannot execute ${import.meta.path}`);
+  });
+
+  test("only a start a person asked for clears the unit's failed state: one with by_person", async () => {
+    const seen: [string, boolean | undefined][] = [];
+    let event = "";
+    const deps = { runner: host({}).runner, secrets: new SecretRegistry(), runnerCommand: [], log: () => {} };
+    const startAgent = async (_: unknown, cmd: StartCommand, byPerson?: boolean) => void seen.push([`${event} ${cmd.agent_id === A}`, byPerson]);
+    const h = new Host(deps, { push: async () => "ok" }, "full_machine", undefined, false, null, { startAgent, waitMs: 0 });
+    const payload = { agent_id: A, runtime_id: "burrow-native-1a2b", runtime_token: "t".repeat(43), harness: "claude_code", core_url: "http://core:4000", env: {} };
+    const send = async (extra: Record<string, unknown>) => {
+      event = "agent.start";
+      await h.handleStart({ ...payload, ...extra });
+      event = "agent.restart";
+      await h.handleRestart({ ...payload, ...extra });
+      event = "agent.restart+ref";
+      await h.handleRestart({ ...payload, ...extra, ref: "r1" });
+      return seen.splice(0);
+    };
+    expect(await send({ by_person: true })).toEqual([["agent.start true", true], ["agent.restart true", true], ["agent.restart+ref true", true]]);
+    // Core's own starts, Doctor's restart, and every start of an older core.
+    expect(await send({})).toEqual([["agent.start true", false], ["agent.restart true", false], ["agent.restart+ref true", false]]);
+    expect(await send({ by_person: "true" })).toEqual([["agent.start true", false], ["agent.restart true", false], ["agent.restart+ref true", false]]);
+  });
+
+  test("restartUnit clears the failed state first; startUnit leaves systemd's start limit alone", async () => {
+    const plain = host({ [A]: "failed" });
+    await startUnit(plain.runner, A);
+    expect(plain.calls).toEqual([["systemctl", "restart", `burrow-agent@${A}.service`]]);
+    const h = host({ [A]: "failed" });
+    await restartUnit(h.runner, A);
+    expect(h.calls).toEqual([
+      ["systemctl", "reset-failed", `burrow-agent@${A}.service`],
+      ["systemctl", "restart", `burrow-agent@${A}.service`],
+    ]);
+    // A unit systemd does not know yet has nothing to reset; that is no failure.
+    const fresh: Runner = { run: async (argv) => ({ exitCode: argv[1] === "reset-failed" ? 1 : 0, stdout: "", stderr: "not loaded" }) };
+    await restartUnit(fresh, A);
+    const refused: Runner = { run: async (argv) => ({ exitCode: argv[1] === "restart" ? 1 : 0, stdout: "", stderr: "no" }) };
+    await expect(restartUnit(refused, A)).rejects.toThrow("systemctl restart failed: no");
   });
 
   test("the host's log says why a sandboxed agent did not start", async () => {

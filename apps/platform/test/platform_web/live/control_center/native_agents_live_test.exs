@@ -388,6 +388,19 @@ defmodule PlatformWeb.ControlCenter.NativeAgentsLiveTest do
       assert has_element?(view, "#native-agent-meta", "Contained")
     end
 
+    test "Start is sent as a person's start", %{conn: conn, owner: owner} do
+      join_host!()
+      {agent, _} = native!(owner, "Sol")
+      observe!(agent, "stopped")
+      agent_id = agent.id
+
+      {:ok, view, _html} = live(as(conn, owner), ~p"/control/#{agent.slug}")
+      view |> element("#native-start") |> render_click()
+
+      assert_receive {:agent_host_push, "agent.start",
+                      %{"agent_id" => ^agent_id, "by_person" => true}}
+    end
+
     test "Restart reads Restarting while in flight, then clears", %{conn: conn, owner: owner} do
       join_host!()
       {agent, _} = native!(owner, "Remy", "running")
@@ -397,7 +410,9 @@ defmodule PlatformWeb.ControlCenter.NativeAgentsLiveTest do
 
       view |> element("#native-restart") |> render_click()
 
-      assert_receive {:agent_host_push, "agent.restart", %{"agent_id" => agent_id}}
+      assert_receive {:agent_host_push, "agent.restart",
+                      %{"agent_id" => agent_id, "by_person" => true}}
+
       assert agent_id == agent.id
       assert has_element?(view, "#native-restart[disabled]", "Restarting")
 

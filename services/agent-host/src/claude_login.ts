@@ -58,7 +58,7 @@
  * so Claude's credentials land in the agent's home and are never read here.
  */
 import type { Runner, SecretRegistry } from "./exec.ts";
-import { homeDir, isAgentId, unitName, userName } from "./ids.ts";
+import { homeDir, isAgentId, userName } from "./ids.ts";
 
 /** Only Anthropic's own sign-in hosts, and a query (the PKCE request). Anything else is never sent. */
 export const LOGIN_URL = /^https:\/\/claude\.(com|ai)\/[A-Za-z0-9/_.-]*\?[\x21-\x7e]*$/;
@@ -342,11 +342,6 @@ export class ClaudeLogin {
     this.deps.log(`agent ${agentId}: claude logout: ${result}`);
     return { result };
   }
-}
-
-/** The argv that restarts the agent's unit after a login, so `burrow claude` starts logged in. */
-export function restartArgv(agentId: string): string[] {
-  return ["systemctl", "restart", unitName(agentId)];
 }
 
 /**

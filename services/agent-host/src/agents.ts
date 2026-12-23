@@ -475,7 +475,13 @@ async function prepareSandboxedAgent(deps: AgentsDeps, cmd: StartCommand): Promi
   return user;
 }
 
-export async function startAgent(deps: AgentsDeps, cmd: StartCommand): Promise<void> {
+/**
+ * `byPerson`: someone asked for this very start (core's `by_person`), so
+ * systemd's start limit is cleared for it ({@link restartUnit}). Core also
+ * sends starts by itself, when a host connects, and Doctor's restarts: never
+ * cleared there.
+ */
+export async function startAgent(deps: AgentsDeps, cmd: StartCommand, byPerson: boolean = false): Promise<void> {
   const user = await prepareAgent(deps, cmd);
   // This start may have enabled the sandboxed harness, or switched the last
   // sandboxed agent away from it (core task 01a2337d stage 4).
@@ -507,9 +513,27 @@ export async function startAgent(deps: AgentsDeps, cmd: StartCommand): Promise<v
   }
   // Claude Code's user memory; the sandboxed engine never sees the real home.
   if (cmd.harness !== SANDBOXED_HARNESS) await writeConventions(deps, user, cmd.agent_id);
-  // restart, not start: a start command for a running agent carries a new
-  // token, which only a fresh process picks up.
-  const r = await deps.runner.run(["systemctl", "restart", unitName(cmd.agent_id)]);
+  await (byPerson ? restartUnit : startUnit)(deps.runner, cmd.agent_id);
+}
+
+/**
+ * Restart an agent's unit because a PERSON asked: Restart, a new key, a
+ * finished sign-in. The failed state goes first: a unit that kept exiting has
+ * used up its start limit (units.ts), and systemd would refuse for the rest of
+ * those 5 minutes. Never for a start nobody asked for: the limit is what ends
+ * a crash loop.
+ */
+export async function restartUnit(runner: Runner, agentId: string): Promise<void> {
+  await runner.run(["systemctl", "reset-failed", unitName(agentId)]);
+  await startUnit(runner, agentId);
+}
+
+/**
+ * `restart`, not `start`: a start command for a running agent carries a new
+ * token, which only a fresh process picks up. The start limit applies.
+ */
+export async function startUnit(runner: Runner, agentId: string): Promise<void> {
+  const r = await runner.run(["systemctl", "restart", unitName(agentId)]);
   if (r.exitCode !== 0) throw new Error(`systemctl restart failed: ${r.stderr.trim()}`);
 }
 

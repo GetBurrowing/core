@@ -418,16 +418,30 @@ const CASES: Record<string, () => Promise<void>> = {
       const html = await page(a);
       check(`${LABEL[a.kind]}: its page says that Burrow refused its token`, html.includes("Burrow refused its token") && !html.includes("waiting_for_burrow"), `${html.length} bytes`);
     });
-    // The page's Restart button: a new token.
+    // Nothing but a person clears systemd's limit (5 starts in 300 s): not
+    // Doctor's restart, which an older core's restart looks like, and not an
+    // agent host that comes back.
+    const limited = Date.now();
+    const kept = async (what: string) => {
+      for (const a of agents) {
+        const u = await unit(a);
+        check(`${LABEL[a.kind]}: ${what} leaves the start limit alone`, u.ActiveState === "failed" && listings(a, from).length === 0, `${u.ActiveState}, ${secs(Date.now() - from)} after the first refused start`);
+      }
+    };
+    await together(agents, (a) => core("doctor_restart", a.id));
+    await sleep(8_000);
+    for (const a of agents) check(`${LABEL[a.kind]}: systemd refused Doctor's restart`, (await journal(a, limited)).some((l) => l.includes("Start request repeated too quickly")));
+    await kept("Doctor's restart");
+    await sh("systemctl", "restart", "burrow-agent-host");
+    await sleep(3_000);
+    check("the agent host is back", await coreReady(60));
+    await sleep(5_000);
+    await kept("a host that comes back");
+    check("the limit still held when Restart was pressed", Date.now() - from < 290_000, secs(Date.now() - from));
+    // The page's Restart button: a new token, and at once.
     await together(agents, async (a) => {
       await core("restart", a.id);
-      if (!(await until(30, async () => (await unit(a)).ActiveState === "active"))) {
-        // systemd's own limit, 5 starts in 300 s, holds for a person's Restart too
-        // unless the agent host clears it (task 01a29ad3).
-        say(`note ${LABEL[a.kind]}: Restart is refused until 5 minutes after the first of the refused starts; pressed again then`);
-        await sleep(Math.max(0, from + 310_000 - Date.now()));
-        await core("restart", a.id);
-      }
+      check(`${LABEL[a.kind]}: Restart starts the unit at once`, await until(30, async () => (await unit(a)).ActiveState === "active"), (await unit(a)).ActiveState);
       await settled(a);
       if (a.kind === "google") await googleWire(a);
       await settled(a);

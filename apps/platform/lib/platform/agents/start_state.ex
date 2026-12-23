@@ -183,7 +183,8 @@ defmodule Platform.Agents.StartState do
 
       {:ok, runtime} = runtime |> AgentRuntime.changeset(%{metadata: metadata}) |> Repo.update()
 
-      if AgentRuntime.install_managed?(runtime), do: _ = AgentHost.restart_agent(agent)
+      if AgentRuntime.install_managed?(runtime),
+        do: _ = AgentHost.restart_agent(agent, by_person: true)
 
       broadcast(agent.id)
     else

@@ -332,7 +332,7 @@ defmodule PlatformWeb.ConnectAiLive do
     with :ok <- NativeLogin.api_key_shape(trim(value)),
          {:ok, agent} <- Burrow.ensure(user.id, "claude_code"),
          :ok <- NativeLogin.put_api_key(user.id, agent, value) do
-      _ = AgentHost.restart_agent(agent)
+      _ = AgentHost.restart_agent(agent, by_person: true)
 
       {:noreply,
        socket
@@ -457,7 +457,7 @@ defmodule PlatformWeb.ConnectAiLive do
           ensure_agent(socket, socket.assigns.selected)
 
         agent ->
-          _ = AgentHost.restart_agent(agent)
+          _ = AgentHost.restart_agent(agent, by_person: true)
           refresh(socket)
       end
 

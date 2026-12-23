@@ -3,6 +3,8 @@
  *
  *   in   agent.start | agent.restart  {agent_id, runtime_id, runtime_token, harness, core_url, env, files}
  *        agent.restart + ref          the same, answered by agent.restarted (tools.ts)
+ *                                     either with by_person: true when a person asked for it:
+ *                                     only then systemd's start limit is cleared
  *        agent.stop                   {agent_id}
  *        agent.logs                   {agent_id, lines, ref}
  *        agent.pane                   {agent_id, lines, ref}              read only (pane.ts)
@@ -67,6 +69,7 @@ import {
   parseStart,
   statusSaysLogin,
   startAgent,
+  restartUnit,
   knownSecrets,
   readPiStatus,
   type PiStatus,
@@ -80,7 +83,7 @@ import { isFileKey, readAgentFileRaw, redactForRead, sha256Hex } from "./files.t
 import { SANDBOXED_HARNESS, homeDir, isAgentId, userName, workDir } from "./ids.ts";
 import { snapshotTools, type ProbeUser, type ToolSnapshot } from "./tools.ts";
 import { agentPane, captureArgv, redactSandboxedOutput } from "./pane.ts";
-import { ClaudeLogin, liveLoginSpawn, restartArgv } from "./claude_login.ts";
+import { ClaudeLogin, liveLoginSpawn } from "./claude_login.ts";
 import { ensureAgentUser } from "./users.ts";
 import { assertNoSecretsInArgv, type Runner } from "./exec.ts";
 import { deployService, restartService, rollbackService, type AdminResult, type DockerFetch } from "./docker.ts";
@@ -236,19 +239,20 @@ export class Host {
     }
   }
 
-  handleStart(payload: Payload): Promise<void> {
+  /** `by_person`: a person asked for this start. An older core never says so. */
+  handleStart(payload: Payload, byPerson: boolean = payload.by_person === true): Promise<void> {
     const cmd = parseStart(payload);
     if (typeof cmd === "string") {
       this.deps.log(`agent.start refused: ${cmd}`);
       return Promise.resolve();
     }
     return this.enqueue(cmd.agent_id, async () => {
-      await this.start(cmd);
+      await this.start(cmd, byPerson);
     });
   }
 
   /** The start itself, inside the agent's queue. False when the harness is not runnable here. */
-  private async start(cmd: StartCommand): Promise<boolean> {
+  private async start(cmd: StartCommand, byPerson: boolean): Promise<boolean> {
     if (!SUPPORTED_HARNESSES.has(cmd.harness)) {
       await this.report(
         { agent_id: cmd.agent_id, state: "stopped", detail: `harness ${cmd.harness} is not available on this host yet`, files_applied: null },
@@ -261,7 +265,7 @@ export class Host {
     this.paneRejected.delete(cmd.agent_id);
     await this.report({ agent_id: cmd.agent_id, state: "starting", detail: null, files_applied: null }, true);
     try {
-      await this.restartDeps.startAgent(this.deps, cmd);
+      await this.restartDeps.startAgent(this.deps, cmd, byPerson);
     } catch (error) {
       await this.report(
         { agent_id: cmd.agent_id, state: "crashed", detail: error instanceof Error ? error.message : String(error), files_applied: null },
@@ -300,7 +304,7 @@ export class Host {
       try {
         const loginBefore = (await this.observe(id)).state === "needs_login";
         before = loginBefore ? null : await this.restartDeps.snapshot(user);
-        if (await this.start(cmd)) {
+        if (await this.start(cmd, payload.by_person === true)) {
           outcome = await this.waitBack(id);
           after = outcome === "needs_login" || loginBefore ? null : await this.restartDeps.snapshot(user);
           if (outcome === "needs_login") before = null;
@@ -463,8 +467,10 @@ export class Host {
       const reply = await this.claude.submit(t.agentId, code);
       await this.transport.push("agent.claude_login", { ref: t.ref, agent_id: t.agentId, ...reply });
       if (reply.result !== "ok") return;
-      const r = await this.deps.runner.run(restartArgv(t.agentId));
-      if (r.exitCode !== 0) this.deps.log(`agent ${t.agentId}: restart after claude login failed: ${r.stderr.trim()}`);
+      // So `burrow claude` starts signed in, also after a crash loop.
+      await restartUnit(this.deps.runner, t.agentId).catch((e: unknown) =>
+        this.deps.log(`agent ${t.agentId}: restart after claude login failed: ${e instanceof Error ? e.message : String(e)}`),
+      );
       await this.report(await this.observe(t.agentId), true);
     });
   }
@@ -492,7 +498,7 @@ function loginTarget(payload: Payload): { agentId: string; ref: string } | null 
 export interface RestartDeps {
   snapshot(user: ProbeUser): Promise<ToolSnapshot>;
   /** Test seam: {@link startAgent} needs root. */
-  startAgent(deps: AgentsDeps, cmd: StartCommand): Promise<void>;
+  startAgent(deps: AgentsDeps, cmd: StartCommand, byPerson?: boolean): Promise<void>;
   sleep(ms: number): Promise<void>;
   waitMs: number;
   pollMs: number;

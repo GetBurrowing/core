@@ -180,7 +180,9 @@ defmodule Platform.DoctorEndpointAgentTest do
         assert line =~ "restarted Wren #{harness}"
         assert line =~ "because Burrow refused its token"
         agent_id = agent.id
-        assert_receive {:agent_host_push, "agent.restart", %{"agent_id" => ^agent_id}}
+        assert_receive {:agent_host_push, "agent.restart", %{"agent_id" => ^agent_id} = push}
+        # Not a person's Restart: systemd's start limit stays.
+        refute is_map_key(push, "by_person")
         assert Repo.reload!(runtime).auth_token_hash != before
       end
     end

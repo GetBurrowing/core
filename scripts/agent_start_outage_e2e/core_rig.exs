@@ -145,7 +145,11 @@ defmodule Rig do
 
   def run("start", [id]), do: %{ok: AgentHost.start_agent(agent(id)) == :ok}
   def run("stop", [id]), do: %{ok: AgentHost.stop_agent(agent(id)) == :ok}
-  def run("restart", [id]), do: %{ok: AgentHost.restart_agent(agent(id)) == :ok}
+  # The page's Restart button, and Doctor's restart.
+  def run("restart", [id]),
+    do: %{ok: AgentHost.restart_agent(agent(id), by_person: true) == :ok}
+
+  def run("doctor_restart", [id]), do: %{ok: AgentHost.restart_agent(agent(id)) == :ok}
   def run("history", [id]), do: %{list: Rig.Record.history(id)}
 
   # From now on the token on the agent's host is one core does not know.

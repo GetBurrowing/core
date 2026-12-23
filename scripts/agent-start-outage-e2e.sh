@@ -36,7 +36,9 @@
 #      in which a child process sits quietly: the turn is not interrupted.
 #   5. Core answers, /mcp alone does not: no engine starts or talks without
 #      tools, and a Codex conversation is kept.
-#   6. A refused token ends the start and says why; Restart heals it.
+#   6. A refused token ends the start and says why. Doctor's restart and an
+#      agent host that comes back leave systemd's start limit alone; a person's
+#      Restart clears it and heals the agent at once.
 #   7. Core restarts alone, twice, with one agent in a turn of four minutes
 #      with a quiet child process: nothing is restarted and the turn finishes.
 #   8. A stop ends the wait in under 2 s.

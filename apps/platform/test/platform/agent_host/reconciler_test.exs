@@ -186,6 +186,44 @@ defmodule Platform.AgentHost.ReconcilerTest do
     end
   end
 
+  # Task 01a29e5b: the host clears systemd's start limit for `by_person` only.
+  describe "who asked for a start" do
+    test "a person's Start and Restart say so; the same calls without it do not", %{owner: owner} do
+      {agent, _runtime} = native!(owner, "Pat")
+      channel = join_host!()
+      inventory!(channel, [])
+
+      :ok = AgentHost.start_agent(agent, by_person: true)
+      assert_push "agent.start", %{"by_person" => true}
+      :ok = AgentHost.restart_agent(agent, by_person: true)
+      assert_push "agent.restart", %{"by_person" => true}
+
+      :ok = AgentHost.restart_agent(agent)
+      assert_push "agent.restart", payload
+      refute is_map_key(payload, "by_person")
+
+      inventory!(channel, [%{"agent_id" => agent.id, "state" => "stopped"}])
+      assert_push "agent.start", payload
+      refute is_map_key(payload, "by_person")
+    end
+
+    test "a host that comes back starts nothing in a person's name", %{owner: owner} do
+      {agent, _runtime} = native!(owner, "Quin")
+      # Asked for while no host was there: the later start is the reconciler's.
+      :ok = AgentHost.start_agent(agent, by_person: true)
+
+      channel = join_host!()
+      inventory!(channel, [])
+      assert_push "agent.start", payload
+      refute is_map_key(payload, "by_person")
+
+      # An agent that used up its starts gets no command at all.
+      inventory!(channel, [%{"agent_id" => agent.id, "state" => "crashed"}])
+      refute_push "agent.start", _
+      refute_push "agent.restart", _
+    end
+  end
+
   describe "tokens" do
     test "each start's token authenticates RuntimeSocket and the previous one stops working",
          %{owner: owner} do
