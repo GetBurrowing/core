@@ -50,7 +50,17 @@ defmodule Platform.Agents.NativeAgents do
 
   require Logger
 
-  alias Platform.Agents.{Agent, AgentRuntime, Manners, MemoryContext, NativeLogin, WorkspaceFile}
+
+  alias Platform.Agents.{
+    Agent,
+    AgentRuntime,
+    CarriedInstructions,
+    Manners,
+    MemoryContext,
+    NativeLogin,
+    WorkspaceFile
+  }
+
   alias Platform.Federation
   alias Platform.Hosting.AgentUsage.RelayKey
   alias Platform.Repo
@@ -124,6 +134,9 @@ defmodule Platform.Agents.NativeAgents do
   instructions file (`character_section/1`). Inlined, not `@import`ed:
   Codex's `AGENTS.md` has no imports, and one rule for every harness keeps
   what the agent is told the same.
+
+  What an owner adds to the instructions file later moves along when the agent
+  gets another harness (`set_harness/2`).
 
   ## Metered usage (task 01a22e24 stage 3)
 
@@ -389,7 +402,8 @@ defmodule Platform.Agents.NativeAgents do
   file of the harness it runs (task 01a285ef stage 2): `Character.update/3`
   calls it after rewriting `SOUL.md`/`IDENTITY.md`, so the agent is told
   what its owner last saved. Only the "Who you are" section is replaced;
-  anything above it (the harness template and any edits to it) is kept.
+  anything above it (the harness template and any edits to it) is kept, and so
+  is the section `set_harness/2` carried the owner's text into, below it.
   `files` maps `"IDENTITY.md"` and `"SOUL.md"` to their new text. A no-op
   for an agent this install does not run.
   """
@@ -403,13 +417,19 @@ defmodule Platform.Agents.NativeAgents do
           _ -> seed_instructions(agent.name, harness, nil)
         end
 
+      # The section of the owner's text comes last and stays as it is.
+      {current_head, carried} = CarriedInstructions.split(current)
+
       head =
-        case String.split(current, @character_heading, parts: 2) do
+        case String.split(current_head, @character_heading, parts: 2) do
           [head, _old] -> head
           [whole] -> String.trim_trailing(whole) <> "\n\n"
         end
 
-      content = head <> character_section(files)
+      content =
+        if carried,
+          do: String.trim_trailing(head <> character_section(files)) <> "\n\n" <> carried,
+          else: head <> character_section(files)
 
       if content == current do
         :ok
@@ -530,6 +550,18 @@ defmodule Platform.Agents.NativeAgents do
   01a10315 stage 5; `Platform.Agents.Burrow.ensure/2`). A real switch takes the
   agent off credits (`leave_credits/1`): the setting names a model of the old
   harness.
+
+  ## What the owner wrote moves along (task 01a29f4c)
+
+  Whatever the stored instructions file of the old harness holds beyond Burrow's
+  own text goes into the new one, under "Your owner's instructions"
+  (`Platform.Agents.CarriedInstructions` has the rules). A file `@import`ed on a
+  line of its own is copied in for a harness without imports, from this agent's
+  stored files only; editing the original later does not change the copy.
+
+  The old file stays in the store. The new harness's file is overwritten, also
+  one from an earlier time on that harness: the text in use is the old harness's.
+  What the agent changed on its disk without saving it is not seen here.
   """
   @spec set_harness(Agent.t(), String.t()) ::
           {:ok, AgentRuntime.t()} | {:error, :not_managed | term()}
@@ -543,9 +575,13 @@ defmodule Platform.Agents.NativeAgents do
 
       %AgentRuntime{} = runtime ->
         Repo.transaction(fn ->
+          character = stored_character_files(agent)
+
           with {:ok, updated} <-
                  runtime |> AgentRuntime.changeset(%{harness: harness}) |> Repo.update(),
-               :ok <- seed_runtime_files(agent, harness, stored_character_files(agent)),
+               {:ok, instructions} <-
+                 carried_instructions(agent, runtime.harness, harness, character),
+               :ok <- write_runtime_files(agent, harness, instructions),
                {:ok, _left, _agent} <- leave_credits(agent) do
             updated
           else
@@ -1237,10 +1273,48 @@ defmodule Platform.Agents.NativeAgents do
     do: {:error, {:unsupported_harness, harness}}
 
   defp seed_runtime_files(%Agent{name: name} = agent, harness, character_files) do
+    write_runtime_files(agent, harness, seed_instructions(name, harness, character_files))
+  end
+
+  defp write_runtime_files(agent, harness, instructions) do
     write_seeds(agent, [
-      {instructions_key(harness), seed_instructions(name, harness, character_files)},
+      {instructions_key(harness), instructions},
       {settings_key(harness), settings_seed(harness)}
     ])
+  end
+
+  # `harness`'s instructions file for an agent that leaves `from`: the seed, and
+  # what the owner wrote into the file of `from`.
+  defp carried_instructions(%Agent{name: name} = agent, from, harness, character) do
+    files = Map.new(list_files(agent), &{&1.file_key, &1.content})
+    source_key = instructions_key(from)
+    seed = seed_instructions(name, harness, character)
+
+    text =
+      case files[source_key] do
+        nil ->
+          seed
+
+        old ->
+          CarriedInstructions.carry(%{
+            old: old,
+            seed: seed,
+            harness: harness,
+            character: character && character_section(character),
+            files: files,
+            source_key: source_key,
+            target_key: instructions_key(harness)
+          })
+      end
+
+    if harness == "codex" and byte_size(text) > CarriedInstructions.codex_limit() do
+      Logger.warning(
+        "[NativeAgents] agent=#{agent.id} instructions file is #{byte_size(text)} bytes; " <>
+          "Codex reads the first #{CarriedInstructions.codex_limit()}"
+      )
+    end
+
+    {:ok, text}
   end
 
   defp write_seeds(%Agent{id: id}, seeds) do
