@@ -64,6 +64,29 @@ restart, a retry, a stop and start, or an agent host that reconnects.
 * The "Claude login" card on the agent's page asks `NativeLogin.metered?/1` too,
   so it says who pays from the same setting the next start uses.
 
+### A Codex agent that leaves credits (task 01a2a006)
+
+* The agent host logs Codex out of the relay and removes exactly the two settings
+  it wrote (`openai_base_url`, `model`) at the next start without a relay key,
+  which leaving credits causes. Then Codex asks for its own sign-in. An own login,
+  key, base URL or model is never touched.
+* **Codex starts every conversation without its earlier context afterwards.** Its
+  old threads would go on asking for the credits model. The messages stay in
+  Burrow.
+* Going back to credits replaces the owner's login, so a later change to ChatGPT
+  needs a new sign-in.
+* The host reports which login a running Codex agent has (`login_kind` in
+  `Platform.AgentHost.State`). "Connected to ChatGPT" is shown for `:chatgpt` only
+  (`ConnectAiLive.codex_connection/1`).
+* An agent that left credits while its host was away is restarted once when the
+  host comes back.
+* An agent whose old login could not be removed reads crashed, "Can't start". The
+  reason is in its state detail (`credits_login_left: ...`), the way out in
+  [the runbook](../runbooks/codex-leaving-credits.md).
+* An agent host older than this task does none of this and sends no `login_kind`:
+  the agent keeps its dead login until the host is updated, and the page says it is
+  connected, without naming ChatGPT.
+
 ## Token rule
 
 The `bgw_` token is never exposed through any Burrow surface; if an agent
