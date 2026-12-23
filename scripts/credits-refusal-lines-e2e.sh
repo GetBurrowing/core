@@ -86,7 +86,7 @@
 #        scripts/credits-refusal-lines-e2e.sh --case 12
 #      The control on the commit before that task ends in RESULT: FAIL: core ends no
 #      turn, and only the watchdog posts, at its limit:
-#        scripts/credits-refusal-lines-e2e.sh --case 12 --ref <that commit>
+#        scripts/credits-refusal-lines-e2e.sh --case 12 --ref dc9a9b2df
 #  13. REAL Claude Code and turns that core ends, at core's real limits: file writes
 #      and the two messages after them; a second person in the middle; a compaction in
 #      the row, with a good and with a cut summary, and one that begins the next turn; a
@@ -94,9 +94,9 @@
 #      how each turn ended. About 25 min:
 #        scripts/credits-refusal-lines-e2e.sh --case 13
 #
-# RUN 12 AGAIN when CODEX_VERSION or BURROW_CLI_REF changes, as Codex ends such a turn
-# itself, and RUN 8, 9, 11 AND 13 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF in
-# services/agent-host/versions.env changes. When core's line comes rests on how
+# RUN 8, 9, 11 AND 13 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF
+# in services/agent-host/versions.env changes, and 12 with the latter two, as Codex
+# ends a turn of cut answers itself. When core's line comes rests on how
 # Claude Code retries, on it obeying `x-should-retry: false`, and on it asking again
 # at once after a cut-off answer.
 #
