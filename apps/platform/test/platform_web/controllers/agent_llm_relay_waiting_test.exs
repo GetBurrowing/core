@@ -1289,4 +1289,35 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
       assert match?({:error, {:waiting, _}}, AgentGuard.admit(route.agent)) == not gone?
     end
   end
+
+  @tag :capture_log
+  test "an answer that begins for an engine that has gone does not end the run", %{owner: owner} do
+    port = serve_core!()
+
+    for route <- [claude(owner), codex(owner)], gone? <- [true, false] do
+      limit!(:ahead)
+      give_up_after!(400)
+      # The real clock: one silent call is 400 + 400, two in a row 800 + 400.
+      Application.put_env(:platform, AgentGuard, silent_ms: 100, silent_line_ms: 1_100)
+      AgentGuard.clear(route.agent.id)
+      ScriptedGateway.start!()
+      ScriptedGateway.script!([:hang])
+      {_space, message} = waiting_message!(route.agent)
+      assert raw_call(port, route, message) =~ "HTTP/1.1 502"
+
+      pings = for _ <- 1..5, step <- [{:chunk, ": wait\n\n"}, {:sleep, 20}], do: step
+      answer = [{:chunk, @message_start}, {:chunk, @message_stop}, :end]
+      ScriptedGateway.script!([{:head, 200, @sse}] ++ pings ++ answer ++ [:hang])
+      socket = connect!(port)
+      send_call!(socket, route, message, "close")
+      receive_until(socket, ": wait")
+      if gone?, do: :gen_tcp.close(socket), else: receive_all(socket, "")
+      Process.sleep(200)
+
+      ScriptedGateway.script!([:hang])
+      assert raw_call(port, route, message) =~ "HTTP/1.1 502"
+      # Control: the engine that stayed got its answer.
+      assert match?({:error, {:waiting, _}}, AgentGuard.admit(route.agent)) == gone?
+    end
+  end
 end

@@ -284,13 +284,20 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
     for route <- routes(owner) do
       gateway_holds()
       [killed, other] = for _ <- 1..2, do: Task.async(fn -> call(route) end)
-      for _ <- 1..2, do: assert_receive({:held, _}, 5_000)
+
+      held =
+        for _ <- 1..2 do
+          assert_receive {:held, pid}, 5_000
+          pid
+        end
+
       assert guard_count(route.agent) == 2
 
       Task.shutdown(killed, :brutal_kill)
       assert guard_count(route.agent) == 2
 
-      send(other.pid, {:answer, error(500, "internal")})
+      # The killed one's is gone.
+      for pid <- held, do: send(pid, {:answer, error(500, "internal")})
       Task.await(other)
       assert guard_count(route.agent) == 1
     end
@@ -482,7 +489,7 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
   } do
     guard!(max_requests_per_min: 3)
     port = listen!()
-    report!([[:finch, :recv, :exception], [:bandit, :request, :stop]])
+    report!([[:bandit, :request, :stop]])
 
     for route <- routes(owner) do
       holding_gateway!([])
@@ -495,8 +502,9 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
         # Its usage reached core: this is what writing it to the engine raises.
         answer_held(held, "text/event-stream", @message_start <> @message_stop <> @completed)
 
-        assert_receive {[:finch, :recv, :exception], %{reason: %Bandit.TransportError{}}}, 5_000
-        assert_receive {[:bandit, :request, :stop], %{error: _}}, 5_000
+        assert_receive {[:bandit, :request, :stop], %{error: "Unrecoverable error: closed"}},
+                       5_000
+
         assert guard_count(route.agent) == count
         refute Map.has_key?(usage(route), "paused_at")
       end
