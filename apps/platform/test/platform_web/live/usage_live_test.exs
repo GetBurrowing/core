@@ -545,7 +545,9 @@ defmodule PlatformWeb.UsageLiveTest do
       {:ok, view, _html} = live(admin_conn(), ~p"/control/usage")
       refs = for pid <- both_asked(), do: Process.monitor(pid)
 
-      GenServer.stop(view.pid)
+      # What LiveView stops with when the browser is gone.
+      Process.flag(:trap_exit, true)
+      GenServer.stop(view.pid, {:shutdown, :closed})
       for ref <- refs, do: assert_receive({:DOWN, ^ref, :process, _, _}, 2_000)
     end
 

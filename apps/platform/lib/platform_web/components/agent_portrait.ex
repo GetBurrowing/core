@@ -49,7 +49,12 @@ defmodule PlatformWeb.AgentPortrait do
 
   attr(:agent, Agent, default: nil, doc: "reads portrait, colour and avatar_url from the agent")
   attr(:portrait, :string, default: nil)
-  attr(:color, :string, default: nil, doc: "a ColorPalette slot id; without an agent, nil inherits --ag")
+
+  attr(:color, :string,
+    default: nil,
+    doc: "a ColorPalette slot id; without an agent, nil inherits --ag"
+  )
+
   attr(:avatar_url, :string, default: nil)
   attr(:name, :string, default: nil)
   attr(:size, :integer, default: 48)

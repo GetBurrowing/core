@@ -326,9 +326,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             >
               <span class="min-w-0 break-words">{row.name}</span>
               <span class="ml-auto whitespace-nowrap tabular-nums">
-                {Copy.credits(row.millicredits)} · {UsageNotices.thousands(row.calls)} {if row.calls == 1,
-                  do: "call",
-                  else: "calls"}
+                {Copy.credits(row.millicredits)} · {calls(row.calls)}
               </span>
             </li>
           </ul>
@@ -357,4 +355,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
     </section>
     """
   end
+
+  defp calls(1), do: "1 call"
+  defp calls(n), do: "#{UsageNotices.thousands(n)} calls"
 end
