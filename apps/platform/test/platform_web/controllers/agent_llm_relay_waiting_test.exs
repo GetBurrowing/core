@@ -1307,7 +1307,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
 
       pings = for _ <- 1..5, step <- [{:chunk, ": wait\n\n"}, {:sleep, 20}], do: step
       answer = [{:chunk, @message_start}, {:chunk, @message_stop}, :end]
-      ScriptedGateway.script!([{:head, 200, @sse}] ++ pings ++ answer ++ [:hang])
+      ScriptedGateway.script!([{:head, 200, @sse}] ++ pings ++ answer)
       socket = connect!(port)
       send_call!(socket, route, message, "close")
       receive_until(socket, ": wait")
