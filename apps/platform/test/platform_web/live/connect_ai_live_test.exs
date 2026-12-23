@@ -160,6 +160,80 @@ defmodule PlatformWeb.ConnectAiLiveTest do
     refute render(view) =~ "<iframe"
   end
 
+  describe "which login the host has seen (task 01a2a006)" do
+    defp host_reports(agent, extra) do
+      payload = Map.merge(%{"agent_id" => agent.id, "state" => "running"}, extra)
+      :ok = Reconciler.agent_state(Reconciler.host_pid(), payload)
+    end
+
+    # A Codex Burrow whose page is open and whose host reports it running with `extra`.
+    defp codex_running(conn, extra) do
+      {:ok, view, _html} = live(conn, ~p"/setup/connect-ai")
+      assert_eventually(fn -> has_element?(view, "#connect-ai-code", "FAKE-1234") end, 3_000)
+      host_reports(Burrow.get(), extra)
+      _ = :sys.get_state(view.pid)
+      view
+    end
+
+    defp connected?(view), do: has_element?(view, "#connect-ai-connected")
+    defp says_chatgpt?(view), do: render(view) =~ "Connected to ChatGPT"
+
+    test "P1 ChatGPT is named only after the host has reported that login", %{conn: conn} do
+      for {extra, connected?, chatgpt?} <- [
+            {%{"login_kind" => "relay"}, false, false},
+            {%{"login_kind" => "unknown"}, true, false},
+            {%{"login_kind" => "something else"}, true, false},
+            {%{"login_kind" => "chatgpt"}, true, true}
+          ] do
+        view = codex_running(conn, extra)
+        assert {extra, connected?(view), says_chatgpt?(view)} == {extra, connected?, chatgpt?}
+        host_reports(Burrow.get(), %{
+          "state" => "needs_login",
+          "login" => %{"step" => "device_code", "url" => FakeHost.device_url(), "code" => "FAKE-1234"}
+        })
+      end
+    end
+
+    test "P2 the old agent credits login is not a connection: the page asks to sign in",
+         %{conn: conn} do
+      view = codex_running(conn, %{"login_kind" => "relay"})
+
+      assert has_element?(view, "#connect-ai-codex-step-1", "Sign in to ChatGPT.")
+      assert has_element?(view, "#connect-ai-code-pending", "Getting a fresh code...")
+      assert has_element?(view, "#connect-ai-status", "Waiting for sign-in...")
+      assert GettingStarted.getting_started_space(Burrow.get()) == nil
+    end
+
+    test "P3 an older host without the field: connected, and ChatGPT is not claimed",
+         %{conn: conn} do
+      view = codex_running(conn, %{})
+
+      assert connected?(view)
+      assert has_element?(view, "#connect-ai-status", "Burrow is connected.")
+      refute says_chatgpt?(view)
+      refute has_element?(view, "#provider-panel-codex")
+    end
+
+    test "P4 an own API key is connected and not called ChatGPT", %{conn: conn} do
+      view = codex_running(conn, %{"login_kind" => "api_key"})
+      assert connected?(view)
+      refute says_chatgpt?(view)
+    end
+
+    test "codex_connection/1: every state and login" do
+      import PlatformWeb.ConnectAiLive, only: [codex_connection: 1]
+
+      assert codex_connection(%{state: :running, login_kind: :chatgpt}) == :chatgpt
+      for kind <- [:api_key, :unknown, nil], do: assert(codex_connection(%{state: :running, login_kind: kind}) == :running)
+      assert codex_connection(%{state: :running}) == :running
+      assert codex_connection(%{state: :running, login_kind: :relay}) == :signing_in
+      assert codex_connection(nil) == :signing_in
+
+      for state <- [:starting, :stopped, :crashed, :needs_login],
+          do: assert(codex_connection(%{state: state, login_kind: nil}) == :signing_in)
+    end
+  end
+
   describe "Claude Pro or Max: two steps, open Claude and paste the code (task 01a1b365)" do
     defp open_claude(conn) do
       {:ok, view, _html} = live(conn, ~p"/setup/connect-ai")

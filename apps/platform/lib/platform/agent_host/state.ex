@@ -14,6 +14,7 @@ defmodule Platform.AgentHost.State do
       {agent_id, %{state: observed(), detail: String.t() | nil,
                    files_applied: term(), profile: String.t() | nil,
                    login_code: String.t() | nil, device_url: String.t() | nil,
+                   login_kind: login_kind() | nil,
                    observed_at: DateTime.t()}}
 
   There is deliberately no Claude login page or login code here (task
@@ -30,6 +31,10 @@ defmodule Platform.AgentHost.State do
   sends either back to the host or the agent, and the code grants nothing
   until that person approves it there.
 
+  `login_kind` says which login a RUNNING Codex agent has (task 01a2a006), so
+  that a screen calls it a ChatGPT login only when the host has seen one. Nil in
+  every other state, for every other harness, and from a host older than that.
+
   plus one `{:__host__, %{profile, connected_at}}` row for the connected host.
 
   The table is created by `Platform.AgentHost.Reconciler`, which owns it for
@@ -40,8 +45,10 @@ defmodule Platform.AgentHost.State do
   @host_key :__host__
 
   @observed ~w(starting running stopped crashed needs_login)a
+  @login_kinds ~w(relay chatgpt api_key unknown)a
 
   @type observed :: :starting | :running | :stopped | :crashed | :needs_login
+  @type login_kind :: :relay | :chatgpt | :api_key | :unknown
   @type entry :: %{
           state: observed(),
           detail: String.t() | nil,
@@ -50,6 +57,7 @@ defmodule Platform.AgentHost.State do
           profile: String.t() | nil,
           login_code: String.t() | nil,
           device_url: String.t() | nil,
+          login_kind: login_kind() | nil,
           observed_at: DateTime.t()
         }
 
@@ -86,6 +94,10 @@ defmodule Platform.AgentHost.State do
 
   def parse_state(_), do: :error
 
+  @doc "The login kind a host sent, as an atom, or nil for any other value. Never makes an atom."
+  @spec parse_login_kind(term()) :: login_kind() | nil
+  def parse_login_kind(value), do: Enum.find(@login_kinds, &(Atom.to_string(&1) == value))
+
   @doc "The observed entry for `agent_id`, or nil when nothing has been reported."
   @spec get(binary()) :: entry() | nil
   def get(agent_id) when is_binary(agent_id) do
@@ -119,6 +131,7 @@ defmodule Platform.AgentHost.State do
       profile: Map.get(attrs, :profile) || host_profile(),
       login_code: Map.get(attrs, :login_code),
       device_url: Map.get(attrs, :device_url),
+      login_kind: Map.get(attrs, :login_kind),
       observed_at: Map.get(attrs, :observed_at) || DateTime.utc_now()
     }
 

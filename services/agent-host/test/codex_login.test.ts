@@ -145,6 +145,9 @@ function world(script: { logins: Array<{ chunks: string[]; exit: number; logsIn?
       argvs.push(argv);
       return loggedIn ? 0 : 1;
     },
+    async loginStatus() {
+      return loggedIn ? { exitCode: 0, stderr: "Logged in using ChatGPT\n" } : { exitCode: 1, stderr: "Not logged in\n" };
+    },
     async feed() {
       throw new Error("the device-login path never feeds codex a key");
     },
@@ -255,7 +258,7 @@ describe("the runner's codex loop", () => {
     const code = await runCodexAgent(runnerIo(), w.io, A, OPTS, async (argv) => {
       bridges.push(argv);
       // The bridge only runs once Codex is logged in and the status says ready.
-      expect(w.statuses.at(-1)).toEqual({ state: "ready" });
+      expect(w.statuses.at(-1)).toEqual({ state: "ready", login_kind: "chatgpt" });
       return 7;
     });
     expect(code).toBe(1);

@@ -596,7 +596,9 @@ defmodule Platform.AgentHost.Reconciler do
           files_drifted: drifted_list(payload["files_drifted"]),
           profile: profile,
           login_code: device[:code],
-          device_url: device[:url]
+          device_url: device[:url],
+          login_kind:
+            if(observed == :running, do: State.parse_login_kind(payload["login_kind"]))
         })
 
         {:ok, agent_id}
