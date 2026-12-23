@@ -70,6 +70,10 @@ restart, a retry, a stop and start, or an agent host that reconnects.
   it wrote (`openai_base_url`, `model`) at the next start without a relay key,
   which leaving credits causes. Then Codex asks for its own sign-in. An own login,
   key, base URL or model is never touched.
+* The code for that sign-in is on Connect your AI for the Burrow agent, and on
+  `/control/<slug>/chatgpt-login` for any other Codex agent
+  (`PlatformWeb.AgentChatgptLoginLive`). Opening that page never changes how an
+  agent is paid.
 * **Codex starts every conversation without its earlier context afterwards.** Its
   old threads would go on asking for the credits model. The messages stay in
   Burrow.
