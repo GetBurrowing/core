@@ -120,6 +120,11 @@ agent gets one restart it did not need.
 
 ### When a pinned engine changes
 
+- **Any of them:** `scripts/agent-start-outage-e2e.sh` in this repo starts all
+  engines against a core that is away, restarts or fails only in part, and
+  counts their Burrow tools. Its case 4b also shows that Claude Code still
+  calls itself `(sdk-cli)` in `claude mcp list`: core uses that to tell such a
+  listing from an engine's.
 - **`CLAUDE_CODE_VERSION`:** run the measurement again. The 40 s above are more
   than twice the longest time a WORKING Claude's screen stood still. It starts
   the real Claude Code against a stand-in for its API, needs no login and no
