@@ -73,6 +73,13 @@ defmodule PlatformWeb.AgentChatgptLoginLiveTest do
 
     shows_code!(agent, @code)
     assert has_element?(view, "#agent-chatgpt-login-heading", "Sign Cody in to ChatGPT")
+
+    assert has_element?(
+             view,
+             "#agent-chatgpt-login-subhead",
+             "Use your ChatGPT account. No API key needed."
+           )
+
     assert has_element?(view, "#connect-ai-code", @code)
     assert has_element?(view, "#connect-ai-code-copy[data-clipboard-text='#{@code}']", "Copy")
 
@@ -324,6 +331,7 @@ defmodule PlatformWeb.AgentChatgptLoginLiveTest do
 
     refute has_element?(view, "#connect-ai-codex-card")
     refute has_element?(view, "#agent-chatgpt-login button")
+    refute has_element?(view, "#agent-chatgpt-login-subhead")
 
     assert {Repo.reload!(agent).metadata, credentials(agent)} == before
     assert pushed_starts(agent) == []

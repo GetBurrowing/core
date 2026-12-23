@@ -295,7 +295,11 @@ defmodule PlatformWeb.AgentChatgptLoginLive do
         >
           Sign {@agent.name} in to ChatGPT
         </h1>
-        <p id="agent-chatgpt-login-subhead" class="mt-1 text-base text-base-content">
+        <p
+          :if={@phase not in [:credits, :chatgpt, :running]}
+          id="agent-chatgpt-login-subhead"
+          class="mt-1 text-base text-base-content"
+        >
           Use your ChatGPT account. No API key needed.
         </p>
 
@@ -391,7 +395,7 @@ defmodule PlatformWeb.AgentChatgptLoginLive do
       id="agent-chatgpt-login-running"
       class="flex items-center gap-2 text-base text-base-content"
     >
-      <span class="hero-check-circle size-5 shrink-0 text-neutral" />
+      <span class="hero-check-circle size-5 shrink-0 text-subtle" />
       <span class="min-w-0 break-words">{@name} is running.</span>
     </p>
     """

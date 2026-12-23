@@ -420,7 +420,7 @@ defmodule PlatformWeb.ControlCenter.Onboarding do
         </div>
       </fieldset>
 
-      <button type="submit" class="btn btn-primary w-full">Create and start</button>
+      <button type="submit" class="btn btn-primary min-h-11 w-full">Create and start</button>
     </form>
     """
   end
