@@ -563,6 +563,40 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
     end
   end
 
+  # `nimble_pool` 1.1.0 frees the place of a caller that died, but does not look at who
+  # waits for one: only the end of another call, or a new call, does that.
+  @tag :capture_log
+  test "a call that waited for a connection when another was given up gets it at once", %{
+    owner: owner
+  } do
+    limit!(600)
+    guard!(silent_ms: 60_000)
+    report_queue!()
+    json = {:whole, 200, "application/json", "{}"}
+
+    for name <- [:messages, :responses],
+        {first, status} <- [
+          # Control: the first call ends as it should.
+          {[{:head, 200, @sse}, {:sleep, 500}, {:chunk, @last[name]}, :end], 200},
+          {[{:head, 200, @sse}, {:every, 20, ": wait\n\n"}], 200},
+          {[:hang], 502}
+        ] do
+      ScriptedGateway.start!(AgentLlmRelayPool.options(size: 1))
+      ScriptedGateway.script!(first)
+      [one, two] = for _ <- 1..2, do: route(name, owner)
+      given_up = Task.async(fn -> streamed(one).status end)
+      queued!(one)
+      assert_receive {:asked, _pid, _path}, 5_000
+
+      ScriptedGateway.script!([json])
+      waiting = Task.async(fn -> timed(fn -> streamed(two).status end) end)
+      queued!(two)
+      assert Task.await(given_up) == status
+      assert {ms, 200} = Task.await(waiting, 10_000)
+      assert ms < 2_000, inspect({name, first, ms})
+    end
+  end
+
   test "nothing of the task stays with a caller that traps exits, as the web server's does" do
     url = ScriptedGateway.start!()
     Process.flag(:trap_exit, true)
