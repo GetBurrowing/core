@@ -445,6 +445,12 @@ defmodule PlatformWeb.AgentChatgptLoginLiveTest do
       assert [{^event, _env}] = pushed_starts(agent)
       assert has_element?(view, "#connect-ai-code-pending")
     end
+
+    # Task 01a2a006: the host could not clear the old login, and says so.
+    report!(agent, "crashed", %{"detail" => "credits_login_left: not a plain file"})
+    down = text_of(view, "#agent-chatgpt-login-down")
+    assert down =~ "Cody can't start because its old Burrow credits login couldn't be removed."
+    refute down =~ "plain file"
   end
 
   test "a character agent carries its strip until it runs", %{conn: conn, owner: owner} do

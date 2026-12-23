@@ -44,6 +44,7 @@ defmodule PlatformWeb.AgentChatgptLoginLive do
   require Logger
 
   alias Platform.AgentHost
+  alias Platform.AgentHost.Condition
   alias Platform.Agents.{Agent, AgentRuntime, Character, NativeAgents, NativeLogin}
   alias Platform.Repo
   alias PlatformWeb.ConnectAiLive
@@ -148,6 +149,7 @@ defmodule PlatformWeb.AgentChatgptLoginLive do
     |> assign(:agent, agent)
     |> assign(:character?, Character.from_agent(agent) != nil)
     |> assign(:phase, phase)
+    |> assign(:failure, if(phase == :crashed, do: failure(observed)))
     |> assign(:login, if(phase == :code, do: login))
     |> assign(:past_code?, past_code?(phase, socket.assigns.past_code?))
     |> wait_for_code(phase)
@@ -180,6 +182,14 @@ defmodule PlatformWeb.AgentChatgptLoginLive do
       ConnectAiLive.codex_connection(observed) == :running -> :running
       match?(%{state: :starting}, observed) and past_code? -> :starting
       true -> :waiting
+    end
+  end
+
+  # Why it is down, in the words Connect your AI has for it.
+  defp failure(observed) do
+    case Condition.of(observed) do
+      {kind, reason} -> {:condition, kind, reason}
+      nil -> {:crashed, nil}
     end
   end
 
@@ -319,7 +329,7 @@ defmodule PlatformWeb.AgentChatgptLoginLive do
           </ConnectAiLive.codex_card>
 
           <div :if={@phase not in [:code, :waiting]} aria-live="polite" class="space-y-3">
-            <.status phase={@phase} name={@agent.name} />
+            <.status phase={@phase} name={@agent.name} failure={@failure} />
             <.no_answer :if={@phase == :starting and @late?} />
           </div>
         </section>
@@ -330,6 +340,7 @@ defmodule PlatformWeb.AgentChatgptLoginLive do
 
   attr :phase, :atom, required: true
   attr :name, :string, required: true
+  attr :failure, :any, default: nil
 
   defp status(%{phase: :host_offline} = assigns) do
     ~H"""
@@ -359,7 +370,7 @@ defmodule PlatformWeb.AgentChatgptLoginLive do
     <p id="agent-chatgpt-login-down" class="break-words text-base text-base-content">
       {if @phase == :stopped,
         do: "#{@name} is stopped.",
-        else: ConnectAiLive.failure_text({:crashed, nil}, @name)}
+        else: ConnectAiLive.failure_text(@failure, @name)}
     </p>
     <button
       id="agent-chatgpt-login-start"
