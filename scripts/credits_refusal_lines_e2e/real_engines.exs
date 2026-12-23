@@ -901,7 +901,10 @@ defmodule Rig.Real do
     say("-- #{name} (#{engine}): #{title}")
     owner = person("Olive")
     model = if engine == :codex, do: "stub-gpt", else: "claude-sonnet-5-5"
-    {:ok, row, _} = NativeAgents.create(owner.id, %{name: name, usage: :metered, model: model})
+    # Slugs are unique across the cases of one run; the name is what people read.
+    unique = "#{name} #{System.os_time(:millisecond)}"
+    {:ok, row, _} = NativeAgents.create(owner.id, %{name: unique, usage: :metered, model: model})
+    row = row |> Platform.Agents.Agent.changeset(%{name: name}) |> Platform.Repo.update!()
     agent = %{id: row.id, name: row.name, row: row}
 
     try do
