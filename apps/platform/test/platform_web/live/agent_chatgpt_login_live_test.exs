@@ -191,6 +191,8 @@ defmodule PlatformWeb.AgentChatgptLoginLiveTest do
     assert first.status == 200
     assert first.resp_body =~ "Getting a fresh code..."
     refute first.resp_body =~ @code
+    # Nor the module's name, which the phone header prints for a view it doesn't know.
+    refute first.resp_body =~ "AgentChatgptLogin"
 
     log =
       capture_log(fn ->
