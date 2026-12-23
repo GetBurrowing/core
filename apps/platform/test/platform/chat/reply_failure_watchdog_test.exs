@@ -794,6 +794,86 @@ defmodule Platform.Chat.ReplyFailureWatchdogTest do
     end
   end
 
+  # Task 01a29e21. An agent whose model calls hang leaves everyone who wrote to it to
+  # the watchdog's cap, and those who wrote together reach it together. The first took
+  # the agent's window; the others' messages were claimed and got no line, ever.
+  #
+  # Mutants: claim `:no_response` in the window again -> "two people" goes red; claim
+  # it per message whoever wrote -> "another agent's messages" goes red.
+  describe "at the watchdog's cap" do
+    setup %{agent: agent, space: space} do
+      Application.put_env(:platform, :native_reply_watchdog_ms, 60_000)
+      Application.put_env(:platform, :reply_failure_notice_dedupe_s, 300)
+      runtime = Platform.Federation.get_runtime_for_agent(agent)
+      RuntimePresence.track(runtime.runtime_id)
+
+      on_exit(fn ->
+        Watchdog.disarm(agent.id)
+        RuntimePresence.untrack(runtime.runtime_id)
+        Application.delete_env(:platform, :native_reply_busy_max_ms)
+      end)
+
+      :ok = ChatPubSub.subscribe(space.id)
+    end
+
+    test "two people at the watchdog's cap each get their line, and nobody reads busy", ctx do
+      %{agent: agent, space: space} = ctx
+      first = busy!(ctx, "first")
+      second = busy!(%{ctx | user: person!(space, "Second")}, "second")
+      assert map_size(Watchdog.busy_in_space(space.id)) == 1
+
+      at_the_cap!(agent, [first, second])
+
+      assert told(space) == Enum.sort([first.id, second.id])
+      line = "Something went wrong before #{agent.name} could reply."
+
+      for notice <- notices(space) do
+        assert notice.content == "#{agent.name} couldn't reply to this message.\n" <> line
+        assert notice.metadata["detail"] == "no_response"
+      end
+
+      assert Watchdog.busy_in_space(space.id) == %{}
+    end
+
+    test "another agent's messages still share one line in the window; a person's gets its own",
+         ctx do
+      %{agent: agent, space: space, owner: owner} = ctx
+      {:ok, other, _} = NativeAgents.create(owner.id, %{name: "Cy", harness: "claude_code"})
+      {:ok, other_p} = Chat.add_agent_participant(space.id, other, display_name: "Cy")
+
+      pings = for n <- 1..3, do: busy!(%{ctx | user: other_p}, "ping #{n}")
+      at_the_cap!(agent, pings)
+      assert [_one] = told(space)
+
+      # Control, inside that window.
+      message = busy!(ctx, "and me?")
+      at_the_cap!(agent, [message])
+      assert message.id in told(space)
+      assert [_, _] = told(space)
+    end
+  end
+
+  defp at_the_cap!(agent, messages) do
+    Application.put_env(:platform, :native_reply_busy_max_ms, 1)
+    for message <- messages, do: check!(agent, message)
+    assert_eventually(fn -> Watchdog.watches() == [] end)
+  end
+
+  defp person!(space, name) do
+    {:ok, person} =
+      Chat.add_participant(space.id, %{
+        participant_type: "user",
+        participant_id: Ecto.UUID.generate(),
+        display_name: name,
+        joined_at: DateTime.utc_now()
+      })
+
+    person
+  end
+
+  defp told(space),
+    do: space |> notices() |> Enum.map(& &1.metadata["message_id"]) |> Enum.sort()
+
   # Run one check of `message`'s watch now, as its timer would.
   defp check!(agent, message),
     do: send(Process.whereis(Watchdog), {:check, {agent.id, message.id}})

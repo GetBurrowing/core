@@ -39,6 +39,14 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     * give no verdict on a refused call -> "with the guard" goes red;
     * take a 200 without `message_stop` for a success -> "an answer that breaks
       off" goes red.
+
+  And when a call gets NO answer (task 01a29e21):
+
+    * no wait after a silent call -> "three people" goes red;
+    * the 600 s back -> the same;
+    * tell the guard of a call whose engine had gone -> "an engine that has gone" goes
+      red;
+    * a clean end instead of the break -> "keep-alives and no answer" goes red.
   """
   use PlatformWeb.ConnCase, async: false
 
@@ -51,10 +59,11 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
   alias Platform.Agents.Agent
   alias Platform.Chat
   alias Platform.Chat.ReplyFailure
-  alias Platform.Chat.ReplyFailure.{Dedupe, FailedCalls}
+  alias Platform.Chat.ReplyFailure.{Dedupe, FailedCalls, Watchdog}
   alias Platform.Hosting.{AgentGuard, UsageNotices}
   alias Platform.Hosting.AgentUsage.{GatewayStub, RelayKey}
   alias Platform.Repo
+  alias Platform.ScriptedGateway
 
   @relay PlatformWeb.AgentLlmRelayController
   @root "/api/agents/llm"
@@ -952,12 +961,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
   test "a stream that breaks is broken off towards the engine, with no second answer", %{
     owner: owner
   } do
-    server =
-      start_supervised!(
-        {Bandit, plug: PlatformWeb.Endpoint, port: 0, ip: :loopback, startup_log: false}
-      )
-
-    {:ok, {_address, port}} = ThousandIsland.listener_info(server)
+    port = serve_core!()
 
     for route <- [claude(owner), codex(owner)], ending <- [:cut, :complete] do
       times!(retry_ms: 0, decide_ms: 60_000, quiet_ms: 100)
@@ -978,21 +982,40 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     end
   end
 
+  # Core's endpoint on a port of its own.
+  defp serve_core! do
+    server =
+      start_supervised!(
+        {Bandit, plug: PlatformWeb.Endpoint, port: 0, ip: :loopback, startup_log: false}
+      )
+
+    {:ok, {_address, port}} = ThousandIsland.listener_info(server)
+    port
+  end
+
   # Everything the server sends for one main call, until it closes.
   defp raw_call(port, route, message) do
+    socket = connect!(port)
+    send_call!(socket, route, message, "close")
+    receive_all(socket, "")
+  end
+
+  defp connect!(port) do
+    {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
+    socket
+  end
+
+  defp send_call!(socket, route, message, connection) do
     {path, body} = body(route.name, [channel_tag(message)], [])
     body = body |> Jason.decode!() |> Map.put("tools", [%{name: "t"}]) |> Jason.encode!()
-    {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
 
     :ok =
       :gen_tcp.send(socket, [
-        "POST #{@root}#{path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n",
+        "POST #{@root}#{path} HTTP/1.1\r\nhost: localhost\r\nconnection: #{connection}\r\n",
         "authorization: Bearer #{route.key}\r\ncontent-type: application/json\r\n",
         "content-length: #{byte_size(body)}\r\n\r\n",
         body
       ])
-
-    receive_all(socket, "")
   end
 
   defp receive_all(socket, seen) do
@@ -1057,5 +1080,212 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     Process.sleep(80)
     assert stopped?(main_call(route, [second]))
     assert told(space) == [second.id]
+  end
+
+  # ── A call that gets no answer (task 01a29e21) ────────────────────────
+
+  @sse "text/event-stream"
+
+  # Core gives up after `ms`, and one such call makes the agent wait.
+  defp give_up_after!(ms) do
+    previous = Application.fetch_env(:platform, PlatformWeb.AgentLlmRelayPool)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:platform, PlatformWeb.AgentLlmRelayPool, value)
+        :error -> Application.delete_env(:platform, PlatformWeb.AgentLlmRelayPool)
+      end
+    end)
+
+    Application.put_env(:platform, PlatformWeb.AgentLlmRelayPool, not_begun_ms: ms)
+    guard!(silent_ms: 100, silent_line_ms: ms, max_requests_per_min: 10_000)
+  end
+
+  # One turn of the engine for `message`, with its tries: Claude Code stops at the
+  # header, Codex at a finished turn. How many tries it took.
+  defp turn(route, message, tries \\ 1) do
+    conn = main_call(route, [message])
+
+    over? =
+      if route.name == :messages,
+        do: stopped?(conn),
+        else: conn.resp_body =~ "response.completed"
+
+    max = if route.name == :messages, do: 11, else: 30
+    if over? or tries == max, do: tries, else: turn(route, message, tries + 1)
+  end
+
+  defp asked(count \\ 0) do
+    receive do
+      {:asked, _pid, _path} -> asked(count + 1)
+    after
+      0 -> count
+    end
+  end
+
+  # Watched for a missing reply as in production, and shown as busy.
+  defp watched_message!(route) do
+    {space, message} = waiting_message!(route.agent)
+    [watch] = Enum.filter(Watchdog.watches(), &(&1.message_id == message.id))
+    busy = %{state: "busy"}
+    watch = %{watch | agent_participant_id: Ecto.UUID.generate()}
+    GenServer.cast(Watchdog, {:busy, watch, busy})
+    assert map_size(Watchdog.busy_in_space(space.id)) == 1
+    {space, message, watch}
+  end
+
+  @tag :capture_log
+  test "three people in three conversations each read one line, after one call to the gateway", %{
+    owner: owner
+  } do
+    window = Application.fetch_env!(:platform, :native_reply_watchdog_ms)
+    on_exit(fn -> Application.put_env(:platform, :native_reply_watchdog_ms, window) end)
+    Application.put_env(:platform, :native_reply_watchdog_ms, 60_000)
+    ping = ~s(data: {"type":"ping"}\n\n)
+
+    for create <- [&claude/1, &codex/1],
+        script <- [[:hang], [{:head, 200, @sse}, {:every, 20, ping}]] do
+      route = create.(owner)
+      on_exit(fn -> Watchdog.disarm(route.agent.id) end)
+      limit!(:ahead)
+      give_up_after!(300)
+      ScriptedGateway.start!()
+      ScriptedGateway.script!(script)
+      waiting = for _ <- 1..3, do: watched_message!(route)
+
+      # The first turn; the other two queue behind it.
+      tries = for {_space, message, _watch} <- waiting, do: turn(route, message)
+      assert tries == [2, 1, 1]
+      assert asked() == 1
+
+      for {space, message, watch} <- waiting do
+        assert told(space) == [message.id]
+        assert [%{content: content}] = notices(space)
+
+        assert content ==
+                 "Ada couldn't reply to this message.\n" <>
+                   "Ada can't reply right now: the model service is down."
+
+        # Nobody reads busy, and the watchdog's cap adds nothing.
+        assert Watchdog.busy_in_space(space.id) == %{}
+        assert ReplyFailure.no_response(Map.put(watch, :final, true)) == :none
+      end
+
+      settle()
+      for {space, _message, _watch} <- waiting, do: assert([_one] = notices(space))
+      # A free call, whatever it took.
+      assert guard_count(route.agent) == 0
+
+      # The wait ends by itself, and the next message is answered.
+      move_clock!(180)
+      ScriptedGateway.script!([{:head, 200, @sse}, {:chunk, @message_start}, :hang])
+      {space, message, _watch} = watched_message!(route)
+      caller = Task.async(fn -> main_call_unchecked(route, message) end)
+      assert_receive {:asked, _pid, _path}, 5_000
+      Task.shutdown(caller, :brutal_kill)
+      assert told(space) == []
+    end
+  end
+
+  defp main_call_unchecked(route, message) do
+    {path, body} = body(route.name, [channel_tag(message)], [])
+
+    build_conn()
+    |> put_req_header("authorization", "Bearer " <> route.key)
+    |> put_req_header("content-type", "application/json")
+    |> post(@root <> path, body)
+  end
+
+  # Claude Code gives up by itself when nothing more comes: the quiet time posts it.
+  @tag :capture_log
+  test "keep-alives and no answer: broken off towards the engine, and the line names the service",
+       %{owner: owner} do
+    port = serve_core!()
+
+    for route <- [claude(owner), codex(owner)] do
+      times!(retry_ms: 60_000, decide_ms: 60_000, quiet_ms: 100)
+      give_up_after!(300)
+      ScriptedGateway.start!()
+      ScriptedGateway.script!([{:head, 200, @sse}, {:every, 20, ": wait\n\n"}])
+      {space, message} = waiting_message!(route.agent)
+
+      assert "HTTP/1.1 200 OK\r\n" <> rest = raw_call(port, route, message)
+      assert rest =~ ": wait"
+      refute rest =~ "HTTP/1.1"
+      refute String.ends_with?(rest, "\r\n0\r\n\r\n")
+
+      settle()
+
+      assert Enum.map(notices(space), & &1.content) ==
+               if(route.name == :messages, do: [@headline <> @down], else: [])
+    end
+  end
+
+  @tag :capture_log
+  test "two calls on one kept-alive connection to core don't see each other", %{owner: owner} do
+    port = serve_core!()
+
+    for route <- [claude(owner), codex(owner)] do
+      give_up_after!(300)
+      # One silent call is no reason to wait here.
+      guard!(silent_ms: 60_000)
+      ScriptedGateway.start!()
+      ScriptedGateway.script!([:hang])
+      {_space, message} = waiting_message!(route.agent)
+      socket = connect!(port)
+
+      send_call!(socket, route, message, "keep-alive")
+      assert receive_until(socket, "unreachable.\"") =~ "HTTP/1.1 502"
+
+      ScriptedGateway.script!([
+        {:head, 200, @sse},
+        {:chunk, @message_start},
+        {:chunk, @message_stop},
+        :end
+      ])
+
+      send_call!(socket, route, message, "close")
+      answer = receive_all(socket, "")
+      assert [_, _] = String.split(answer, "HTTP/1.1 200 OK")
+      assert answer =~ "message_start"
+      assert answer =~ "message_stop"
+      assert String.ends_with?(answer, "\r\n0\r\n\r\n")
+    end
+  end
+
+  defp receive_until(socket, text, seen \\ "") do
+    if seen =~ text do
+      seen
+    else
+      {:ok, data} = :gen_tcp.recv(socket, 0, 10_000)
+      receive_until(socket, text, seen <> data)
+    end
+  end
+
+  @tag :capture_log
+  test "an engine that has gone: its call says nothing about the others", %{owner: owner} do
+    port = serve_core!()
+
+    for route <- [claude(owner), codex(owner)], gone? <- [true, false] do
+      limit!(:ahead)
+      give_up_after!(800)
+      AgentGuard.clear(route.agent.id)
+      ScriptedGateway.start!()
+      ScriptedGateway.script!([{:head, 200, @sse}, {:every, 20, ": wait\n\n"}])
+      {_space, message} = waiting_message!(route.agent)
+
+      socket = connect!(port)
+      send_call!(socket, route, message, "close")
+      receive_until(socket, ": wait")
+      if gone?, do: :gen_tcp.close(socket), else: receive_all(socket, "")
+
+      assert_receive {:asked, pid, _path}
+      assert_receive {:closed, ^pid}, 5_000
+      assert_eventually(fn -> failed_count(route.agent) == 1 end)
+      Process.sleep(50)
+
+      # Control: the engine that stayed.
+      assert match?({:error, {:waiting, _}}, AgentGuard.admit(route.agent)) == not gone?
+    end
   end
 end
