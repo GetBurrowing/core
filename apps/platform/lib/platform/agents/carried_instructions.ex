@@ -74,6 +74,9 @@ defmodule Platform.Agents.CarriedInstructions do
   # Something that names a file, not a person or a package.
   @file_like ~r/\A[~.\/]|\.[A-Za-z0-9]+\z/
   @inlined ~w(.md .txt)
+  # Longer than any block of a template: how far to look for one inside another.
+  # Without it a paragraph of 2,000 lines takes seconds, inside the transaction.
+  @block_lines 30
 
   @names_agent ~r/\AYou are .+, an agent on this \S+ install\. You run .+ on this server, as your own user, in your own work folder\.\z/
 
@@ -303,7 +306,8 @@ defmodule Platform.Agents.CarriedInstructions do
       block.kind == :fence ->
         [{:owner, block}]
 
-      at = Enum.find((length(lines) - 1)..1//-1, &burrows?.(Enum.take(lines, &1))) ->
+      at =
+          Enum.find(min(length(lines) - 1, @block_lines)..1//-1, &burrows?.(Enum.take(lines, &1))) ->
         {known, rest} = Enum.split(lines, at)
 
         [
@@ -311,7 +315,11 @@ defmodule Platform.Agents.CarriedInstructions do
           | judge(%{block | kind: :text, lines: rest, gap: 1}, character)
         ]
 
-      at = Enum.find(1..(length(lines) - 1)//1, &burrows?.(Enum.drop(lines, &1))) ->
+      at =
+          Enum.find(
+            max(length(lines) - @block_lines, 1)..(length(lines) - 1)//1,
+            &burrows?.(Enum.drop(lines, &1))
+          ) ->
         {rest, known} = Enum.split(lines, at)
         judge(%{block | lines: rest}, character) ++ [{:burrow, %{block | lines: known, gap: 1}}]
 
