@@ -577,7 +577,7 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
     for name <- [:messages, :responses],
         {first, status} <- [
           # Control: the first call ends as it should.
-          {[{:head, 200, @sse}, {:sleep, 500}, {:chunk, @last[name]}, :end], 200},
+          {[{:head, 200, @sse}, {:sleep, 200}, {:chunk, @last[name]}, :end], 200},
           {[{:head, 200, @sse}, {:every, 20, ": wait\n\n"}], 200},
           {[:hang], 502}
         ] do
@@ -594,6 +594,7 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
       assert Task.await(given_up) == status
       assert {ms, 200} = Task.await(waiting, 10_000)
       assert ms < 2_000, inspect({name, first, ms})
+      assert_receive {:asked, _pid, _path}
     end
   end
 

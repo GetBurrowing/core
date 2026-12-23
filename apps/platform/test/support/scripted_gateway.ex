@@ -3,8 +3,8 @@ defmodule Platform.ScriptedGateway do
   A usage gateway on a real loopback socket that does what a test wrote down, and sees
   when core hangs up (task 01a29e21). It keeps connections alive.
 
-  `start!/1` links the install to it. `script!/1` is what every call from now on gets,
-  a list of steps:
+  `start!/1` links the install to it. `script!/1` is what every call that comes
+  from now on gets, a list of steps:
 
     * `{:head, status, content_type}`: the headers of a chunked answer;
     * `{:chunk, data}`, `{:sleep, ms}`, `{:every, ms, data}` (for ever);
@@ -69,9 +69,10 @@ defmodule Platform.ScriptedGateway do
   defp serve(socket, script, test) do
     case read_request(socket, "") do
       {:ok, path} ->
+        steps = Agent.get(script, & &1)
         send(test, {:asked, self(), path})
 
-        case run(Agent.get(script, & &1), socket) do
+        case run(steps, socket) do
           :ok -> serve(socket, script, test)
           :close -> :gen_tcp.close(socket)
           :closed -> send(test, {:closed, self()})
