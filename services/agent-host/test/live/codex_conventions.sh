@@ -24,7 +24,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --agent-host-ref) REF="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
-    *) sed -n '2,22p' "$0"; exit 2 ;;
+    *) sed -n '2,18p' "$0"; exit 2 ;;
   esac
 done
 SHA="$(git -C "$ROOT" rev-parse --verify "$REF^{commit}")"

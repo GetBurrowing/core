@@ -13,7 +13,9 @@ const FRESH = "01a29f4c-0000-7000-8000-0000000000a1";
 const OWNERS = "01a29f4c-0000-7000-8000-0000000000b2";
 const RULE = "House rule 4711: the blue printer is for invoices only.";
 const OWN_FILE = "# Mine\n\nHouse rule 4712: kept in the Codex home by hand.\n";
-const { BURROW_CONVENTIONS } = (await import("/usr/local/share/burrow/cli/src/claude_md.ts")) as { BURROW_CONVENTIONS: string };
+// The text itself, from where the image has it: not through the host's code, which is what is checked.
+const CLAUDE_MD: string = "/usr/local/share/burrow/cli/src/claude_md.ts";
+const { BURROW_CONVENTIONS } = (await import(CLAUDE_MD)) as { BURROW_CONVENTIONS: string };
 
 type Socket = { send(text: string): unknown };
 const states = new Map<string, string[]>();

@@ -818,8 +818,8 @@ describe("Burrow's conventions load whatever the owner's CLAUDE.md says (stage 7
 });
 
 /**
- * Real users, real files, the real start: only systemctl is recorded instead of
- * run. Needs root on Linux, as in CI's container; skipped on a Mac.
+ * Real users, real files, the real start: only systemd is not there, so its two
+ * commands are answered, and the restart recorded. Needs root on Linux, as in CI's container; skipped on a Mac.
  */
 describe.skipIf(process.platform !== "linux" || process.getuid?.() !== 0)("Burrow's conventions for a Codex agent (task 01a29f4c)", () => {
   const CONVENTIONS = "## Always respond in channel\n\nuse burrow_reply\n";
@@ -844,7 +844,7 @@ describe.skipIf(process.platform !== "linux" || process.getuid?.() !== 0)("Burro
     const real = liveRunner(secrets);
     const runner: Runner = {
       async run(argv, options) {
-        if (argv[0] !== "systemctl") return await real.run(argv, options);
+        if (argv[0] !== "systemctl" && argv[0] !== "loginctl") return await real.run(argv, options);
         if (argv[1] === "restart") atRestart.push({ codex: read(codexFile), claude: read(claudeFile) });
         return { exitCode: 0, stdout: "ActiveState=active\nSubState=running\n", stderr: "" };
       },
