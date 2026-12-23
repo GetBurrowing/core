@@ -193,6 +193,8 @@ defmodule Platform.Hosting.AgentGuardTest do
       assert {:ok, call} = AgentGuard.admit(agent)
       assert AgentGuard.failed(call) == :ok
       assert AgentGuard.counted(call) == :ok
+      assert AgentGuard.answering(call) == :ok
+      assert AgentGuard.unanswered(call, 260_000) == :ok
 
       pid = Process.whereis(AgentGuard)
       GenServer.stop(AgentGuard)
@@ -535,21 +537,6 @@ defmodule Platform.Hosting.AgentGuardTest do
       move_clock!(3_702)
       {:noreply, _} = AgentGuard.handle_info(:prune, %{})
       assert rows.() == [0, 0]
-    end
-
-    test "without the table nothing crashes", %{agent: agent} do
-      guard!()
-      {:ok, call} = AgentGuard.admit(agent)
-      :ets.delete(AgentGuard)
-
-      try do
-        assert AgentGuard.answering(call) == :ok
-        assert AgentGuard.unanswered(call, 260_000) == :ok
-      after
-        pid = Process.whereis(AgentGuard)
-        GenServer.stop(AgentGuard)
-        wait_for_restart(pid)
-      end
     end
 
     # One call from `second` on that nobody answered for `seconds`.
