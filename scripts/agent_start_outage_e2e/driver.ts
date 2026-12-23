@@ -271,8 +271,8 @@ const CASES: Record<string, () => Promise<void>> = {
     await outage(50_000);
   },
   "1b": async () => {
-    title("Case 1b. 2 minutes");
-    await outage(125_000, true);
+    title("Case 1b. 2 minutes and more: the host's log looks every 30 s");
+    await outage(160_000, true);
   },
   "1c": async () => {
     title("Case 1c. 20 minutes");

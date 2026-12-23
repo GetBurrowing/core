@@ -25,7 +25,7 @@
 #
 # THE CASES
 #   1. The engine starts before core; core is back after 10 s and after 50 s.
-#  1b. The same with 2 minutes, the host's log included.
+#  1b. The same with 160 s, the host's log included.
 #  1c. The same with 20 minutes.
 #   2. Core restarts twice during one wait.
 #   3. Core and the agents restart at the same moment.
