@@ -344,7 +344,7 @@ defmodule Rig.Real do
       check("after it, one request: the queue's, which is no retry", length(later) == 1 and Enum.all?(calls -- later, &(line != nil and &1.at <= line)), length(later))
       late = told_at(space_r)
       check("Robin's came within 10 s of Pat's", late != nil and line != nil and (late - line) in 0..10_000, late && line && late - line)
-      busy = for {t, :busy} <- Rig.Watch.events(watch), line == nil or t > line, do: t - since
+      busy = for t <- Rig.busy_after(watch, line || since), do: t - (line || since)
       check("nobody was told that it is busy after Pat's line", busy == [], busy)
     end)
 
@@ -519,14 +519,13 @@ defmodule Rig.Real do
       note_pauses(agent, Enum.take(calls, -4))
     end)
 
-    with_agent("Gus", :claude, "five cut file writes, then a good answer", fn agent ->
-      # After a sixth core ends the turn (case 13).
-      Rig.Cloud.script(agent.id, List.duplicate({:cut_off, :write}, 5) ++ [:real_answer])
+    with_agent("Gus", :claude, "eight cut file writes, then a good answer", fn agent ->
+      Rig.Cloud.script(agent.id, List.duplicate({:cut_off, :write}, 8) ++ [:real_answer])
       {space, message, _watch, since} = ask(pat, agent)
       wait(120, fn -> mine(space, agent, message) != [] end)
       Process.sleep(60_000)
       calls = timeline(agent, since, %{message.id => "Pat"}, [space])
-      check("it went on after each of the five", length(calls) >= 6, length(calls))
+      check("it went on after each of the eight", length(calls) >= 9, length(calls))
       check("Pat has the model's answer and no line", {told(space), mine(space, agent, message)} == {[], ["On it."]}, texts(space))
     end)
 
