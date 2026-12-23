@@ -68,13 +68,21 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
 
   defmodule BreakingClient do
     @moduledoc "A Req adapter that ends as the calling test process says."
-    # A streamed call's request runs in a task of the calling process.
+    # The request runs in a task of that process.
     def run(_request) do
-      [caller | _] = Process.get(:"$callers", []) ++ [self()]
-      caller = if Process.get(__MODULE__), do: self(), else: caller
+      [caller | _] = Process.get(:"$callers")
       {:dictionary, dictionary} = Process.info(caller, :dictionary)
       {_, ending} = List.keyfind(dictionary, __MODULE__, 0)
       ending.()
+    end
+  end
+
+  defmodule EchoingClient do
+    @moduledoc "A Req adapter that tells the test how long the request waits."
+    def run(req) do
+      [test_pid | _] = Process.get(:"$callers")
+      send(test_pid, {:receive_timeout, req.options.receive_timeout})
+      {req, Req.Response.new(status: 500)}
     end
   end
 
@@ -531,14 +539,7 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
   test "a token count waits 45 s for its answer, an answer 600 s between two pieces", %{
     owner: owner
   } do
-    test_pid = self()
-
-    put_env!(:agent_llm_relay_req_options,
-      adapter: fn req ->
-        send(test_pid, {:receive_timeout, req.options.receive_timeout})
-        {req, Req.Response.new(status: 500)}
-      end
-    )
+    put_env!(:agent_llm_relay_req_options, adapter: EchoingClient)
 
     for {name, ms} <- [messages: 600_000, responses: 600_000, count_tokens: 45_000] do
       route = route(name, owner)
@@ -702,27 +703,19 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
     Process.flag(:trap_exit, true)
     into = fn {:data, data}, acc -> {:cont, add_piece(acc, data)} end
 
-    ask = fn ->
+    ask = fn ms ->
       req = Req.new([retry: false] ++ AgentLlmRelayPool.options(size: 1))
-      AgentLlmRelayPool.post(req, [url: url, body: "{}", into: into], not_begun_ms: 200)
+      AgentLlmRelayPool.post(req, [url: url, body: "{}", into: into], not_begun_ms: ms)
     end
 
     mail = fn -> self() |> Process.info(:messages) |> elem(1) end
-
-    for script <- [[:hang], [{:head, 200, @sse}, {:every, 1, ": wait\n\n"}]] do
-      ScriptedGateway.script!(script)
-      assert ask.() == {:error, :not_begun}
-      assert_receive {:asked, pid, _path}
-      assert_receive {:closed, ^pid}, 2_000
-      assert mail.() == []
-    end
 
     # What `into:` made of the response comes back, over the same connection twice.
     ScriptedGateway.script!([{:head, 200, @sse}, {:chunk, "data: 1\n\n"}, {:chunk, "x"}, :end])
 
     pids =
       for _ <- 1..2 do
-        assert {:ok, %Req.Response{status: 200} = resp} = ask.()
+        assert {:ok, %Req.Response{status: 200} = resp} = ask.(5_000)
         assert Req.Response.get_header(resp, "content-type") == [@sse]
         assert resp.private.pieces == ["x", "data: 1\n\n"]
         assert_receive {:asked, pid, _path}
@@ -731,6 +724,14 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
       end
 
     assert [pid, pid] = pids
+
+    for script <- [[:hang], [{:head, 200, @sse}, {:every, 1, ": wait\n\n"}]] do
+      ScriptedGateway.script!(script)
+      assert ask.(200) == {:error, :not_begun}
+      assert_receive {:asked, pid, _path}
+      assert_receive {:closed, ^pid}, 2_000
+      assert mail.() == []
+    end
   end
 
   defp add_piece({req, resp}, data) do
