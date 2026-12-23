@@ -79,6 +79,36 @@ a loop makes 1000 in seconds. The wait ends by itself: nobody resumes it,
 nothing is written to the agent's row, and the agent is not listed under "Paused
 agents". Calls refused during it do not make it longer.
 
+**A call that gets no answer** (task 01a29e21). A gateway or a provider can take a
+call and never answer it, or send nothing but keep-alives. Core gives a streamed call
+up when its answer has not begun 20 s after the gateway should have given up itself.
+The gateway says per model when that is (`answer_start_ms` in its `/models`); without
+that field core assumes 240 s, so it waits 260 s. It never waits less than 80 s or
+more than 620 s, and for Codex 280 s at most, because Codex gives up by itself after
+300 s and sends the call again.
+
+* Begun is an answer with the first thing that is model output or usage
+  (`PlatformWeb.AgentLlmAnswerStart`). From then on only 600 s between two pieces
+  hold, so long thinking is not cut.
+* The call costs nothing and counts as a failed one, not toward the 60.
+* It makes the agent wait the same 3 minutes as above, as soon as one more try could
+  not end within 5 minutes of the first one's start: after one call of 240 or 260 s,
+  after two of 120 s. The next try, and the first call for every message that queued
+  behind it, is then refused at once with the line "the model service is down". So
+  everyone who wrote reads one line within about 5 minutes.
+* Whoever ended the call, it counts alike: core's limit, the gateway's own, or a
+  stream of keep-alives that ended. Not counted: errors within 5 s, refusals of the
+  request or of our account, a full pool, token counts, and calls whose engine had
+  gone. An answer to any other call of the agent means that the service works: calls
+  before it no longer matter.
+* Not covered: an answer that began and then hangs. It has 600 s between two pieces,
+  and is left to the no-reply watchdog, which after 30 minutes tells everyone who
+  waits. A restart of core forgets the wait, and with two nodes each has its own. One
+  silent call makes the agent refuse for 3 minutes, also in conversations where the
+  service might have answered.
+* In core's log: `[agent_llm_relay] no answer began`, with how long it took and
+  whether keep-alives had come.
+
 **Connections to the gateway** (task 01a29e90, `PlatformWeb.AgentLlmRelayPool`).
 The agents' model calls share 50 connections. A call holds one until its whole
 answer has streamed, and waits 5 seconds for a free one. Without one it ends like
@@ -120,7 +150,7 @@ retry sets the limits, and core knows a full pool by Finch's text.
 | `price_not_configured` | 404 `not_found_error` | `price_not_configured` |
 | `gateway_provider_unavailable` | 503 `api_error` | `gateway_provider_unavailable` |
 | guard paused | 403 `permission_error` | `agent_paused` |
-| waiting after too many failed calls | the last call's own refusal from this table, else 503 `api_error` | the same code's, else `gateway_provider_unavailable` |
+| waiting after too many failed calls, or one without an answer | the last call's own refusal from this table, else 503 `api_error` | the same code's, else `gateway_provider_unavailable` |
 
 That is what Claude Code gets, always with `x-should-retry: false`: the line is
 posted at the first try, so no later one may answer after it. Codex gets an empty, finished turn (HTTP 200) for
@@ -150,12 +180,13 @@ Each refusal posts one system line under every message the call belongs to
   carried it, or has reacted to it.
 * When an engine compacts its conversation in the middle of a turn and the tag
   is lost, the message is left to the no-reply watchdog.
-* A gateway that hangs instead of refusing keeps a Codex user waiting (measured
-  2026-12-22, Codex 0.162.0). No connection is made: 5 min 34 s to the line, and
-  10 min 52 s for a second message in the same DM. It takes every request and
-  never answers: 30 min, until the no-reply watchdog posts "Something went wrong
-  before <Agent> could reply." under one message; a second person had read nothing
-  after 35. Core waits 600 s for each try.
+* A gateway that hangs instead of refusing kept a Codex user waiting (measured
+  2026-12-22, Codex 0.162.0, before task 01a29e21). No connection was made: 5 min
+  34 s to the line, and 10 min 52 s for a second message in the same DM. It took
+  every request and never answered: 30 min, until the no-reply watchdog posted
+  "Something went wrong before <Agent> could reply." under one message; a second
+  person had read nothing after 35. Now see "A call that gets no answer" above; the
+  watchdog tells every person who waits, not only the first.
 
 ### Failed calls (task 01a29c1b)
 

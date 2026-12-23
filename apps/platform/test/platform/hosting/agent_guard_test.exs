@@ -541,11 +541,15 @@ defmodule Platform.Hosting.AgentGuardTest do
       guard!()
       {:ok, call} = AgentGuard.admit(agent)
       :ets.delete(AgentGuard)
-      assert AgentGuard.answering(call) == :ok
-      assert AgentGuard.unanswered(call, 260_000) == :ok
-      pid = Process.whereis(AgentGuard)
-      GenServer.stop(AgentGuard)
-      wait_for_restart(pid)
+
+      try do
+        assert AgentGuard.answering(call) == :ok
+        assert AgentGuard.unanswered(call, 260_000) == :ok
+      after
+        pid = Process.whereis(AgentGuard)
+        GenServer.stop(AgentGuard)
+        wait_for_restart(pid)
+      end
     end
 
     # One call from `second` on that nobody answered for `seconds`.
