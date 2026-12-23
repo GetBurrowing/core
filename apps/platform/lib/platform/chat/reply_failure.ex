@@ -63,7 +63,7 @@ defmodule Platform.Chat.ReplyFailure do
   down posts a notice under every message in a busy channel, including the
   many that nobody addressed to it.
 
-  Three kinds of notice skip the window and are claimed per message only,
+  Four kinds of notice skip the window and are claimed per message only,
   because each has a person waiting for that answer:
 
     * a Voice turn (`voice_turn?/1`): its waiters end the turn only on the
@@ -72,7 +72,12 @@ defmodule Platform.Chat.ReplyFailure do
     * a refused model call (`usage_causes/0`) for an addressed delivery of a
       message A PERSON WROTE (task 01a29c15). Everyone who addressed the agent
       gets the line under their own message, however soon after another. The
-      same holds for a FAILED model call (task 01a29c1b), whatever its cause.
+      same holds for a FAILED model call (task 01a29c1b), whatever its cause;
+    * the no-reply watchdog's verdict (`no_response/1`), for the same messages:
+      addressed, and written by a person (task 01a29e21). People who wrote to an
+      agent that hangs reach the watchdog's limit together. Within the window the
+      first got the line, and the others' messages were claimed without one, for
+      good.
 
   "Addressed" is the routing reason (`addressed_reason?/1`), not the kind of
   space: a DM, an @-mention, a reply to the agent, a post in a thread it
@@ -292,6 +297,10 @@ defmodule Platform.Chat.ReplyFailure do
   end
 
   defp per_message?({:failed_call, _, _}, _cause, message), do: from_person?(message)
+
+  defp per_message?(:no_response, cause, message),
+    do: per_message_cause?(cause, message) or from_person?(message)
+
   defp per_message?(_reason, cause, message), do: per_message_cause?(cause, message)
 
   defp per_message_cause?(:needs_login, _message), do: true
@@ -621,9 +630,9 @@ defmodule Platform.Chat.ReplyFailure do
   messages cost one host check per interval. A rejected sign-in is
   `needs_login` (and the host reports the agent `needs_login`, which tags its
   row). Otherwise the cause is what the host observes, else `unknown`.
-  Exactly one notice per message and per agent window (per message for an
-  addressed `needs_login`), through `notify/2`, which also clears "<Name> is
-  thinking…".
+  Exactly one notice per message, and for a message that no person wrote also one
+  per agent window (see "Dedupe"), through `notify/2`, which also clears "<Name>
+  is thinking…".
 
   BUSY IS NOT A FAILURE: when no auth failure is observed and the agent's
   runtime still has a heartbeat (`runtime_alive?/1`), no notice is posted.

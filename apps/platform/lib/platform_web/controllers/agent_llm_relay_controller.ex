@@ -71,6 +71,31 @@ defmodule PlatformWeb.AgentLlmRelayController do
   `x-should-retry: false`: 2.1.354 stops at once on a 503 with it, and tries 11
   times over 3 minutes without it.
 
+  ## A call that gets no answer (task 01a29e21)
+
+  A gateway can take a call and never answer it, or send nothing but keep-alives.
+  `PlatformWeb.AgentLlmRelayPool` gives a streamed call up when its answer has not
+  begun (`PlatformWeb.AgentLlmAnswerStart`) after about 4 minutes. The call is free,
+  the engine gets what it gets for an unreachable gateway, or its connection is
+  broken off when keep-alives had gone out, and the log says `no answer began`.
+
+  Engines would try again for hours: Codex 30 times, Claude Code 11. So the guard is
+  told of every call that ended without an answer (`AgentGuard.unanswered/3`),
+  whoever gave it up, and lets the agent WAIT after the first. The next try is
+  refused without a gateway call, with the existing line under every message it
+  carries, and so is the first call for each message that queued behind it. That is
+  how everyone who wrote reads one line within about 5 minutes. An empty turn is no
+  failed turn, so burrow-cli posts nothing beside it.
+
+  Not such a call: one that was answered with a refusal of the request or of our
+  account (400, 402 and so on), one that found no free connection, a token count,
+  and one whose engine had gone.
+
+  KNOWN LIMITS: an answer that began and then hangs has 600 s between two pieces
+  (Codex ends it after 300 s and tries again), and is left to the no-reply watchdog,
+  which tells everyone after 30 minutes. Core sees that an engine has gone only when
+  it writes to it.
+
   ## Refusals
 
   A refusal answers in Anthropic's error shape, `{"type": "error",
@@ -119,7 +144,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
       one that must sign in;
     * 408, 409, 429, 5xx, an unreachable gateway: give up after a minute;
     * a 200 without its end (`message_stop`, or a JSON answer): the same, but
-      with no header left to send;
+      with no header left to send. When nothing but keep-alives had come, its line
+      is the one for an unreachable gateway;
     * any other 4xx: the engine changes its request and tries again within a
       moment, so the line comes some seconds after the last try.
 
@@ -194,7 +220,10 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   @max_body 32 * 1024 * 1024
   @max_tap 1024 * 1024
+  # Between two pieces of an answer, and to the first of one that is not streamed.
   @timeout_ms 600_000
+  # The gateway gives a count up after 30 s.
+  @count_timeout_ms 45_000
   @anthropic_version "2023-06-01"
 
   # A provider's word on OUR key or account; the 4xx Claude Code retries.
@@ -301,17 +330,18 @@ defmodule PlatformWeb.AgentLlmRelayController do
     ready =
       verdict_if_it_breaks(call, :failed, fn ->
         with {:ok, raw, conn} <- read_all(conn, []),
-             {:ok, body, main?} <- pin_model(raw, agent),
+             {:ok, body, asked} <- pin_model(raw, agent),
              {:gateway, base_url, token} <- route() do
-          conn = if main? and kind == :messages, do: track(conn, agent), else: conn
-          {:send, conn, String.trim_trailing(base_url, "/") <> path, token, body}
+          conn = if asked.main? and kind == :messages, do: track(conn, agent), else: conn
+          url = String.trim_trailing(base_url, "/") <> path
+          {:send, conn, url, token, body, asked.stream? and kind == :messages}
         end
       end)
 
     case ready do
-      {:send, conn, url, token, body} ->
+      {:send, conn, url, token, body, stream?} ->
         verdict_if_it_breaks(call, :counted, fn ->
-          forward(conn, agent, call, kind, url, token, body)
+          forward(conn, agent, call, {kind, stream?}, url, token, body)
         end)
 
       not_sent ->
@@ -376,17 +406,17 @@ defmodule PlatformWeb.AgentLlmRelayController do
     ready =
       verdict_if_it_breaks(call, :failed, fn ->
         with {:ok, raw, conn} <- read_all(conn, []),
-             {:ok, body} <- pin_responses(raw, agent),
+             {:ok, body, stream?} <- pin_responses(raw, agent),
              {:gateway, base_url, token} <- route() do
-          {:send, conn, String.trim_trailing(base_url, "/") <> "/openai/v1/responses", token,
-           body}
+          url = String.trim_trailing(base_url, "/") <> "/openai/v1/responses"
+          {:send, conn, url, token, body, stream?}
         end
       end)
 
     case ready do
-      {:send, conn, url, token, body} ->
+      {:send, conn, url, token, body, stream?} ->
         verdict_if_it_breaks(call, :counted, fn ->
-          forward(conn, agent, call, :responses, url, token, body)
+          forward(conn, agent, call, {:responses, stream?}, url, token, body)
         end)
 
       not_sent ->
@@ -454,7 +484,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
         :previous_response_id
 
       {:ok, %{} = body} ->
-        {:ok, body |> Map.put("model", model) |> Map.put("store", false) |> Jason.encode!()}
+        body = body |> Map.put("model", model) |> Map.put("store", false)
+        {:ok, Jason.encode!(body), body["stream"] == true}
 
       _ ->
         {:error, :invalid_json}
@@ -599,14 +630,16 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   defp notice_details(code), do: %{"code" => Atom.to_string(code)}
 
-  # Also whether this is a main call: Claude Code's side requests (such as
-  # session titles) carry the same messages, but no tools.
+  # Also whether the answer is to be streamed, and whether this is a main call:
+  # Claude Code's side requests (such as session titles) carry the same messages,
+  # but no tools.
   defp pin_model(raw, agent) do
     model = get_in(agent.metadata, ["usage", "model"])
 
     case Jason.decode(raw) do
       {:ok, %{} = body} ->
-        {:ok, Jason.encode!(Map.put(body, "model", model)), match?(%{"tools" => [_ | _]}, body)}
+        asked = %{main?: match?(%{"tools" => [_ | _]}, body), stream?: body["stream"] == true}
+        {:ok, Jason.encode!(Map.put(body, "model", model)), asked}
 
       _ ->
         {:error, :invalid_json}
@@ -615,18 +648,19 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   # ── Forward and stream ────────────────────────────────────────────────
 
-  defp forward(conn, agent, call, kind, url, token, body) do
+  defp forward(conn, agent, call, {kind, stream?}, url, token, body) do
     headers = forward_headers(conn, kind, token, agent)
     tracked = conn.private[@tracked]
-    # Req hands back nothing of an answer that breaks, so the conn it was
-    # streaming to is kept here as well.
-    streaming = {__MODULE__, make_ref()}
+    # What is left of the answer when Req hands back nothing: the conn it was
+    # streaming to, whether it began, and whether the engine was still there.
+    notes = {__MODULE__, make_ref()}
+    Process.put(notes, %{conn: nil, began?: false, gone?: false})
 
     initial = %{
       conn: conn,
       call: call,
       tracked: tracked,
-      streaming: streaming,
+      notes: notes,
       ended: false,
       started: false,
       tap: "",
@@ -642,58 +676,142 @@ defmodule PlatformWeb.AgentLlmRelayController do
       {:cont, {req, Req.Response.put_private(resp, :relay, on_data(state, resp, data))}}
     end
 
-    answer = AgentLlmRelayPool.post(req(), url: url, body: body, headers: headers, into: into)
-    streamed_to = Process.delete(streaming)
+    model = AgentUsage.known_model(get_in(agent.metadata, ["usage", "model"]))
+
+    asked = [
+      begun: fn -> answer_begins(call, kind, notes) end,
+      not_begun_ms: if(stream?, do: AgentLlmRelayPool.not_begun_ms(kind, model))
+    ]
+
+    sent_at = System.monotonic_time(:millisecond)
+    opts = [url: url, body: body, headers: headers, into: into]
+    {answer, seen} = noted(notes, fn -> AgentLlmRelayPool.post(req(kind), opts, asked) end)
+    waited_ms = System.monotonic_time(:millisecond) - sent_at
 
     case answer do
       {:ok, %Req.Response{status: status} = resp} when status in 200..299 ->
         state = Map.get(resp.private, :relay, initial)
-        _ = track_end(state, resp)
+        _ = track_end(state, resp, seen)
+
         # `tap_line/2` has counted an SSE answer that cost something already.
-        if sse?(resp), do: AgentGuard.failed(call), else: AgentGuard.counted(call)
+        cond do
+          not sse?(resp) -> AgentGuard.counted(call)
+          seen.began? -> AgentGuard.failed(call)
+          true -> no_answer(call, kind, seen, waited_ms)
+        end
+
         conn = finish_ok(state, resp)
         _ = Gateway.impl().clear_refusal()
         if kind in [:messages, :responses], do: settle(agent, kind, state)
         UsageNotices.maybe_check()
         conn
 
-      {:ok, %Req.Response{} = resp} ->
+      {:ok, %Req.Response{status: status} = resp} ->
         state = Map.get(resp.private, :relay, initial)
         body = IO.iodata_to_binary(state.raw)
         code = refusal_code(body)
-        AgentGuard.failed(call, if(is_map_key(@refusals, code), do: code))
+        known = if is_map_key(@refusals, code), do: code
+
+        # A 400 IS an answer, and so is a refusal of our account.
+        if failure_class(status) == :retry,
+          do: no_answer(call, kind, seen, waited_ms, known),
+          else: AgentGuard.failed(call, known)
+
         gateway_error(conn, agent, kind, resp, body)
 
-      # Also a stream that broke: Req hands back nothing of it, but if it had
-      # reported usage, `tap_line/2` has counted it already. And a call that got
-      # no connection; a full pool has its own line in the log.
-      {:error, reason} when streamed_to == nil ->
+      # A call that got no connection was not sent. A full pool has its own line in
+      # the log.
+      {:error, reason} when reason in [:pool_full, :no_connection] ->
         AgentGuard.failed(call)
 
         if reason != :pool_full,
           do: Logger.warning("[agent_llm_relay] gateway unreachable agent=#{agent.id}")
 
-        conn
-        |> track_failure(:retry, :gateway_provider_unavailable, "")
-        |> unreachable(kind)
+        call_unreachable(conn, kind)
 
-      # Does nothing when `tap_line/2` has seen the answer's end already.
-      {:error, _reason} ->
-        AgentGuard.failed(call)
-        Logger.warning("[agent_llm_relay] stream broke agent=#{agent.id}")
-        _ = FailedCalls.failed(tracked, :broken, :unknown, %{})
-        break_off(streamed_to)
+      # Also a stream that broke: Req hands back nothing of it, but if it had
+      # reported usage, `tap_line/2` has counted it already.
+      {:error, reason} ->
+        if seen.began?,
+          do: AgentGuard.failed(call),
+          else: no_answer(call, kind, seen, waited_ms)
+
+        log_no_answer(reason, seen, waited_ms, agent)
+
+        if seen.conn do
+          # Does nothing when `tap_line/2` has seen the answer's end already.
+          _ = track_break(tracked, seen)
+          break_off(seen.conn)
+        else
+          call_unreachable(conn, kind)
+        end
     end
   end
 
-  # An SSE answer needs its `message_stop`, which `tap_line/2` has reported.
-  defp track_end(%{ended: true}, _resp), do: :ok
+  # `fun`'s result and the notes it left, which do not outlive the call: the web
+  # server keeps this process for the connection's next request.
+  defp noted(notes, fun) do
+    answer = fun.()
+    {answer, Process.get(notes)}
+  after
+    Process.delete(notes)
+  end
 
-  defp track_end(state, resp) do
+  defp note(notes, key, value),
+    do: Process.put(notes, Map.put(Process.get(notes), key, value))
+
+  # A count is no answer of the model, and what an engine that has gone was sent
+  # says nothing about the others.
+  defp answer_begins(call, kind, notes) do
+    note(notes, :began?, true)
+
+    if kind != :count_tokens and not Process.get(notes).gone?,
+      do: AgentGuard.answering(call),
+      else: :ok
+  end
+
+  defp no_answer(call, kind, seen, waited_ms, code \\ nil) do
+    if kind == :count_tokens or seen.gone?,
+      do: AgentGuard.failed(call, code),
+      else: AgentGuard.unanswered(call, waited_ms, code)
+  end
+
+  defp log_no_answer(:not_begun, seen, waited_ms, agent) do
+    Logger.warning(
+      "[agent_llm_relay] no answer began waited_ms=#{waited_ms} " <>
+        "kept_alive=#{seen.conn != nil} agent=#{agent.id}"
+    )
+  end
+
+  defp log_no_answer(_reason, %{conn: nil}, _waited_ms, agent),
+    do: Logger.warning("[agent_llm_relay] gateway unreachable agent=#{agent.id}")
+
+  defp log_no_answer(_reason, _seen, _waited_ms, agent),
+    do: Logger.warning("[agent_llm_relay] stream broke agent=#{agent.id}")
+
+  defp call_unreachable(conn, kind) do
+    conn
+    |> track_failure(:retry, :gateway_provider_unavailable, "")
+    |> unreachable(kind)
+  end
+
+  # An SSE answer needs its `message_stop`, which `tap_line/2` has reported.
+  defp track_end(%{ended: true}, _resp, _seen), do: :ok
+
+  defp track_end(state, resp, seen) do
     if state.started and json?(resp),
       do: FailedCalls.succeeded(state.tracked),
-      else: FailedCalls.failed(state.tracked, :broken, :unknown, %{})
+      else: track_break(state.tracked, seen)
   end
+
+  # An answer that broke off is something else than one that never began, where the
+  # keep-alives were all there was.
+  defp track_break(tracked, %{conn: conn, began?: false}) when conn != nil do
+    cause = :gateway_provider_unavailable
+    FailedCalls.failed(tracked, :broken, cause, failure_details(cause, ""))
+  end
+
+  defp track_break(tracked, _seen), do: FailedCalls.failed(tracked, :broken, :unknown, %{})
 
   # The verdict on a failed call whose answer is still to be written: with the
   # header when the engine is to stop.
@@ -755,7 +873,9 @@ defmodule PlatformWeb.AgentLlmRelayController do
       case Plug.Conn.chunk(state.conn, data) do
         {:ok, conn} -> conn
         # The agent went away: keep draining so the usage is still tapped.
-        {:error, _} -> state.conn
+        {:error, _} ->
+          note(state.notes, :gone?, true)
+          state.conn
       end
 
     tap_usage(%{state | conn: conn}, data)
@@ -775,7 +895,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
       end
 
     conn = Plug.Conn.send_chunked(conn, resp.status)
-    Process.put(state.streaming, conn)
+    note(state.notes, :conn, conn)
     %{state | conn: conn, started: true}
   end
 
@@ -1082,12 +1202,12 @@ defmodule PlatformWeb.AgentLlmRelayController do
     end
   end
 
-  defp req do
+  defp req(kind) do
     [
       retry: false,
       decode_body: false,
       compressed: false,
-      receive_timeout: @timeout_ms
+      receive_timeout: if(kind == :count_tokens, do: @count_timeout_ms, else: @timeout_ms)
     ]
     |> Keyword.merge(AgentLlmRelayPool.options())
     |> Keyword.merge(Application.get_env(:platform, :agent_llm_relay_req_options, []))

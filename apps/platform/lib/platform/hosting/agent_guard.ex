@@ -13,6 +13,9 @@ defmodule Platform.Hosting.AgentGuard do
     * `max_failed` (1000), `failed_window_s` (300) and `failed_wait_s` (180): an
       agent with this many calls that cost nothing in one window waits this
       long (see below);
+    * `silent_ms` (5_000), `silent_line_ms` (300_000) and `silent_quiet_ms`
+      (60_000): when calls that get no answer make the agent wait (see "Calls that
+      get no answer");
     * `micros_per_credit` (1_000_000): converts the gateway's marked-up
       micro prices to credits for the spend estimate;
     * `now_ms` (nil, the system clock): a function returning milliseconds,
@@ -36,7 +39,8 @@ defmodule Platform.Hosting.AgentGuard do
     * `counted/1`: it cost something, or may have. The count stays;
     * `failed/2`: it cost nothing. It is taken off the minute it was counted
       in, so an outage of the model service, which makes an engine retry many
-      times a minute, does not pause the agent.
+      times a minute, does not pause the agent;
+    * `unanswered/3`: the same, for a call that got no answer (see below).
 
   The first verdict is final; a later one does nothing. A call refused by
   `admit/1` was never sent, so it does not count either.
@@ -67,6 +71,30 @@ defmodule Platform.Hosting.AgentGuard do
   database, a call refused during it counts nowhere and does not make it longer,
   and the agent starts at 0 after it. A paused agent reads as paused.
 
+  ## Calls that get no answer (task 01a29e21)
+
+  Each such call takes minutes, and engines try again: Claude Code 11 times, Codex
+  30. So they end in a wait much sooner than other failed calls: as soon as one more
+  try could not end within `silent_line_ms` of the first one's start. The next try
+  is then refused at once, and the people it is for read their line, also those who
+  wrote meanwhile.
+
+    * A call is SILENT when no answer began and it took `silent_ms` or longer.
+      Quick refusals and errors are not, and neither is one that found no free
+      connection: its caller gives it `failed/2`.
+    * A RUN of them starts with the start of the first one, but never before the last
+      moment any call of the agent was answered (`answering/1`). A silent call
+      belongs to it if it began within `silent_quiet_ms` of the end of the last one,
+      else it starts a new one.
+    * The agent waits when the run's age and this call's duration are together more
+      than `silent_line_ms`. With calls given up after 240 or 260 s that is after the
+      first, with 120 s after the second. Not if another call was answered while this
+      one waited: the service works.
+
+  The wait is the one above, `failed_wait_s`. KNOWN LIMIT: one silent call is enough
+  for it, so an agent whose other conversations would have been answered refuses for
+  3 minutes, unless one of them was answered meanwhile.
+
   ## One row per charge (task 01a29e90)
 
   Every charge is a row of its own, and the spend in the window is the sum of the
@@ -80,7 +108,7 @@ defmodule Platform.Hosting.AgentGuard do
   ## Restarts and nodes
 
   Counters and charges live in ETS tables owned by this process, per node. A
-  restart forgets them and the wait: the agent may make another `max_failed` free
+  restart forgets them, the wait and the run of silent calls: the agent may make another `max_failed` free
   calls first, and its spend starts at 0. With two nodes each counts for itself,
   so an agent may make twice as many, and may wait on one node and not on the
   other. A pause is different: it is in the database and holds everywhere.
@@ -104,6 +132,9 @@ defmodule Platform.Hosting.AgentGuard do
     max_failed: 1_000,
     failed_window_s: 300,
     failed_wait_s: 180,
+    silent_ms: 5_000,
+    silent_line_ms: 300_000,
+    silent_quiet_ms: 60_000,
     micros_per_credit: 1_000_000,
     now_ms: nil
   ]
@@ -135,7 +166,8 @@ defmodule Platform.Hosting.AgentGuard do
   `{:error, :agent_paused}` when it is paused or this call takes it over
   `max_requests_per_min` (which pauses it), or `{:error, {:waiting, code}}` when
   too many of its calls failed (`code`: why, if the gateway said, else nil).
-  Give the `call` one verdict when it ends: `counted/1` or `failed/2`.
+  Give the `call` one verdict when it ends: `counted/1`, `failed/2` or
+  `unanswered/3`.
   """
   @spec admit(Agent.t()) :: {:ok, call()} | {:error, :agent_paused | {:waiting, atom()}}
   def admit(%Agent{} = agent) do
@@ -185,22 +217,74 @@ defmodule Platform.Hosting.AgentGuard do
     cfg = config()
     counter = {:failed, agent_id, failed_step()}
     count = :ets.update_counter(@table, counter, {2, 1}, {counter, 0})
-    if count == cfg[:max_failed], do: start_wait(agent_id, counter, code, cfg)
+    if count == cfg[:max_failed],
+      do: start_wait(agent_id, counter, code, "failed=#{count}", cfg)
   end
 
   # The wait before the counter goes: calls failing at this moment must meet one
   # of the two. `insert_new`: they cannot start it twice.
-  defp start_wait(agent_id, counter, code, cfg) do
+  defp start_wait(agent_id, counter, code, why, cfg) do
     until = monotonic_ms() + cfg[:failed_wait_s] * 1000
 
     if :ets.insert_new(@table, {{:wait, agent_id}, until, code}) do
       Logger.warning(
-        "[hosting] agent_guard waiting agent=#{agent_id} failed=#{cfg[:max_failed]} " <>
-          "wait_s=#{cfg[:failed_wait_s]}"
+        "[hosting] agent_guard waiting agent=#{agent_id} #{why} wait_s=#{cfg[:failed_wait_s]}"
       )
     end
 
     :ets.delete(@table, counter)
+  end
+
+  @doc """
+  The verdict on a call that got no answer and ended after `waited_ms`: `failed/2`,
+  and it can make the agent wait by itself (see "Calls that get no answer").
+  """
+  @spec unanswered(call(), non_neg_integer(), atom()) :: :ok
+  def unanswered({agent_id, _ref, _minute} = call, waited_ms, code \\ nil) do
+    if take_back(call) and waiting(agent_id) == nil do
+      count_failed(agent_id, code)
+      if waited_ms >= config()[:silent_ms], do: silent(agent_id, waited_ms, code, config())
+    end
+
+    :ok
+  end
+
+  # Two that end in the same moment may both write the run: they began at about the
+  # same time, so either is right.
+  defp silent(agent_id, waited_ms, code, cfg) do
+    now = monotonic_ms()
+    began = now - waited_ms
+    run = {:silent, agent_id}
+    answered = last_answer(agent_id)
+
+    quiet_ms = cfg[:silent_quiet_ms]
+
+    since =
+      case :ets.lookup(@table, run) do
+        [{_, since, last}] when began <= last + quiet_ms -> min(since, began)
+        _ -> began
+      end
+
+    since = max(since, answered || since)
+    :ets.insert(@table, {run, since, now})
+
+    if (answered == nil or answered < began) and now - since + waited_ms > cfg[:silent_line_ms],
+      do: start_wait(agent_id, run, code, "silent_ms=#{now - since}", cfg)
+  end
+
+  defp last_answer(agent_id) do
+    case :ets.lookup(@table, {:answered, agent_id}) do
+      [{_, at}] -> at
+      [] -> nil
+    end
+  end
+
+  @doc "An answer to `call` begins: the agent's silent calls until now are over."
+  @spec answering(call()) :: :ok
+  def answering({agent_id, _ref, _minute}) do
+    _ = insert({{:answered, agent_id}, monotonic_ms()})
+    if table?(), do: :ets.delete(@table, {:silent, agent_id})
+    :ok
   end
 
   @doc """
@@ -293,7 +377,7 @@ defmodule Platform.Hosting.AgentGuard do
       :ets.match_delete(@table, {{:rpm, agent_id, :_}, :_})
       :ets.match_delete(@table, {{:call, agent_id, :_}, :_})
       :ets.match_delete(@table, {{:failed, agent_id, :_}, :_})
-      :ets.delete(@table, {:wait, agent_id})
+      for what <- [:wait, :silent, :answered], do: :ets.delete(@table, {what, agent_id})
     end
 
     if table?(@charges), do: :ets.match_delete(@charges, {{agent_id, :_, :_}, :_})
@@ -413,6 +497,8 @@ defmodule Platform.Hosting.AgentGuard do
   @impl GenServer
   def handle_info(:prune, state) do
     minute = minute()
+    # No call that is still open began before it.
+    long_ago = monotonic_ms() - @call_minutes * 60_000
 
     _ =
       :ets.select_delete(@table, [
@@ -420,7 +506,9 @@ defmodule Platform.Hosting.AgentGuard do
         {{{:logged, :_, :"$1"}, :_}, [{:<, :"$1", minute - 1}], [true]},
         {{{:call, :_, :_}, :"$1"}, [{:<, :"$1", minute - @call_minutes}], [true]},
         {{{:failed, :_, :"$1"}, :_}, [{:<, :"$1", failed_step()}], [true]},
-        {{{:wait, :_}, :"$1", :_}, [{:"=<", :"$1", monotonic_ms()}], [true]}
+        {{{:wait, :_}, :"$1", :_}, [{:"=<", :"$1", monotonic_ms()}], [true]},
+        {{{:silent, :_}, :_, :"$1"}, [{:<, :"$1", long_ago}], [true]},
+        {{{:answered, :_}, :"$1"}, [{:<, :"$1", long_ago}], [true]}
       ])
 
     _ =
