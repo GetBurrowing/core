@@ -23,15 +23,13 @@ defmodule PlatformWeb.UsageLive do
 
   # An install on Burrow credits: credits alone (task 01a29583). The gateway may
   # take its whole time limit, and the browser gives up on a page that doesn't
-  # answer for 2.5 seconds, so its figures are read beside the page, once it is
-  # connected.
+  # answer for 2.5 seconds, so its figures are read beside the page
+  # (`start_async`, which starts nothing before the page is connected).
   defp mount_credits(socket) do
-    credits = Credits.start(socket.assigns[:current_user_record])
-    socket = assign(socket, :credits, credits)
-
-    if connected?(socket) and credits.status == :loading,
-      do: load_credits(socket),
-      else: socket
+    case Credits.start(socket.assigns[:current_user_record]) do
+      %{status: :loading} -> load_credits(socket)
+      credits -> assign(socket, :credits, credits)
+    end
   end
 
   defp load_credits(socket) do
