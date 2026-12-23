@@ -23,7 +23,23 @@ defmodule PlatformWeb.UsageLive.Credits do
   alias PlatformWeb.AgentUsageCopy, as: Copy
   alias PlatformWeb.Components.AgentUsagePanel
 
-  @doc "What `user` may see now. Reads the gateway for an install admin only."
+  @doc "What `user` sees before anything is read: `loading/0` for an install admin."
+  @spec start(map() | nil) :: map()
+  def start(user), do: if(Tenancy.root_admin?(user), do: loading(), else: %{status: :member})
+
+  @doc "Shown while `load/1` runs: no figure, and nothing that reads like one."
+  @spec loading() :: map()
+  def loading, do: %{status: :loading}
+
+  @doc "Shown when the gateway can't be read, with Retry."
+  @spec unavailable() :: map()
+  def unavailable,
+    do: %{status: :unavailable, line: Copy.unavailable_line(AgentUsage.billing_mode())}
+
+  @doc """
+  What `user` may see now. Reads the gateway for an install admin only, which
+  may take its time limit: for `start_async`, never in the page's own process.
+  """
   @spec load(map() | nil) :: map()
   def load(user) do
     if Tenancy.root_admin?(user), do: load_admin(), else: %{status: :member}
@@ -51,7 +67,7 @@ defmodule PlatformWeb.UsageLive.Credits do
         nothing?: used == 0 and transcription == 0 and messages == 0
       }
     else
-      _ -> %{status: :unavailable, line: Copy.unavailable_line(AgentUsage.billing_mode())}
+      _ -> unavailable()
     end
   end
 
@@ -89,6 +105,10 @@ defmodule PlatformWeb.UsageLive.Credits do
       <h1 class="text-xl font-bold">Usage</h1>
 
       <p :if={@credits.status == :member} class="text-sm">Ask an admin about credits.</p>
+
+      <p :if={@credits.status == :loading} data-role="credits-loading" class="text-sm">
+        Loading credits…
+      </p>
 
       <p
         :if={@credits.status == :unavailable}
@@ -172,13 +192,15 @@ defmodule PlatformWeb.UsageLive.Credits do
       <th scope="row" class="py-1 text-left font-medium">
         <span class="flex items-center gap-3">
           <.agent_portrait :if={@agent} agent={@agent} name="" size={28} class="shrink-0" />
-          <span class="min-w-0 break-words">{@name}</span>
+          <span class="min-w-0 wrap-anywhere">{@name}</span>
         </span>
       </th>
       <td class="whitespace-nowrap pl-4 text-right tabular-nums">
         {UsageNotices.two_decimals(@millicredits)}
       </td>
-      <td class="hidden whitespace-nowrap pl-4 text-right tabular-nums sm:table-cell">{@calls}</td>
+      <td class="hidden whitespace-nowrap pl-4 text-right tabular-nums sm:table-cell">
+        {@calls && UsageNotices.thousands(@calls)}
+      </td>
     </tr>
     """
   end

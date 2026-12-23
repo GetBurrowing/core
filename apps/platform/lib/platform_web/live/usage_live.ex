@@ -16,14 +16,31 @@ defmodule PlatformWeb.UsageLive do
     socket = assign(socket, page_title: "Usage", mode: UsageMode.mode())
 
     case socket.assigns.mode do
-      :credits -> {:ok, load_credits(socket)}
+      :credits -> {:ok, mount_credits(socket)}
       :api_key -> {:ok, mount_api_key(socket)}
     end
   end
 
-  # An install on Burrow credits: credits alone (task 01a29583).
-  defp load_credits(socket),
-    do: assign(socket, :credits, Credits.load(socket.assigns[:current_user_record]))
+  # An install on Burrow credits: credits alone (task 01a29583). The gateway may
+  # take its whole time limit, and the browser gives up on a page that doesn't
+  # answer for 2.5 seconds, so its figures are read beside the page, once it is
+  # connected.
+  defp mount_credits(socket) do
+    credits = Credits.start(socket.assigns[:current_user_record])
+    socket = assign(socket, :credits, credits)
+
+    if connected?(socket) and credits.status == :loading,
+      do: load_credits(socket),
+      else: socket
+  end
+
+  defp load_credits(socket) do
+    user = socket.assigns[:current_user_record]
+
+    socket
+    |> assign(:credits, Credits.loading())
+    |> start_async(:credits, fn -> Credits.load(user) end)
+  end
 
   defp mount_api_key(socket) do
     socket
@@ -39,8 +56,15 @@ defmodule PlatformWeb.UsageLive do
   end
 
   @impl true
-  def handle_event("credits_retry", _params, %{assigns: %{mode: :credits}} = socket),
-    do: {:noreply, load_credits(socket)}
+  def handle_event(
+        "credits_retry",
+        _params,
+        %{assigns: %{mode: :credits, credits: %{status: :unavailable}}} = socket
+      ),
+      do: {:noreply, load_credits(socket)}
+
+  # A second press: the read it asks for is under way or done.
+  def handle_event("credits_retry", _params, socket), do: {:noreply, socket}
 
   def handle_event("filter_changed", params, %{assigns: %{mode: :api_key}} = socket) do
     agent_id =
@@ -59,6 +83,13 @@ defmodule PlatformWeb.UsageLive do
 
     {:noreply, socket}
   end
+
+  @impl true
+  def handle_async(:credits, {:ok, credits}, socket),
+    do: {:noreply, assign(socket, :credits, credits)}
+
+  def handle_async(:credits, {:exit, _reason}, socket),
+    do: {:noreply, assign(socket, :credits, Credits.unavailable())}
 
   defp load_data(socket) do
     filters = build_filters(socket.assigns)

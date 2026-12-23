@@ -48,7 +48,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
   import Ecto.Query, only: [from: 2]
 
   alias Platform.Agents.Agent
-  alias Platform.Hosting.{AgentGuard, AgentUsage}
+  alias Platform.Hosting.{AgentGuard, AgentUsage, UsageNotices}
   alias Platform.Repo
   alias PlatformWeb.AgentUsageCopy, as: Copy
 
@@ -326,7 +326,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             >
               <span class="min-w-0 break-words">{row.name}</span>
               <span class="ml-auto whitespace-nowrap tabular-nums">
-                {Copy.credits(row.millicredits)} · {row.calls} {if row.calls == 1,
+                {Copy.credits(row.millicredits)} · {UsageNotices.thousands(row.calls)} {if row.calls == 1,
                   do: "call",
                   else: "calls"}
               </span>

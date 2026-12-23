@@ -208,12 +208,15 @@ defmodule Platform.Hosting.AgentUsage do
   @doc """
   This month's usage: `{:ok, %{usage: <GET /usage>, balance: <GET
   /balance>}}` or `{:error, code}`. Never cached: a failed read is an
-  error, never a stale figure.
+  error, never a stale figure. Both are asked at the same time, so a gateway
+  that hangs costs one time limit, not two; each call ends by its own.
   """
   @spec usage() :: {:ok, %{usage: map(), balance: map()}} | {:error, atom()}
   def usage do
-    with {:ok, usage} <- get_json("/usage"),
-         {:ok, balance} <- balance() do
+    balance = Task.async(&balance/0)
+    usage = get_json("/usage")
+
+    with {:ok, balance} <- Task.await(balance, :infinity), {:ok, usage} <- usage do
       {:ok, %{usage: usage, balance: balance}}
     end
   end

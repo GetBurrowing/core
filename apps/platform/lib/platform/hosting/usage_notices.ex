@@ -170,8 +170,9 @@ defmodule Platform.Hosting.UsageNotices do
     "#{thousands(div(hundredths, 100))}.#{rest}"
   end
 
-  # 1234567 -> "1,234,567"
-  defp thousands(n), do: n |> Integer.to_string() |> String.replace(~r/\B(?=(\d{3})+\z)/, ",")
+  @doc "A whole number as the amounts beside it are written: `1234567` is `1,234,567`."
+  @spec thousands(integer()) :: String.t()
+  def thousands(n), do: n |> Integer.to_string() |> String.replace(~r/\B(?=(\d{3})+\z)/, ",")
 
   defp claim(period, threshold, pct) do
     now = DateTime.utc_now()
