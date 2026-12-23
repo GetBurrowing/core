@@ -123,7 +123,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
-REF="HEAD" MIX_CACHE="" OUT="" REAL="" COMPACT="" ONLY=""
+REF="HEAD" MIX_CACHE="" OUT="" REAL="" COMPACT="" ONLY="" AGENTS=""
 ELIXIR_IMAGE="docker.io/library/elixir:1.20.4-otp-28"
 PG_IMAGE="docker.io/pgvector/pgvector:pg16"
 CASES=()
@@ -164,6 +164,8 @@ say() { echo "$(date -u +%H:%M:%S) $*"; }
 cleanup() {
   rc=$?
   set +e
+  # Also when the run is interrupted: it may still wait for core to say something.
+  [ -z "$AGENTS" ] || kill "$AGENTS" 2>/dev/null
   [ -z "$REAL" ] || podman exec "$ID-ah" journalctl --no-pager -o short-iso -u 'burrow-agent*' >"$OUT/agent-host.log" 2>/dev/null
   podman rm -f -t 5 "$ID-ah" "$ID-core" "$ID-pg" >/dev/null 2>&1
   podman network rm -f "$ID" >/dev/null 2>&1
@@ -249,7 +251,6 @@ podman run --name "$ID-core" --network "$ID" --network-alias core-platform "${CO
     [ -z "$failed" ] || { echo "E2E failed:$failed"; exit 1; }
     echo "E2E every pass ok"' rig "${PASSES[@]}" 2>&1 | tee "$OUT/core.log" | sed -u -n 's/^E2E \{0,1\}//p'
 rc=${PIPESTATUS[0]}
-[ -z "$REAL" ] || kill "$AGENTS" 2>/dev/null
 # Stands in every provider's text the stub sends (Rig.Cloud).
 if grep -q 'PROVIDER-TEXT-7f3a' "$OUT/core.log"; then say "FAIL a provider's own text is in core's log"; rc=1; fi
 set -e
