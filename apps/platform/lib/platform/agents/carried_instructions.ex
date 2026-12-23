@@ -305,7 +305,11 @@ defmodule Platform.Agents.CarriedInstructions do
 
       at = Enum.find((length(lines) - 1)..1//-1, &burrows?.(Enum.take(lines, &1))) ->
         {known, rest} = Enum.split(lines, at)
-        [{:burrow, %{block | lines: known}} | judge(%{block | kind: :text, lines: rest, gap: 1}, character)]
+
+        [
+          {:burrow, %{block | lines: known}}
+          | judge(%{block | kind: :text, lines: rest, gap: 1}, character)
+        ]
 
       at = Enum.find(1..(length(lines) - 1)//1, &burrows?.(Enum.drop(lines, &1))) ->
         {rest, known} = Enum.split(lines, at)
@@ -333,9 +337,14 @@ defmodule Platform.Agents.CarriedInstructions do
     judged
     |> Enum.with_index()
     |> Enum.map(fn
-      {{:owner, block}, _at} -> block
-      {{:burrow, %{kind: :heading} = block}, at} -> if owners_section?(judged, block, at, last), do: block
-      _burrows -> nil
+      {{:owner, block}, _at} ->
+        block
+
+      {{:burrow, %{kind: :heading} = block}, at} ->
+        if owners_section?(judged, block, at, last), do: block
+
+      _burrows ->
+        nil
     end)
   end
 
@@ -363,7 +372,8 @@ defmodule Platform.Agents.CarriedInstructions do
               do: block.gap,
               else: max(block.gap, 1)
 
-          {text <> String.duplicate("\n", gap + 1) <> Enum.join(block.lines, "\n"), block.kind, true}
+          {text <> String.duplicate("\n", gap + 1) <> Enum.join(block.lines, "\n"), block.kind,
+           true}
       end)
 
     trim(text)

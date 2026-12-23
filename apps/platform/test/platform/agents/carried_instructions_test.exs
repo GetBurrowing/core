@@ -47,7 +47,9 @@ defmodule Platform.Agents.CarriedInstructionsTest do
     assert text =~ "You run Codex CLI on this\nserver"
     refute text =~ "Claude Code"
     assert times(text, "Custom rule X: ask before you deploy.") == 1
-    assert text == seed(agent, "codex") <> "\n#{@heading}\n\nCustom rule X: ask before you deploy.\n"
+
+    assert text ==
+             seed(agent, "codex") <> "\n#{@heading}\n\nCustom rule X: ask before you deploy.\n"
   end
 
   test "C2 the same from Codex to Claude Code, and to an endpoint" do
@@ -94,8 +96,10 @@ defmodule Platform.Agents.CarriedInstructionsTest do
       agent = character!("claude_code", &(&1 <> "\nCustom rule X.\n\n@SOUL.md\n"))
       switch!(agent, "codex")
 
+      # The character section ends in a blank line already.
       text = file(agent, "AGENTS.md")
-      assert text == seed(agent, "codex") <> "\n#{@heading}\n\nCustom rule X.\n"
+      seed = String.trim_trailing(seed(agent, "codex"))
+      assert text == seed <> "\n\n#{@heading}\n\nCustom rule X.\n"
       assert times(text, "## Who you are") == 1
       assert times(text, "## Voice") == 1
     end
@@ -517,7 +521,7 @@ defmodule Platform.Agents.CarriedInstructionsTest do
     ./build --all   # never with --force
     ```
 
-    #{String.duplicate("The release calendar is in the planning space, and it wins over what anyone says in chat. ", 12)}
+    #{String.duplicate("The release calendar is in the planning space, and it wins over what anyone says in chat. ", 15)}
 
     Never deploy on a Friday.
     """

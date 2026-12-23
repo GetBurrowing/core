@@ -50,7 +50,6 @@ defmodule Platform.Agents.NativeAgents do
 
   require Logger
 
-
   alias Platform.Agents.{
     Agent,
     AgentRuntime,
