@@ -36,8 +36,10 @@ defmodule Platform.Chat.ReplyFailure.Watchdog do
       the cause it can name (`needs_login` for a rejected key, otherwise what
       the host observes, otherwise `unknown`), and clears "thinking".
 
-  The notice goes through `ReplyFailure.notify/2`, so the per-message and
-  per-agent dedupe hold, and `AttentionRouter` never routes it.
+  The notice goes through `ReplyFailure.notify/2`, so there is one per message,
+  and `AttentionRouter` never routes it. The per-agent window holds only for what
+  another agent wrote (task 01a29e21): people who wrote together reach
+  `busy_max_ms/0` together, and each of them is told.
 
   ## Busy is not a failure
 
