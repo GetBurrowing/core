@@ -200,7 +200,8 @@ off. Then a person reads one of two existing lines under their message:
   408, 409, 429 or 5xx. A provider's 402 is about Burrow's account there. It
   never reads as this install being out of credits.
 * "Something went wrong before <Agent> could reply.": for a provider's own 400,
-  404, 413 or 422, and for an answer that broke off.
+  404, 413 or 422, and for an answer that broke off. One that never began reads as
+  the service being down.
 
 The provider's own words reach neither the chat, nor the line's metadata, nor
 core's log.

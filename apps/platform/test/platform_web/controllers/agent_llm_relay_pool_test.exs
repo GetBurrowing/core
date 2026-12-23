@@ -404,8 +404,7 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
   }
   @last %{
     messages: ~s(event: message_stop\ndata: {"type":"message_stop"}\n\n),
-    responses:
-      ~s(data: {"type":"response.completed","response":{"usage":{"input_tokens":1}}}\n\n)
+    responses: ~s(data: {"type":"response.completed","response":{"usage":{"input_tokens":1}}}\n\n)
   }
 
   defp limit!(ms), do: put_env!(AgentLlmRelayPool, not_begun_ms: ms)
@@ -523,6 +522,26 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
       conn = post_body(route, stream)
       assert {conn.status, conn.resp_body} == {200, json}
       assert guard_count(route.agent) == 1
+    end
+  end
+
+  @tag :capture_log
+  test "a token count waits 45 s for its answer, an answer 600 s between two pieces", %{
+    owner: owner
+  } do
+    test_pid = self()
+
+    put_env!(:agent_llm_relay_req_options,
+      adapter: fn req ->
+        send(test_pid, {:receive_timeout, req.options.receive_timeout})
+        {req, Req.Response.new(status: 500)}
+      end
+    )
+
+    for {name, ms} <- [messages: 600_000, responses: 600_000, count_tokens: 45_000] do
+      route = route(name, owner)
+      for call <- [&call/1, &streamed/1], do: assert(call.(route).status == 500)
+      for _ <- 1..2, do: assert_received({:receive_timeout, ^ms})
     end
   end
 
@@ -662,7 +681,10 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
       routes = for name <- [:messages, :responses], do: route(name, owner)
       ScriptedGateway.start!()
 
-      for {said, messages, responses} <- [{150_000, 170_000, 170_000}, {300_000, 320_000, 280_000}] do
+      for {said, messages, responses} <- [
+            {150_000, 170_000, 170_000},
+            {300_000, 320_000, 280_000}
+          ] do
         list_models!(said)
 
         for {route, ms} <- Enum.zip(routes, [messages, responses]),
@@ -755,8 +777,8 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
         {what, script, waits?} <- [
           {"core's own limit", [:hang], true},
           {"the gateway gave up", [{:sleep, 450}, error.(502, "provider_error")], true},
-          {"with its own code",
-           [{:sleep, 450}, error.(503, "gateway_provider_unavailable")], true},
+          {"with its own code", [{:sleep, 450}, error.(503, "gateway_provider_unavailable")],
+           true},
           {"keep-alives that broke", [{:head, 200, @sse}, ping, {:sleep, 450}, :close], true},
           {"keep-alives that ended", [{:head, 200, @sse}, ping, {:sleep, 450}, :end], true},
           {"no answer at all", [{:sleep, 450}, :close], true},
@@ -808,7 +830,14 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
   test "an answer in between: the agent does not wait after a second silent call", %{owner: owner} do
     limit!(400)
 
-    for name <- [:messages, :responses], {between, waits?} <- [{[], true}, {[:answer], false}] do
+    for {name, between, waits?} <- [
+          {:messages, [], true},
+          {:messages, [:messages], false},
+          # A token count says nothing about the model.
+          {:messages, [:count_tokens], true},
+          {:responses, [], true},
+          {:responses, [:responses], false}
+        ] do
       # The real clock: one silent call is 400 + 400, two in a row 800 + 400.
       put_env!(AgentGuard, silent_ms: 100, silent_line_ms: 1_100)
       ScriptedGateway.start!()
@@ -818,7 +847,7 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
       refute waits?(route)
 
       ScriptedGateway.script!([{:head, 200, @sse}, {:chunk, @last[name]}, :end])
-      for _ <- between, do: assert(streamed(route).status == 200)
+      for name <- between, do: assert(streamed(%{route | name: name}).status == 200)
 
       ScriptedGateway.script!([:hang])
       assert streamed(route).status == 502

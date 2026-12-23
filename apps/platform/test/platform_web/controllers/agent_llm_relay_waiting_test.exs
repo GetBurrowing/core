@@ -932,12 +932,13 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     route = claude(owner)
     json = answer_json(200, %{content: []})
 
-    for {answer, failed?} <- [
-          {stream(@message_start), true},
-          {stream(@message_start <> @stream_error), true},
-          {stream(""), true},
-          {stream(@message_start <> @message_stop), false},
-          {json, false}
+    for {answer, line} <- [
+          {stream(@message_start), @unknown},
+          {stream(@message_start <> @stream_error), @unknown},
+          # Nothing of an answer came.
+          {stream(""), @down},
+          {stream(@message_start <> @message_stop), nil},
+          {json, nil}
         ] do
       times!(retry_ms: 0, decide_ms: 60_000, quiet_ms: 100)
       gateway_answers(answer)
@@ -947,9 +948,9 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
       assert {conn.status, stopped?(conn)} == {200, false}
       settle()
 
-      if failed? do
+      if line do
         assert [%{content: content}] = notices(space)
-        assert content == @headline <> @unknown
+        assert content == @headline <> line
       else
         assert told(space) == []
       end

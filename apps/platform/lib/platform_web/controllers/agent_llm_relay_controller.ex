@@ -144,8 +144,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
       one that must sign in;
     * 408, 409, 429, 5xx, an unreachable gateway: give up after a minute;
     * a 200 without its end (`message_stop`, or a JSON answer): the same, but
-      with no header left to send. When nothing but keep-alives had come, its line
-      is the one for an unreachable gateway;
+      with no header left to send. When it had not even begun, its line is the
+      one for an unreachable gateway;
     * any other 4xx: the engine changes its request and tries again within a
       moment, so the line comes some seconds after the last try.
 
@@ -804,9 +804,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
       else: track_break(state.tracked, seen)
   end
 
-  # An answer that broke off is something else than one that never began, where the
-  # keep-alives were all there was.
-  defp track_break(tracked, %{conn: conn, began?: false}) when conn != nil do
+  # An answer that broke off is something else than one that never began.
+  defp track_break(tracked, %{began?: false}) do
     cause = :gateway_provider_unavailable
     FailedCalls.failed(tracked, :broken, cause, failure_details(cause, ""))
   end
@@ -871,7 +870,9 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
     conn =
       case Plug.Conn.chunk(state.conn, data) do
-        {:ok, conn} -> conn
+        {:ok, conn} ->
+          conn
+
         # The agent went away: keep draining so the usage is still tapped.
         {:error, _} ->
           note(state.notes, :gone?, true)

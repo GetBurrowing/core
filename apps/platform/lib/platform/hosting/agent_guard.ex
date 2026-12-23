@@ -217,6 +217,7 @@ defmodule Platform.Hosting.AgentGuard do
     cfg = config()
     counter = {:failed, agent_id, failed_step()}
     count = :ets.update_counter(@table, counter, {2, 1}, {counter, 0})
+
     if count == cfg[:max_failed],
       do: start_wait(agent_id, counter, code, "failed=#{count}", cfg)
   end
