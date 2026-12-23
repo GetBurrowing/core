@@ -1,10 +1,10 @@
 /**
  * Pure parts of the agent host: names, units, command parsing, the observed
- * state table, the argv secret check, and the Phoenix client. No root, no
- * systemd. The isolation half is test/isolation.test.ts.
+ * state table, the argv secret check, and the Phoenix client. No systemd, and
+ * root only for the conventions of a Codex agent. The isolation half is test/isolation.test.ts.
  */
-import { describe, expect, test } from "bun:test";
-import { SecretInArgv, SecretRegistry, assertNoSecretsInArgv } from "../src/exec.ts";
+import { afterAll, describe, expect, test } from "bun:test";
+import { SecretInArgv, SecretRegistry, assertNoSecretsInArgv, liveRunner } from "../src/exec.ts";
 import {
   AGENTS_GROUP,
   ENV_DIR,
@@ -28,7 +28,7 @@ import { PhoenixChannel, agentHostUrl, backoffMs, type SocketLike } from "../src
 import { writeRelayConfig } from "../src/codex_login.ts";
 import { CODEX_BRIDGE, alive, runAgent, type ClaudeRunnerIo } from "../src/runner.ts";
 import { KNOWN_MODELS, KNOWN_MODELS_VERSION, MANAGED_SETTINGS, loggable, modelArgs, readSettingsFiles, type SettingsFile } from "../src/claude_model.ts";
-import { READ_SCRIPT, detectDrift, isFileKey, parseFiles, redactForRead, sha256Hex, writeAgentFiles } from "../src/files.ts";
+import { READ_SCRIPT, detectDrift, isFileKey, parseFiles, redactForRead, sha256Hex, writeAgentFiles, type AgentFile } from "../src/files.ts";
 import type { Runner } from "../src/exec.ts";
 import { LOGIN_MARKERS, captureArgv, redactPane, scrubLine } from "../src/pane.ts";
 import { Host, subscriptionClaude, withAuth, type AuthDeps } from "../src/host.ts";
@@ -37,7 +37,7 @@ import { carriesReplyRule, FALLBACK, HEADER, loadBurrowConventions, renderUserMe
 import { ensureAgentUser } from "../src/users.ts";
 import { homeDir } from "../src/ids.ts";
 import { PANE_AUTH_ERRORS, checkApiKey, paneAuthFailure, parseEnvFile, type Fetch } from "../src/auth.ts";
-import { writeConventions } from "../src/agents.ts";
+import { observeAgent, startAgent, writeConventions, type AgentsDeps } from "../src/agents.ts";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
@@ -798,7 +798,7 @@ describe("Burrow's conventions load whatever the owner's CLAUDE.md says (stage 7
     };
     const logs: string[] = [];
     const deps = { runner, secrets: new SecretRegistry(), runnerCommand: ["x"], log: (l: string) => logs.push(l), conventions: async () => "CONV suite_reply" };
-    await writeConventions(deps, user, A);
+    await writeConventions(deps, user, { agent_id: A, harness: "claude_code", files: null });
     expect(calls).toHaveLength(1);
     expect(calls[0]!.argv.slice(0, 4)).toEqual(["runuser", "-u", userName(A), "--"]);
     expect(calls[0]!.argv).toContain(userMemoryPath(user));
@@ -806,7 +806,7 @@ describe("Burrow's conventions load whatever the owner's CLAUDE.md says (stage 7
     expect(logs).toEqual([]);
 
     // Positive control for the log: no text loaded is said out loud.
-    await writeConventions({ ...deps, conventions: async () => null }, user, A);
+    await writeConventions({ ...deps, conventions: async () => null }, user, { agent_id: A, harness: "claude_code", files: null });
     expect(calls[1]!.stdin).toBe(renderUserMemory(null));
     expect(logs).toHaveLength(1);
   });
@@ -814,6 +814,158 @@ describe("Burrow's conventions load whatever the owner's CLAUDE.md says (stage 7
   test("a failed write is an error, not a silent skip", async () => {
     const runner: Runner = { run: async () => ({ exitCode: 1, stdout: "", stderr: "denied" }) };
     await expect(writeUserMemory(runner, user, "x")).rejects.toThrow("denied");
+  });
+});
+
+/**
+ * Real users, real files, the real start: only systemctl is recorded instead of
+ * run. Needs root on Linux, as in CI's container; skipped on a Mac.
+ */
+describe.skipIf(process.platform !== "linux" || process.getuid?.() !== 0)("Burrow's conventions for a Codex agent (task 01a29f4c)", () => {
+  const CONVENTIONS = "## Always respond in channel\n\nuse burrow_reply\n";
+  // What the host has always written for Claude Code, and the same for Codex: spelled out, not imported.
+  const expected = (file: string, body = CONVENTIONS) =>
+    `# Burrow conventions\n\nWritten by Burrow's agent host every time this agent starts; edits here do not last.\nYour owner's instructions for you are in ~/work/${file}, managed from Agent\nResources. These conventions apply whatever that file says.\n\n${body}`;
+  const OWN = "# Mine\n\nThe owner's own secret rule.\n";
+  const OURS_OLD = expected("AGENTS.md", "## An older text\n");
+  const ids: string[] = [];
+
+  function agent() {
+    const id = `01a29f4c-0000-7000-8000-${Bun.randomUUIDv7().slice(-12)}`;
+    ids.push(id);
+    const home = homeDir(id);
+    const logs: string[] = [];
+    // Codex's and Claude's file at the moment the unit was restarted.
+    const atRestart: { codex: string | null; claude: string | null }[] = [];
+    const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : null);
+    const codexFile = `${home}/work/.codex/AGENTS.md`;
+    const claudeFile = `${home}/.claude/CLAUDE.md`;
+    const secrets = new SecretRegistry();
+    const real = liveRunner(secrets);
+    const runner: Runner = {
+      async run(argv, options) {
+        if (argv[0] !== "systemctl") return await real.run(argv, options);
+        if (argv[1] === "restart") atRestart.push({ codex: read(codexFile), claude: read(claudeFile) });
+        return { exitCode: 0, stdout: "ActiveState=active\nSubState=running\n", stderr: "" };
+      },
+    };
+    const deps = (conventions: string | null): AgentsDeps => ({ runner, secrets, runnerCommand: ["x"], log: (l) => logs.push(l), conventions: async () => conventions });
+    const start = async (harness: string, files: AgentFile[] | null = null, conventions: string | null = CONVENTIONS) => {
+      const endpoint = harness === "openai_compatible" ? { base_url: "http://127.0.0.1:1/v1", model: "m" } : null;
+      await startAgent(deps(conventions), {
+        agent_id: id, runtime_id: "ada-native-1234abcd", runtime_token: "made-up-runtime-token-0000", harness,
+        core_url: "http://127.0.0.1:1", env: {}, files, force_keys: [], endpoint,
+      });
+    };
+    const sh = async (script: string) => {
+      const r = await real.run(["runuser", "-u", userName(id), "--", "/bin/sh", "-ec", `cd ${home}/work; ${script}`]);
+      expect(r.stderr).toBe("");
+      return r.stdout.trim();
+    };
+    return { id, home, logs, atRestart, read, codexFile, claudeFile, start, sh, observe: () => observeAgent(deps(null), id) };
+  }
+
+  afterAll(() => {
+    for (const id of ids) Bun.spawnSync(["userdel", "--remove", userName(id)]);
+  });
+
+  test("A1 a Codex start writes the conventions into its Codex home, before the unit starts", async () => {
+    const a = agent();
+    await a.start("codex", [{ key: "AGENTS.md", content: OWN, version: 1 }]);
+    expect(a.atRestart).toEqual([{ codex: expected("AGENTS.md"), claude: null }]);
+    expect(a.read(`${a.home}/work/AGENTS.md`)).toBe(OWN);
+    expect(existsSync(`${a.home}/.codex`)).toBe(false);
+    expect(await a.sh("stat -c '%U %a' .codex/AGENTS.md; ls -A .codex")).toBe(`${userName(a.id)} 644\nAGENTS.md`);
+    expect(a.logs).toEqual([]);
+  });
+
+  test("A2 a Claude Code start still writes ~/.claude/CLAUDE.md, byte for byte as before", async () => {
+    const a = agent();
+    await a.start("claude_code");
+    expect(a.atRestart).toEqual([{ codex: null, claude: expected("CLAUDE.md") }]);
+    expect(existsSync(`${a.home}/work/.codex`)).toBe(false);
+  });
+
+  test("A3 the sandboxed harness gets neither", async () => {
+    const a = agent();
+    await a.start("openai_compatible");
+    expect(a.atRestart).toEqual([{ codex: null, claude: null }]);
+  });
+
+  test("A4 a file of the owner at that path is never overwritten", async () => {
+    // From the start command, even one that begins as ours does.
+    const stored = agent();
+    const copy = `${OURS_OLD}and a rule of mine\n`;
+    await stored.start("codex", [{ key: ".codex/AGENTS.md", content: copy, version: 1 }]);
+    expect(stored.atRestart[0]!.codex).toBe(copy);
+    expect(stored.logs).toHaveLength(1);
+    expect(stored.logs[0]).toContain(".codex/AGENTS.md is one of its own files");
+    expect(stored.logs[0]).not.toContain("rule of mine");
+
+    // On the disk only: a file, and a link to one.
+    for (const plant of ["mv own .codex/AGENTS.md", "ln -s ../own .codex/AGENTS.md"]) {
+      const disk = agent();
+      await disk.start("codex");
+      await disk.sh(`rm .codex/AGENTS.md; printf '%s' "${OWN}" > own; ${plant}`);
+      const before = await disk.sh("ls -l --time-style=full-iso .codex/AGENTS.md");
+      disk.logs.length = 0;
+      await disk.start("codex");
+      await disk.start("codex", []);
+      expect(disk.atRestart.slice(1).map((r) => r.codex)).toEqual([OWN, OWN]);
+      expect(await disk.sh("ls -l --time-style=full-iso .codex/AGENTS.md")).toBe(before);
+      expect(disk.logs).toHaveLength(2);
+      expect(disk.logs[0]).toContain(".codex/AGENTS.md is not the host's");
+      expect(disk.logs.join()).not.toContain("secret rule");
+    }
+  });
+
+  test("A5 our own older file is replaced on every start", async () => {
+    const a = agent();
+    await a.start("codex");
+    await a.sh(`printf '%s' "${OURS_OLD}" > .codex/AGENTS.md`);
+    expect(a.read(a.codexFile)).toBe(OURS_OLD);
+    await a.start("codex");
+    expect(a.atRestart[1]!.codex).toBe(expected("AGENTS.md"));
+    expect(a.logs).toEqual([]);
+  });
+
+  test("A6 an override file is left alone and logged", async () => {
+    const a = agent();
+    await a.start("codex");
+    await a.sh(`printf '%s' "${OWN}" > .codex/AGENTS.override.md`);
+    await a.start("codex");
+    expect(a.read(`${a.home}/work/.codex/AGENTS.override.md`)).toBe(OWN);
+    expect(a.atRestart[1]!.codex).toBe(expected("AGENTS.md"));
+    expect(a.logs).toHaveLength(1);
+    expect(a.logs[0]).toContain("AGENTS.override.md is there");
+    expect(a.logs[0]).not.toContain("secret rule");
+  });
+
+  test("A7 a new .codex is 0700, an existing one keeps its mode", async () => {
+    const a = agent();
+    await a.start("codex");
+    expect(await a.sh("stat -c %a .codex")).toBe("700");
+    await a.sh("chmod 0750 .codex");
+    await a.start("codex");
+    expect(await a.sh("stat -c %a .codex")).toBe("750");
+  });
+
+  test("A8 conventions that can't be loaded: the reply rule still gets there", async () => {
+    const a = agent();
+    await a.start("codex", null, null);
+    expect(a.atRestart[0]!.codex).toBe(expected("AGENTS.md", FALLBACK));
+    expect(a.logs).toHaveLength(1);
+    expect(a.logs[0]).toContain("could not be loaded");
+  });
+
+  test("A9 our file never shows up as applied or changed", async () => {
+    const a = agent();
+    await a.start("codex", [{ key: "AGENTS.md", content: OWN, version: 3 }]);
+    await a.sh("echo more >> .codex/AGENTS.md");
+    expect(await a.observe()).toMatchObject({ files_applied: { "AGENTS.md": 3 }, files_drifted: [] });
+    // Control: a file of its own does.
+    await a.sh("echo more >> AGENTS.md");
+    expect(await a.observe()).toMatchObject({ files_drifted: ["AGENTS.md"] });
   });
 });
 
