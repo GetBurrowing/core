@@ -124,7 +124,8 @@ defmodule Rig do
 
     case kind do
       "claude" ->
-        :ok = NativeLogin.put_api_key(owner, agent, "sk-ant-api03-" <> String.duplicate("rig0", 23))
+        :ok =
+          NativeLogin.put_api_key(owner, agent, "sk-ant-api03-" <> String.duplicate("rig0", 23))
 
       "pi" ->
         {:ok, _} =
