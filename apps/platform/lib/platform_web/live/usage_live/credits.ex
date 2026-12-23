@@ -11,7 +11,8 @@ defmodule PlatformWeb.UsageLive.Credits do
   gateway is not even asked.
 
   `Total` is shown only when the rows above it add up to what the gateway
-  counted (`by_kind`): its lines without an agent are in no row.
+  counted (`by_kind`): its lines without an agent are in no row. When there is
+  no row at all, `Total` is the only one.
   """
   use Phoenix.Component
 
@@ -53,6 +54,9 @@ defmodule PlatformWeb.UsageLive.Credits do
         usage |> AgentUsagePanel.by_agent_rows() |> Enum.split_with(&is_nil(&1.agent))
 
       used = Enum.sum_by(removed ++ agents, & &1.millicredits)
+      # Use that names no agent has no row; with no other row either, the
+      # total stands alone.
+      only_total? = removed ++ agents == [] and transcription == 0 and messages != 0
 
       %{
         status: :ok,
@@ -62,8 +66,8 @@ defmodule PlatformWeb.UsageLive.Credits do
         agents: agents,
         transcription: transcription,
         removed: List.first(removed),
-        total: if(used == messages, do: used + transcription),
-        rows?: used != 0 or transcription != 0,
+        total: if(used == messages or only_total?, do: messages + transcription),
+        rows?: used != 0 or transcription != 0 or only_total?,
         nothing?: used == 0 and transcription == 0 and messages == 0
       }
     else

@@ -413,6 +413,23 @@ defmodule PlatformWeb.UsageLiveTest do
       refute page(view) =~ "Total"
     end
 
+    test "T5: use that names no agent is Total alone, only while there is no other row" do
+      link!()
+      gateway!(@prepaid, usage([], 0, 11_650))
+      {view, html} = loaded(admin_conn())
+      assert rows(html) == [["Used this month", "Credits", "Calls"], ["Total", "11.65", ""]]
+      refute page(view) =~ "No credits used this month."
+
+      # Transcription is a row, and the two don't add up.
+      gateway!(@prepaid, usage([], 5_000, 11_650))
+      {_view, html} = loaded(admin_conn())
+
+      assert rows(html) == [
+               ["Used this month", "Credits", "Calls"],
+               ["Meeting transcription", "5.00", ""]
+             ]
+    end
+
     test "T6: a member sees no figure", %{conn: conn} do
       link!()
       gateway!(@prepaid, a_month!())
