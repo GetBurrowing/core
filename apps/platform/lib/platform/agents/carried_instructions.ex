@@ -255,7 +255,7 @@ defmodule Platform.Agents.CarriedInstructions do
   @spec known?(String.t()) :: boolean()
   def known?(hash), do: MapSet.member?(@known, hash)
 
-  @doc "Is this block the title or the line that names the agent and its harness?"
+  @doc "Is this block the line that names the agent and its harness?"
   @spec names_agent?(String.t()) :: boolean()
   def names_agent?(block), do: Regex.match?(@names_agent, squash(block))
 

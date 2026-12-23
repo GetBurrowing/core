@@ -173,6 +173,37 @@ all of them.
 `test/live/codex_leave_credits.sh` checks both directions, twice, with the real
 Codex and burrow-cli.
 
+## Burrow's conventions (core task 01a29f4c)
+
+On every start the host writes burrow-cli's conventions where the agent's harness
+reads them beside the owner's own file, as the agent (`src/conventions.ts`):
+
+| Harness | Conventions | The owner's file |
+| --- | --- | --- |
+| `claude_code` | `~/.claude/CLAUDE.md` | `~/work/CLAUDE.md` |
+| `codex` | `~/work/.codex/AGENTS.md` | `~/work/AGENTS.md` |
+| `openai_compatible` | none | `~/work/AGENTS.md` |
+
+`~/work/.codex` is a Codex agent's `CODEX_HOME`; Codex does not read
+`~/.codex/AGENTS.md`. Measured with codex-cli 0.162.0: it cuts `~/work/AGENTS.md`
+at 32 KiB and not this file, and a conversation resumed after a restart gets the
+new text. The text adds about 1,300 tokens to a conversation.
+
+- **A file of the owner's at that path stays.** It is theirs when core sends the key
+  `.codex/AGENTS.md`, when it is a link, or when it does not begin with the host's
+  three lines. The agent then has no conventions beyond burrow-cli's developer
+  instructions, which carry the reply rule, and the log says so.
+- **`AGENTS.override.md`** beside it is never touched. Codex reads it instead, and
+  the log says so.
+- The file is the host's: never in `files_applied` or `files_drifted`.
+
+**How a change here reaches agents.** `agents.ts` runs in the daemon, which restarts
+in the update run that installs the files; that restarts no agent. An agent has the
+new text from its next start. On full_machine, running agents restart once in the
+update's night window. On contained, a new image restarts all of them.
+
+`test/live/codex_conventions.sh` reads what the real Codex sends to the model.
+
 ## The sandboxed harness: `openai_compatible` (core task 01a2337d)
 
 An `openai_compatible` agent runs the pi coding agent (pinned in

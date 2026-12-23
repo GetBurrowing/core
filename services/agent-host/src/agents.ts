@@ -14,9 +14,9 @@
  *   4. the unit drop-in;
  *   5. AS THAT UID: the agent's own files (CLAUDE.md, .claude/settings.json,
  *      ...) into its work dir, and a root-owned record of their versions;
- *   6. AS THAT UID: Burrow's conventions as the agent's USER memory,
- *      `~/.claude/CLAUDE.md` (conventions.ts), which the owner's files cannot
- *      replace;
+ *   6. AS THAT UID: Burrow's conventions (conventions.ts), where the agent's
+ *      harness reads them beside the owner's file: `~/.claude/CLAUDE.md` for
+ *      Claude Code, `<work dir>/.codex/AGENTS.md` for Codex;
  *   7. `systemctl restart burrow-agent@<id>`.
  *
  * Files in an agent's home are written by a child running as the agent
@@ -58,7 +58,14 @@ import {
   type AgentFile,
   type FilesShas,
 } from "./files.ts";
-import { loadBurrowConventions, renderUserMemory, writeUserMemory } from "./conventions.ts";
+import {
+  CODEX_CONVENTIONS,
+  loadBurrowConventions,
+  renderCodexConventions,
+  renderUserMemory,
+  writeCodexConventions,
+  writeUserMemory,
+} from "./conventions.ts";
 import { CREDITS_LOGIN_LEFT, DEVICE_CODE, LEAVE_REFUSALS, LOGIN_KINDS, type LoginKind } from "./codex_login.ts";
 import { readAgentEnv } from "./auth.ts";
 import { scrubEndpointText } from "./pane.ts";
@@ -499,8 +506,8 @@ export async function startAgent(deps: AgentsDeps, cmd: StartCommand): Promise<v
     recordApplied(cmd.agent_id, keptApplied);
     recordShas(cmd.agent_id, keptShas);
   }
-  // Claude Code's user memory; the sandboxed engine never sees the real home.
-  if (cmd.harness !== SANDBOXED_HARNESS) await writeConventions(deps, user, cmd.agent_id);
+  // The sandboxed engine never sees the real home.
+  if (cmd.harness !== SANDBOXED_HARNESS) await writeConventions(deps, user, cmd);
   // restart, not start: a start command for a running agent carries a new
   // token, which only a fresh process picks up.
   const r = await deps.runner.run(["systemctl", "restart", unitName(cmd.agent_id)]);
@@ -508,16 +515,30 @@ export async function startAgent(deps: AgentsDeps, cmd: StartCommand): Promise<v
 }
 
 /**
- * Step 6: the conventions as user memory, on every start, whatever the owner's
- * files are (conventions.ts). claude_code is the only harness this host runs
- * (SUPPORTED_HARNESSES), and it reads `~/.claude/CLAUDE.md`.
+ * Step 6: the conventions, on every start, whatever the owner's files are
+ * (conventions.ts), in the file the agent's harness reads and only there. They
+ * are the host's, not one of the agent's files: never in `files_applied` or
+ * `files_drifted`.
  */
-export async function writeConventions(deps: AgentsDeps, user: AgentUser, agentId: string): Promise<void> {
+export async function writeConventions(
+  deps: AgentsDeps,
+  user: AgentUser,
+  cmd: Pick<StartCommand, "agent_id" | "harness" | "files">,
+): Promise<void> {
+  const agentId = cmd.agent_id;
+  const codex = cmd.harness === "codex";
+  if (codex && cmd.files?.some((f) => f.key === CODEX_CONVENTIONS)) {
+    deps.log(`agent ${agentId}: ${CODEX_CONVENTIONS} is one of its own files; Burrow's conventions were not written`);
+    return;
+  }
   const text = await (deps.conventions ?? loadBurrowConventions)();
   if (text === null) {
     deps.log(`agent ${agentId}: suite-cli's conventions could not be loaded; wrote the reply rule only`);
   }
-  await writeUserMemory(deps.runner, user, renderUserMemory(text));
+  if (!codex) return await writeUserMemory(deps.runner, user, renderUserMemory(text));
+  const { kept, overridden } = await writeCodexConventions(deps.runner, user, renderCodexConventions(text));
+  if (kept) deps.log(`agent ${agentId}: ${CODEX_CONVENTIONS} is not the host's; left as it is, Burrow's conventions were not written`);
+  if (overridden) deps.log(`agent ${agentId}: .codex/AGENTS.override.md is there; Codex reads it instead of Burrow's conventions`);
 }
 
 export async function stopAgent(deps: AgentsDeps, agentId: string): Promise<void> {
