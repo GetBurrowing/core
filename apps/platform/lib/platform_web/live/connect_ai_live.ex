@@ -702,18 +702,6 @@ defmodule PlatformWeb.ConnectAiLive do
   def claude_reason(reason) when reason in [:not_managed, :unsupported_harness], do: :forbidden
   def claude_reason(_reason), do: :server
 
-  # TEMPORARY copy, dropped when task 01a2a006 is merged in.
-  @doc false
-  def codex_connection(%{state: :running} = observed) do
-    case Map.get(observed, :login_kind) do
-      :chatgpt -> :chatgpt
-      :relay -> :signing_in
-      _own_key_unknown_or_older_host -> :running
-    end
-  end
-
-  def codex_connection(_observed), do: :signing_in
-
   defp idle_unless_failed({:failed, _} = status), do: status
   defp idle_unless_failed(_status), do: :idle
 
