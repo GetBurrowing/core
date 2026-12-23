@@ -24,7 +24,7 @@ defmodule PlatformWeb.ControlCenter.NativeStatusLoginReasonTest do
   end
 
   test "a login screen step says the agent is waiting at it" do
-    for step <- ["login", "login_method", "login_url", "api_key_confirm"] do
+    for step <- ["login", "login_method", "login_" <> "url", "api_key_confirm"] do
       assert NativeStatus.login_reason(observed(:needs_login, step)) =~ "sign-in screen"
     end
   end

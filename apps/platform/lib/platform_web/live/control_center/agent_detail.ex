@@ -108,7 +108,7 @@ defmodule PlatformWeb.ControlCenter.AgentDetail do
             <span
               :if={@native && @native[:login_reason]}
               id="native-agent-login-reason"
-              class="text-xs text-base-content/70"
+              class="text-xs text-subtle"
             >
               {@native.login_reason}
             </span>

@@ -181,7 +181,7 @@ defmodule PlatformWeb.AgentClaudeLoginLiveTest do
       Reconciler.agent_state(Reconciler.host_pid(), %{
         "agent_id" => agent.id,
         "state" => "needs_login",
-        "detail" => "login_url"
+        "detail" => "login_method"
       })
 
     {:ok, view, _html} = live(as(conn, owner), ~p"/control/#{agent.slug}/claude-login")

@@ -149,9 +149,13 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
   defp login_step_reason("not_logged_in"),
     do: "The agent started signed out: the last sign-in did not stick. Sign in again."
 
-  defp login_step_reason(step)
-       when step in ["login", "login_method", "login_url", "api_key_confirm"],
-       do: "The agent is waiting at Claude's sign-in screen."
+  # burrow-cli's sign-in screens: `login` (the host's fallback), the method
+  # picker, the URL screen, and the API-key confirmation.
+  defp login_step_reason("login" <> _screen),
+    do: "The agent is waiting at Claude's sign-in screen."
+
+  defp login_step_reason("api_key_confirm"),
+    do: "The agent is waiting at Claude's sign-in screen."
 
   defp login_step_reason(_step), do: nil
 
