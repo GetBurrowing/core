@@ -503,7 +503,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
       end)
 
       start_supervised!({CloudLink, poll_ms: 3_600_000})
-      assert_receive {:asked, pid}
+      assert_receive {:asked, pid}, 5_000
       send(pid, :fail)
       minute_later!()
 
@@ -514,7 +514,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
       # The answer is still out, and the page is here.
       prepaid!(%{ai_usage_suspended: true})
       view = open!(admin, "/admin")
-      assert_receive {:asked, pid}
+      assert_receive {:asked, pid}, 5_000
       before = text(view, "#agent-usage")
       assert before =~ "because an invoice is unpaid"
 

@@ -393,7 +393,8 @@ defmodule Platform.Hosting.CloudLinkTest do
       end)
 
       pid = start_link!(CloudLink)
-      assert_receive :polled
+      _ = :sys.get_state(pid)
+      assert_received :polled
 
       ago = fn ms ->
         :sys.replace_state(pid, &%{&1 | polled_at: System.monotonic_time(:millisecond) - ms})
