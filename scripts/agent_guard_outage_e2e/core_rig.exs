@@ -1177,16 +1177,17 @@ defmodule Cases do
     pat = person("Pat")
     agents = for {n, e} <- [{"Sam", :codex}, {"Sue", :claude}], do: ctx.admin |> agent(n, e) |> start!(ctx.admin)
 
-    for {what, ways} <- [
-          {"The first event comes after 230 s, comments before it.", [{:late, 230}, {:late, 230}]},
-          # Codex ends a stream itself after 300 s without a byte.
-          {"The answer begins at once, then pauses: 280 s for Codex, 500 s for Claude Code.", [{:pause, 280}, {:pause, 500}]}
+    for {what, way} <- [
+          {"The first event comes after 230 s, comments before it.", {:late, 230}},
+          {"The answer begins at once, then pauses for 280 s.", {:pause, 280}},
+          {"It pauses for 500 s. Both engines end such a stream themselves: when, and what then?", {:pause, 500}}
         ] do
       say(" #{what}")
       since = now()
 
       chats =
-        for {agent, {_, seconds} = way} <- Enum.zip(agents, ways) do
+        for agent <- agents do
+          {_, seconds} = way
           Rig.Cloud.set(way, agent.id)
           {space, message} = dm(pat, agent, "Take your time")
           arrived? = fn -> Enum.any?(asked(agent, since), &(message.id in &1.ids and &1.tools?)) end
@@ -1205,11 +1206,15 @@ defmodule Cases do
         timeline(chat.agent, since, [{chat.space, chat.message, "Pat"}])
         texts = for m <- posted(chat), do: {m.from, m.text}
         check("one answer and nothing else", texts == [{:agent, "On it."}], texts)
-        at = for m <- posted(chat), do: div(m.at - since, 1000)
-        check("not before the gateway sent it", match?([s | _] when s >= chat.seconds, at), at)
-        # The call that was slow, and the one that ends the turn after the reply.
-        tries = for c <- asked(chat.agent, since), chat.message.id in c.ids, c.tools?, c.at < since + 30_000, do: c
-        check("from one request", length(tries) == 1, length(tries))
+        # The slow call, and no other until its answer was there.
+        tries = for c <- asked(chat.agent, since), chat.message.id in c.ids, c.tools?, c.at < since + chat.seconds * 1000, do: c
+
+        case tries do
+          [slow] -> check("from one request, and not before the gateway sent it", hd(posted(chat)).at >= slow.at + chat.seconds * 1000)
+          [slow, next | _] when chat.seconds == 500 -> time("until it gave the call up and sent another", next.at - slow.at)
+          _ -> check("from one request", false, length(tries))
+        end
+
         check("the agent doesn't wait and isn't paused", not waiting?(chat.agent) and not paused?(chat.agent), usage(chat.agent))
       end
     end

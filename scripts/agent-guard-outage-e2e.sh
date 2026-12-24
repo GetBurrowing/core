@@ -65,7 +65,8 @@
 #      "the call was accepted" comes. 25 min.
 #   unreachable   The same with Codex, when no connection is ever made. 12 min.
 #   slow     Both engines. A first event after 230 s, and an answer that pauses for
-#      280 s (Codex) and 500 s (Claude Code) in the middle: answered, no line. 20 min.
+#      280 s in the middle: answered from that one request, no line. Then a pause of
+#      500 s: both engines end the stream themselves, and it prints when. 25 min.
 #   one-hangs   One call hangs while the agent answers somebody else: it doesn't
 #      begin to wait. 7 min.
 #
