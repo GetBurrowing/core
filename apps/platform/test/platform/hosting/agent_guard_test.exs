@@ -380,6 +380,161 @@ defmodule Platform.Hosting.AgentGuardTest do
     end
   end
 
+  # Task 01a29e90. Mutants these name:
+  #
+  #   * read, add up and write back one list -> "charges that end together" goes
+  #     red;
+  #   * no reference in the row's key -> the same test goes red with the clock
+  #     standing still;
+  #   * add up before the row is in -> "the last of the charges" goes red;
+  #   * the prune leaves the rows -> "rows older than the window" goes red;
+  #   * `clear/1` leaves them -> "clear/1 and resume/2" goes red.
+  describe "one row per charge" do
+    @charges Platform.Hosting.AgentGuard.Charges
+    @no_limit 1_000_000_000
+
+    test "charges that end together all stay in the window", %{agent: agent} do
+      for clock <- [:running, :still], count <- [60, 200], run <- 1..10 do
+        AgentGuard.clear(agent.id)
+
+        if clock == :still,
+          do: guard!(max_millicredits: @no_limit),
+          else: Application.put_env(:platform, AgentGuard, max_millicredits: @no_limit)
+
+        # All different, so a lost one cannot be hidden by another.
+        amounts = Enum.map(1..count, &(&1 * &1 + run))
+        assert charge_together(agent, amounts) == List.duplicate(:ok, count)
+
+        assert AgentGuard.window_spend(agent.id) == Enum.sum(amounts),
+               inspect({clock, count, run})
+      end
+
+      refute AgentGuard.paused?(Repo.reload!(agent))
+    end
+
+    @tag :capture_log
+    test "the last of the charges that pass the limit together pauses the agent", %{agent: agent} do
+      for count <- [60, 200], _run <- 1..10 do
+        amounts = Enum.to_list(1..count)
+        guard!(max_millicredits: Enum.sum(amounts) - 1)
+
+        assert Enum.any?(charge_together(agent, amounts), &match?({:paused, _}, &1))
+        assert %{"paused_reason" => "spend"} = Repo.reload!(agent).metadata["usage"]
+
+        {:ok, _} = AgentGuard.resume(TenancyFixtures.root_admin!(), Repo.reload!(agent))
+        assert AgentGuard.window_spend(agent.id) == 0
+      end
+    end
+
+    test "rows older than the window do not count, and the prune drops them", %{agent: agent} do
+      {other, _} = metered_agent!(user!("other"), "Bea")
+      on_exit(fn -> AgentGuard.clear(other.id) end)
+
+      guard!()
+      AgentGuard.record(agent, 7)
+      AgentGuard.record(other, 11)
+      move_clock!(300)
+      AgentGuard.record(agent, 20)
+
+      move_clock!(600)
+      assert AgentGuard.window_spend(agent.id) == 27
+      {:noreply, _} = AgentGuard.handle_info(:prune, %{})
+      assert charges(agent) == [7, 20]
+
+      move_clock!(601)
+      assert AgentGuard.window_spend(agent.id) == 20
+      assert charges(agent) == [7, 20]
+      {:noreply, _} = AgentGuard.handle_info(:prune, %{})
+      # Also of an agent that makes no more calls.
+      assert {charges(agent), charges(other)} == {[20], []}
+      assert AgentGuard.window_spend(agent.id) == 20
+    end
+
+    test "clear/1 and resume/2 remove an agent's rows, and nobody else's", %{agent: agent} do
+      {other, _} = metered_agent!(user!("other"), "Bea")
+      on_exit(fn -> AgentGuard.clear(other.id) end)
+      guard!()
+      AgentGuard.record(other, 11)
+
+      for amount <- [1, 2], do: AgentGuard.record(agent, amount)
+      assert charges(agent) == [1, 2]
+      AgentGuard.clear(agent.id)
+      assert charges(agent) == []
+
+      AgentGuard.record(agent, 3)
+      assert {:ok, _} = AgentGuard.resume(TenancyFixtures.root_admin!(), agent)
+      assert {charges(agent), charges(other)} == {[], [11]}
+    end
+
+    test "a charge of nothing leaves no row, and a limit already passed still pauses", %{
+      agent: agent
+    } do
+      guard!(max_millicredits: 10)
+      assert AgentGuard.record(agent, 0) == :ok
+      assert charges(agent) == []
+      assert {:paused, _} = AgentGuard.record(agent, 11)
+      assert {:paused, _} = AgentGuard.record(agent, 0)
+      assert charges(agent) == [11]
+    end
+
+    test "10,000 charges of one agent add up", %{agent: agent} do
+      guard!(max_millicredits: @no_limit)
+      for amount <- 1..10_000, do: assert(AgentGuard.record(agent, amount) == :ok)
+      assert AgentGuard.window_spend(agent.id) == 50_005_000
+    end
+
+    test "without the table, and after a restart of the guard, nothing crashes", %{agent: agent} do
+      guard!(max_millicredits: 10)
+      AgentGuard.record(agent, 5)
+
+      :ets.delete(@charges)
+      assert AgentGuard.window_spend(agent.id) == 0
+      assert AgentGuard.record(agent, 9) == :ok
+      assert AgentGuard.record(agent, 9) == :ok
+      assert {:paused, _} = AgentGuard.record(agent, 11)
+      assert AgentGuard.clear(agent.id) == :ok
+
+      pid = Process.whereis(AgentGuard)
+      GenServer.stop(AgentGuard)
+      wait_for_restart(pid)
+      assert AgentGuard.window_spend(agent.id) == 0
+      assert AgentGuard.record(agent, 9) == :ok
+      assert charges(agent) == [9]
+      assert AgentGuard.window_spend(agent.id) == 9
+    end
+
+    defp charges(agent),
+      do: @charges |> :ets.match({{agent.id, :_, :_}, :"$1"}) |> List.flatten()
+
+    # `record/2` of every amount at the same moment, each in its own process.
+    defp charge_together(agent, amounts) do
+      tasks =
+        for amount <- amounts do
+          Task.async(fn ->
+            receive do: (:go -> AgentGuard.record(agent, amount))
+          end)
+        end
+
+      for task <- tasks, do: send(task.pid, :go)
+      Task.await_many(tasks, 60_000)
+    end
+  end
+
+  test "first_this_minute?/1 is true once a minute, and the prune drops its rows" do
+    guard!()
+    :ets.match_delete(AgentGuard, {{:logged, :_, :_}, :_})
+    logged = fn -> length(:ets.match(AgentGuard, {{:logged, :test, :"$1"}, :_})) end
+
+    assert AgentGuard.first_this_minute?(:test)
+    refute AgentGuard.first_this_minute?(:test)
+    move_clock!(60)
+    assert AgentGuard.first_this_minute?(:test)
+    assert logged.() == 2
+    move_clock!(180)
+    {:noreply, _} = AgentGuard.handle_info(:prune, %{})
+    assert logged.() == 0
+  end
+
   # `count` calls of `agent` that failed; the ones refused while it waits do not
   # get that far.
   defp fail!(agent, count, code \\ nil) do
