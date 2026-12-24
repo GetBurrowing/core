@@ -150,6 +150,23 @@ defmodule Platform.Hosting.AgentUsage do
   def model(_), do: nil
 
   @doc """
+  The model `id` as the gateway last listed it for the token held, however long ago,
+  or nil. Never makes a request: for a model call, which must not wait for one.
+  """
+  @spec known_model(String.t() | nil) :: map() | nil
+  def known_model(id) when is_binary(id) do
+    with {:gateway, _base_url, token} <- Gateway.impl().resolve(),
+         {fp, _at, models} <- :persistent_term.get(@models_cache, nil),
+         true <- fp == Gateway.fingerprint(token) do
+      Enum.find(models, &(&1["model"] == id))
+    else
+      _ -> nil
+    end
+  end
+
+  def known_model(_), do: nil
+
+  @doc """
   The harness a metered agent on `model` runs, from the model's `wire`
   (task 01a22e45 stage 3): `anthropic_messages` -> `"claude_code"`,
   `openai_responses` -> `"codex"`. A model with no `wire` is a step-3 row

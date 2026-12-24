@@ -193,6 +193,8 @@ defmodule Platform.Hosting.AgentGuardTest do
       assert {:ok, call} = AgentGuard.admit(agent)
       assert AgentGuard.failed(call) == :ok
       assert AgentGuard.counted(call) == :ok
+      assert AgentGuard.answering(call) == :ok
+      assert AgentGuard.unanswered(call, 260_000) == :ok
 
       pid = Process.whereis(AgentGuard)
       GenServer.stop(AgentGuard)
@@ -378,6 +380,334 @@ defmodule Platform.Hosting.AgentGuardTest do
       refute :failed in left.()
       assert wait.() == []
     end
+  end
+
+  # Task 01a29e21. Mutants these name:
+  #
+  #   * never wait after a silent call -> "calls given up after 260 s" goes red;
+  #   * an answer does not end the run -> "an answer in another conversation" goes red;
+  #   * an answer that began while the call waited is not looked at -> "an answer while
+  #     the call waited" goes red;
+  #   * quick failures are silent calls -> "ten quick failures" goes red;
+  #   * the run never ends by itself -> "a quiet minute" goes red;
+  #   * the run begins with the last silent call -> "calls given up after 120 s" goes
+  #     red;
+  #   * the call counts toward the 60 -> "a silent call costs nothing" goes red.
+  describe "an agent whose calls get no answer" do
+    test "the defaults: 5 s is silent, a line within 300 s, 60 s of quiet end a run" do
+      Application.delete_env(:platform, AgentGuard)
+      cfg = AgentGuard.config()
+
+      assert {cfg[:silent_ms], cfg[:silent_line_ms], cfg[:silent_quiet_ms]} ==
+               {5_000, 300_000, 60_000}
+    end
+
+    test "calls given up after 260 s: the agent waits after one, 180 s, not paused", %{
+      agent: agent
+    } do
+      guard!()
+      before = Repo.reload!(agent)
+      log = capture_log(fn -> silent!(agent, 0, 260) end)
+      assert log =~ "agent_guard waiting agent=#{agent.id} silent_ms=260000 wait_s=180"
+      assert AgentGuard.admit(agent) == {:error, {:waiting, nil}}
+
+      move_clock!(260 + 179)
+      assert AgentGuard.admit(agent) == {:error, {:waiting, nil}}
+
+      # It ends by itself, and with it the run: an answered call, then a short one.
+      move_clock!(260 + 180)
+      assert {:ok, call} = AgentGuard.admit(agent)
+      AgentGuard.counted(call)
+      silent!(agent, 440, 100)
+      assert {:ok, _} = AgentGuard.admit(agent)
+      assert Repo.reload!(agent) == before
+    end
+
+    test "the wait has the code the gateway gave", %{agent: agent} do
+      guard!()
+      silent!(agent, 0, 260, :gateway_provider_unavailable)
+      assert AgentGuard.admit(agent) == {:error, {:waiting, :gateway_provider_unavailable}}
+    end
+
+    test "calls given up after 120 s: the agent waits after two", %{agent: agent} do
+      guard!()
+      silent!(agent, 0, 120)
+      assert {:ok, _} = AgentGuard.admit(agent)
+      silent!(agent, 121, 120)
+      assert AgentGuard.admit(agent) == {:error, {:waiting, nil}}
+    end
+
+    test "an answer in another conversation between two of them: no wait", %{agent: agent} do
+      guard!()
+      silent!(agent, 0, 120)
+      answered!(agent, 121)
+      silent!(agent, 122, 120)
+      assert {:ok, _} = AgentGuard.admit(agent)
+
+      # Control: the answer began a new run, and one more call is too many.
+      silent!(agent, 243, 120)
+      assert AgentGuard.admit(agent) == {:error, {:waiting, nil}}
+    end
+
+    test "an answer while the call waited: no wait after this one, but after the next", %{
+      agent: agent
+    } do
+      guard!()
+      {:ok, call} = AgentGuard.admit(agent)
+      answered!(agent, 100)
+      move_clock!(260)
+      AgentGuard.unanswered(call, 260_000)
+      assert {:ok, _} = AgentGuard.admit(agent)
+
+      silent!(agent, 261, 260)
+      assert AgentGuard.admit(agent) == {:error, {:waiting, nil}}
+    end
+
+    test "ten quick failures are no silent calls; one of 5 s is", %{agent: agent} do
+      guard!(silent_line_ms: 9_000)
+      for second <- 0..45//5, do: silent!(agent, second, 4)
+      assert {:ok, _} = AgentGuard.admit(agent)
+
+      silent!(agent, 50, 5)
+      assert AgentGuard.admit(agent) == {:error, {:waiting, nil}}
+    end
+
+    test "failed/2 is never a silent call", %{agent: agent} do
+      guard!(silent_ms: 0, silent_line_ms: 0)
+      fail!(agent, 10)
+      assert {:ok, call} = AgentGuard.admit(agent)
+      AgentGuard.unanswered(call, 1)
+      assert AgentGuard.admit(agent) == {:error, {:waiting, nil}}
+    end
+
+    test "a quiet minute between two of them begins a new run", %{agent: agent} do
+      for {gap, waits?} <- [{61, false}, {60, true}] do
+        AgentGuard.clear(agent.id)
+        guard!()
+        silent!(agent, 0, 120)
+        silent!(agent, 120 + gap, 120)
+        assert match?({:error, {:waiting, _}}, AgentGuard.admit(agent)) == waits?, inspect(gap)
+      end
+    end
+
+    test "a silent call that ends during the wait does not start another", %{agent: agent} do
+      guard!()
+      {:ok, late} = AgentGuard.admit(agent)
+      silent!(agent, 0, 260)
+      move_clock!(300)
+      AgentGuard.unanswered(late, 300_000)
+      move_clock!(440)
+      assert {:ok, _} = AgentGuard.admit(agent)
+    end
+
+    test "a silent call costs nothing: not one of the 60 a minute, but a failed one", %{
+      agent: agent
+    } do
+      guard!(max_failed: 200)
+
+      for _ <- 1..160 do
+        {:ok, call} = AgentGuard.admit(agent)
+        assert AgentGuard.unanswered(call, 100) == :ok
+        # The first verdict is final.
+        AgentGuard.unanswered(call, 260_000)
+      end
+
+      assert {guard_count(agent), failed_count(agent)} == {0, 160}
+      refute AgentGuard.paused?(Repo.reload!(agent))
+      assert {:ok, _} = AgentGuard.admit(agent)
+    end
+
+    test "clear/1 and the prune drop the run and the last answer", %{agent: agent} do
+      rows = fn ->
+        for what <- [:silent, :answered], do: length(:ets.lookup(AgentGuard, {what, agent.id}))
+      end
+
+      guard!()
+      answered!(agent, 0)
+      silent!(agent, 1, 100)
+      assert rows.() == [1, 1]
+      AgentGuard.clear(agent.id)
+      assert rows.() == [0, 0]
+
+      answered!(agent, 0)
+      silent!(agent, 1, 100)
+      move_clock!(3_600)
+      {:noreply, _} = AgentGuard.handle_info(:prune, %{})
+      assert rows.() == [1, 1]
+      move_clock!(3_702)
+      {:noreply, _} = AgentGuard.handle_info(:prune, %{})
+      assert rows.() == [0, 0]
+    end
+
+    # One call from `second` on that nobody answered for `seconds`.
+    defp silent!(agent, second, seconds, code \\ nil) do
+      move_clock!(second)
+      {:ok, call} = AgentGuard.admit(agent)
+      move_clock!(second + seconds)
+      assert AgentGuard.unanswered(call, seconds * 1_000, code) == :ok
+    end
+
+    defp answered!(agent, second) do
+      move_clock!(second)
+      {:ok, call} = AgentGuard.admit(agent)
+      assert AgentGuard.answering(call) == :ok
+      AgentGuard.counted(call)
+    end
+  end
+
+  # Task 01a29e90. Mutants these name:
+  #
+  #   * read, add up and write back one list -> "charges that end together" goes
+  #     red;
+  #   * no reference in the row's key -> the same test goes red with the clock
+  #     standing still;
+  #   * add up before the row is in -> "the last of the charges" goes red;
+  #   * the prune leaves the rows -> "rows older than the window" goes red;
+  #   * `clear/1` leaves them -> "clear/1 and resume/2" goes red.
+  describe "one row per charge" do
+    @charges Platform.Hosting.AgentGuard.Charges
+    @no_limit 1_000_000_000
+
+    test "charges that end together all stay in the window", %{agent: agent} do
+      for clock <- [:running, :still], count <- [60, 200], run <- 1..10 do
+        AgentGuard.clear(agent.id)
+
+        if clock == :still,
+          do: guard!(max_millicredits: @no_limit),
+          else: Application.put_env(:platform, AgentGuard, max_millicredits: @no_limit)
+
+        # All different, so a lost one cannot be hidden by another.
+        amounts = Enum.map(1..count, &(&1 * &1 + run))
+        assert charge_together(agent, amounts) == List.duplicate(:ok, count)
+
+        assert AgentGuard.window_spend(agent.id) == Enum.sum(amounts),
+               inspect({clock, count, run})
+      end
+
+      refute AgentGuard.paused?(Repo.reload!(agent))
+    end
+
+    @tag :capture_log
+    test "the last of the charges that pass the limit together pauses the agent", %{agent: agent} do
+      for count <- [60, 200], _run <- 1..10 do
+        amounts = Enum.to_list(1..count)
+        guard!(max_millicredits: Enum.sum(amounts) - 1)
+
+        assert Enum.any?(charge_together(agent, amounts), &match?({:paused, _}, &1))
+        assert %{"paused_reason" => "spend"} = Repo.reload!(agent).metadata["usage"]
+
+        {:ok, _} = AgentGuard.resume(TenancyFixtures.root_admin!(), Repo.reload!(agent))
+        assert AgentGuard.window_spend(agent.id) == 0
+      end
+    end
+
+    test "rows older than the window do not count, and the prune drops them", %{agent: agent} do
+      {other, _} = metered_agent!(user!("other"), "Bea")
+      on_exit(fn -> AgentGuard.clear(other.id) end)
+
+      guard!()
+      AgentGuard.record(agent, 7)
+      AgentGuard.record(other, 11)
+      move_clock!(300)
+      AgentGuard.record(agent, 20)
+
+      move_clock!(600)
+      assert AgentGuard.window_spend(agent.id) == 27
+      {:noreply, _} = AgentGuard.handle_info(:prune, %{})
+      assert charges(agent) == [7, 20]
+
+      move_clock!(601)
+      assert AgentGuard.window_spend(agent.id) == 20
+      assert charges(agent) == [7, 20]
+      {:noreply, _} = AgentGuard.handle_info(:prune, %{})
+      # Also of an agent that makes no more calls.
+      assert {charges(agent), charges(other)} == {[20], []}
+      assert AgentGuard.window_spend(agent.id) == 20
+    end
+
+    test "clear/1 and resume/2 remove an agent's rows, and nobody else's", %{agent: agent} do
+      {other, _} = metered_agent!(user!("other"), "Bea")
+      on_exit(fn -> AgentGuard.clear(other.id) end)
+      guard!()
+      AgentGuard.record(other, 11)
+
+      for amount <- [1, 2], do: AgentGuard.record(agent, amount)
+      assert charges(agent) == [1, 2]
+      AgentGuard.clear(agent.id)
+      assert charges(agent) == []
+
+      AgentGuard.record(agent, 3)
+      assert {:ok, _} = AgentGuard.resume(TenancyFixtures.root_admin!(), agent)
+      assert {charges(agent), charges(other)} == {[], [11]}
+    end
+
+    test "a charge of nothing leaves no row, and a limit already passed still pauses", %{
+      agent: agent
+    } do
+      guard!(max_millicredits: 10)
+      assert AgentGuard.record(agent, 0) == :ok
+      assert charges(agent) == []
+      assert {:paused, _} = AgentGuard.record(agent, 11)
+      assert {:paused, _} = AgentGuard.record(agent, 0)
+      assert charges(agent) == [11]
+    end
+
+    test "10,000 charges of one agent add up", %{agent: agent} do
+      guard!(max_millicredits: @no_limit)
+      for amount <- 1..10_000, do: assert(AgentGuard.record(agent, amount) == :ok)
+      assert AgentGuard.window_spend(agent.id) == 50_005_000
+    end
+
+    test "without the table, and after a restart of the guard, nothing crashes", %{agent: agent} do
+      guard!(max_millicredits: 10)
+      AgentGuard.record(agent, 5)
+
+      :ets.delete(@charges)
+      assert AgentGuard.window_spend(agent.id) == 0
+      assert AgentGuard.record(agent, 9) == :ok
+      assert AgentGuard.record(agent, 9) == :ok
+      assert {:paused, _} = AgentGuard.record(agent, 11)
+      assert AgentGuard.clear(agent.id) == :ok
+
+      pid = Process.whereis(AgentGuard)
+      GenServer.stop(AgentGuard)
+      wait_for_restart(pid)
+      assert AgentGuard.window_spend(agent.id) == 0
+      assert AgentGuard.record(agent, 9) == :ok
+      assert charges(agent) == [9]
+      assert AgentGuard.window_spend(agent.id) == 9
+    end
+
+    defp charges(agent),
+      do: @charges |> :ets.match({{agent.id, :_, :_}, :"$1"}) |> List.flatten()
+
+    # `record/2` of every amount at the same moment, each in its own process.
+    defp charge_together(agent, amounts) do
+      tasks =
+        for amount <- amounts do
+          Task.async(fn ->
+            receive do: (:go -> AgentGuard.record(agent, amount))
+          end)
+        end
+
+      for task <- tasks, do: send(task.pid, :go)
+      Task.await_many(tasks, 60_000)
+    end
+  end
+
+  test "first_this_minute?/1 is true once a minute, and the prune drops its rows" do
+    guard!()
+    :ets.match_delete(AgentGuard, {{:logged, :_, :_}, :_})
+    logged = fn -> length(:ets.match(AgentGuard, {{:logged, :test, :"$1"}, :_})) end
+
+    assert AgentGuard.first_this_minute?(:test)
+    refute AgentGuard.first_this_minute?(:test)
+    move_clock!(60)
+    assert AgentGuard.first_this_minute?(:test)
+    assert logged.() == 2
+    move_clock!(180)
+    {:noreply, _} = AgentGuard.handle_info(:prune, %{})
+    assert logged.() == 0
   end
 
   # `count` calls of `agent` that failed; the ones refused while it waits do not
