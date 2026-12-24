@@ -402,6 +402,9 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
   def handle_event("models_back", _params, socket),
     do: {:noreply, socket |> assign(:phase, :steps) |> assign(:picker, nil)}
 
+  def handle_event("models_retry", _params, %{assigns: %{phase: :pick_model}} = socket),
+    do: {:noreply, open_models(socket)}
+
   def handle_event("pick_model", %{"model" => model}, socket) when is_binary(model) do
     case socket.assigns.picker do
       %{} = picker -> {:noreply, assign(socket, :picker, %{picker | selected: model})}
@@ -638,7 +641,12 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
                 portrait={@b.portrait}
                 color={@b.color}
               />
-              <CharacterWays.model_choices id="ba-model-list" picker={@picker} />
+              <CharacterWays.model_choices
+                id="ba-model-list"
+                picker={@picker}
+                retry="models_retry"
+                target={@myself}
+              />
               <button
                 id="ba-models-submit"
                 type="submit"

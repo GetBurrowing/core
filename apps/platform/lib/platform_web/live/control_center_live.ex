@@ -319,19 +319,35 @@ defmodule PlatformWeb.ControlCenterLive do
         _ = AgentHost.start_agent(agent)
         {:noreply, push_patch(socket, to: ~p"/control/#{agent.slug}")}
 
-      # Saved first, then off to buy; the chooser is what the purchase leads back to.
-      # With a payment under way, or credits just on, there is nothing to buy: the
-      # chooser says how it stands.
+      # Saved first, then off to buy. The chooser is what the purchase leads back to,
+      # and the browser's Back too: its address takes the builder's place in the
+      # history before the page leaves. With a payment under way, or credits just on,
+      # there is nothing to buy: the chooser says how it stands.
       %{way: "credits"} ->
         path = CharacterWays.chooser_path(agent)
         view = CreditPurchases.view()
 
-        if CreditPurchases.settling?(view.state) or view.credits_on?,
-          do: {:noreply, push_patch(socket, to: path)},
-          else: {:noreply, redirect(socket, to: CreditsBuying.buy_href(path))}
+        unless CreditPurchases.settling?(view.state) or view.credits_on?,
+          do: send(self(), {:buy_credits, path})
+
+        {:noreply, push_patch(socket, to: path, replace: true)}
 
       _none ->
         {:noreply, push_patch(socket, to: ~p"/control/#{agent.slug}")}
+    end
+  end
+
+  def handle_info({:buy_credits, path}, socket),
+    do: {:noreply, redirect(socket, to: CreditsBuying.buy_href(path))}
+
+  # Credits are on, but the key that agents use them with didn't come in time.
+  def handle_info({:credits_key_late, ref}, socket) do
+    case socket.assigns.character_connect do
+      %{phase: :choose, pending: ^ref} = c ->
+        {:noreply, assign(socket, :character_connect, %{c | pending: :late})}
+
+      _ ->
+        {:noreply, socket}
     end
   end
 
@@ -630,6 +646,7 @@ defmodule PlatformWeb.ControlCenterLive do
     "character_connect_submit" => :connect_character,
     "character_connect_model" => :connect_character,
     "character_connect_model_pick" => :ui,
+    "character_connect_retry" => :ui,
     # Retry on a character agent that didn't start (task 01a285ef stage 3).
     # `StartState.retry/2` is the gate (`Access.Agents.manage?/2` on the
     # agent the param names), so a forged retry changes nothing.
@@ -1192,7 +1209,7 @@ defmodule PlatformWeb.ControlCenterLive do
   defp handle_control_event("character_connect_back", _params, socket) do
     case socket.assigns.character_connect do
       %{phase: :pick_model} = c ->
-        {:noreply, assign(socket, :character_connect, choose(socket, c.agent))}
+        {:noreply, put_connect(socket, choose(socket, c.agent))}
 
       _ ->
         {:noreply, assign(socket, :character_connect, nil)}
@@ -1242,6 +1259,21 @@ defmodule PlatformWeb.ControlCenterLive do
           do: {:noreply, socket},
           else:
             connect_character(socket, agent, "metered", CharacterWays.to_way("metered", model))
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  # The models couldn't be loaded, or the key for them didn't come: ask again.
+  defp handle_control_event("character_connect_retry", _params, socket) do
+    case socket.assigns.character_connect do
+      %{phase: :pick_model} = c ->
+        {:noreply, open_models(socket, %{c | picker: nil})}
+
+      %{phase: :choose, pending: :late} = c ->
+        CloudLink.refresh_after_purchase()
+        {:noreply, put_connect(socket, %{c | pending: true})}
 
       _ ->
         {:noreply, socket}
@@ -2017,7 +2049,7 @@ defmodule PlatformWeb.ControlCenterLive do
       agent: agent,
       ways: ways,
       buy?: buy?,
-      pending?: pending? and not settling?,
+      pending: if(pending? and not settling?, do: true),
       awaiting?: awaiting?,
       linked?: opts.linked?,
       stopped: opts.stopped,
@@ -2035,8 +2067,19 @@ defmodule PlatformWeb.ControlCenterLive do
 
     if returned? and credits_here?(socket, %{connect | awaiting?: true, way: nil}),
       do: open_models(socket, connect),
-      else: assign(socket, :character_connect, connect)
+      else: put_connect(socket, connect)
   end
+
+  # `pending`: nil, a reference while the key is awaited (`{:credits_key_late, ref}`
+  # comes when it took too long), then `:late`.
+  defp put_connect(socket, %{pending: true} = connect) do
+    ref = make_ref()
+    wait = Application.get_env(:platform, :credits_key_wait_ms, 30_000)
+    Process.send_after(self(), {:credits_key_late, ref}, wait)
+    assign(socket, :character_connect, %{connect | pending: ref})
+  end
+
+  defp put_connect(socket, connect), do: assign(socket, :character_connect, connect)
 
   defp credits_here?(%{assigns: %{buying: %{state: :buy}}}, connect),
     do: connect.awaiting? and is_nil(connect.way) and "metered" in connect.ways
@@ -2076,7 +2119,7 @@ defmodule PlatformWeb.ControlCenterLive do
         open_models(socket, held)
 
       phase == :pick_model ->
-        assign(socket, :character_connect, now)
+        put_connect(socket, now)
 
       true ->
         way =
@@ -2090,12 +2133,13 @@ defmodule PlatformWeb.ControlCenterLive do
           now
           | way: way,
             awaiting?: held.awaiting? or now.awaiting?,
+            pending: now.pending && (held.pending || true),
             refusal: held.refusal
         }
 
         if credits_here?(socket, next),
           do: open_models(socket, next),
-          else: assign(socket, :character_connect, next)
+          else: put_connect(socket, next)
     end
   end
 

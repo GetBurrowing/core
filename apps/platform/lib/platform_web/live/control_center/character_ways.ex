@@ -338,10 +338,13 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
 
   @doc """
   The metered model step: the gateway's offer (`MeteredPicker.model_list/1`,
-  field `model`), then the picker's blocked line if any.
+  field `model`), then the picker's blocked line if any, and Retry where the models
+  couldn't be loaded (`retry` is its event, `target` its component).
   """
   attr :id, :string, required: true
   attr :picker, :map, required: true
+  attr :retry, :string, required: true
+  attr :target, :any, default: nil
 
   def model_choices(assigns) do
     assigns = assign(assigns, :blocked, MeteredPicker.blocked_reason(assigns.picker))
@@ -360,7 +363,31 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
         {@blocked}
         <MeteredPicker.add_credits picker={@picker} />
       </p>
+      <.retry
+        :if={@picker.status == :failed}
+        id={"#{@id}-retry"}
+        event={@retry}
+        target={@target}
+      />
     </div>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :event, :string, required: true
+  attr :target, :any, default: nil
+
+  defp retry(assigns) do
+    ~H"""
+    <button
+      id={@id}
+      type="button"
+      phx-click={@event}
+      phx-target={@target}
+      class="btn btn-outline min-h-11"
+    >
+      Retry
+    </button>
     """
   end
 
@@ -478,7 +505,11 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
               class="space-y-4 outline-none"
             >
               <.strip id="character-connect-strip" name={@connect.agent.name} agent={@connect.agent} />
-              <.model_choices id="character-connect-models" picker={@connect.picker} />
+              <.model_choices
+                id="character-connect-models"
+                picker={@connect.picker}
+                retry="character_connect_retry"
+              />
               <div class="flex flex-wrap items-center justify-end gap-2">
                 <button
                   id="character-connect-back"
@@ -517,14 +548,17 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
                 focus="character-connect-strip"
                 class="rounded-box border border-edge bg-base-100 p-4"
               />
-              <p
-                :if={@connect.pending?}
-                id="character-connect-pending"
-                role="status"
-                class="text-sm text-base-content"
-              >
-                Loading models…
-              </p>
+              <%!-- Credits are on, their key isn't here yet. --%>
+              <div :if={@connect.pending} id="character-connect-pending" class="space-y-2">
+                <p role="status" class="text-sm text-base-content">
+                  {if @connect.pending == :late, do: "Couldn't load models.", else: "Loading models…"}
+                </p>
+                <.retry
+                  :if={@connect.pending == :late}
+                  id="character-connect-pending-retry"
+                  event="character_connect_retry"
+                />
+              </div>
               <.fieldset
                 :if={@connect.ways != [] or @connect.stopped}
                 id="character-connect-ways"
