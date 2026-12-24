@@ -36,6 +36,7 @@ defmodule PlatformWeb.AgentClaudeLoginLive do
   alias Platform.Agents.{Agent, AgentRuntime, NativeAgents}
   alias Platform.Repo
   alias PlatformWeb.ConnectAiLive
+  alias PlatformWeb.ControlCenter.NativeStatus
 
   @impl true
   def mount(%{"agent_slug" => slug}, _session, socket) do
@@ -76,6 +77,7 @@ defmodule PlatformWeb.AgentClaudeLoginLive do
       |> assign(:agent, agent)
       |> assign(:character?, Platform.Agents.Character.from_agent(agent) != nil)
       |> assign(:claude, ConnectAiLive.claude_idle())
+      |> assign(:connected_at, nil)
       |> refresh()
 
     {:ok, maybe_start_claude(socket)}
@@ -109,8 +111,23 @@ defmodule PlatformWeb.AgentClaudeLoginLive do
     socket
     |> assign(:observed, observed)
     |> assign(:running?, match?(%{state: :running}, observed))
+    |> assign(:login_reason, login_reason(observed, socket.assigns[:connected_at]))
     |> assign(:host_connected?, AgentHost.connected?())
   end
+
+  # The host's reason the agent needs a login (`NativeStatus.login_reason/1`).
+  # After a sign-in here, only an observation NEWER than the connect counts:
+  # the one from before the host restarted the agent still says it was at
+  # the sign-in screen, which is not news.
+  defp login_reason(observed, nil), do: NativeStatus.login_reason(observed)
+
+  defp login_reason(%{observed_at: at} = observed, %DateTime{} = connected_at) do
+    if DateTime.compare(at, connected_at) == :gt,
+      do: NativeStatus.login_reason(observed),
+      else: nil
+  end
+
+  defp login_reason(_observed, _connected_at), do: nil
 
   # ── Events: the same names as Connect your AI's Claude card ─────────
 
@@ -240,7 +257,10 @@ defmodule PlatformWeb.AgentClaudeLoginLive do
     case result do
       {:ok, {:ok, login}} ->
         {:noreply,
-         socket |> assign(:claude, %{claude | status: :connected, login: login}) |> refresh()}
+         socket
+         |> assign(:claude, %{claude | status: :connected, login: login})
+         |> assign(:connected_at, DateTime.utc_now())
+         |> refresh()}
 
       other ->
         reason =
@@ -341,7 +361,15 @@ defmodule PlatformWeb.AgentClaudeLoginLive do
         <section :if={!@running? or @claude.status == :connected} class="mt-6 space-y-4">
           <ConnectAiLive.claude_card claude={@claude} />
           <p
-            :if={@claude.status == :connected and !@running?}
+            :if={@login_reason}
+            id="agent-claude-login-reason"
+            class="flex items-start gap-2 text-base text-base-content"
+          >
+            <span class="hero-exclamation-triangle mt-0.5 size-5 shrink-0 text-warning" />
+            <span>{@login_reason}</span>
+          </p>
+          <p
+            :if={@claude.status == :connected and !@running? and is_nil(@login_reason)}
             id="agent-claude-login-starting"
             class="flex items-center gap-2 text-base text-base-content"
           >
