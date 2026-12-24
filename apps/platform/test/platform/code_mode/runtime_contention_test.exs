@@ -3,12 +3,13 @@ defmodule Platform.CodeMode.RuntimeContentionTest do
   Task 01a17b0b stage 2: the wall limit holds end to end when more guests
   loop than wasmex has tokio workers.
 
-  Wasmex 0.15.1 runs every guest and the engine's 10 ms epoch ticker on one
-  tokio runtime sized to the host's parallelism. Oversubscribe it and,
-  without `Platform.CodeMode.Permits`, the ticker starves: the interrupt
-  lands late, a run returns `timeout` at its wall + grace while its guest
-  keeps a worker for seconds more. This test asserts the LIMIT STATE of
-  every run, not how long the test took:
+  Wasmex runs every guest on one tokio runtime sized to the host's
+  parallelism; `Platform.CodeMode.Permits` keeps one of its workers free. Up
+  to wasmex 0.15.1 the 10 ms epoch ticker that interrupts guests was a task
+  on those same workers and could still stall now and then: a run returned
+  `timeout` at its wall + grace while its guest kept a worker for seconds
+  more (task 01a299ec; `RuntimeFullOccupancyTest` provokes that every time).
+  This test asserts the LIMIT STATE of every run, not how long the test took:
 
     * it ends `fuel` or `timeout`;
     * its Store is idle within the runtime's 500 ms grace of the run
@@ -18,7 +19,9 @@ defmodule Platform.CodeMode.RuntimeContentionTest do
 
   The guest count is sized from the same `Permits.native_workers/0` the
   gate uses, so it oversubscribes on every host. Fuel is set high so the
-  wall deadline is the only bound under test.
+  wall deadline is the only bound under test, and no higher: a guest that is
+  not stopped holds its permit until the fuel is gone, and the `on_exit` waits
+  for it, so that the scripts of later tests do not fail with this one.
 
   async: false by necessity: the guests occupy the node's real gate.
   """
@@ -28,6 +31,7 @@ defmodule Platform.CodeMode.RuntimeContentionTest do
   alias Platform.CodeMode.Limits
   alias Platform.CodeMode.Permits
   alias Platform.CodeMode.Runtime
+  alias Platform.CodeModeFixtures
 
   @wall_ms 1_000
   # Runtime's @timeout_grace_ms.
@@ -39,15 +43,25 @@ defmodule Platform.CodeMode.RuntimeContentionTest do
   # past the grace, so a late interrupt shows as a number, not a hang.
   @probe_ms 3_000
   @collect_ms 15_000
+  # 1.5e11 fuel for a guest admitted at once. The fastest host measured burns
+  # about 2.3e7 per ms, so it lasts at least 6.5 s there: longer than wall +
+  # grace + @probe_ms (4.5 s), so fuel cannot pass for an interrupt. Guests
+  # stalled on all 4 workers of a slower host held their permits for 22 s;
+  # with the 1e12 this test used before, CI's stayed busy for over 2 minutes.
+  @fuel_per_ms 150_000_000
 
   setup_all do
     {:ok, _} = Runtime.compiled()
     :ok
   end
 
+  setup do
+    on_exit(fn -> CodeModeFixtures.await_free_permits!() end)
+  end
+
   test "native_workers() + 2 looping guests all stop at their wall limit" do
     guests = Permits.native_workers() + 2
-    limits = %{Limits.get() | fuel_per_ms: 1_000_000_000}
+    limits = %{Limits.get() | fuel_per_ms: @fuel_per_ms}
 
     runs =
       for i <- 1..guests do

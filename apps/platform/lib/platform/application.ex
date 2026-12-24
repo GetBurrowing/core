@@ -193,8 +193,8 @@ defmodule Platform.Application do
          # PubSub; both must exist before the Endpoint takes a tools/call.
          Platform.CodeMode.Slots,
          # The node-wide native guest gate (task 01a17b0b stage 1) every
-         # Runtime.run in either slot pool waits on, so the wasmex epoch
-         # ticker always has a tokio worker.
+         # Runtime.run in either slot pool waits on, so a tokio worker stays
+         # free to notice the guests' wall deadlines.
          Platform.CodeMode.Permits,
          # Canvas handlers' own slot pool (task 01a1316b-aab0 stage 1):
          # the same module under a second name, so a busy canvas can never
