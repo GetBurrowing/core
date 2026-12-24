@@ -1,0 +1,138 @@
+/**
+ * The stand-in core and model service for nested_runs.sh, and the checks. Runs
+ * as root in the agent host's container, beside the real daemon.
+ *
+ * The model is a script. Told "START <command>", it has the agent run the
+ * command; told "WRITE <file>", it has Codex write that file. So the agent's own
+ * Codex starts a second one, as an agent does, and the second has to write.
+ */
+import { existsSync, readFileSync } from "node:fs";
+
+const CORE = "http://127.0.0.1:4000";
+const RELAY = "/api/agents/llm/openai/v1";
+const SPACE = "01a2a5fc-0000-7000-8000-00000000cafe";
+const AGENT = "01a2a5fc-0000-7000-8000-0000000000a1";
+const USER = `agent-${AGENT.slice(-12)}`;
+const WORK = `/home/${USER}/work`;
+const TOPIC = "runtime:stand-in-nested";
+
+type Socket = { send(text: string): unknown };
+let host: Socket | null = null;
+let runtime: Socket | null = null;
+let state = "";
+let ref = 0;
+let failures = 0;
+
+const push = (ws: Socket, topic: string, event: string, payload: unknown) => ws.send(JSON.stringify(["1", String(++ref), topic, event, payload]));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const file = (name: string) => (existsSync(`${WORK}/${name}`) ? readFileSync(`${WORK}/${name}`, "utf8") : null);
+
+function check(what: string, ok: boolean, more = ""): void {
+  if (!ok) failures++;
+  console.log(`${ok ? "ok  " : "FAIL"} ${what}${more === "" ? "" : ` (${more.trim()})`}`);
+}
+
+async function until<T>(seconds: number, probe: () => T | null | undefined | false): Promise<T | null> {
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(200)) {
+    const v = probe();
+    if (v) return v;
+  }
+  return null;
+}
+
+const say = (text: string) => ({ type: "message", role: "assistant", id: "m1", content: [{ type: "output_text", text }] });
+const run = (cmd: string) => ({ type: "function_call", id: "f1", call_id: "c1", name: "exec_command", arguments: JSON.stringify({ cmd, yield_time_ms: 30_000 }) });
+
+/** What the model does next, from the last thing it was told. */
+function next(input: any[]): unknown {
+  const last = input.at(-1);
+  if (last.type === "function_call_output") return say(`The command said: ${JSON.stringify(last.output)}`);
+  const text = JSON.stringify(last);
+  const start = /START \[\[(.+?)\]\]/.exec(text);
+  if (start) return run(start[1]!);
+  const write = /WRITE ([a-z.]+)/.exec(text);
+  return write ? run(`echo made > ${write[1]}`) : say("pong");
+}
+
+Bun.serve({
+  port: 4000,
+  hostname: "127.0.0.1",
+  idleTimeout: 120,
+  async fetch(req: Request, server: { upgrade(r: Request): boolean }) {
+    const url = new URL(req.url);
+    if (url.pathname.endsWith("/websocket")) return server.upgrade(req) ? undefined : new Response("no", { status: 400 });
+    if (req.method !== "POST" || url.pathname !== `${RELAY}/responses`) return new Response("{}", { status: 404 });
+    let body = new Uint8Array(await req.arrayBuffer());
+    if (req.headers.get("content-encoding") === "zstd") body = new Uint8Array(Bun.zstdDecompressSync(body));
+    const events = [
+      { type: "response.created", response: { id: "r1" } },
+      { type: "response.output_item.done", output_index: 0, item: next(JSON.parse(new TextDecoder().decode(body)).input) },
+      { type: "response.completed", response: { id: "r1", usage: { input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2 } } },
+    ];
+    return new Response(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+  },
+  websocket: {
+    message(ws: any, raw: string | Buffer) {
+      const [join, r, topic, event, payload] = JSON.parse(String(raw)) as [string, string, string, string, any];
+      ws.send(JSON.stringify([join, r, topic, "phx_reply", { status: "ok", response: {} }]));
+      if (event === "phx_join") {
+        if (topic === "agent_host:control") host = ws;
+        if (topic === TOPIC) runtime = ws;
+      }
+      if (event === "agent.state") state = payload.state;
+    },
+  },
+} as never);
+
+/** A command as the agent, in its work dir, with the environment its own commands have. */
+function asAgent(script: string, stdin = ""): { code: number; out: string; err: string } {
+  const p = Bun.spawnSync(
+    ["runuser", "-u", USER, "--", "env", `HOME=/home/${USER}`, "PATH=/usr/local/bin:/usr/bin:/bin", `CODEX_HOME=${WORK}/.codex`, "sh", "-c", script],
+    { cwd: WORK, stdin: new TextEncoder().encode(stdin) },
+  );
+  return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() };
+}
+
+const codex = (name: string, options = "") => `codex exec --skip-git-repo-check ${options} 'WRITE ${name}' </dev/null`;
+const bwrapSaid = (text: string) => /bwrap: [^\n"\\]*/.exec(text)?.[0] ?? "no line of bwrap's";
+
+if ((await until(60, () => host)) === null) {
+  console.log("RESULT: FAIL (the agent host never connected)");
+  process.exit(1);
+}
+push(host!, "agent_host:control", "agent.start", {
+  agent_id: AGENT, runtime_id: TOPIC.slice("runtime:".length), runtime_token: "made-up-runtime-token-0000", harness: "codex", core_url: CORE,
+  env: { CODEX_RELAY_KEY: "brk_MADE-UP-nested", CODEX_RELAY_BASE_URL: `${CORE}${RELAY}`, CODEX_RELAY_MODEL: "stand-in-model" }, files: [], force_keys: [],
+});
+check("the agent runs", (await until(150, () => state === "running" && runtime)) !== null, state);
+
+// The agent's own Codex starts the nested one.
+const command = `${codex("nested.txt")} > said.txt 2>&1; echo $? > code.txt`;
+if (runtime) {
+  push(runtime, TOPIC, "attention", {
+    signal: { space_id: SPACE, message_id: "01a2a5fc-0000-7000-8000-000000000001", reason: "directed" },
+    message: { content: `START [[${command}]]`, author: "someone" },
+  });
+}
+await until(150, () => file("code.txt"));
+check("the nested codex exec ended, with exit code 0 whatever it did", file("code.txt") === "0\n", file("code.txt") ?? "it never ended");
+check("a nested codex exec started by the agent writes its file", file("nested.txt") === "made\n", bwrapSaid(file("said.txt") ?? ""));
+
+// The agent keeps the last word.
+const readOnly = asAgent(codex("read.only", "--sandbox read-only"));
+check("an explicit --sandbox wins", file("read.only") === null, bwrapSaid(readOnly.out));
+asAgent("cp .codex/config.toml kept.toml; { echo 'sandbox_mode = \"read-only\"'; cat kept.toml; } > .codex/config.toml");
+const own = asAgent(codex("own.setting"));
+check("the agent's own sandbox_mode wins", file("own.setting") === null, bwrapSaid(own.out));
+asAgent("cp kept.toml .codex/config.toml");
+
+const plain = asAgent("bwrap --ro-bind / / --dev /dev true");
+console.log(`note bwrap --dev as the agent: exit ${plain.code}, ${plain.err.trim() || "nothing"}`);
+
+const wrote = asAgent("crontab -", "0 2 * * * true\n");
+check("crontab warns and writes", wrote.code === 0 && wrote.err.startsWith("This schedule is deleted when Burrow updates this computer"), wrote.err);
+const list = asAgent("crontab -l");
+check("crontab -l prints the schedule and nothing else", list.out === "0 2 * * * true\n" && list.err === "", list.err);
+
+console.log(failures === 0 ? "RESULT: PASS" : `RESULT: FAIL (${failures})`);
+process.exit(failures === 0 ? 0 : 1);

@@ -57,6 +57,32 @@ export const FALLBACK = [
 ].join("\n");
 
 /**
+ * Work on a schedule, and runs an agent starts itself (task 01a2a5fc). The
+ * host's own text, after burrow-cli's: it is about this computer. Measured with
+ * Claude Code 2.1.354 and Codex 0.162.0: both nested forms end with exit code 0
+ * when nothing was written.
+ */
+export const TIMED_WORK = [
+  "## Work on a schedule",
+  "",
+  "For work you do again and again, such as a nightly review, call the `timed_job_save`",
+  "tool. Burrow wakes you for each run, records it and reports it in the space, also when",
+  "a run is missed. Don't use `crontab`, a sleep loop or a session timer for it: they are",
+  "lost when you or this computer restart, and nobody is told.",
+  "",
+  "Do the work in your own turn where you can. When you start another agent from a command,",
+  "exit code 0 proves nothing: it can end that way without having done anything. Read what it",
+  "printed and open the file it was meant to write.",
+  "",
+  "- `claude -p` may not write files unless you add `--dangerously-skip-permissions`.",
+  "- `codex exec` can't run commands if it prints a line that starts with `bwrap:`. Add",
+  "  `--sandbox danger-full-access`.",
+  "",
+  "Both options give that run the access you have yourself.",
+  "",
+].join("\n");
+
+/**
  * burrow-cli's `BURROW_CONVENTIONS`, or null when `lib` has no loadable
  * `src/claude_md.ts` exporting a non-empty string.
  */
@@ -73,7 +99,7 @@ export async function loadBurrowConventions(lib: string = BURROW_CLI_LIB): Promi
 /** The user memory file's content. Pure. */
 export function renderUserMemory(conventions: string | null): string {
   const body = conventions ?? FALLBACK;
-  return `${HEADER}\n${body.endsWith("\n") ? body : `${body}\n`}`;
+  return `${HEADER}\n${body.endsWith("\n") ? body : `${body}\n`}\n${TIMED_WORK}`;
 }
 
 /** The absolute path of `user`'s user memory file. */
