@@ -84,13 +84,14 @@ Bun.serve({
   },
 } as never);
 
-/** A command as the agent, in its work dir, with the environment its own commands have. */
-function asAgent(script: string, stdin = ""): { code: number; out: string; err: string } {
-  const p = Bun.spawnSync(
+/** A command as the agent, in its work dir, with the environment its own commands have. Not in sync: Codex asks this process for its model. */
+async function asAgent(script: string, stdin = ""): Promise<{ code: number; out: string; err: string }> {
+  const p = Bun.spawn(
     ["runuser", "-u", USER, "--", "env", `HOME=/home/${USER}`, "PATH=/usr/local/bin:/usr/bin:/bin", `CODEX_HOME=${WORK}/.codex`, "sh", "-c", script],
-    { cwd: WORK, stdin: new TextEncoder().encode(stdin) },
+    { cwd: WORK, stdin: new Blob([stdin]), stdout: "pipe", stderr: "pipe" },
   );
-  return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() };
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  return { code, out, err };
 }
 
 const codex = (name: string, options = "") => `codex exec --skip-git-repo-check ${options} 'WRITE ${name}' </dev/null`;
@@ -119,19 +120,19 @@ check("the nested codex exec ended, with exit code 0 whatever it did", file("cod
 check("a nested codex exec started by the agent writes its file", file("nested.txt") === "made\n", bwrapSaid(file("said.txt") ?? ""));
 
 // The agent keeps the last word.
-const readOnly = asAgent(codex("read.only", "--sandbox read-only"));
+const readOnly = await asAgent(codex("read.only", "--sandbox read-only"));
 check("an explicit --sandbox wins", file("read.only") === null, bwrapSaid(readOnly.out));
-asAgent("cp .codex/config.toml kept.toml; { echo 'sandbox_mode = \"read-only\"'; cat kept.toml; } > .codex/config.toml");
-const own = asAgent(codex("own.setting"));
+await asAgent("cp .codex/config.toml kept.toml; { echo 'sandbox_mode = \"read-only\"'; cat kept.toml; } > .codex/config.toml");
+const own = await asAgent(codex("own.setting"));
 check("the agent's own sandbox_mode wins", file("own.setting") === null, bwrapSaid(own.out));
-asAgent("cp kept.toml .codex/config.toml");
+await asAgent("cp kept.toml .codex/config.toml");
 
-const plain = asAgent("bwrap --ro-bind / / --dev /dev true");
+const plain = await asAgent("bwrap --ro-bind / / --dev /dev true");
 console.log(`note bwrap --dev as the agent: exit ${plain.code}, ${plain.err.trim() || "nothing"}`);
 
-const wrote = asAgent("crontab -", "0 2 * * * true\n");
+const wrote = await asAgent("crontab -", "0 2 * * * true\n");
 check("crontab warns and writes", wrote.code === 0 && wrote.err.startsWith("This schedule is deleted when Burrow updates this computer"), wrote.err);
-const list = asAgent("crontab -l");
+const list = await asAgent("crontab -l");
 check("crontab -l prints the schedule and nothing else", list.out === "0 2 * * * true\n" && list.err === "", list.err);
 
 console.log(failures === 0 ? "RESULT: PASS" : `RESULT: FAIL (${failures})`);
