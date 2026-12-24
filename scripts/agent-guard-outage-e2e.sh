@@ -24,7 +24,8 @@
 #                         machine whose containers can't resolve each other's names.
 #                         Two runs at once need two subnets.
 #   --to-the-cap          silent cases: watch until the no-reply watchdog's 30
-#                         minutes are over, not only 2 minutes after the last line
+#                         minutes are over, not only 2 minutes after the last line,
+#                         or 8 minutes when somebody has none
 #   --answer-start N      silent cases: the gateway gives a call up itself after N
 #                         seconds and says so in its model list, as the real one
 #                         does. Without it the stub is an old gateway that never does
@@ -58,7 +59,7 @@
 #      line, the last within 330 s; after the agent's wait it answers again. 12 min.
 #      THE CONTROL, the commit before that task, must end in RESULT: FAIL: no line
 #      within 330 s, and all but the first person have none after 31 min. 40 min:
-#        scripts/agent-guard-outage-e2e.sh --case silent --ref 0ecb3c799
+#        scripts/agent-guard-outage-e2e.sh --case silent --to-the-cap --ref 0ecb3c799
 #   silent-claude   The same with Claude Code.
 #   silent-kept-alive   The same with Codex, when comments keep coming, and when only
 #      "the call was accepted" comes. 25 min.

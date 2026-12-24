@@ -1268,13 +1268,16 @@ defmodule Cases do
 
     all_told? = fn -> Enum.all?(asked, fn {space, message, _} -> told(space, message) != [] end) end
 
-    for minute <- 1..31, not all_told?.(), now() < since + @watchdog_ms do
-      wait(60, all_told?)
+    to_the_cap? = System.get_env("E2E_TO_THE_CAP") == "1"
+    until = since + if(to_the_cap?, do: @watchdog_ms, else: @line_within_ms + 60_000)
+
+    for minute <- 1..32, not all_told?.(), now() < until do
+      wait(min(60, div(until - now(), 1000) + 1), all_told?)
       if rem(minute, 5) == 0, do: say("  #{secs(now() - since)} [load #{load()}]")
     end
 
     over = now()
-    left = if System.get_env("E2E_TO_THE_CAP") == "1", do: max(since + @watchdog_ms - over, 120_000), else: 120_000
+    left = if to_the_cap?, do: max(until - over, 120_000), else: 120_000
     say("  #{if all_told?.(), do: "everybody has a line", else: "NOT everybody has a line"} after #{secs(over - since)}; watching #{div(left, 1000)} s more")
     Process.sleep(left)
 
