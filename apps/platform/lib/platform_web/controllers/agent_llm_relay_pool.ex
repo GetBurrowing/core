@@ -29,7 +29,8 @@ defmodule PlatformWeb.AgentLlmRelayPool do
       up, its process is killed, and `nimble_pool` 1.1.0 then frees the place without
       looking at who waits for it: only a call that asks anew, or the end of another,
       gets the queue going. Without the turns a call could wait its 5 seconds beside
-      a free place.
+      a free place. The price: while the pool stays full, a waiting call can be
+      overtaken by newer ones, and be refused after its 5 seconds.
     * 10 SECONDS to connect, as elsewhere in core.
 
   ## No connection
