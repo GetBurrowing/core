@@ -34,9 +34,20 @@ defmodule PlatformWeb.Components.CreditsCard do
 
   attr :id, :string, default: "credits-card"
   attr :buying, :map, default: nil
-  attr :heading?, :boolean, default: false, doc: "a card of its own, titled Burrow credits"
+
+  attr :heading, :string,
+    default: nil,
+    doc: "the heading's tag: a card of its own, titled Burrow credits"
+
+  attr :add?, :boolean, default: true, doc: "Add credits also when nothing went wrong"
   attr :focus, :string, required: true, doc: "ids to focus when the focused element went away"
   attr :class, :any, default: nil
+
+  attr :stopped, :string,
+    default: nil,
+    doc: "why agents can't use credits now; the button answers it"
+
+  slot :inner_block, doc: "what follows the payment, in the same card"
 
   def card(%{buying: nil} = assigns), do: ~H""
 
@@ -48,9 +59,12 @@ defmodule PlatformWeb.Components.CreditsCard do
       assigns
       |> assign(:state, state)
       |> assign(:line, line(state, buying))
-      |> assign(:buy, (state in @sells and buying.offer?) && buy_label(buying))
+      |> assign(:buy, buy?(state, buying, assigns.add?) && buy_label(buying))
       |> assign(:check?, state in @checks)
       |> assign(:contact, state in @supports && buying.support_contact)
+
+    assigns =
+      assign(assigns, :filled?, assigns.line || assigns.buy || assigns.inner_block != [])
 
     ~H"""
     <div
@@ -59,25 +73,20 @@ defmodule PlatformWeb.Components.CreditsCard do
       data-role="credits-card"
       data-state={@state}
       data-focus={"#{@id}-heading #{@focus}"}
-      class={(@line || @buy) && ["space-y-3", @class]}
+      class={@filled? && ["space-y-3", @class]}
     >
-      <h4
-        :if={@heading? && (@line || @buy)}
+      <.dynamic_tag
+        :if={@heading && @filled?}
+        tag_name={@heading}
         id={"#{@id}-heading"}
         tabindex="-1"
         class="text-base font-semibold text-base-content"
       >
         Burrow credits
-      </h4>
-      <div role="status" data-role="credits-card-status">
-        <p :if={@line} class="flex items-start gap-2 text-sm text-base-content">
-          <span
-            :if={@state == :failed}
-            class="hero-x-circle mt-0.5 size-5 shrink-0 text-error"
-            aria-hidden="true"
-          />
-          <span>{@line}</span>
-        </p>
+      </.dynamic_tag>
+      <div role="status" data-role="credits-card-status" class="space-y-1">
+        <.said :if={@line} line={@line} wrong?={@state == :failed} />
+        <.said :if={@stopped} line={@stopped} wrong? />
       </div>
       <div :if={@buy || @check? || @contact} class="flex flex-wrap gap-2">
         <a
@@ -109,9 +118,29 @@ defmodule PlatformWeb.Components.CreditsCard do
           Check again
         </button>
       </div>
+      {render_slot(@inner_block)}
     </div>
     """
   end
+
+  attr :line, :string, required: true
+  attr :wrong?, :boolean, required: true
+
+  defp said(assigns) do
+    ~H"""
+    <p class="flex items-start gap-2 text-sm text-base-content">
+      <span
+        :if={@wrong?}
+        class="hero-x-circle mt-0.5 size-5 shrink-0 text-error"
+        aria-hidden="true"
+      />
+      <span>{@line}</span>
+    </p>
+    """
+  end
+
+  defp buy?(:buy, %{credits_on?: true}, false), do: false
+  defp buy?(state, buying, _add?), do: state in @sells and buying.offer?
 
   @doc "What the card shows: a payment under way first, then why a press led nowhere."
   @spec state(map()) :: atom()

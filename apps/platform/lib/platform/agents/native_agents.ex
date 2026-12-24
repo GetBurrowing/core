@@ -282,9 +282,8 @@ defmodule Platform.Agents.NativeAgents do
                  agent,
                  runtime_attrs
                ),
-             {:ok, agent} <- if(usage, do: put_usage(agent, usage), else: {:ok, agent}),
              :ok <- seed_runtime_files(agent, harness, stored_character_files(agent)),
-             {:ok, agent} <- mint_relay_key(agent, usage),
+             {:ok, agent} <- if(usage, do: put_on_credits(agent, usage), else: {:ok, agent}),
              {:ok, _event} <- record_created(agent, runtime, actor_id, "character") do
           {agent, runtime}
         else
@@ -314,10 +313,60 @@ defmodule Platform.Agents.NativeAgents do
        else: :ok
   end
 
-  defp put_usage(agent, usage) do
-    agent
-    |> Agent.changeset(%{metadata: Map.put(agent.metadata || %{}, "usage", usage)})
-    |> Repo.update()
+  # The one place that writes credits onto an agent that exists: the setting on
+  # the row as it is now, then its relay key. Call it last in the caller's
+  # transaction: whatever replaces how the agent runs takes it off credits.
+  defp put_on_credits(agent, usage) do
+    with %Agent{} = row <- lock_row(agent) || {:error, :not_found},
+         metadata = Map.put(row.metadata || %{}, "usage", usage),
+         {:ok, agent} <- row |> Agent.changeset(%{metadata: metadata}) |> Repo.update() do
+      mint_relay_key(agent, usage)
+    end
+  end
+
+  @doc """
+  Put `agent`, whatever it runs on now, on the install's credits with `model`
+  (task 01a29583 stage 5): `leave_credits/1`'s opposite. It gets the harness of
+  the model's maker (`set_harness/2`), the setting, and a fresh relay key, in one
+  transaction; on `{:error, reason}` nothing changed.
+
+  `actor_id` must be allowed to connect the agent (`Access.Agents.may_connect?/2`,
+  else `:unauthorized`) and, because it spends the install's credits, to add
+  agents (`may_add?/1`, else `:adding_restricted`). The model must be on offer, as
+  for `create/3`.
+
+  A key of its own that the agent has stays saved and unused: nobody's key is
+  deleted for them. A Codex agent's ChatGPT login is on the agent host, which
+  replaces it with the relay key at the next start.
+
+  The caller restarts the agent it returns.
+  """
+  @spec join_credits(Agent.t(), binary(), String.t()) :: {:ok, Agent.t()} | {:error, term()}
+  def join_credits(%Agent{} = agent, actor_id, model) when is_binary(actor_id) do
+    # The offer comes from the gateway: asked before any row is locked.
+    with {:ok, harness, usage} <- metered_usage(%{usage: :metered, model: model}, nil) do
+      Repo.transaction(fn ->
+        # The runtime before the agent, as `leave_credits/1` says.
+        with %AgentRuntime{} <- lock_runtime(agent) || {:error, :not_managed},
+             %Agent{} = row <- lock_row(agent) || {:error, :not_found},
+             :ok <- authorize_join(row, actor_id),
+             # First, because a real switch takes the agent off credits.
+             {:ok, _runtime} <- set_harness(row, harness),
+             {:ok, agent} <- put_on_credits(row, usage) do
+          agent
+        else
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end)
+    end
+  end
+
+  defp authorize_join(agent, actor_id) do
+    scope = Platform.Access.Scope.for_user(%{id: actor_id})
+
+    if Platform.Access.Agents.may_connect?(scope, agent),
+      do: authorize_native_connect(agent, actor_id),
+      else: {:error, :unauthorized}
   end
 
   @doc """
@@ -336,6 +385,8 @@ defmodule Platform.Agents.NativeAgents do
 
   In a transaction that also writes the agent's runtime, write the runtime
   first: deleting an agent locks the two in that order.
+
+  Its opposite is `join_credits/3`.
 
   Works from the locked row, never from the struct passed in; use the agent it
   returns, because the old struct still carries the setting. Never asks whether

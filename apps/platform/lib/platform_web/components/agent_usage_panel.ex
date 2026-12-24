@@ -177,7 +177,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
       >
         {line}
       </p>
-      <CreditsCard.card buying={@buying} heading? focus="agent-usage-heading" class="mt-4" />
+      <CreditsCard.card buying={@buying} heading="h4" focus="agent-usage-heading" class="mt-4" />
     </section>
     """
   end

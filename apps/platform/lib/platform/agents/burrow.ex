@@ -165,6 +165,51 @@ defmodule Platform.Agents.Burrow do
     end
   end
 
+  @doc """
+  Put Burrow on the install's credits with `model` (task 01a29583 stage 5), for
+  `owner_id` as the actor: "Connect" on Connect your AI. Creates Burrow on credits,
+  or moves the one there is (`NativeAgents.join_credits/3`), whatever it ran on,
+  off the starter allowance too, and restarts it. Default roles and the Voice
+  front door follow as for `ensure/2`.
+  """
+  @spec connect_metered(binary(), String.t()) :: {:ok, Agent.t()} | {:error, term()}
+  def connect_metered(owner_id, model) when is_binary(owner_id) and is_binary(model) do
+    with {:ok, agent} <- metered_agent(owner_id, model, get()) do
+      # Not connected to a host is not an error here, as in `start/1`.
+      _ = AgentHost.restart_agent(agent)
+      {:ok, agent} |> assign_default_roles() |> ensure_front_door()
+    end
+  end
+
+  defp metered_agent(owner_id, model, nil) do
+    case NativeAgents.create(owner_id, %{name: @name, usage: :metered, model: model},
+           actor: owner_id,
+           path: "connect_ai"
+         ) do
+      {:ok, agent, _runtime} ->
+        {:ok, agent}
+
+      {:error, reason} ->
+        # Lost a race with another tab: move the agent the winner made.
+        case get() do
+          %Agent{} = agent -> metered_agent(owner_id, model, agent)
+          nil -> {:error, reason}
+        end
+    end
+  end
+
+  defp metered_agent(owner_id, model, %Agent{} = agent) do
+    Platform.Repo.transaction(fn ->
+      with {:ok, agent} <- NativeAgents.join_credits(agent, owner_id, model),
+           {:ok, agent} <-
+             if(Starter.active?(agent), do: Starter.retire(agent), else: {:ok, agent}) do
+        agent
+      else
+        {:error, reason} -> Platform.Repo.rollback(reason)
+      end
+    end)
+  end
+
   defp endpoint_agent(owner_id, harness, nil) do
     case NativeAgents.create(owner_id, %{name: @name, harness: harness},
            actor: owner_id,

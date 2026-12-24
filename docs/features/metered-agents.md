@@ -38,6 +38,11 @@ transaction on the locked agent row: it drops the whole `metadata["usage"]` map
 and revokes the relay key. It never asks the gateway, so it also works while
 credits are off or suspended, or the install is unlinked.
 
+The other direction is `NativeAgents.join_credits/3`: any agent, on a model that
+is on offer, by someone who may connect it and add agents. The harness, the
+setting and a fresh relay key change in one transaction. A saved key of the
+agent's own stays, unused. "Connect" on Connect your AI uses it.
+
 These take an agent off credits:
 
 | The owner | Code |

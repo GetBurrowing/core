@@ -74,6 +74,19 @@ defmodule PlatformWeb.ConnectAiLive do
   retires the starter. Opening the page from the conversation must not swap
   Burrow off the allowance by itself.
 
+  ## A hosted install leads with Burrow credits (task 01a29583 stage 5)
+
+  On an install linked to Burrow Cloud the card "Burrow credits"
+  (`PlatformWeb.Components.ConnectCredits`) comes first: buy, wait, pick a model,
+  connected, in one place and without a reload. The other choices follow as plain
+  rows. Nothing is selected and nothing starts by itself: opening the page is no
+  choice. An agent that already runs on its owner's own plan keeps the "connected"
+  page. "Connect" is `Burrow.connect_metered/2`.
+
+  In a phone app with credits off there is no card and the page looks as it does
+  on an install without Burrow Cloud (`CreditPurchases.offer_buy?/2`). Before the
+  page has connected it isn't known where it runs, so it shows its heading alone.
+
   When the agent is first seen running,
   `Burrow.GettingStarted.ensure_getting_started/2`
   opens the "Getting started" space (once per agent) and the screen offers
@@ -96,8 +109,11 @@ defmodule PlatformWeb.ConnectAiLive do
   alias Platform.AgentHost.Condition
   alias Platform.Agents.{AgentRuntime, Burrow, EndpointCheck, NativeAgents, NativeLogin}
   alias Platform.Agents.Burrow.{GettingStarted, Starter}
-  alias Platform.Hosting.AgentUsage
+  alias Platform.Hosting.{AgentUsage, CloudLink}
   alias Platform.Tenancy
+  alias PlatformWeb.Components.ConnectCredits
+  alias PlatformWeb.ControlCenter.MeteredPicker
+  alias PlatformWeb.CreditsBuying
 
   @default_order [:codex, :api_key, :claude_subscription, :openai_compatible]
   @choices [:codex, :claude_subscription]
@@ -172,21 +188,26 @@ defmodule PlatformWeb.ConnectAiLive do
   def endpoint_offered?, do: AgentUsage.hosting_state() == :self_hosted
 
   @impl true
-  def mount(_params, session, socket) do
+  def mount(params, session, socket) do
     user = socket.assigns[:current_user_record]
 
     if Tenancy.root_admin?(user) do
       order = choices()
       agent = Burrow.get()
       offered? = endpoint_offered?()
+      linked? = AgentUsage.hosting_state() != :self_hosted
       if connected?(socket), do: AgentHost.subscribe()
+      # Credits may have been bought or switched on since the last poll.
+      if connected?(socket) and linked?, do: CloudLink.refresh_async()
 
       socket =
         socket
         |> assign(:page_title, "Connect your AI")
         |> assign(:order, order)
         |> assign(:endpoint_offered?, offered?)
-        |> assign(:selected, initial_selection(agent, order, offered?))
+        |> assign(:linked?, linked?)
+        |> assign(:connected?, connected?(socket))
+        |> assign(:selected, initial_selection(agent, order, offered?, linked?))
         |> assign(:endpoint, saved_endpoint(agent))
         |> assign(:endpoint_salt, :crypto.strong_rand_bytes(32))
         |> assign(:agent, agent)
@@ -195,6 +216,10 @@ defmodule PlatformWeb.ConnectAiLive do
         |> assign(:claude, @claude_idle)
         |> assign(:space, nil)
         |> assign(:passkey_url, passkey_url(session))
+        |> assign(:picker, nil)
+        |> assign(:connecting, nil)
+        |> CreditsBuying.init(params, "/setup/connect-ai")
+        |> load_models()
         |> refresh()
 
       {:ok, maybe_start_selected(socket)}
@@ -225,16 +250,20 @@ defmodule PlatformWeb.ConnectAiLive do
   # An existing Burrow agent decides the option shown first; otherwise the
   # first choice. A Claude Code agent with a saved key shows the key, which
   # wins over a subscription.
-  defp initial_selection(nil, order, _offered?), do: hd(order)
+  defp initial_selection(nil, _order, _offered?, true), do: nil
+  defp initial_selection(nil, order, _offered?, false), do: hd(order)
 
   # On the starter allowance nothing is selected: a pre-checked radio would
   # swallow the owner's click on it (no change event), and nothing may start.
   # The same on agent credits (task 01a29eec): a selection calls
   # `Burrow.ensure/2`, which leaves them, and opening the page is no choice.
-  defp initial_selection(agent, order, offered?) do
-    if Starter.active?(agent) or NativeLogin.metered?(agent),
-      do: nil,
-      else: selection_for_harness(agent, order, offered?)
+  # On a linked install only a running agent's own plan is shown, for the
+  # "connected" page to name it.
+  defp initial_selection(agent, order, offered?, linked?) do
+    if Starter.active?(agent) or NativeLogin.metered?(agent) or
+         (linked? and not Burrow.running?(agent)),
+       do: nil,
+       else: selection_for_harness(agent, order, offered?)
   end
 
   defp selection_for_harness(agent, order, offered?) do
@@ -263,6 +292,20 @@ defmodule PlatformWeb.ConnectAiLive do
   end
 
   defp maybe_start_selected(socket), do: socket
+
+  # The offer and this month's usage, beside the page. A list that is here stays
+  # until the new one is, and for good if the read fails. Credits that are on
+  # without their token (`:pending`) are about to work: still loading.
+  defp load_models(%{assigns: %{buying: %{credits_on?: true, offer?: offer?}}} = socket) do
+    picker = socket.assigns.picker || MeteredPicker.loading(true, offer?)
+    socket = assign(socket, :picker, picker)
+
+    if connected?(socket) and AgentUsage.hosting_state() != :pending,
+      do: start_async(socket, :credit_models, fn -> MeteredPicker.load(true, offer?) end),
+      else: socket
+  end
+
+  defp load_models(socket), do: assign(socket, :picker, nil)
 
   # The endpoint Burrow already runs on, to show in the form; never the key.
   defp saved_endpoint(agent) do
@@ -321,6 +364,38 @@ defmodule PlatformWeb.ConnectAiLive do
           |> maybe_start_claude()
 
         {:noreply, socket}
+    end
+  end
+
+  def handle_event("credits_model", params, %{assigns: %{picker: %{} = picker}} = socket),
+    do: {:noreply, assign(socket, :picker, MeteredPicker.change(picker, params))}
+
+  def handle_event(
+        "credits_show_all",
+        %{"provider" => provider},
+        %{assigns: %{picker: %{} = picker}} = socket
+      ),
+      do: {:noreply, assign(socket, :picker, MeteredPicker.show_all(picker, provider))}
+
+  def handle_event("credits_models_retry", _params, socket),
+    do: {:noreply, socket |> assign(:picker, nil) |> load_models()}
+
+  # "Connect": a model from the list this page shows, while it shows one.
+  def handle_event("credits_connect", %{"model" => model}, socket) do
+    %{buying: buying, agent: agent, picker: picker, connecting: connecting} = socket.assigns
+
+    if connecting != :connecting and ConnectCredits.shown?(buying) and
+         ConnectCredits.step(buying, agent, picker) == :pick and
+         Enum.any?(picker.models, &(&1["model"] == model)) do
+      user_id = socket.assigns.current_user_record.id
+
+      {:noreply,
+       socket
+       |> assign(:connecting, :connecting)
+       |> assign(:picker, %{picker | selected: model})
+       |> start_async(:credits_connect, fn -> Burrow.connect_metered(user_id, model) end)}
+    else
+      {:noreply, socket}
     end
   end
 
@@ -457,6 +532,9 @@ defmodule PlatformWeb.ConnectAiLive do
   def handle_event("retry", _params, socket) do
     socket =
       case socket.assigns.agent do
+        nil when is_nil(socket.assigns.selected) ->
+          refresh(socket)
+
         nil ->
           ensure_agent(socket, socket.assigns.selected)
 
@@ -553,12 +631,18 @@ defmodule PlatformWeb.ConnectAiLive do
 
   @impl true
   def handle_info({:agent_host_status, _event}, socket) do
+    # Read afresh where another admin may have put it on credits meanwhile.
+    agent = if socket.assigns.linked?, do: Burrow.get(), else: socket.assigns.agent
+
     {:noreply,
      socket
-     |> assign(:agent, socket.assigns.agent || Burrow.get())
+     |> assign(:agent, agent || Burrow.get())
      |> refresh()
      |> maybe_start_claude()}
   end
+
+  # Credits or a payment moved on (`CreditsBuying` has read it already).
+  def handle_info(:hosting_entitlement, socket), do: {:noreply, load_models(socket)}
 
   # The host takes up to 35 s to answer a login start or a code (it runs
   # `claude auth login` as the agent). Waiting here blocked this process, so
@@ -591,9 +675,47 @@ defmodule PlatformWeb.ConnectAiLive do
 
   def handle_info(_msg, socket), do: {:noreply, socket}
 
+  # Credits went off meanwhile: no list.
+  @impl true
+  def handle_async(:credit_models, _result, %{assigns: %{picker: nil}} = socket),
+    do: {:noreply, socket}
+
+  def handle_async(:credit_models, result, %{assigns: %{picker: picker}} = socket) do
+    picker =
+      case {result, picker} do
+        {{:ok, %{status: :failed}}, %{status: :ready}} -> picker
+        {{:ok, loaded}, _} -> keep_choice(loaded, picker)
+        {{:exit, _}, %{status: :ready}} -> picker
+        {{:exit, _}, _} -> %{picker | status: :failed}
+      end
+
+    {:noreply, assign(socket, :picker, picker)}
+  end
+
+  def handle_async(:credits_connect, {:ok, {:ok, agent}}, socket) do
+    {:noreply,
+     socket
+     |> assign(:connecting, nil)
+     |> assign(:agent, agent)
+     |> assign(:selected, nil)
+     |> refresh()}
+  end
+
+  # The reason is for the log: the offer may have changed, so it is read again.
+  def handle_async(:credits_connect, result, socket) do
+    case result do
+      {:ok, {:error, reason}} when is_atom(reason) ->
+        Logger.warning("[ConnectAiLive] connecting to credits failed: #{reason}")
+
+      _ ->
+        Logger.warning("[ConnectAiLive] connecting to credits failed")
+    end
+
+    {:noreply, socket |> assign(:connecting, :failed) |> load_models()}
+  end
+
   # A link answer lands only on a card still waiting for one: a switch to
   # another option (or a retry) in the meantime made it stale.
-  @impl true
   def handle_async(
         :claude_link,
         result,
@@ -666,6 +788,9 @@ defmodule PlatformWeb.ConnectAiLive do
   # Stale: the card moved on (another option picked, a retry started) before
   # the host answered.
   def handle_async(_name, _result, socket), do: {:noreply, socket}
+
+  defp keep_choice(loaded, %{selected: selected, expanded: expanded}),
+    do: MeteredPicker.change(%{loaded | expanded: expanded}, %{"model" => selected})
 
   # `claude_login_timeout_ms:` in this module's config shortens the wait on
   # the agent host (tests); otherwise `AgentHost`'s own defaults apply.
@@ -774,13 +899,15 @@ defmodule PlatformWeb.ConnectAiLive do
       assigns
       |> assign(:agent_name, (assigns.agent && assigns.agent.name) || Burrow.name())
       |> assign(:starter?, Starter.active?(assigns.agent))
+      |> assign(:credits?, ConnectCredits.shown?(assigns.buying))
 
     assigns =
       assign(
         assigns,
         :done?,
         assigns.running? and not is_nil(assigns.space) and not assigns.starter? and
-          is_nil(assigns.condition)
+          is_nil(assigns.condition) and
+          not (assigns.credits? and NativeLogin.metered?(assigns.agent))
       )
 
     ~H"""
@@ -847,8 +974,18 @@ defmodule PlatformWeb.ConnectAiLive do
           </.link>
         </div>
 
-        <div :if={!@done?} class="space-y-6">
-          <h1 class="text-base font-semibold text-base-content">Which subscription do you use?</h1>
+        <h1
+          :if={!@done? and @linked? and !@connected?}
+          class="text-2xl font-semibold text-base-content"
+        >
+          Connect your AI
+        </h1>
+
+        <div :if={!@done? and (@connected? or !@linked?)} class="space-y-6">
+          <h1 :if={@credits?} class="text-2xl font-semibold text-base-content">Connect your AI</h1>
+          <h1 :if={!@credits?} class="text-base font-semibold text-base-content">
+            Which subscription do you use?
+          </h1>
           <.link
             :if={@starter? and @space}
             id="connect-ai-back-to-getting-started"
@@ -858,8 +995,51 @@ defmodule PlatformWeb.ConnectAiLive do
             Back to Getting started
           </.link>
 
+          <ConnectCredits.card
+            :if={@credits?}
+            buying={@buying}
+            agent={@agent}
+            picker={@picker}
+            connecting={@connecting}
+            space={@space}
+          />
+          <p :if={@credits?} id="connect-ai-or" class="text-sm text-secondary">
+            Or use something you already have
+          </p>
+
           <div class="space-y-2">
-            <form id="connect-ai-options" phx-change="select" class="space-y-3">
+            <form
+              :if={@credits?}
+              id="connect-ai-options"
+              phx-change="select"
+              class="divide-y divide-edge border-y border-edge"
+            >
+              <label
+                :for={option <- @order}
+                id={"connect-ai-option-#{option}"}
+                data-provider={option}
+                class="flex min-h-11 cursor-pointer items-center gap-3 rounded-sm px-1 py-2 text-base text-base-content has-focus-visible:outline-2 has-focus-visible:outline-base-content"
+              >
+                <input
+                  type="radio"
+                  name="provider"
+                  value={option}
+                  checked={@selected == option}
+                  class="sr-only"
+                />
+                <span class={["min-w-0 flex-1", @selected == option && "font-semibold"]}>
+                  {label(option)}
+                </span>
+                <span
+                  class={[
+                    "size-5 shrink-0",
+                    if(@selected == option, do: "hero-chevron-down", else: "hero-chevron-right")
+                  ]}
+                  aria-hidden="true"
+                />
+              </label>
+            </form>
+            <form :if={!@credits?} id="connect-ai-options" phx-change="select" class="space-y-3">
               <label
                 :for={option <- @order}
                 id={"connect-ai-option-#{option}"}
@@ -902,7 +1082,11 @@ defmodule PlatformWeb.ConnectAiLive do
             </button>
           </div>
 
-          <.failure_block :if={@failure} failure={@failure} agent_name={@agent_name} />
+          <.failure_block
+            :if={@failure && (@selected || @agent || !@linked?)}
+            failure={@failure}
+            agent_name={@agent_name}
+          />
 
           <section :if={@selected == :codex} id="provider-panel-codex" class="space-y-4">
             <ol
