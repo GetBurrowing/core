@@ -118,7 +118,27 @@ and tells everyone who waits.
   gone. An answer to any other call of the agent means that the service works: a call
   that was waiting meanwhile does not make the agent wait, but the next one does.
 
-@@MEASURED@@
+**Measured** on 24 December 2026 with `scripts/agent-guard-outage-e2e.sh`, Codex 0.162.0
+and Claude Code 2.1.354, at the real limits, with a gateway that says nothing about its
+own limit. Three people write at once, the first again 10 s later. Before and after this task,
+from the first message to the lines under all four messages:
+
+| The gateway | Engine | Before | After |
+| --- | --- | --- | --- |
+| takes the call and sends nothing | Codex | one line after 30 min, the others none after 33 min | 274 to 277 s |
+| the same | Claude Code | not measured | 262 to 263 s |
+| sends comments for ever | Codex | not measured | 274 to 276 s |
+| says "accepted", then nothing | Codex | not measured | 276 to 280 s |
+| never lets a connection be made | Codex | 5 min 34 s, and 10 min 52 s for a second message | 309 to 321 s |
+
+* With a gateway that gives up itself the times are 255 to 257 s for Codex, both when it
+  does so after 240 s and after 120 s (then the second try ends in the wait).
+* A first event after 230 s, and a pause of 280 s in the middle of an answer, arrive with
+  both engines, from one request and with no line.
+* One call that hangs while the agent answers somebody else does not make it wait. The
+  call is given up after 260 s, and the engine's next try is answered.
+* Both engines end a stream themselves after 300 s without a byte, begun or not, and send
+  the call again. A keep-alive event every 10 s keeps them from it.
 
 Known limits:
 
