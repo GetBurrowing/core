@@ -99,6 +99,7 @@ describe("writeNestedRunDefaults", () => {
     const logs: string[] = [];
     writeNestedRunDefaults(home, (l) => logs.push(l), NONE);
     expect(readFileSync(target, "utf8")).toBe("a = 1\n");
+    expect(lstatSync(join(home, "config.toml")).isSymbolicLink()).toBe(true);
     writeNestedRunDefaults("/nowhere/.codex", (l) => logs.push(l), NONE);
     expect(logs).toHaveLength(2);
   });
