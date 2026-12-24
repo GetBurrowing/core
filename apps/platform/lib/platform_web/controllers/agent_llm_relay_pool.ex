@@ -61,8 +61,7 @@ defmodule PlatformWeb.AgentLlmRelayPool do
       Without that field its usual 240 s are assumed.
     * NEVER LESS THAN 80 s, and NEVER MORE THAN 280 s, whatever the gateway says.
       Codex and Claude Code give a silent stream up by themselves after 300 s and
-      send the call again, Claude Code then without streaming, which has no such
-      limit here. So core must have ended it before.
+      send the call again, so core must have ended it before.
 
   A call that is not streamed has no such limit: its first byte is its end.
 
