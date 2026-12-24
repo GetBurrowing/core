@@ -102,9 +102,9 @@
           class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
           data-admin-card="usage"
         >
-          <h3 class="text-base font-semibold text-base-content">Usage / Cost Metering</h3>
+          <h3 class="text-base font-semibold text-base-content">{elem(@usage_card, 0)}</h3>
           <p class="mt-2 text-sm leading-relaxed text-subtle">
-            Per-task and per-agent usage events, latency, and cost rollups.
+            {elem(@usage_card, 1)}
           </p>
           <div class="mt-2 flex flex-wrap gap-1.5">
             <span
@@ -436,7 +436,7 @@
 
         <%!-- Task 01a22e24 stage 4: the Agent usage panel, only while metered
              agent usage is on (PlatformWeb.Components.AgentUsagePanel). --%>
-        <AgentUsagePanel.panel :if={@agent_usage} panel={@agent_usage} />
+        <AgentUsagePanel.panel :if={@agent_usage} panel={@agent_usage} buying={@buying} />
 
         <%!-- Task 01a223a2 stage 4: one Meetings status row, linking to the
              latest readiness check (`/health`, meetings object). --%>

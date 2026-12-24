@@ -35,6 +35,23 @@ if String.downcase(env_or.("BURROW_FIRST_RUN_GOAL", "")) == "off" do
   config :platform, Platform.Onboarding.FirstRunGoal, goal_page: :off
 end
 
+# What /control/usage counts (task 01a29583): BURROW_USAGE_MODE is `credits` or
+# `api_key`. Unset, the page follows the install's own state. Anything else is
+# ignored and named here. Read by `Platform.Hosting.UsageMode.mode/0`.
+case env_or.("BURROW_USAGE_MODE", nil) do
+  nil ->
+    :ok
+
+  "credits" ->
+    config :platform, :usage_mode, :credits
+
+  "api_key" ->
+    config :platform, :usage_mode, :api_key
+
+  _other ->
+    IO.puts(:stderr, "warning: BURROW_USAGE_MODE is ignored: use \"credits\" or \"api_key\"")
+end
+
 # Runtime plugins (ADR 0065): `PLATFORM_PLUGINS_DIR` is copied raw (not through
 # `env_or`), so `Platform.Plugins.Config` sees the off value and "" itself:
 # `off` = runtime plugins off, a directory = that directory, unset or empty =

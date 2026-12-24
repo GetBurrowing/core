@@ -147,12 +147,14 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   @doc "The line under a way."
   def way_line("install", name), do: "Sign in with Claude next. #{name} uses your subscription."
 
-  def way_line("metered", name),
-    do: "Pick a model next. #{name} uses this install's agent credits."
+  def way_line("metered", name), do: "Pick a model next. " <> credits_line(name)
 
   def way_line("federate", name),
     do:
       "For an agent already running on your computer or server. It takes #{name}'s name and face."
+
+  @doc "Who pays for an agent on credits; the agent's page says it too."
+  def credits_line(name), do: "#{name} uses Burrow credits."
 
   @doc "The final button's label for the selected way (nil: Save for later)."
   def button_label("install", _name), do: "Next: sign in"
@@ -282,8 +284,8 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   end
 
   @doc """
-  The metered model step: the gateway's offer as one radio set
-  (`native[model]`), then the picker's blocked line if any.
+  The metered model step: the gateway's offer (`MeteredPicker.model_list/1`,
+  field `model`), then the picker's blocked line if any.
   """
   attr :id, :string, required: true
   attr :picker, :map, required: true
@@ -292,28 +294,10 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
     assigns = assign(assigns, :blocked, MeteredPicker.blocked_reason(assigns.picker))
 
     ~H"""
-    <fieldset id={@id} data-role="character-models" class="space-y-1 text-left text-base-content">
-      <legend class="mb-1 text-base font-semibold">Model</legend>
-      <p :if={@picker.status == :loading} class="text-sm">Loading models…</p>
-      <div
-        :for={m <- (@picker.status == :ready && @picker.models) || []}
-        class="flex items-start gap-3 py-1.5"
-      >
-        <input
-          type="radio"
-          name="model"
-          value={m["model"]}
-          id={"#{@id}-#{m["model"]}"}
-          checked={m["model"] == @picker.selected}
-          class="radio radio-primary radio-sm mt-1 shrink-0"
-        />
-        <label for={"#{@id}-#{m["model"]}"} class="min-w-0 flex-1 cursor-pointer">
-          <span class="block font-medium">{MeteredPicker.display_name(m)}</span>
-          <span :if={MeteredPicker.card_price_hint(m)} class="block text-sm">
-            {MeteredPicker.card_price_hint(m)}
-          </span>
-        </label>
-      </div>
+    <div data-role="character-models" class="space-y-1 text-left text-base-content">
+      <MeteredPicker.model_list id={@id} name="model" picker={@picker}>
+        <p :if={@picker.status == :loading} class="text-sm">Loading models…</p>
+      </MeteredPicker.model_list>
       <p
         :if={@blocked && @picker.status != :loading}
         id={"#{@id}-blocked"}
@@ -321,8 +305,9 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
         role="status"
       >
         {@blocked}
+        <MeteredPicker.add_credits picker={@picker} />
       </p>
-    </fieldset>
+    </div>
     """
   end
 

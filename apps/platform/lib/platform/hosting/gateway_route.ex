@@ -35,6 +35,11 @@ defmodule Platform.Hosting.GatewayRoute do
   applied), so the relay's request path never waits on Burrow Cloud and
   never reads the vault per request.
 
+  The row also keeps what Burrow Cloud last said of the install's latest credit
+  purchase and where its people reach support (task 01a29583 stage 4), so a
+  payment that is settling still shows after a restart. `subscribe/0` tells a
+  page when any of it changed.
+
   The token never leaves this module except to the relay's outbound
   `authorization` header; logs and acknowledgements carry
   `fingerprint/1`, a sha256 prefix.
@@ -79,7 +84,19 @@ defmodule Platform.Hosting.GatewayRoute do
     "gateway_base_url" => nil,
     "gateway_token" => nil,
     "applied_at" => nil,
-    "refusal" => nil
+    "refusal" => nil,
+    "credit_purchase" => nil,
+    "support_contact" => nil
+  }
+
+  @topic "hosting:entitlement"
+  @purchase_states %{
+    "open" => :open,
+    "confirming" => :confirming,
+    "unresolved" => :unresolved,
+    "credited" => :credited,
+    "failed" => :failed,
+    "closed" => :closed
   }
 
   @type route :: :none | {:gateway, String.t()} | {:customer, String.t()}
@@ -108,9 +125,9 @@ defmodule Platform.Hosting.GatewayRoute do
   own endpoint (a local server the owner declared).
   """
   @spec resolve() :: :none | {:gateway | :customer, String.t(), String.t() | nil}
-  def resolve do
-    state = state()
+  def resolve, do: resolve(state())
 
+  defp resolve(state) do
     cond do
       state["agent_credits"] == true and present?(state["gateway_token"]) and
           present?(state["gateway_base_url"]) ->
@@ -123,6 +140,17 @@ defmodule Platform.Hosting.GatewayRoute do
       true ->
         :none
     end
+  end
+
+  @doc """
+  Whether the install has its gateway route and nothing stands refused there. Both
+  come from ONE read, so an unreadable database is never taken for the end of a
+  refusal.
+  """
+  @spec unrefused?() :: boolean()
+  def unrefused? do
+    state = state()
+    match?({:gateway, _, _}, resolve(state)) and state["refusal"] == nil
   end
 
   @doc """
@@ -141,8 +169,9 @@ defmodule Platform.Hosting.GatewayRoute do
   @doc """
   The entitlement last applied, WITHOUT the token: `agent_credits`,
   `support_credits`, `ai_usage_suspended`, `billing_mode` (`"prepaid"`
-  unless Burrow Cloud said `"postpaid"`), `applied_at`, `token_held` and
-  `token_fingerprint`.
+  unless Burrow Cloud said `"postpaid"`), `applied_at`, `token_held`,
+  `token_fingerprint`, `credit_purchase` (`credit_purchase/0`) and
+  `support_contact` (a `mailto:` or `https:` address, or nil).
   """
   @spec entitlement() :: map()
   def entitlement do
@@ -155,9 +184,41 @@ defmodule Platform.Hosting.GatewayRoute do
       billing_mode: state["billing_mode"],
       applied_at: state["applied_at"],
       token_held: present?(state["gateway_token"]),
-      token_fingerprint: fingerprint(state["gateway_token"])
+      token_fingerprint: fingerprint(state["gateway_token"]),
+      credit_purchase: purchase(state["credit_purchase"]),
+      support_contact: state["support_contact"]
     }
   end
+
+  @doc """
+  The install's latest credit purchase as Burrow Cloud last told it:
+  `%{id, state, since}` (never an amount), or nil. `since` is when it entered
+  that state.
+  """
+  @spec credit_purchase() :: %{id: String.t(), state: atom(), since: DateTime.t()} | nil
+  def credit_purchase, do: purchase(state()["credit_purchase"])
+
+  @doc """
+  Get `:hosting_entitlement` whenever credits, the gateway token, suspension, the
+  latest purchase or the standing refusal changed: once per change, nothing for a
+  repeated answer.
+  """
+  @spec subscribe() :: :ok | {:error, term()}
+  def subscribe, do: Phoenix.PubSub.subscribe(Platform.PubSub, @topic)
+
+  @doc false
+  def broadcast, do: Phoenix.PubSub.broadcast(Platform.PubSub, @topic, :hosting_entitlement)
+
+  defp purchase(%{"id" => id, "state" => word, "since" => since}) do
+    with {:ok, state} <- Map.fetch(@purchase_states, word),
+         {:ok, since, _} <- DateTime.from_iso8601(since) do
+      %{id: id, state: state, since: since}
+    else
+      _ -> nil
+    end
+  end
+
+  defp purchase(_none), do: nil
 
   @doc """
   Apply Burrow Cloud's link answer. Returns what changed for the caller to
@@ -175,22 +236,45 @@ defmodule Platform.Hosting.GatewayRoute do
     base_url = blank_to_nil(link_value(gateway, :base_url))
     token = blank_to_nil(link_value(gateway, :token))
 
+    telling(fn -> apply_state(link, agent?, base_url, token) end)
+  end
+
+  # Runs `change` and tells everybody once if a page would now show something else.
+  defp telling(change) do
+    before = shown(state())
+    result = change.()
+    if shown(state()) != before, do: broadcast()
+    result
+  end
+
+  # What a page shows of the state: a change of anything else tells nobody.
+  defp shown(state) do
+    {state["agent_credits"], present?(state["gateway_token"]), state["ai_usage_suspended"],
+     state["refusal"]["code"], Map.take(state["credit_purchase"] || %{}, ["id", "state"])}
+  end
+
+  defp apply_state(link, agent?, base_url, token) do
     update(fn state ->
-      base = %{
-        state
-        | "agent_credits" => agent?,
-          "support_credits" => link_value(link, :support_credits) == true,
-          "ai_usage_suspended" => link_value(link, :ai_usage_suspended) == true,
-          "billing_mode" => billing_mode(link_value(link, :billing_mode)),
-          "applied_at" => now_iso()
-      }
+      base =
+        %{
+          state
+          | "agent_credits" => agent?,
+            "support_credits" => link_value(link, :support_credits) == true,
+            "ai_usage_suspended" => link_value(link, :ai_usage_suspended) == true,
+            "billing_mode" => billing_mode(link_value(link, :billing_mode)),
+            "applied_at" => now_iso(),
+            "credit_purchase" =>
+              told_purchase(link_value(link, :credit_purchase), state["credit_purchase"]),
+            "support_contact" => told_contact(link_value(link, :support_contact))
+        }
+        |> forget_settled(state["credit_purchase"])
 
       cond do
         not agent? ->
           {%{base | "gateway_token" => nil, "gateway_base_url" => nil, "refusal" => nil}, :off}
 
         token != nil ->
-          refusal = if token == state["gateway_token"], do: state["refusal"], else: nil
+          refusal = if token == state["gateway_token"], do: base["refusal"], else: nil
 
           next = %{
             base
@@ -210,6 +294,63 @@ defmodule Platform.Hosting.GatewayRoute do
       end
     end)
   end
+
+  # `since` is counted back from the age once and kept while the purchase stays
+  # as it is, so a poll doesn't move it.
+  defp told_purchase(%{} = told, held) do
+    id = link_value(told, :id)
+    word = link_value(told, :state)
+    age = link_value(told, :age_seconds)
+
+    cond do
+      not (is_binary(id) and is_map_key(@purchase_states, word)) ->
+        nil
+
+      match?(%{"id" => ^id, "state" => ^word}, held) ->
+        held
+
+      true ->
+        age = if is_integer(age) and age >= 0, do: age, else: 0
+        since = DateTime.utc_now() |> DateTime.add(-age, :second) |> DateTime.to_iso8601()
+        %{"id" => id, "state" => word, "since" => since}
+    end
+  end
+
+  defp told_purchase(_none, _held), do: nil
+
+  @empty_refusals ["out_of_credits", "insufficient_credits_for_estimate"]
+
+  # News that ends a standing refusal. A gateway success would clear it too, but
+  # nothing may be asked of the gateway while it stands. If the news was wrong the
+  # next call records the refusal again.
+  #
+  # An answer that says "not suspended" ends one over an unpaid invoice.
+  defp forget_settled(
+         %{"ai_usage_suspended" => false, "refusal" => %{"code" => "ai_usage_suspended"}} = state,
+         _held
+       ),
+       do: %{state | "refusal" => nil}
+
+  # Credits just bought end one for having none.
+  defp forget_settled(
+         %{
+           "credit_purchase" => %{"id" => id, "state" => "credited"},
+           "refusal" => %{"code" => code}
+         } = state,
+         held
+       )
+       when code in @empty_refusals do
+    if match?(%{"id" => ^id, "state" => "credited"}, held),
+      do: state,
+      else: %{state | "refusal" => nil}
+  end
+
+  defp forget_settled(state, _held), do: state
+
+  # It becomes a link people press: these two kinds and nothing else.
+  defp told_contact("mailto:" <> rest = contact) when rest != "", do: contact
+  defp told_contact("https://" <> rest = contact) when rest != "", do: contact
+  defp told_contact(_other), do: nil
 
   @doc """
   Record a gateway refusal (a code from `refusal_codes/0`). `details` may
@@ -239,10 +380,12 @@ defmodule Platform.Hosting.GatewayRoute do
         })
 
       _ =
-        update(fn state ->
-          if same_refusal?(state["refusal"], refusal),
-            do: {state, :ok},
-            else: {%{state | "refusal" => Map.put(refusal, "at", now_iso())}, :ok}
+        telling(fn ->
+          update(fn state ->
+            if same_refusal?(state["refusal"], refusal),
+              do: {state, :ok},
+              else: {%{state | "refusal" => Map.put(refusal, "at", now_iso())}, :ok}
+          end)
         end)
     end
 
@@ -273,15 +416,34 @@ defmodule Platform.Hosting.GatewayRoute do
   defp same_refusal?(%{} = held, refusal), do: Map.delete(held, "at") == refusal
   defp same_refusal?(_held, _refusal), do: false
 
-  @doc "Clear a standing refusal (a later gateway success)."
-  @spec clear_refusal() :: :ok
-  def clear_refusal do
-    if state()["refusal"] != nil do
-      _ = update(fn state -> {%{state | "refusal" => nil}, :ok} end)
+  # The limit that doesn't stop such a call, so its success says nothing about it.
+  @others_limit %{agent: "dictation", transcription: "agent"}
+
+  @doc """
+  A later gateway success ends the standing refusal, if that refusal would have
+  stopped this call too. There is one record for the whole install: an agent's
+  answer doesn't end the monthly transcription limit, nor a transcribed piece the
+  agents' limit. Everything else (credits, an unpaid invoice, auto-reload's limit)
+  either of them ends.
+  """
+  @spec clear_refusal(:agent | :transcription) :: :ok
+  def clear_refusal(by) when is_map_key(@others_limit, by) do
+    if ends?(state()["refusal"], by) do
+      _ =
+        telling(fn ->
+          update(fn state ->
+            if ends?(state["refusal"], by),
+              do: {%{state | "refusal" => nil}, :ok},
+              else: {state, :ok}
+          end)
+        end)
     end
 
     :ok
   end
+
+  defp ends?(nil, _by), do: false
+  defp ends?(refusal, by), do: refusal["limit"] != @others_limit[by]
 
   @doc """
   The standing refusal as `%{code: atom, at: iso8601, mode: "prepaid" |
@@ -360,6 +522,11 @@ defmodule Platform.Hosting.GatewayRoute do
       # The database is unreachable: answer from nothing held, cache nothing,
       # so the next read retries.
       Logger.warning("[hosting] gateway_route load_failed #{inspect(error.__struct__)}")
+      @empty
+  catch
+    # The connection went away while this waited for one: an exit, no exception.
+    :exit, {_reason, {DBConnection.Holder, :checkout, _args}} ->
+      Logger.warning("[hosting] gateway_route load_failed no_connection")
       @empty
   end
 

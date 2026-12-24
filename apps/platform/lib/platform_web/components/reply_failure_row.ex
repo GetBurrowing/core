@@ -36,6 +36,7 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
 
   alias Platform.Agents.{Agent, Burrow, NativeAgents}
   alias Platform.Chat.ReplyFailure
+  alias Platform.Hosting.CreditPurchases
   alias Platform.Repo
   alias PlatformWeb.AgentUsageCopy
 
@@ -46,6 +47,9 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
   # renders. A nil viewer (anonymous / embedded without a user) manages
   # nothing.
   attr :viewer_user_id, :string, default: nil
+  # Whether the page runs in the iPhone or Android app, nil until it has
+  # connected: `Platform.Hosting.CreditPurchases.offer_buy?/2`.
+  attr :store_app, :boolean, default: nil
 
   def row(assigns) do
     metadata = assigns.msg.metadata || %{}
@@ -82,6 +86,11 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
       |> assign(:copy, copy)
       |> assign(:admin?, admin?)
       |> assign(:action_label, AgentUsageCopy.action_label(copy.action))
+      |> assign(
+        :offer_credits?,
+        copy.action == :add_credits and
+          CreditPurchases.offer_buy?(assigns.viewer_user_id, assigns.store_app)
+      )
 
     ~H"""
     <div
@@ -98,18 +107,11 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
       <div class="min-w-0 flex-1 text-sm leading-5 text-base-content">
         <p class="font-semibold" data-role="usage-refusal-line">{@copy.text}</p>
         <p :if={@copy.note} data-role="usage-refusal-note">{@copy.note}</p>
-        <p
-          :if={@admin? && @copy.action == :add_credits}
-          data-role="usage-refusal-contact"
-          class="mt-1 text-xs leading-4 text-subtle"
-        >
-          {AgentUsageCopy.add_credits_line()}
-        </p>
         <.link
-          :if={@admin? && @copy.action in [:raise_limit, :resume]}
+          :if={(@admin? && @copy.action in [:raise_limit, :resume]) || @offer_credits?}
           navigate="/admin#agent-usage"
           data-role="usage-refusal-action"
-          class="btn btn-sm btn-outline mt-2"
+          class="btn btn-sm btn-outline mt-2 min-h-11"
         >
           {@action_label}
         </.link>

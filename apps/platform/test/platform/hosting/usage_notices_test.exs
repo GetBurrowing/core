@@ -52,7 +52,7 @@ defmodule Platform.Hosting.UsageNoticesTest do
     assert Enum.all?(admin_ids, fn id -> Enum.any?(sent, &(elem(&1, 0) == id)) end)
 
     assert {_, %{body: body}} = hd(sent)
-    assert body == "This install has used 50% of its $50 monthly limit."
+    assert body == "This install has used 50% of its monthly limit of 50 credits."
 
     # Polling again above 50 (and moving within it) notifies nobody.
     assert check(55) == {:ok, []}
@@ -65,7 +65,7 @@ defmodule Platform.Hosting.UsageNoticesTest do
     assert length(sent90) >= length(admin_ids)
 
     assert body90 ==
-             "This install has used 90% of its $50 monthly limit. Agents stop at $50."
+             "This install has used 90% of its monthly limit of 50 credits. Agents stop at 50 credits."
 
     assert check(95) == {:ok, []}
     assert check(100) == {:ok, []}

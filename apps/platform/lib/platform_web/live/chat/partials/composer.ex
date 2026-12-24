@@ -180,6 +180,8 @@ defmodule PlatformWeb.ChatLive.Partials.Composer do
   attr(:editing_message_id, :any, required: true)
   # Task 01a10322 stage 4: who is reading, for the reply-failure row.
   attr(:viewer_user_id, :string, default: nil)
+  # Task 01a29583 stage 4: whether that row may offer to add credits.
+  attr(:store_app, :boolean, default: nil)
 
   attr(:refused_summons, :map,
     default: %{},
@@ -320,6 +322,7 @@ defmodule PlatformWeb.ChatLive.Partials.Composer do
           refused_summons={@refused_summons}
           space_kind={@active_space && @active_space.kind}
           viewer_user_id={@viewer_user_id}
+          store_app={@store_app}
           mounted_inline_canvas_ids={@mounted_inline_canvas_ids}
         />
       </div>
