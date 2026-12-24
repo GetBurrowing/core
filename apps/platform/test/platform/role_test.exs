@@ -220,6 +220,7 @@ defmodule Platform.RoleTest do
                Platform.Memory.Insights.Purger,
                Platform.Habits.Pruner,
                Platform.Calendar.DraftPruner,
+               Platform.AgentJobs.Ticker,
                Platform.Memory.Insights.Disseminator,
                Platform.Files.CatalogEmitter,
                Platform.Tasks.DeployMergeReconciler,

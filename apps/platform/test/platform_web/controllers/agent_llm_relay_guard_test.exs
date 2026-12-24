@@ -440,6 +440,118 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
     end
   end
 
+  describe "how a call ended is noted on the agent's open timed job run" do
+    defp open_run!(agent) do
+      ctx = %{agent: agent, space: Platform.AgentJobFixtures.channel!()}
+      Platform.AgentJobFixtures.join!(ctx.space, ctx.agent)
+      job = Platform.AgentJobFixtures.job!(ctx, %{}, DateTime.utc_now())
+      {:ok, run} = Platform.AgentJobs.Runs.claim(job.id, job.next_due_at)
+      run
+    end
+
+    defp noted(run), do: (Repo.reload!(run).core_check || %{})["model"]
+
+    test "refused, no answer, and answered again", %{owner: owner} do
+      for route <- routes(owner) do
+        run = open_run!(route.agent)
+
+        for {answer, note} <- [
+              {error(502, "provider_error"), "no_answer"},
+              {error(402, "provider_error"), "no_answer"},
+              {error(429, "provider_error"), "no_answer"},
+              {error(500, "internal"), "no_answer"},
+              {error(529, "overloaded"), "no_answer"},
+              {error(503, "gateway_provider_unavailable"), "no_answer"},
+              {&Req.Test.transport_error(&1, :econnrefused), "no_answer"},
+              {&Req.Test.transport_error(&1, :timeout), "no_answer"},
+              {error(402, "out_of_credits"), "refused"},
+              {error(402, "monthly_cap_reached"), "refused"},
+              {error(403, "ai_usage_suspended"), "refused"},
+              # The call itself was wrong: that says nothing about the service.
+              {error(400, "invalid_request"), nil},
+              {error(429, "rate_limited"), nil}
+            ] do
+          gateway_answers(answer)
+          call(route)
+          assert noted(run) == note, inspect({route.name, note})
+
+          gateway_works()
+          assert call(route).status == 200
+          assert noted(run) == nil
+        end
+      end
+    end
+
+    test "an agent that waits: as the call it waits for ended", %{owner: owner} do
+      for route <- routes(owner),
+          {answer, note} <- [
+            {error(500, "internal"), "no_answer"},
+            {error(402, "out_of_credits"), "refused"}
+          ] do
+        guard!(max_failed: 5)
+        fail_calls(route, 5, answer)
+        run = open_run!(route.agent)
+        call(route)
+        assert gateway_calls() == 0
+        assert noted(run) == note
+        move_clock!(180)
+        gateway_works()
+        assert call(route).status == 200
+        assert gateway_calls() == 1
+        guard!()
+      end
+    end
+
+    # Over a real socket: `Req.Test` cannot break an answer off.
+    test "a stream that breaks off, or ends without its last event, is no answer", %{
+      owner: owner
+    } do
+      sse = "text/event-stream; charset=utf-8"
+
+      for {name, type, body, ending, note} <- [
+            {:messages, sse, @message_start, :cut, "no_answer"},
+            {:messages, sse, @message_start, :complete, "no_answer"},
+            {:messages, sse, "", :complete, "no_answer"},
+            {:messages, sse, @message_start <> @message_stop, :complete, nil},
+            {:messages, "application/json", ~s({"content":[]}), :complete, nil},
+            {:responses, sse, @created, :cut, "no_answer"},
+            {:responses, sse, @created, :complete, "no_answer"},
+            {:responses, sse, @created <> @completed, :complete, nil},
+            {:responses, sse, @created <> @incomplete, :complete, nil}
+          ] do
+        socket_gateway!(type, body, ending)
+        route = route(name, owner)
+        run = open_run!(route.agent)
+        call(route)
+        assert noted(run) == note, inspect({name, type, body, ending})
+      end
+    end
+
+    test "counting tokens says nothing about the model", %{owner: owner} do
+      route = route(:messages, owner)
+      count = %{route | name: :count_tokens}
+      run = open_run!(route.agent)
+
+      for answer <- [error(502, "provider_error"), &Req.Test.transport_error(&1, :timeout)] do
+        gateway_answers(answer)
+        call(count)
+        assert noted(run) == nil
+      end
+
+      call(route)
+      assert noted(run) == "no_answer"
+
+      gateway_answers(fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, ~s({"input_tokens":3}))
+      end)
+
+      assert call(count).status == 200
+      assert noted(run) == "no_answer"
+    end
+  end
+
   test "a waiting agent: each person reads one line, and no gateway call is made", %{
     owner: owner
   } do

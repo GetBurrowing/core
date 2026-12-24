@@ -1,0 +1,15 @@
+#!/bin/sh
+# /usr/local/bin/crontab in the agent host's container (core task 01a2a5fc):
+# the system's crontab, which first says that a schedule won't last here. An
+# update of the container starts from the image, and crontabs are not in /home.
+# On full_machine a crontab survives updates, so nothing installs this there.
+writes=yes
+while getopts :u:elrinh option; do
+	case "$option" in
+	l | r | n | h | \? | :) writes=no ;;
+	esac
+done
+if [ "$writes" = yes ]; then
+	echo "This schedule is deleted when Burrow updates this computer, and nobody is told. For your own work on a schedule use the timed_job_save tool." >&2
+fi
+exec /usr/bin/crontab "$@"

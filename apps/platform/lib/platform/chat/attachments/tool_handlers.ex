@@ -264,6 +264,7 @@ defmodule Platform.Chat.Attachments.ToolHandlers do
         adapter().delete(new_key)
 
         if existing_id, do: Repo.delete(Repo.get(Attachment, existing_id))
+        Chat.record_repeated_upload(canonical_id, Keyword.get(opts, :uploaded_by_agent_id))
 
         {:ok,
          %{

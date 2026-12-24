@@ -1324,6 +1324,18 @@ defmodule Platform.ExtensionsTest do
       assert by_name["calendar_propose"].parameters.operation.enum == ["create", "move"]
       assert by_name["calendar_propose"].parameters.attributes.type == "object"
 
+      # Task 01a2a5fc stage 2 adds the timed job tools to `space`; their
+      # contract is pinned in agent_jobs/tools_test.exs.
+      {timed_jobs, defs} = Enum.split_with(defs, &(&1.name =~ "timed_job_"))
+
+      assert Enum.map(timed_jobs, &{&1.name, &1.bundle}) == [
+               {"timed_job_save", "space"},
+               {"timed_job_list", "space"},
+               {"timed_job_delete", "space"},
+               {"timed_job_run_start", "space"},
+               {"timed_job_run_finish", "space"}
+             ]
+
       # Task 01a18305 stage 2 adds owning-runtime dependency verification.
       # Pin the additions while retaining the frozen oracle for all old fields.
       {dependency, defs} =

@@ -1744,6 +1744,13 @@ defmodule PlatformWeb.ControlCenterLive do
               overview_counts={@overview_counts}
             />
 
+            <.live_component
+              module={PlatformWeb.ControlCenter.TimedJobs}
+              id="agent-timed-jobs"
+              agent={@selected_agent}
+              user_id={@current_user_id}
+            />
+
             <div :if={@selected_agent.runtime_type == "external"} class="flex flex-col gap-6">
               <section
                 :if={@config_entry?}

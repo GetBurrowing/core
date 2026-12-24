@@ -47,6 +47,7 @@ defmodule Platform.Chat do
 
   alias Platform.Chat.{
     Attachment,
+    AttachmentUpload,
     Canvas,
     Message,
     MessageAttention,
@@ -1355,6 +1356,16 @@ defmodule Platform.Chat do
       limit: 1
     )
     |> Repo.one()
+  end
+
+  @doc "The live DM of `user_id` with agent `agent_id`, or nil. Opens none."
+  @spec get_agent_dm(binary(), binary()) :: Space.t() | nil
+  def get_agent_dm(user_id, agent_id) do
+    existing_dm(
+      dm_pair_key({"user", user_id}, {"agent", agent_id}),
+      {"user", user_id},
+      {"agent", agent_id}
+    )
   end
 
   # The conflict target IS the partial unique index's definition. A racing
@@ -2798,6 +2809,11 @@ defmodule Platform.Chat do
   broadcast to open screens and counted as usual. Only this option sets the
   key: a caller-supplied `"attention"` in `:metadata` is always STRIPPED, so
   a client-supplied metadata map can never silence routing.
+
+  Option `:id` (a UUIDv7) is the id the message gets, for a server-side caller
+  that must post something exactly once and has stored the id beforehand. A
+  second post under it is `{:error, changeset}` with an error on `:id`. Only
+  this option sets it: an `:id` in the attrs is ignored.
   """
   @spec post_message(map(), keyword()) ::
           {:ok, Message.t()}
@@ -2827,7 +2843,7 @@ defmodule Platform.Chat do
     # stays hidden after a user's first edit (task 019e2ce2).
     result =
       Repo.transaction(fn ->
-        case %Message{} |> Message.changeset(attrs) |> Repo.insert() do
+        case %Message{} |> Message.changeset(attrs) |> put_message_id(opts) |> Repo.insert() do
           {:ok, msg} ->
             _v1 = MessageVersions.record_v1!(msg)
             msg
@@ -2848,6 +2864,18 @@ defmodule Platform.Chat do
 
       {:error, changeset} ->
         {:error, changeset}
+    end
+  end
+
+  defp put_message_id(changeset, opts) do
+    case Keyword.get(opts, :id) do
+      nil ->
+        changeset
+
+      id ->
+        changeset
+        |> Ecto.Changeset.put_change(:id, id)
+        |> Ecto.Changeset.unique_constraint(:id, name: :chat_messages_pkey)
     end
   end
 
@@ -6577,6 +6605,45 @@ defmodule Platform.Chat do
   defp regenerate_subtree(other, mapping), do: {other, mapping}
 
   # ── Attachments ──────────────────────────────────────────────────────────────
+
+  @doc """
+  Records that agent `agent_id` uploaded the bytes of an attachment that
+  already existed, and was given that one (`Platform.Chat.AttachmentUpload`).
+  Nothing for an upload that is not an agent's.
+  """
+  @spec record_repeated_upload(binary(), binary() | nil) :: :ok
+  def record_repeated_upload(_attachment_id, nil), do: :ok
+
+  def record_repeated_upload(attachment_id, agent_id) do
+    Repo.insert_all(
+      AttachmentUpload,
+      [%{attachment_id: attachment_id, agent_id: agent_id, uploaded_at: DateTime.utc_now()}],
+      on_conflict: {:replace, [:uploaded_at]},
+      conflict_target: [:attachment_id, :agent_id]
+    )
+
+    :ok
+  end
+
+  @doc """
+  Whether agent `agent_id` uploaded `attachment` at or after `since`: as the
+  first upload of these bytes, or by uploading the same bytes again.
+  """
+  @spec agent_uploaded_attachment_since?(Attachment.t(), binary(), DateTime.t()) :: boolean()
+  def agent_uploaded_attachment_since?(%Attachment{} = attachment, agent_id, %DateTime{} = since) do
+    first? =
+      attachment.uploaded_by_agent_id == agent_id and
+        DateTime.compare(attachment.inserted_at, since) != :lt
+
+    first? or
+      Repo.exists?(
+        from(u in AttachmentUpload,
+          where:
+            u.attachment_id == ^attachment.id and u.agent_id == ^agent_id and
+              u.uploaded_at >= ^since
+        )
+      )
+  end
 
   @doc """
   Record a new attachment. Required: `:filename`, `:content_type`, `:byte_size`,

@@ -319,6 +319,8 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     :start_habits_pruner,
     # task 01a1b8a5 stage 5: daily prune of expired calendar_drafts.
     :start_calendar_draft_pruner,
+    # Task 01a2a5fc stage 1: agents' timed jobs, a tick that writes runs.
+    :start_agent_jobs_ticker,
     # task 01a13867 stage 3: daily insight briefing delivery. Tests call
     # `Platform.Memory.Insights.Disseminator.run/1` directly.
     :start_insight_disseminator,

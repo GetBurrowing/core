@@ -1,0 +1,11 @@
+# Written by Burrow into the image of the agent host's container (core task
+# 01a2a5fc). Codex's lowest configuration layer: an agent's own config.toml and
+# an explicit --sandbox win.
+#
+# A Codex run that an agent starts itself gets the access the agent already has.
+# The agent's own Codex runs without a sandbox (src/runner.ts CODEX_BRIDGE), as
+# its own Unix user. Without these lines a nested `codex exec` uses Codex's own
+# sandbox, which can't start in this container, so none of its commands run, and
+# it still ends with exit code 0.
+sandbox_mode = "danger-full-access"
+approval_policy = "never"
