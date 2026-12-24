@@ -26,7 +26,7 @@ defmodule Platform.Chat.ReplyFailureObservedTest do
   alias Platform.Chat
   alias Platform.Chat.{AttentionRouter, Message, ReplyFailure}
   alias Platform.Chat.PubSub, as: ChatPubSub
-  alias Platform.Chat.ReplyFailure.Dedupe
+  alias Platform.Chat.ReplyFailure.{Dedupe, Watchdog}
   alias Platform.Federation.RuntimePresence
   alias Platform.Repo
   alias PlatformWeb.Components.ReplyFailureRow
@@ -114,7 +114,9 @@ defmodule Platform.Chat.ReplyFailureObservedTest do
 
   # A user message the agent's runtime received: what AgentResponder records
   # after a successful broadcast.
-  defp delivered!(%{space: space, user: user, agent: agent, agent_p: agent_p}, text) do
+  defp delivered!(ctx, text, reason \\ :mention) do
+    %{space: space, user: user, agent: agent, agent_p: agent_p} = ctx
+
     {:ok, message} =
       Chat.post_message(%{
         space_id: space.id,
@@ -128,10 +130,32 @@ defmodule Platform.Chat.ReplyFailureObservedTest do
         agent: agent,
         message: message,
         agent_participant: agent_p,
-        reason: :mention
+        reason: reason
       })
 
     message
+  end
+
+  # Which message each line is under, and its cause, oldest first.
+  defp told(space) do
+    space
+    |> notices()
+    |> Enum.sort_by(& &1.id)
+    |> Enum.map(&{&1.metadata["message_id"], &1.metadata["cause"]})
+  end
+
+  # Every armed watch has given its verdict AND that verdict is finished: a
+  # watch is dropped before its verdict runs, in a task that may wait up to
+  # 10 s for the agent host.
+  defp watchdog_done! do
+    assert Enum.any?(1..100, fn _ ->
+             Watchdog.watches() == [] or (Process.sleep(50) && false)
+           end)
+
+    for pid <- Task.Supervisor.children(Platform.TaskSupervisor) do
+      ref = Process.monitor(pid)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 12_000
+    end
   end
 
   defp notices(space) do
@@ -195,6 +219,21 @@ defmodule Platform.Chat.ReplyFailureObservedTest do
       assert notices(space) == []
     end
 
+    # The POSITIVE CONTROL of "a message nobody addressed to the agent keeps
+    # the window" below: with the window free it does get its line.
+    test "a message nobody addressed to the agent gets a line, and holds the window", ctx do
+      Application.put_env(:platform, :reply_failure_notice_dedupe_s, 300)
+      %{channel: channel, agent: agent, space: space} = ctx
+      first = delivered!(ctx, "a remark to the room", :active_agent)
+      report!(channel, agent, "needs_login", %{"detail" => "auth_error"})
+      assert told(space) == [{first.id, "needs_login"}]
+
+      report!(channel, agent, "running")
+      _ = delivered!(ctx, "another remark", :active_agent)
+      report!(channel, agent, "needs_login", %{"detail" => "auth_error"})
+      assert told(space) == [{first.id, "needs_login"}]
+    end
+
     test "a running report consumes nothing: the later failure still finds the delivery", ctx do
       %{channel: channel, agent: agent, space: space} = ctx
       _ = delivered!(ctx, "first")
@@ -212,6 +251,107 @@ defmodule Platform.Chat.ReplyFailureObservedTest do
 
       pid = agent_p.id
       assert_receive {:agent_typing, %{participant_id: ^pid, typing: false}}
+    end
+  end
+
+  # Task 01a29d2c. The host reports an expired sign-in before the watchdog
+  # looks, so `notify_pending/1` is the first to claim the message. Without the
+  # delivery's reason it used the per-agent window: the message was claimed, no
+  # line was posted, and the watchdog's own claim was then a duplicate.
+  # Mutant: drop the reason from the pending record, or do not pass it on →
+  # the first three tests find no line.
+  describe "a sign-in that expires less than five minutes after a failure line" do
+    setup ctx do
+      Application.put_env(:platform, :reply_failure_notice_dedupe_s, 300)
+      Application.put_env(:platform, :native_reply_watchdog_ms, 1_000)
+
+      on_exit(fn ->
+        Application.put_env(:platform, :native_reply_watchdog_ms, false)
+        Watchdog.disarm(ctx.agent.id)
+      end)
+
+      # A crash posts its line per agent window, so the window is held now.
+      first = delivered!(ctx, "the first question")
+      report!(ctx.channel, ctx.agent, "crashed")
+      assert told(ctx.space) == [{first.id, "crashed"}]
+      report!(ctx.channel, ctx.agent, "running")
+
+      %{first: first}
+    end
+
+    test "the message that meets it gets exactly one line, and no second one", ctx do
+      message = delivered!(ctx, "the second question")
+      report!(ctx.channel, ctx.agent, "needs_login", %{"detail" => "auth_error"})
+      expected = [{ctx.first.id, "crashed"}, {message.id, "needs_login"}]
+
+      assert told(ctx.space) == expected
+      watchdog_done!()
+      assert told(ctx.space) == expected
+
+      # And again: renewed, then expired once more.
+      report!(ctx.channel, ctx.agent, "running")
+      third = delivered!(ctx, "the third question")
+      report!(ctx.channel, ctx.agent, "needs_login", %{"detail" => "auth_error"})
+      watchdog_done!()
+      assert told(ctx.space) == expected ++ [{third.id, "needs_login"}]
+    end
+
+    test "a second person's message gets exactly one line too", ctx do
+      n = System.unique_integer([:positive])
+
+      other =
+        Repo.insert!(%User{
+          email: "observed-other-#{n}@example.com",
+          name: "Other",
+          oidc_sub: "oidc-observed-other-#{n}"
+        })
+
+      {:ok, second} =
+        Chat.add_participant(ctx.space.id, %{
+          participant_type: "user",
+          participant_id: other.id,
+          display_name: "Other",
+          joined_at: DateTime.utc_now()
+        })
+
+      message = delivered!(%{ctx | user: second}, "a question from someone else")
+      report!(ctx.channel, ctx.agent, "needs_login", %{"detail" => "auth_error"})
+      watchdog_done!()
+
+      assert told(ctx.space) == [{ctx.first.id, "crashed"}, {message.id, "needs_login"}]
+    end
+
+    # A new daemon has forgotten its verdict: it reports the agent running, and
+    # needs_login again only after it has asked, some 10 s later.
+    test "a message sent just after a restart of the host's daemon gets exactly one line", ctx do
+      report!(ctx.channel, ctx.agent, "needs_login", %{"detail" => "auth_error"})
+      watchdog_done!()
+
+      Process.unlink(ctx.channel.channel_pid)
+      assert_reply leave(ctx.channel), :ok
+      channel = join_host!()
+      inventory!(channel, [%{"agent_id" => ctx.agent.id, "state" => "running"}])
+      assert %{state: :running} = AgentHost.status(ctx.agent)
+
+      message = delivered!(ctx, "are you back?")
+      report!(channel, ctx.agent, "needs_login", %{"detail" => "auth_error"})
+      watchdog_done!()
+
+      assert told(ctx.space) == [{ctx.first.id, "crashed"}, {message.id, "needs_login"}]
+    end
+
+    test "a message nobody addressed to the agent keeps the window", ctx do
+      _ = delivered!(ctx, "a remark to the room", :active_agent)
+      report!(ctx.channel, ctx.agent, "needs_login", %{"detail" => "auth_error"})
+      watchdog_done!()
+      assert told(ctx.space) == [{ctx.first.id, "crashed"}]
+    end
+
+    test "a crash keeps the window, also for an addressed message", ctx do
+      _ = delivered!(ctx, "the second question")
+      report!(ctx.channel, ctx.agent, "crashed")
+      watchdog_done!()
+      assert told(ctx.space) == [{ctx.first.id, "crashed"}]
     end
   end
 

@@ -358,9 +358,11 @@ defmodule Platform.Chat.ReplyFailure do
   Remember that `context`'s message was delivered to the agent's runtime, so
   a failure observed afterwards can still be reported for it. Two records:
   the agent's last delivery, for what the agent host observes
-  (`notify_pending/1`, `Dedupe.pending_ttl_ms/0`), and one per message, with
-  `context.reason`, for refused model calls (`notify_refused/4`,
-  `Dedupe.waiting_ttl_ms/0`).
+  (`notify_pending/1`, `Dedupe.pending_ttl_ms/0`), and one per message, for
+  refused model calls (`notify_refused/4`, `Dedupe.waiting_ttl_ms/0`). Both
+  keep `context.reason`: it decides whether the notice is claimed per message
+  or per agent window. The host's report often claims a message first, so
+  without it the message would be marked as told and nobody would be.
 
   The no-reply watchdog is armed only when `context.reason` says a person
   addressed the agent (`addressed_reason?/1`); an ambient delivery is
@@ -368,10 +370,14 @@ defmodule Platform.Chat.ReplyFailure do
   """
   @spec remember_delivery(map()) :: :ok
   def remember_delivery(%{agent: %Agent{id: agent_id}, message: %Message{} = message} = context) do
-    delivery = %{message_id: message.id, agent_participant_id: context_participant(context)}
+    delivery = %{
+      message_id: message.id,
+      agent_participant_id: context_participant(context),
+      reason: context[:reason]
+    }
 
     :ok = Dedupe.put_pending(agent_id, delivery)
-    :ok = Dedupe.put_waiting(agent_id, Map.put(delivery, :reason, context[:reason]))
+    :ok = Dedupe.put_waiting(agent_id, delivery)
 
     _ = Watchdog.arm(context)
     :ok
@@ -397,7 +403,12 @@ defmodule Platform.Chat.ReplyFailure do
          %{message_id: message_id} = pending <- Dedupe.take_pending(agent_id),
          {:ok, agent, message} <- unanswered(agent_id, message_id) do
       notify(
-        %{agent: agent, message: message, agent_participant_id: pending[:agent_participant_id]},
+        %{
+          agent: agent,
+          message: message,
+          agent_participant_id: pending[:agent_participant_id],
+          reason: pending[:reason]
+        },
         :observed
       )
     else

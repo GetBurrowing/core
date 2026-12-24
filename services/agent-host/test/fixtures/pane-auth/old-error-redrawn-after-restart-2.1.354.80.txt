@@ -1,0 +1,15 @@
+← burrow-channel: one
+
+● All good.
+
+✻ Baked for 0s · done 10:10 AM
+
+← burrow-channel: two
+
+∷ Login expired · Please run /login
+
+────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents
+                                                            ◐ medium · /effort

@@ -51,6 +51,40 @@ Runs a Burrow install's native agents (core task 01a10322). TypeScript on bun.
   terminal is core's decision alone (TerminalViewChannel, on the runtime's
   current owner).
 
+## Whether a Claude agent is still signed in (core task 01a29d2c)
+
+An agent on its owner's own Claude subscription can lose its login while its
+unit runs and burrow-cli says `ready`. The host asks Claude Code itself
+(`src/sign_in.ts`): `claude auth status --json`, as the agent, for at most 10 s.
+
+- **When it asks:** 30 s and 120 s after the agent is ready (at every start or
+  restart of its unit, and when this daemon starts); when the pane shows a
+  sign-in error or the signed-out mark, at most 3 times per screen; when core
+  sends `agent.check_auth`; and every 30 s while the agent is signed out.
+- **The screen never decides the answer.** An agent can quote those words, and
+  Claude Code draws an old error again after a good sign-in and a restart.
+- **Signed out twice in a row, 5 s apart**, makes the agent `needs_login`:
+  detail `auth_error` when its pane shows a sign-in that failed, else
+  `not_logged_in`. It clears by itself within about 35 s of a new login, and at
+  once on a start or a sign-in through Burrow. No answer changes nothing.
+- An agent on an API key, on Burrow credits, on Codex or sandboxed is never
+  asked, and its pane is not read for this.
+- The journal says `sign-in check: signed in`, `signed out` or `no answer`, and
+  why it asked. `no answer` is written once per start.
+
+**The question has no network, and must not get one.** With network the command
+can refresh the login by itself; a refresh token works once, and when the answer
+is slow the command gives up and the live session is signed out. `src/nonet.ts`
+takes the network away with a seccomp filter. A proxy variable is not enough:
+the agent's own Claude settings undo it. Without the filter the command does not
+run, and that is `no answer`. The status call right after a sign-in, and
+`claude auth logout` (which revokes the login at Anthropic), keep their network.
+`sudo bash scripts/agent_sign_in_e2e/block-check.sh` tests the block on a real
+host with a made-up login.
+
+Not recognised: a request the API refuses while the token refresh still works
+(`Please run /login · API Error: 401`). Claude Code says it is signed in then.
+
 ## Which model a Claude agent runs on (core task 01a29a85)
 
 A resumed Claude Code session keeps the model it was on, so a new
@@ -157,8 +191,13 @@ endpoint the owner chose. It is the one native agent with a real boundary:
 - **Fail closed**: before the bridge starts, the runner runs a self-test in
   the same sandbox (bwrap starts, `/etc/burrow-agents` absent, only `lo`,
   no_new_privs set, a TCP connect to the endpoint's own address fails). A
-  failure is reported as `crashed` with detail `sandbox_unavailable: <why>`
-  and the agent is not started.
+  failure is reported as `crashed` with detail `sandbox_unavailable: <why>`,
+  also in the daemon's log, and the agent is not started.
+- **The sandbox script** (`src/sandbox_exec.ts`) is what the bridge executes to
+  start the engine: `/etc/burrow-agents/<id>.sandbox-exec`, `root:burrow-sandboxed`
+  0550, paths only. The daemon writes it at every start, and at boot for an
+  agent that is up; the agent's user can run it and not change it. It is not
+  under `/run`, because Ubuntu 24.04 mounts that `noexec`. A stop removes it.
 - Its env file holds only `BURROW_AGENT_ID`, `BURROW_AGENT_HARNESS`,
   `BURROW_MCP_URL` (this install's own), the endpoint's URL and model, and
   the key. `agent.check_auth` answers from the bridge's status file; "Recent

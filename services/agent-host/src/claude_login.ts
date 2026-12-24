@@ -57,6 +57,7 @@
  * Runs as the agent's own uid (`runuser`, like every write into its home),
  * so Claude's credentials land in the agent's home and are never read here.
  */
+import { resolve } from "node:path";
 import type { Runner, SecretRegistry } from "./exec.ts";
 import { homeDir, isAgentId, unitName, userName } from "./ids.ts";
 
@@ -111,6 +112,8 @@ export interface ClaudeLoginDeps {
   secrets: SecretRegistry;
   log(line: string): void;
   claudeBin?: string;
+  /** Test seam: what runs a command with no network. Defaults to {@link BLOCKER}. */
+  blocker?: string[];
   /** The agent's home. Defaults to ids.ts `homeDir`. */
   home?: (agentId: string) => string;
   urlWaitMs?: number;
@@ -156,6 +159,31 @@ export function loginEnv(agentId: string, home: string): string[] {
 export function asAgent(agentId: string, home: string, rest: string[]): string[] {
   if (!isAgentId(agentId)) throw new Error("not an agent id");
   return ["runuser", "-u", userName(agentId), "--", "env", "-i", ...loginEnv(agentId, home), ...rest];
+}
+
+/** The most `claude auth status` may take when it is asked for a sign-in check. */
+export const STATUS_LIMIT_S = 10;
+/** nonet.ts beside this file, and the bun this daemon runs on: what blocks the network. */
+export const BLOCKER = [process.execPath, "run", resolve(import.meta.dir, "nonet.ts")];
+
+/**
+ * `rest` as the agent with NO NETWORK (nonet.ts says why, and why it is not a
+ * proxy variable), ended after {@link STATUS_LIMIT_S}.
+ *
+ * bun starts before the agent's HOME is set and in `/`, so neither a
+ * bunfig.toml nor a .env of the agent's reaches the blocker; the second
+ * `env -i` gives the command {@link loginEnv} and nothing else. The first one
+ * keeps this daemon's own environment (AGENT_HOST_TOKEN) from the agent's user.
+ * SIGKILL follows SIGTERM: with no network there is no refresh to lose.
+ */
+export function asAgentOffline(agentId: string, home: string, rest: string[], blocker: string[] = BLOCKER): string[] {
+  if (!isAgentId(agentId)) throw new Error("not an agent id");
+  return [
+    "timeout", "--kill-after=2", String(STATUS_LIMIT_S),
+    "runuser", "-u", userName(agentId), "--", "env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin",
+    ...blocker,
+    "/usr/bin/env", "-i", ...loginEnv(agentId, home), ...rest,
+  ];
 }
 
 /** `claude auth status --json`'s stdout, or null when it is not that JSON. Pure. */
@@ -325,7 +353,25 @@ export class ClaudeLogin {
     }
   }
 
-  /** `claude auth status --json` as the agent; null when it cannot be read. */
+  /**
+   * The same question with no network and a time limit: what the agent's own
+   * files say. For every sign-in check, and after a logout. Null is "no
+   * answer" (the block could not be set up, a timeout, unreadable output),
+   * never "signed out". It never falls back to {@link status}.
+   *
+   * It does not find an expired login by itself: Claude Code empties its saved
+   * login when a refresh is refused, and only from then on is this `false`.
+   */
+  async statusOffline(agentId: string): Promise<AuthStatus | null> {
+    try {
+      const r = await this.deps.runner.run(asAgentOffline(agentId, this.home(agentId), [this.claudeBin, "auth", "status", "--json"], this.deps.blocker), { cwd: "/" });
+      return r.exitCode === 0 || r.exitCode === 1 ? parseAuthStatus(r.stdout) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** `claude auth status --json` as the agent, right after a sign-in; null when it cannot be read. */
   async status(agentId: string): Promise<AuthStatus | null> {
     const home = this.home(agentId);
     const r = await this.deps.runner.run(asAgent(agentId, home, [this.claudeBin, "auth", "status", "--json"]), { cwd: home });
@@ -337,7 +383,8 @@ export class ClaudeLogin {
     this.end(agentId);
     const home = this.home(agentId);
     await this.deps.runner.run(asAgent(agentId, home, [this.claudeBin, "auth", "logout"]), { cwd: home });
-    const status = await this.status(agentId);
+    // The logout itself keeps its network: it revokes the login at Anthropic.
+    const status = await this.statusOffline(agentId);
     const result = status !== null && !status.loggedIn ? "ok" : "failed";
     this.deps.log(`agent ${agentId}: claude logout: ${result}`);
     return { result };

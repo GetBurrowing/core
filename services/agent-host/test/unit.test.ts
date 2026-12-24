@@ -31,14 +31,16 @@ import { KNOWN_MODELS, KNOWN_MODELS_VERSION, MANAGED_SETTINGS, loggable, modelAr
 import { READ_SCRIPT, detectDrift, isFileKey, parseFiles, redactForRead, sha256Hex, writeAgentFiles } from "../src/files.ts";
 import type { Runner } from "../src/exec.ts";
 import { LOGIN_MARKERS, captureArgv, redactPane, scrubLine } from "../src/pane.ts";
-import { Host, subscriptionClaude, withAuth, type AuthDeps } from "../src/host.ts";
+import { CHECK_AUTH_WAIT_MS, Host, subscriptionClaude, withAuth, type AuthDeps, type WatchDeps } from "../src/host.ts";
 import { BUILD_TREE_PATH, readBuildTree } from "../src/build.ts";
 import { carriesReplyRule, FALLBACK, HEADER, loadBurrowConventions, renderUserMemory, userMemoryPath, writeUserMemory } from "../src/conventions.ts";
 import { ensureAgentUser } from "../src/users.ts";
 import { homeDir } from "../src/ids.ts";
-import { PANE_AUTH_ERRORS, checkApiKey, paneAuthFailure, parseEnvFile, type Fetch } from "../src/auth.ts";
+import { PANE_AUTH_ERRORS, checkApiKey, paneAuthFailure, paneSignInEvidence, parseEnvFile, type Fetch } from "../src/auth.ts";
+import { BLOCKER, ClaudeLogin, asAgent, asAgentOffline } from "../src/claude_login.ts";
+import { MACHINES, NONET_FAILED, filterFor } from "../src/nonet.ts";
 import { writeConventions } from "../src/agents.ts";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 const A = "01a10322-e24f-7001-8356-98259d347cbe";
@@ -1354,7 +1356,10 @@ describe("a subscription login's expiry, read from the pane (task 01a27560)", ()
     expect(h.pushed[0]![1]).toEqual({ ref: "r1", agent_id: A, result: "rejected" });
     expect(h.pushed[1]![1]).toMatchObject({ agent_id: A, state: "needs_login", detail: "auth_error" });
     // The log names the constant, never a pane line.
-    expect(h.logs).toEqual([`agent ${A}: sign-in check: rejected (Login expired · Please run /login)`]);
+    expect(h.logs).toEqual([
+      `agent ${A}: sign-in check: no answer (core asked)`,
+      `agent ${A}: sign-in check: rejected (Login expired · Please run /login)`,
+    ]);
     expect(h.logs.join("\n")).not.toContain("burrow-channel");
   });
 
@@ -1419,5 +1424,587 @@ describe("a subscription login's expiry, read from the pane (task 01a27560)", ()
     expect(captures.length).toBeGreaterThan(0);
     expect(captures[0]).toEqual(captureArgv(A, 60));
     expect(seen.flat().some((a) => a === "send-keys")).toBe(false);
+  });
+});
+
+describe("whether a Claude agent is signed in: Claude Code is asked (task 01a29d2c)", () => {
+  const fixture = (name: string): string => readFileSync(resolve(import.meta.dir, "fixtures/pane-auth", name), "utf8");
+  const TICKET = fixture("mark-above-box-after-failed-turn-2.1.354.80.txt");
+  const MARK_ONLY = fixture("mark-above-box-only-2.1.354.80.txt");
+  const QUOTE = fixture("reply-quotes-the-words-2.1.354.80.txt");
+  const UNSENT = fixture("unsent-words-2.1.354.80.txt");
+  const REDRAWN = fixture("old-error-redrawn-after-restart-2.1.354.80.txt");
+  const PENDING = fixture("pending-message-after-old-error-2.1.354.80.txt");
+  const API_401 = fixture("api-401-turn-2.1.354.80.txt");
+  const GOOD_TURN = fixture("good-turn-after-old-error-2.1.354.80.txt");
+  const EXPIRED = "Login expired · Please run /login";
+  const SUB = { BURROW_AGENT_ID: A, BURROW_AGENT_HARNESS: "claude_code" };
+  type Answer = boolean | null;
+
+  /** A host whose clock, agent, pane and Claude Code's answers are the test's. */
+  const rig = (o: { env?: Record<string, string>; pane?: string | null; says?: Answer } = {}) => {
+    const w = {
+      pane: (o.pane === undefined ? GOOD_TURN : o.pane) as string | null,
+      says: (o.says === undefined ? true : o.says) as Answer,
+      /** Answers for the next asks, before `says`. */
+      next: [] as (Answer | Promise<Answer>)[],
+      state: "running" as "running" | "starting" | "stopped" | "needs_login",
+      launch: "launch-1",
+      now: 1_000_000,
+      /** Runs once, inside the next wait between two asks. */
+      pause: null as (() => Promise<void>) | null,
+      asks: [] as number[],
+      reads: 0,
+      statusArgvs: [] as string[][],
+      pushed: [] as [string, Record<string, unknown>][],
+      logs: [] as string[],
+    };
+    const json = (a: Answer) =>
+      a === null ? { exitCode: 124, stdout: "", stderr: "" } : { exitCode: a ? 0 : 1, stdout: JSON.stringify({ loggedIn: a, authMethod: "claude.ai", email: "a@b.invalid", subscriptionType: "max" }), stderr: "" };
+    const runner: Runner = {
+      async run(argv) {
+        if (argv.slice(-3).join(" ") !== "auth status --json") return { exitCode: 0, stdout: "", stderr: "" };
+        w.asks.push(w.now);
+        w.statusArgvs.push(argv);
+        return json(await (w.next.length > 0 ? w.next.shift()! : w.says));
+      },
+    };
+    const secrets = new SecretRegistry();
+    const log = (l: string) => void w.logs.push(l);
+    const watch: WatchDeps = {
+      agents: () => [A],
+      observe: async (_deps, id, launch) => {
+        launch?.(w.launch);
+        return { agent_id: id, detail: null, files_applied: null, state: w.state, ...(w.state === "needs_login" ? { detail: "method", login: { step: "method" } } : {}) };
+      },
+      now: () => w.now,
+      sleep: async (ms) => {
+        w.now += ms;
+        const during = w.pause;
+        w.pause = null;
+        await during?.();
+      },
+    };
+    const auth: AuthDeps = {
+      readEnv: () => o.env ?? SUB,
+      fetch: async () => ({ status: 401 }),
+      readPane: async () => (w.reads++, w.pane),
+    };
+    const make = () =>
+      new Host(
+        { runner, secrets, runnerCommand: ["x"], log },
+        { push: async (e, p) => (w.pushed.push([e, p]), "ok") },
+        "contained",
+        auth,
+        false,
+        null,
+        { startAgent: async () => {} },
+        undefined,
+        undefined,
+        watch,
+      );
+    const h = { w, host: make(), daemonRestart: () => void (h.host = make()), settle, tick, state, run };
+    /** Background asks finish: everything in the rig resolves without a timer. */
+    async function settle() {
+      for (let i = 0; i < 60; i++) await Promise.resolve();
+    }
+    /** One watch pass, `ms` later. */
+    async function tick(ms = 5_000) {
+      w.now += ms;
+      await h.host.watch();
+      await settle();
+    }
+    async function run(ms: number) {
+      for (let t = 0; t < ms; t += 5_000) await tick();
+    }
+    async function state() {
+      const x = await h.host.observe(A);
+      return x.detail === null ? x.state : `${x.state} ${x.detail}`;
+    }
+    return h;
+  };
+  const start = { agent_id: A, runtime_id: "ada-native-1a2b3c4d", runtime_token: "t".repeat(43), harness: "claude_code", core_url: "http://core.invalid", env: {} };
+
+  // --- the evidence
+
+  test("the ticket's screen is evidence, by its failed turn", () => {
+    expect(TICKET).toMatch(/\/login\n {52}Not logged in · run \/login\n─+\n❯ \n─+\n/);
+    expect(paneSignInEvidence(TICKET)).toBe(EXPIRED);
+  });
+
+  test("the mark directly above the box is evidence", () => {
+    expect(paneAuthFailure(MARK_ONLY)).toBeNull();
+    expect(paneSignInEvidence(MARK_ONLY)).toBe("signed-out mark");
+    expect(paneSignInEvidence(MARK_ONLY.replace("run /login", "Run /login"))).toBe("signed-out mark");
+    // Not alone on its line: somebody's text.
+    expect(paneSignInEvidence(MARK_ONLY.replace(/ {52}Not/, "  it says Not"))).toBeNull();
+  });
+
+  test("the mark below the box and on the footer line is evidence", () => {
+    expect(paneSignInEvidence(fixture("mark-below-box-2.1.354.80.txt"))).toBe("signed-out mark");
+    expect(paneSignInEvidence(fixture("mark-on-footer-line-2.1.354.80.txt"))).toBe("signed-out mark");
+  });
+
+  test("a reply ending in the mark is not evidence", () => {
+    // A blank line keeps every reply apart from the box, also with no done line drawn.
+    const reply = MARK_ONLY.replace(/( {52}Not logged in · run \/login)\n/, "● x\n\n$1\n\n");
+    expect(paneSignInEvidence(reply)).toBeNull();
+  });
+
+  test("the words unsent in the input box, and an old error above a good turn, are not evidence", () => {
+    expect(UNSENT).toContain(`❯ ${EXPIRED}`);
+    expect(paneSignInEvidence(UNSENT)).toBeNull();
+    expect(paneSignInEvidence(GOOD_TURN)).toBeNull();
+  });
+
+  test("a pending message under an old error is not a failure", () => {
+    expect(PENDING).toContain(EXPIRED);
+    expect(paneAuthFailure(PENDING)).toBeNull();
+    expect(paneSignInEvidence(PENDING)).toBeNull();
+  });
+
+  test("an API 401 line is not evidence", async () => {
+    expect(API_401).toContain("Please run /login · API Error: 401");
+    expect(paneAuthFailure(API_401)).toBeNull();
+    expect(paneSignInEvidence(API_401)).toBeNull();
+    const h = rig({ pane: API_401 });
+    await h.run(300_000);
+    expect(h.w.asks.length).toBe(2); // the two start checks only
+  });
+
+  // --- the verdict
+
+  test("a login that expires in a session: needs_login auth_error within 20 s, and it stays", async () => {
+    const h = rig();
+    await h.run(300_000);
+    expect(await h.state()).toBe("running");
+    h.w.pane = TICKET;
+    h.w.says = false;
+    const failedAt = h.w.now;
+    await h.tick();
+    expect(await h.state()).toBe("needs_login auth_error");
+    expect(h.w.now - failedAt).toBeLessThan(20_000);
+    expect(h.w.pushed.at(-1)).toEqual(["agent.state", expect.objectContaining({ state: "needs_login", detail: "auth_error", login: { step: "auth_error" } })]);
+    await h.run(300_000);
+    expect(await h.state()).toBe("needs_login auth_error");
+  });
+
+  test("an expired login with unknown wording is found after a start", async () => {
+    const h = rig({ pane: GOOD_TURN.replaceAll(EXPIRED, "Your session ended"), says: false });
+    await h.run(45_000);
+    expect(await h.state()).toBe("needs_login not_logged_in");
+  });
+
+  test("an expired login Claude Code has not found yet at 30 s is found at 120 s", async () => {
+    const h = rig();
+    h.w.next = [true];
+    h.w.says = false;
+    await h.run(100_000);
+    expect(await h.state()).toBe("running");
+    await h.run(40_000);
+    expect(await h.state()).toBe("needs_login not_logged_in");
+  });
+
+  test("an agent already running when the host starts is asked", async () => {
+    const h = rig();
+    await h.run(300_000);
+    expect(h.w.asks.length).toBe(2);
+    h.daemonRestart();
+    h.w.says = false;
+    const from = h.w.now;
+    await h.run(50_000);
+    expect(h.w.asks.length).toBeGreaterThan(2);
+    expect(await h.state()).toBe("needs_login not_logged_in");
+    expect(h.w.now - from).toBeLessThan(60_000);
+  });
+
+  test("a restart of the unit alone schedules the start checks again, also when burrow-cli's file kept saying ready", async () => {
+    const h = rig();
+    await h.run(300_000);
+    h.w.launch = "launch-2";
+    await h.run(300_000);
+    expect(h.w.asks.length).toBe(4);
+  });
+
+  test("a header that says the login expired reads auth_error; an old error further up the conversation does not", async () => {
+    const header = MARK_ONLY.replace("Claude Max", "Login expired");
+    const h = rig({ pane: header, says: false });
+    await h.tick();
+    expect(await h.state()).toBe("needs_login auth_error");
+    const old = rig({ pane: GOOD_TURN, says: false });
+    await old.run(45_000);
+    expect(await old.state()).toBe("needs_login not_logged_in");
+  });
+
+  test("an agent never signed in reads not_logged_in", async () => {
+    const h = rig({ pane: MARK_ONLY, says: false });
+    await h.tick();
+    expect(await h.state()).toBe("needs_login not_logged_in");
+    expect(h.w.pushed.at(-1)![1]).toMatchObject({ detail: "not_logged_in", login: { step: "not_logged_in" } });
+  });
+
+  test("an agent quoting the words stays running", async () => {
+    const h = rig({ pane: QUOTE });
+    await h.run(600_000);
+    expect(await h.state()).toBe("running");
+    h.w.pane = UNSENT;
+    await h.run(600_000);
+    expect(await h.state()).toBe("running");
+    expect(h.w.pushed.filter(([, p]) => p.state !== "running")).toEqual([]);
+  });
+
+  test("an old error redrawn after a good sign-in stays running, and is asked about at most 3 times", async () => {
+    const h = rig({ pane: REDRAWN });
+    expect(paneSignInEvidence(REDRAWN)).toBe(EXPIRED); // the trap: the pane alone says expired
+    await h.run(1_200_000);
+    expect(await h.state()).toBe("running");
+    expect(h.w.pushed.filter(([, p]) => p.state !== "running")).toEqual([]);
+    expect(h.w.asks.length).toBe(5); // two start checks, three for the screen
+    for (let i = 1; i < h.w.asks.length; i++) expect(h.w.asks[i]! - h.w.asks[i - 1]!).toBeGreaterThanOrEqual(5_000);
+  });
+
+  test("a single false is not a verdict", async () => {
+    const h = rig({ pane: TICKET });
+    h.w.next = [false];
+    await h.run(20_000);
+    expect(h.w.asks.length).toBe(2);
+    expect(h.w.asks[1]! - h.w.asks[0]!).toBe(5_000);
+    expect(await h.state()).toBe("running");
+    // Nor with no answer after it.
+    const n = rig({ pane: TICKET, says: null });
+    n.w.next = [false, null];
+    await n.run(20_000);
+    expect(await n.state()).toBe("running");
+  });
+
+  test("a check that times out changes nothing", async () => {
+    const h = rig({ pane: TICKET, says: null });
+    await h.run(300_000);
+    expect(await h.state()).toBe("running");
+    expect(h.w.logs.filter((l) => l.includes("no answer"))).toEqual([`agent ${A}: sign-in check: no answer (its screen shows a sign-in error)`]);
+    h.w.launch = "launch-2"; // once per start, not once per host
+    await h.run(300_000);
+    expect(h.w.logs.filter((l) => l.includes("no answer")).length).toBe(2);
+    // Held stays held.
+    const held = rig({ pane: TICKET, says: false });
+    await held.tick();
+    held.w.says = null;
+    await held.run(300_000);
+    expect(await held.state()).toBe("needs_login auth_error");
+  });
+
+  test("a failed capture keeps the state", async () => {
+    const h = rig({ pane: TICKET, says: false });
+    await h.tick();
+    h.w.pane = null;
+    await h.run(120_000);
+    expect(await h.state()).toBe("needs_login auth_error");
+    // And a rejection that came from the pane alone.
+    const p = rig({ pane: TICKET.replaceAll("Login expired", "OAuth token revoked") });
+    await p.host.handleCheckAuth({ agent_id: A, ref: "r" });
+    expect(await p.state()).toBe("needs_login auth_error");
+    p.w.pane = null;
+    await p.run(20_000);
+    expect(await p.state()).toBe("needs_login auth_error");
+    p.w.pane = GOOD_TURN;
+    await p.tick();
+    expect(await p.state()).toBe("running");
+  });
+
+  test("a renewed login clears by itself", async () => {
+    const h = rig({ pane: TICKET, says: false });
+    await h.tick();
+    expect(await h.state()).toBe("needs_login auth_error");
+    h.w.says = true; // the old screen is still there
+    const from = h.w.now;
+    await h.run(40_000);
+    expect(await h.state()).toBe("running");
+    expect(h.w.now - from).toBeLessThan(60_000);
+    expect(h.w.pushed.at(-1)).toEqual(["agent.state", expect.objectContaining({ state: "running" })]);
+    await h.run(300_000);
+    expect(await h.state()).toBe("running");
+  });
+
+  test("a key or credits agent's pane and login are never read", async () => {
+    for (const env of [
+      { ANTHROPIC_API_KEY: "sk-ant-api03-x" },
+      { ANTHROPIC_API_KEY: "brk_x", ANTHROPIC_BASE_URL: "http://core.invalid/llm" },
+      { ANTHROPIC_AUTH_TOKEN: "brk_x", ANTHROPIC_BASE_URL: "http://core.invalid/llm" },
+      { BURROW_AGENT_HARNESS: "codex" },
+      { BURROW_AGENT_HARNESS: "openai_compatible" },
+    ] as Record<string, string>[]) {
+      const h = rig({ env: { ...SUB, ...env }, pane: `${API_401}\n${TICKET}`, says: false });
+      await h.run(300_000);
+      expect(await h.state()).toBe("running");
+      await h.host.handleCheckAuth({ agent_id: A, ref: "r" });
+      await h.run(300_000);
+      expect(h.w.reads).toBe(0);
+      expect(h.w.asks).toEqual([]);
+      expect(h.w.logs.join("\n")).not.toContain("sign-in check");
+    }
+  });
+
+  test("an agent burrow-cli already reports as needs_login keeps that report, and is not asked", async () => {
+    const h = rig({ pane: MARK_ONLY, says: false });
+    h.w.state = "needs_login";
+    await h.run(300_000);
+    expect(await h.state()).toBe("needs_login method");
+    expect(h.w.asks).toEqual([]);
+  });
+
+  test("a hanging check delays no start, runs once, and its late answer is dropped", async () => {
+    const h = rig({ pane: TICKET });
+    let answer: (a: Answer) => void = () => {};
+    h.w.next = [new Promise<Answer>((r) => (answer = r))];
+    await h.run(60_000);
+    expect(h.w.asks.length).toBe(1);
+    await h.host.handleStart({ ...start });
+    expect(h.w.pushed.some(([, p]) => p.state === "starting")).toBe(true);
+    h.w.says = true;
+    answer(false);
+    await h.settle();
+    expect(await h.state()).toBe("running");
+    expect(h.w.asks.length).toBe(1);
+    // Whatever it says: nothing is concluded from it, and nothing logged.
+    const late = rig({ pane: TICKET });
+    late.w.next = [new Promise<Answer>((r) => (answer = r))];
+    await late.run(60_000);
+    await late.host.handleStart({ ...start });
+    answer(true);
+    await late.settle();
+    expect(late.w.asks.length).toBe(1);
+    expect(late.w.logs.filter((l) => l.includes("sign-in check"))).toEqual([]);
+  });
+
+  test("a late second ask is not made once the agent was started again", async () => {
+    const h = rig({ pane: TICKET, says: false });
+    // The start arrives during the 5 s between the two asks.
+    h.w.pause = () => h.host.handleStart({ ...start });
+    await h.tick();
+    expect(h.w.asks.length).toBe(1);
+    expect(await h.state()).toBe("running");
+  });
+
+  // --- check_auth
+
+  test("check_auth: signed out is rejected, whatever the pane says, and then reported", async () => {
+    const h = rig({ says: false });
+    await h.host.handleCheckAuth({ agent_id: A, ref: "r1" });
+    await h.settle();
+    expect(h.w.pushed.find(([e]) => e === "agent.auth")![1]).toEqual({ ref: "r1", agent_id: A, result: "rejected" });
+    expect(await h.state()).toBe("needs_login not_logged_in");
+  });
+
+  test("check_auth: signed in settles an expired-login error, not a revoked token, unless it is the one drawn again at this launch", async () => {
+    const result = async (h: ReturnType<typeof rig>) => {
+      await h.host.handleCheckAuth({ agent_id: A, ref: "r" });
+      return h.w.pushed.filter(([e]) => e === "agent.auth").at(-1)![1].result;
+    };
+    expect(await result(rig({ pane: TICKET }))).toBe("unknown");
+    const revoked = REDRAWN.replaceAll("Login expired", "OAuth token revoked");
+    expect(await result(rig({ pane: revoked }))).toBe("rejected");
+    const again = rig({ pane: revoked });
+    await again.run(60_000);
+    expect(await result(again)).toBe("unknown");
+    // The same error under a newer message is a new failure.
+    again.w.pane = TICKET.replaceAll("Login expired", "OAuth token revoked");
+    expect(await result(again)).toBe("rejected");
+  });
+
+  test("check_auth answers before core's 10 s are over", () => {
+    expect(CHECK_AUTH_WAIT_MS).toBeLessThan(10_000);
+  });
+
+  test("the log says the answer and why it asked, never a pane line, an account or JSON", async () => {
+    const h = rig({ pane: TICKET, says: false });
+    await h.tick();
+    h.w.says = true;
+    await h.run(40_000);
+    expect(h.w.logs).toEqual([
+      `agent ${A}: sign-in check: signed out (its screen shows a sign-in error)`,
+      `agent ${A}: sign-in check: signed in (after a start)`,
+      `agent ${A}: sign-in check: signed in (its screen shows a sign-in error)`,
+    ]);
+  });
+
+  // --- the command
+
+  test("the status command is time limited, has no network and a clean environment", async () => {
+    const h = rig({ pane: TICKET });
+    await h.tick();
+    const argv = h.w.statusArgvs[0]!;
+    expect(argv.slice(0, 3)).toEqual(["timeout", "--kill-after=2", "10"]);
+    expect(argv).toEqual(asAgentOffline(A, homeDir(A), ["claude", "auth", "status", "--json"]));
+    const at = argv.indexOf(BLOCKER[2]!);
+    expect(argv.slice(at - 2, at + 1)).toEqual(BLOCKER);
+    // The blocker starts with nothing of the daemon's or the agent's, then the command with the agent's.
+    expect(argv.slice(3, at - 2)).toEqual(["runuser", "-u", userName(A), "--", "env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin"]);
+    expect(argv.slice(at + 1, at + 4)).toEqual(["/usr/bin/env", "-i", `HOME=${homeDir(A)}`]);
+  });
+
+  test("a logout keeps its network; the status after it has none; the status after a sign-in is as it was", async () => {
+    const argvs: string[][] = [];
+    const runner: Runner = { run: async (argv) => (argvs.push(argv), { exitCode: 1, stdout: '{"loggedIn":false}', stderr: "" }) };
+    const login = new ClaudeLogin({ spawn: () => { throw new Error("unused"); }, runner, secrets: new SecretRegistry(), log: () => {} });
+    expect(await login.logout(A)).toEqual({ result: "ok" });
+    expect(argvs).toEqual([asAgent(A, homeDir(A), ["claude", "auth", "logout"]), asAgentOffline(A, homeDir(A), ["claude", "auth", "status", "--json"])]);
+    argvs.length = 0;
+    await login.status(A);
+    expect(argvs).toEqual([asAgent(A, homeDir(A), ["claude", "auth", "status", "--json"])]);
+  });
+
+  test("no answer when the block could not be set up, even with JSON on stdout, or when a program is missing", async () => {
+    const said = (exitCode: number) => new ClaudeLogin({ spawn: () => { throw new Error("unused"); }, runner: { run: async () => ({ exitCode, stdout: '{"loggedIn":false}', stderr: "" }) }, secrets: new SecretRegistry(), log: () => {} });
+    expect((await said(1).statusOffline(A))?.loggedIn).toBe(false);
+    for (const code of [NONET_FAILED, 124, 127, 137]) expect(await said(code).statusOffline(A)).toBeNull();
+    const gone = new ClaudeLogin({ spawn: () => { throw new Error("unused"); }, runner: { run: async () => { throw new Error("ENOENT"); } }, secrets: new SecretRegistry(), log: () => {} });
+    expect(await gone.statusOffline(A)).toBeNull();
+  });
+
+  test("nonet.ts is beside main.ts, in the one folder the image copies whole", () => {
+    expect(BLOCKER).toEqual([process.execPath, "run", resolve(import.meta.dir, "../src/nonet.ts")]);
+    expect(existsSync(BLOCKER[2]!)).toBe(true);
+    expect(readFileSync(resolve(import.meta.dir, "../Dockerfile"), "utf8")).toMatch(/^COPY src \.\/src$/m);
+  });
+});
+
+describe("the network block itself (nonet.ts, task 01a29d2c)", () => {
+  const NONET = resolve(import.meta.dir, "../src/nonet.ts");
+  const at = (name: string) => resolve(import.meta.dir, "fixtures", name);
+  const spawn = async (argv: string[], opts: { timeout?: number } = {}) => {
+    const p = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", stdin: "ignore", ...opts });
+    const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+    return { out: out.trim(), err: err.trim(), code: await p.exited, signal: p.signalCode };
+  };
+  const EACCES = 13;
+
+  /** The filter as the kernel runs it: does this call pass? */
+  const allows = (filter: Buffer, arch: number, nr: number): boolean => {
+    let acc = 0;
+    for (let i = 0; ; i++) {
+      const code = filter.readUInt16LE(i * 8);
+      const k = filter.readUInt32LE(i * 8 + 4);
+      const jump = (yes: boolean) => (i += filter.readUInt8(i * 8 + (yes ? 2 : 3)));
+      if (code === 0x20) acc = k === 4 ? arch : nr;
+      else if (code === 0x15) jump(acc === k);
+      else if (code === 0x35) jump(acc >= k);
+      else if (code === 0x06) return k === 0x7fff0000;
+      else throw new Error(`unexpected instruction ${code}`);
+    }
+  };
+
+  test("x86-64 and arm64: every way to a connection is refused, by that machine's own numbers", () => {
+    // From the kernel's syscall tables (arch/x86/entry/syscalls/syscall_64.tbl, include/uapi/asm-generic/unistd.h).
+    const numbers = { x64: { arch: 0xc000003e, refused: [41, 42, 53, 425, 426, 427], used: [0, 1, 9, 59, 231, 257] }, arm64: { arch: 0xc00000b7, refused: [198, 199, 203, 425, 426, 427], used: [41, 42, 53, 63, 64, 221] } };
+    expect(Object.keys(MACHINES).sort()).toEqual(Object.keys(numbers).sort());
+    for (const [machine, { arch, refused, used }] of Object.entries(numbers)) {
+      const f = filterFor(machine)!;
+      for (const nr of refused) expect([machine, nr, allows(f, arch, nr)]).toEqual([machine, nr, false]);
+      for (const nr of used) expect([machine, nr, allows(f, arch, nr)]).toEqual([machine, nr, true]);
+      for (const nr of [...used, ...refused]) {
+        expect(allows(f, 0x40000003, nr)).toBe(false); // i386
+        expect(allows(f, 0x40000028, nr)).toBe(false); // 32-bit arm
+        expect(allows(f, arch, 0x40000000 | nr)).toBe(false); // x32
+      }
+    }
+  });
+
+  test("a machine it does not know gets no filter", () => {
+    for (const arch of ["ia32", "arm", "riscv64", "toString", ""]) expect(filterFor(arch)).toBeNull();
+  });
+
+  // The kernel's own answer. CI and the images run Linux; a Mac cannot.
+  const linux = test.skipIf(process.platform !== "linux");
+  const nr = MACHINES[process.arch] ?? MACHINES.x64!;
+  const calls = [`socket,${nr.socket},2,1,0`, `unix,${nr.socket},1,1,0`, `socketpair,${nr.socketpair},1,1,0`, `connect,${nr.connect},-1,0,0`, "io_uring_setup,425,0,0", "io_uring_enter,426,-1,0", "io_uring_register,427,-1,0"];
+  const probe = [process.execPath, "run", at("nonet-probe.ts")];
+
+  linux("the kernel refuses every one of those calls with the filter, and none without it", async () => {
+    const plain = JSON.parse((await spawn([...probe, ...calls])).out) as Record<string, number>;
+    expect(plain.socket).toBe(0);
+    expect(plain.unix).toBe(0);
+    expect(Object.values(plain)).not.toContain(EACCES);
+    const shut = JSON.parse((await spawn([process.execPath, "run", NONET, ...probe, ...calls])).out) as Record<string, number>;
+    expect(shut).toEqual(Object.fromEntries(Object.keys(plain).map((k) => [k, EACCES])));
+  });
+
+  linux("a program it starts cannot get out either: the same connection is made without the filter", async () => {
+    const server = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    try {
+      const js = `const s=require("node:net").connect(${server.port},"127.0.0.1");s.on("connect",()=>{console.log("connected");process.exit(0)});s.on("error",e=>{console.log(e.code);process.exit(0)})`;
+      const child = ["/bin/sh", "-c", 'exec "$@"', "sh", process.execPath, "-e", js];
+      expect((await spawn(child)).out).toBe("connected");
+      expect((await spawn([process.execPath, "run", NONET, ...child])).out).toBe("EACCES");
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  linux.skipIf(process.arch !== "x64")("on x86-64 the 32-bit ways in are refused: x32 numbers, and an i386 program", async () => {
+    const x32 = [`x32,${0x40000000 + 41},2,1,0`];
+    expect(JSON.parse((await spawn([...probe, ...x32])).out).x32).not.toBe(EACCES);
+    expect(JSON.parse((await spawn([process.execPath, "run", NONET, ...probe, ...x32])).out).x32).toBe(EACCES);
+
+    // A 32-bit program: socket(AF_INET, SOCK_STREAM) by i386's own number 359, then exit 42 if it got one, 7 if not.
+    const code = Buffer.from("b867010000bb02000000b90100000031d2cd8085c0780cb801000000bb2a000000cd80b801000000bb07000000cd80f4", "hex");
+    const elf = Buffer.alloc(84 + code.length);
+    Buffer.from("7f454c4601010100", "hex").copy(elf);
+    const u32 = (offset: number, ...v: number[]) => v.forEach((x, i) => elf.writeUInt32LE(x, offset + i * 4));
+    elf.writeUInt16LE(2, 16); // ET_EXEC
+    elf.writeUInt16LE(3, 18); // EM_386
+    u32(20, 1, 0x08048054, 52, 0, 0); // version, entry, program headers
+    elf.writeUInt16LE(52, 40);
+    elf.writeUInt16LE(32, 42);
+    elf.writeUInt16LE(1, 44);
+    u32(52, 1, 0, 0x08048000, 0x08048000, elf.length, elf.length, 5, 0x1000); // PT_LOAD, r-x
+    code.copy(elf, 84);
+    const dir = mkdtempSync(join(tmpdir(), "nonet-i386-"));
+    try {
+      const file = join(dir, "i386");
+      writeFileSync(file, elf);
+      chmodSync(file, 0o755);
+      expect((await spawn([file])).code).toBe(42);
+      const shut = await spawn([process.execPath, "run", NONET, file]);
+      expect(shut.code).not.toBe(42);
+      expect(shut.signal).toBe("SIGSEGV"); // even its exit was refused
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  linux("no open connection is passed in: only stdin, stdout and stderr are open", async () => {
+    // bun closes what it inherits by itself, so the file is opened inside the process: a copy a program would get.
+    expect((await spawn([process.execPath, "run", at("nonet-open-file.ts"), "plain"])).out).toBe("open");
+    expect((await spawn([process.execPath, "run", at("nonet-open-file.ts")])).out.split("\n")).toEqual(["0", "1", "2", "3"]);
+    // And through the command line: fd 9 stands for a connection the caller left open; ls opens one more.
+    const fds = async (...via: string[]) => (await spawn(["/bin/bash", "-c", 'exec 9</dev/null; exec "$@"', "bash", ...via, "/bin/ls", "/proc/self/fd"])).out.split("\n");
+    expect(await fds()).toContain("9");
+    expect(await fds(process.execPath, "run", NONET)).toEqual(["0", "1", "2", "3"]);
+  });
+
+  linux("it becomes the program: arguments, environment, output and exit code pass through", async () => {
+    const r = await spawn([process.execPath, "run", NONET, "/usr/bin/env", "-i", "A=b c", "/bin/sh", "-c", 'echo "$A" "$1"; exit 7', "sh", "ü 1"]);
+    expect(r).toMatchObject({ out: "b c ü 1", code: 7 });
+  });
+
+  linux("it fails closed: a refused filter, a missing program or a relative one starts nothing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nonet-closed-"));
+    try {
+      const marker = join(dir, "started");
+      const bad = await spawn([process.execPath, "run", at("nonet-bad-filter.ts"), "/usr/bin/touch", marker]);
+      expect(bad).toMatchObject({ out: "the filter was refused", code: NONET_FAILED });
+      expect(existsSync(marker)).toBe(false);
+      for (const argv of [["/nope/claude"], ["touch", marker], []]) {
+        const r = await spawn([process.execPath, "run", NONET, ...argv]);
+        expect(r.code).toBe(NONET_FAILED);
+        expect(r.err).toStartWith("nonet: not started: ");
+      }
+      expect(existsSync(marker)).toBe(false);
+      // POSITIVE CONTROL: with its own filter the same program runs.
+      expect((await spawn([process.execPath, "run", NONET, "/usr/bin/touch", marker])).code).toBe(0);
+      expect(existsSync(marker)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
