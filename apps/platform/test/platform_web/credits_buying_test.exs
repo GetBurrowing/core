@@ -423,10 +423,45 @@ defmodule PlatformWeb.CreditsBuyingTest do
 
       empty = %{"mode" => "prepaid", "balance_millicredits" => 0}
 
-      for {usage, shown?} <- [{empty, true}, {Map.put(empty, "ai_usage_suspended", true), false}] do
-        picker = %{MeteredPicker.loading(true, true) | usage: usage}
+      unpaid = Map.put(empty, "ai_usage_suspended", true)
+
+      # Mutant: the picker says "until credits are added" of an unpaid invoice -> red.
+      for {usage, refused?, shown?} <- [
+            {empty, false, true},
+            {unpaid, false, false},
+            {empty, true, false},
+            {Map.put(empty, "ai_usage_suspended", false), true, true}
+          ],
+          admin? <- [true, false] do
+        picker = MeteredPicker.loading(admin?, admin?)
+        picker = %{picker | usage: usage, refused?: refused?, status: :ready}
         html = render_component(&MeteredPicker.add_credits/1, picker: picker)
-        assert {shown?, html =~ "Add credits"} == {shown?, shown?}
+        assert html =~ "Add credits" == (shown? and admin?)
+        said = MeteredPicker.blocked_reason(picker)
+
+        cond do
+          not admin? -> assert said == "New agents can't reply right now. Ask an admin."
+          shown? -> assert said =~ "Out of Burrow credits."
+          true -> assert said =~ "because an invoice is unpaid."
+        end
+      end
+    end
+
+    # Mutant: the open page doesn't hear that the refusal is another one -> red.
+    test "a refusal that is replaced or ends is off the open page without a reload",
+         %{admin: admin} do
+      stopped = "[data-role=agent-usage-stopped]"
+
+      for path <- ["/admin", "/control/usage"] do
+        prepaid!(%{refusal: %{code: :ai_usage_suspended, notice: nil}})
+        view = open!(admin, path)
+        assert text(view, stopped) =~ "because an invoice is unpaid"
+        news!(%{refusal: %{code: :monthly_cap_reached, notice: nil}})
+        render_async(view)
+        refute render(view) =~ "because an invoice is unpaid"
+        news!(%{refusal: nil})
+        render_async(view)
+        refute has_element?(view, stopped)
       end
     end
 

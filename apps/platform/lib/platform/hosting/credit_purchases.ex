@@ -70,14 +70,17 @@ defmodule Platform.Hosting.CreditPurchases do
   """
   @spec offer_buy?(term(), boolean() | nil) :: boolean()
   def offer_buy?(user, store_app),
-    do: offer_unless_refused?(user, store_app) and not refused?()
+    do: offer_unless_refused?(user, store_app) and not refused_over_invoice?()
 
   @doc "`offer_buy?/2` for a page that weighs a refusal over the invoice itself."
   @spec offer_unless_refused?(term(), boolean() | nil) :: boolean()
   def offer_unless_refused?(user, store_app),
     do: place?(store_app) and not view().suspended? and may_buy?(user)
 
-  defp refused?, do: match?(%{code: :ai_usage_suspended}, Gateway.impl().last_refusal())
+  @doc "Whether the standing refusal is one over an unpaid invoice."
+  @spec refused_over_invoice?() :: boolean()
+  def refused_over_invoice?,
+    do: match?(%{code: :ai_usage_suspended}, Gateway.impl().last_refusal())
 
   defp place?(false), do: true
 
@@ -99,7 +102,7 @@ defmodule Platform.Hosting.CreditPurchases do
       state: state,
       credits_on?: entitlement.agent_credits == true,
       suspended?: entitlement[:ai_usage_suspended] == true,
-      refused?: refused?(),
+      refused?: refused_over_invoice?(),
       support_contact: entitlement[:support_contact],
       changes_in_ms: changes_in_ms
     }
