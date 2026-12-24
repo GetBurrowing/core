@@ -87,7 +87,7 @@ defmodule Platform.Sharing do
       key: :feedback,
       title: "Feedback you send",
       description:
-        "When you or an agent use Send feedback, it becomes an issue Burrow's team can see.",
+        "When you or an agent use Send feedback, it becomes a public issue on GitHub. Emails and secrets are removed first.",
       exactly_sent: [
         "The title, what was expected, what happened, the steps, the version and the area you or an agent write, after emails and secrets are removed",
         "Whether it is a bug or a suggested change"
@@ -110,7 +110,7 @@ defmodule Platform.Sharing do
       key: :friction_reports,
       title: "Agent friction reports",
       description:
-        "If an agent hits the same problem 3 or more times in a week, it reports it for you.",
+        "If an agent hits the same problem 3 or more times in a week, it reports it for you publicly on GitHub.",
       exactly_sent: [
         "A short description of the problem the agent kept hitting, after emails and secrets are removed",
         "How many times it happened that week"
@@ -120,7 +120,8 @@ defmodule Platform.Sharing do
     %{
       key: :help_channel_reports,
       title: "Help channel bug reports",
-      description: "Bug reports you post in Help & feedback are sent to Burrow",
+      description:
+        "Bug reports you post in Help & feedback are published on GitHub, where anyone can read them.",
       exactly_sent: [
         "The bug report text posted in Help & feedback, after emails and secrets are removed"
       ],

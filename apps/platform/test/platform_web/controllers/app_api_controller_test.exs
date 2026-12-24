@@ -903,6 +903,20 @@ defmodule PlatformWeb.AppApiControllerTest do
       assert count_in(space.id) == 1
     end
 
+    test "Siri's send with only the old consent is refused and posts nothing",
+         %{conn: conn, space: space} do
+      user = old_consent_user!()
+      add_user!(space.id, user.id)
+      add_agent!(space.id, agent!("Asked again").id)
+      %{token: token} = app_session!(user)
+
+      refused =
+        conn |> bearer(token) |> post("/api/app/spaces/#{space.id}/messages", %{"text" => "hi"})
+
+      assert json_response(refused, 403) == %{"error" => "ai_disclosure_required"}
+      assert count_in(space.id) == 0
+    end
+
     test "an agent_id mention into a people-only space is gated too",
          %{conn: conn, token: token, space: space} do
       # A people channel the agent is in only through this send's mention
