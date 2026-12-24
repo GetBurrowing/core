@@ -209,6 +209,15 @@ defmodule Platform.Agents.StartStateTest do
       assert_receive {:agent_start_changed, id} when id == agent.id
     end
 
+    test "a retry is a person's restart: the host may clear the start limit", %{
+      admin: a,
+      failed: agent
+    } do
+      :ok = Platform.AgentHost.Reconciler.host_joined(self(), %{"profile" => "contained"})
+      assert :ok = StartState.retry(Scope.for_user(a), agent)
+      assert_receive {:agent_host_push, "agent.restart", %{"by_person" => true}}
+    end
+
     test "a member's retry is refused and changes nothing", %{member: m, failed: agent} do
       assert {:error, :unauthorized} = StartState.retry(Scope.for_user(m), agent)
       assert StartState.of(agent) == :startfail

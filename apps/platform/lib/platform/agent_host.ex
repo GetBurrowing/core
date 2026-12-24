@@ -31,7 +31,8 @@ defmodule Platform.AgentHost do
       drifted key (`NativeAgents.force_keys/1`); an `openai_compatible` agent's
       start also carries `endpoint` `%{base_url, model}` (or nil), and its
       endpoint key only as an `env` entry (task 01a2337d); no other harness's
-      start carries `endpoint`;
+      start carries `endpoint`; `by_person: true` when a person asked for this
+      very start (`t:asked/0`): the host then clears systemd's start limit;
     * `agent.stop` `{agent_id}`;
     * `agent.logs` `{agent_id, lines, ref}`;
     * `agent.pane` `{agent_id, lines, ref}`: the agent's recent pane text, for
@@ -166,19 +167,28 @@ defmodule Platform.AgentHost do
     end
   end
 
+  @typedoc """
+  `by_person: true` only where a person asked for this very start: Start,
+  Restart, Retry, a new key or sign-in. The host then clears systemd's start
+  limit first (task 01a29e5b). Never for a start Burrow decides on, such as
+  `Platform.Doctor`'s restart: the limit is what ends a crash loop.
+  """
+  @type asked :: [by_person: boolean()]
+
   @doc "Keep `agent` running: record the desire, then converge it."
-  @spec start_agent(Agent.t()) :: :ok | {:error, term()}
-  def start_agent(%Agent{} = agent), do: set_and_converge(agent, "running")
+  @spec start_agent(Agent.t(), asked()) :: :ok | {:error, term()}
+  def start_agent(%Agent{} = agent, opts \\ []),
+    do: set_and_converge(agent, "running", by_person?(opts))
 
   @doc "Stop `agent` and keep it stopped."
   @spec stop_agent(Agent.t()) :: :ok | {:error, term()}
   def stop_agent(%Agent{} = agent), do: set_and_converge(agent, "stopped")
 
   @doc "Restart `agent` with a fresh token. Its desired state becomes running."
-  @spec restart_agent(Agent.t()) :: :ok | {:error, term()}
-  def restart_agent(%Agent{} = agent) do
+  @spec restart_agent(Agent.t(), asked()) :: :ok | {:error, term()}
+  def restart_agent(%Agent{} = agent, opts \\ []) do
     with {:ok, _runtime} <- NativeAgents.set_desired_state(agent, "running") do
-      Reconciler.restart(agent.id)
+      Reconciler.restart(agent.id, nil, by_person?(opts))
     end
   end
 
@@ -190,7 +200,7 @@ defmodule Platform.AgentHost do
   `%{"servers" => [...], "tools" => [...]}` or nil (a `needs_login` agent is
   not probed). `outcome` is `ready | needs_login | gone | timeout`.
 
-  The same `agent.restart` command as `restart_agent/1`, with a `ref`; there is
+  The same `agent.restart` command as `restart_agent/2`, with a `ref`; there is
   no second restart command.
   """
   @spec restart_with_tools(Agent.t(), keyword()) ::
@@ -204,7 +214,7 @@ defmodule Platform.AgentHost do
 
     try do
       with {:ok, _runtime} <- NativeAgents.set_desired_state(agent, "running"),
-           :ok <- Reconciler.restart(agent.id, ref) do
+           :ok <- Reconciler.restart(agent.id, ref, by_person?(opts)) do
         receive do
           {:agent_host_restarted, ^ref, payload} ->
             {:ok,
@@ -516,7 +526,7 @@ defmodule Platform.AgentHost do
           # The host restarts the unit so it starts logged in; a logout left
           # the agent desired `stopped` (`claude_logout/3`), so the desire is
           # set back to running here, or the reconciler would stop it again.
-          _ = start_agent(agent)
+          _ = start_agent(agent, by_person: true)
           {:ok, %{account: account, plan: plan}}
 
         {:ok, %{"result" => r}} when r in ["bad_code", "no_subscription", "no_session"] ->
@@ -651,9 +661,11 @@ defmodule Platform.AgentHost do
   @spec subscribe() :: :ok | {:error, term()}
   def subscribe, do: Phoenix.PubSub.subscribe(Platform.PubSub, Reconciler.status_topic())
 
-  defp set_and_converge(agent, desired) do
+  defp by_person?(opts), do: Keyword.get(opts, :by_person, false)
+
+  defp set_and_converge(agent, desired, by_person \\ false) do
     with {:ok, _runtime} <- NativeAgents.set_desired_state(agent, desired) do
-      case Reconciler.converge(agent.id) do
+      case Reconciler.converge(agent.id, by_person) do
         # The desire is recorded; a host that connects later converges it.
         {:error, :not_connected} -> :ok
         other -> other

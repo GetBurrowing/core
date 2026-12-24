@@ -10,7 +10,8 @@
  *      the token refreshed in the burrow MCP entries `~/.claude.json` already
  *      holds for the work dir (see {@link writeConnection});
  *   3. the agent's env file, /etc/burrow-agents/<id>.env, 0600, owned by the
- *      agent, holding only that agent's values;
+ *      agent, holding only that agent's values (and, for the sandboxed
+ *      harness, its root-owned sandbox script, sandbox_exec.ts);
  *   4. the unit drop-in;
  *   5. AS THAT UID: the agent's own files (CLAUDE.md, .claude/settings.json,
  *      ...) into its work dir, and a root-owned record of their versions;
@@ -25,6 +26,7 @@
  */
 import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { readToolsState, type ToolsStateFile } from "./burrow_ready.ts";
 import type { Runner, SecretRegistry } from "./exec.ts";
 import {
   ENV_DIR,
@@ -40,10 +42,13 @@ import {
   isRuntimeId,
   piStatusFile,
   statusFile,
+  runDir,
+  toolsStateFile,
   unitName,
   userName,
   workDir,
 } from "./ids.ts";
+import { installSandboxExec, liveExecFs, removeSandboxExec, type ExecFs } from "./sandbox_exec.ts";
 import { dropIn, templateUnit } from "./units.ts";
 import { ensureAgentUser, type AgentUser } from "./users.ts";
 import {
@@ -155,6 +160,8 @@ export interface AgentsDeps {
    * full_machine host only; absent, nothing is touched.
    */
   bwrapProfile?: () => Promise<unknown>;
+  /** Test seam for sandbox_exec.ts's writes. */
+  execFs?: ExecFs;
 }
 
 /** Harnesses this host can run. Codex logs in with its own device login (runner.ts, codex_login.ts). */
@@ -446,25 +453,35 @@ export async function prepareAgent(deps: AgentsDeps, cmd: StartCommand): Promise
   const user = await ensureAgentUser(deps.runner, cmd.agent_id);
   await writeConnection(deps, user, cmd);
   writeEnvFile(user, cmd.agent_id, renderEnvFile(cmd.agent_id, cmd.env, cmd.harness));
+  removeSandboxExec(cmd.agent_id, deps.execFs);
   await installUnits(deps, cmd.agent_id);
   return user;
 }
 
 /**
  * {@link prepareAgent} for `openai_compatible` (core task 01a2337d stage 3):
- * the user in {@link SANDBOX_GROUP}, the env file from the allow-list, and the
- * sandboxed drop-in. The connection record is the same one burrow-cli reads.
+ * the user in {@link SANDBOX_GROUP}, the env file from the allow-list, the
+ * sandbox script, and the sandboxed drop-in. The connection record is the same one burrow-cli reads.
  */
 async function prepareSandboxedAgent(deps: AgentsDeps, cmd: StartCommand): Promise<AgentUser> {
   if (cmd.endpoint === null) throw new Error(`${SANDBOXED_HARNESS} start without an endpoint`);
   const user = await ensureAgentUser(deps.runner, cmd.agent_id, SANDBOX_GROUP);
   await writeConnection(deps, user, cmd);
   writeEnvFile(user, cmd.agent_id, renderPiEnvFile({ ...cmd, endpoint: cmd.endpoint }));
+  installSandboxExec(cmd.agent_id, user.gid, deps.execFs);
+  // An older host's script, which /run may not let anybody execute.
+  (deps.execFs ?? liveExecFs).remove(`${runDir(cmd.agent_id)}/sandbox-exec`);
   await installUnits(deps, cmd.agent_id, cmd.harness);
   return user;
 }
 
-export async function startAgent(deps: AgentsDeps, cmd: StartCommand): Promise<void> {
+/**
+ * `byPerson`: someone asked for this very start (core's `by_person`), so
+ * systemd's start limit is cleared for it ({@link restartUnit}). Core also
+ * sends starts by itself, when a host connects, and Doctor's restarts: never
+ * cleared there.
+ */
+export async function startAgent(deps: AgentsDeps, cmd: StartCommand, byPerson: boolean = false): Promise<void> {
   const user = await prepareAgent(deps, cmd);
   // This start may have enabled the sandboxed harness, or switched the last
   // sandboxed agent away from it (core task 01a2337d stage 4).
@@ -496,9 +513,27 @@ export async function startAgent(deps: AgentsDeps, cmd: StartCommand): Promise<v
   }
   // Claude Code's user memory; the sandboxed engine never sees the real home.
   if (cmd.harness !== SANDBOXED_HARNESS) await writeConventions(deps, user, cmd.agent_id);
-  // restart, not start: a start command for a running agent carries a new
-  // token, which only a fresh process picks up.
-  const r = await deps.runner.run(["systemctl", "restart", unitName(cmd.agent_id)]);
+  await (byPerson ? restartUnit : startUnit)(deps.runner, cmd.agent_id);
+}
+
+/**
+ * Restart an agent's unit because a PERSON asked: Restart, a new key, a
+ * finished sign-in. The failed state goes first: a unit that kept exiting has
+ * used up its start limit (units.ts), and systemd would refuse for the rest of
+ * those 5 minutes. Never for a start nobody asked for: the limit is what ends
+ * a crash loop.
+ */
+export async function restartUnit(runner: Runner, agentId: string): Promise<void> {
+  await runner.run(["systemctl", "reset-failed", unitName(agentId)]);
+  await startUnit(runner, agentId);
+}
+
+/**
+ * `restart`, not `start`: a start command for a running agent carries a new
+ * token, which only a fresh process picks up. The start limit applies.
+ */
+export async function startUnit(runner: Runner, agentId: string): Promise<void> {
+  const r = await runner.run(["systemctl", "restart", unitName(agentId)]);
   if (r.exitCode !== 0) throw new Error(`systemctl restart failed: ${r.stderr.trim()}`);
 }
 
@@ -519,6 +554,44 @@ export async function stopAgent(deps: AgentsDeps, agentId: string): Promise<void
   await deps.runner.run(["systemctl", "stop", unitName(agentId)]);
   // A failed unit stays "failed" after a stop; clear it so it reads stopped.
   await deps.runner.run(["systemctl", "reset-failed", unitName(agentId)]);
+  // Core tells this host about a stop, never about a delete, so the script
+  // goes with every stop. The next start writes it again.
+  removeSandboxExec(agentId, deps.execFs);
+}
+
+/**
+ * The sandboxed agents of `ids` whose unit is up, or that systemd is about to
+ * restart by itself. One whose state cannot be read counts as up.
+ */
+export async function sandboxedAgentsUp(runner: Runner, ids: string[], readEnv: (id: string) => Record<string, string> | null): Promise<string[]> {
+  const up: string[] = [];
+  for (const id of ids) {
+    if (readEnv(id)?.BURROW_AGENT_HARNESS !== SANDBOXED_HARNESS) continue;
+    const r = await runner.run(["systemctl", "show", unitName(id), "--property=ActiveState,SubState"]);
+    if (!["inactive", "failed"].includes(parseShow(r.stdout).active)) up.push(id);
+  }
+  return up;
+}
+
+/**
+ * At boot: the script of every sandboxed agent that is up. One an older host
+ * started has none, and systemd restarts its unit without asking this daemon.
+ * A stopped, failed or deleted agent gets none: only a start brings it back.
+ */
+export async function refreshSandboxExecs(
+  deps: Pick<AgentsDeps, "runner" | "log" | "execFs">,
+  ids: string[] = knownAgents(),
+  readEnv: (id: string) => Record<string, string> | null = readAgentEnv,
+): Promise<void> {
+  for (const id of await sandboxedAgentsUp(deps.runner, ids, readEnv)) {
+    const r = await deps.runner.run(["id", "-g", userName(id)]);
+    const gid = Number.parseInt(r.stdout.trim(), 10);
+    if (r.exitCode !== 0 || !Number.isInteger(gid)) {
+      deps.log(`agent ${id}: its sandbox script was not refreshed: its user has no group`);
+      continue;
+    }
+    installSandboxExec(id, gid, deps.execFs);
+  }
 }
 
 export async function agentLogs(deps: AgentsDeps, agentId: string, lines: number): Promise<string[]> {
@@ -696,13 +769,38 @@ export function observePi(agentId: string, unit: UnitState, status: PiStatus | n
   return { ...base, state: "starting", detail: state };
 }
 
+/**
+ * Whether Burrow's tools are there, laid over what the harness reports, for
+ * every harness (the state file: burrow_ready.ts). Core knows these three
+ * details by name (Platform.AgentHost.Condition).
+ *
+ *   waiting, unit active                       starting, "waiting_for_burrow"
+ *   refused, unit up, restarting or failed     crashed,  "token_refused"
+ *   missing, running with nothing else to say  running,  "burrow_tools_missing"
+ *
+ * `waiting` wins over the harness's own status file: that one still says what
+ * was true before the restart (`ready`, usually) until the engine has started.
+ * A stopped unit is stopped, whatever file it left behind.
+ */
+export function overlayTools(o: Observation, unit: UnitState, tools: ToolsStateFile | null): Observation {
+  const base = { agent_id: o.agent_id, files_applied: o.files_applied };
+  if (tools?.state === "waiting" && unit.active === "active") return { ...base, state: "starting", detail: "waiting_for_burrow" };
+  if (tools?.state === "refused" && ["active", "activating", "failed"].includes(unit.active)) {
+    return { ...base, state: "crashed", detail: "token_refused" };
+  }
+  if (tools?.state === "missing" && o.state === "running" && o.detail === null) return { ...o, detail: "burrow_tools_missing" };
+  return o;
+}
+
 export async function observeAgent(deps: AgentsDeps, agentId: string): Promise<Observation> {
   const r = await deps.runner.run(["systemctl", "show", unitName(agentId), "--property=ActiveState,SubState"]);
   const env = readAgentEnv(agentId);
-  const obs =
+  const unit = parseShow(r.stdout);
+  const engine =
     env?.BURROW_AGENT_HARNESS === SANDBOXED_HARNESS
-      ? observePi(agentId, parseShow(r.stdout), readPiStatus(agentId), knownSecrets(env), readApplied(agentId))
-      : observe(agentId, parseShow(r.stdout), readStatus(agentId), readApplied(agentId));
+      ? observePi(agentId, unit, readPiStatus(agentId), knownSecrets(env), readApplied(agentId))
+      : observe(agentId, unit, readStatus(agentId), readApplied(agentId));
+  const obs = overlayTools(engine, unit, readToolsState(toolsStateFile(agentId)));
   const shas = readShas(agentId);
   if (shas === null) return obs;
   const files_drifted = await detectDrift(deps.runner, { name: userName(agentId), work: workDir(agentId) }, shas);

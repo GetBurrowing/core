@@ -234,6 +234,13 @@ defmodule Platform.Agents.ConfigFilesRestartTest do
                rows(agent.id)
     end
 
+    test "it is a person's restart: the host may clear the start limit", %{owner: owner} do
+      :ok = Platform.AgentHost.Reconciler.host_joined(self(), %{"profile" => "contained"})
+      # Nobody answers it here.
+      assert {:error, :timeout} = ConfigFiles.restart(owner, native!(owner), timeout: 50)
+      assert_receive {:agent_host_push, "agent.restart", %{"by_person" => true, "ref" => _}}
+    end
+
     test "a needs_login agent comes back with no probe output and an empty diff", %{owner: owner} do
       start_supervised!({FakeAgentHost, root: tmp!("agents"), restart: {"needs_login", nil, nil}})
       agent = native!(owner)

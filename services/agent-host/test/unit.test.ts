@@ -19,14 +19,17 @@ import {
   envFile,
   runDir,
   statusFile,
+  toolsStateFile,
 } from "../src/ids.ts";
-import { loginScreenStatus, observe, parseShow, parseStart, renderEnvFile } from "../src/agents.ts";
+import { loginScreenStatus, observe, observePi, overlayTools, parseShow, parseStart, renderEnvFile, restartUnit, startUnit } from "../src/agents.ts";
+import { WAIT_LOG_CHECK_MS, WaitLog, readToolsState, waitForBurrow, writeToolsState, type ToolsState, type ToolsStateFile } from "../src/burrow_ready.ts";
+import { LOOK_AFTER_MS, QUIET_MS, descendants, onlyKnown, unreadBytes, type Channel, type LookIo, type Proc } from "../src/second_look.ts";
 import { PACKAGED_RUNNER, dropIn, templateUnit } from "../src/units.ts";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PhoenixChannel, agentHostUrl, backoffMs, type SocketLike } from "../src/phoenix.ts";
 import { writeRelayConfig } from "../src/codex_login.ts";
-import { CODEX_BRIDGE, alive, runAgent, type ClaudeRunnerIo } from "../src/runner.ts";
+import { CODEX_BRIDGE, alive, runAgent, runHarness, type ClaudeRunnerIo } from "../src/runner.ts";
 import { KNOWN_MODELS, KNOWN_MODELS_VERSION, MANAGED_SETTINGS, loggable, modelArgs, readSettingsFiles, type SettingsFile } from "../src/claude_model.ts";
 import { READ_SCRIPT, detectDrift, isFileKey, parseFiles, redactForRead, sha256Hex, writeAgentFiles } from "../src/files.ts";
 import type { Runner } from "../src/exec.ts";
@@ -38,7 +41,7 @@ import { ensureAgentUser } from "../src/users.ts";
 import { homeDir } from "../src/ids.ts";
 import { PANE_AUTH_ERRORS, checkApiKey, paneAuthFailure, parseEnvFile, type Fetch } from "../src/auth.ts";
 import { writeConventions } from "../src/agents.ts";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 const A = "01a10322-e24f-7001-8356-98259d347cbe";
@@ -1419,5 +1422,495 @@ describe("a subscription login's expiry, read from the pane (task 01a27560)", ()
     expect(captures.length).toBeGreaterThan(0);
     expect(captures[0]).toEqual(captureArgv(A, 60));
     expect(seen.flat().some((a) => a === "send-keys")).toBe(false);
+  });
+});
+
+/* ------------------------------------------------------------------------- */
+/* Burrow's tools at a start (core task 01a29e5b)                             */
+/* ------------------------------------------------------------------------- */
+
+/** A temp dir with stand-ins for the programs the runner starts; each call is a line in `calls`. */
+function fakeBin(tools: Record<string, string>) {
+  const dir = mkdtempSync(join(tmpdir(), "burrow-ready-"));
+  const calls = join(dir, "calls");
+  writeFileSync(calls, "");
+  for (const name of ["burrow", "codex", "tmux", "claude"]) {
+    writeFileSync(join(dir, name), `#!/bin/sh\necho "${name} $*" >> ${calls}\n${tools[name] ?? "exit 0"}\n`);
+    chmodSync(join(dir, name), 0o755);
+  }
+  return { dir, calls: () => readFileSync(calls, "utf8").split("\n").filter((l) => l !== "") };
+}
+
+/** The real runner.ts as a child, as the unit starts it. Its state files land under /home/agent-..., so root only (CI's container). */
+function startRunner(harness: string, bin: string) {
+  const work = join(bin, "work");
+  mkdirSync(work, { recursive: true });
+  return Bun.spawn([process.execPath, "run", resolve(import.meta.dir, "../src/runner.ts")], {
+    cwd: work,
+    env: { PATH: `${bin}:/usr/bin:/bin`, HOME: join(bin, "home"), BURROW_AGENT_ID: A, BURROW_AGENT_HARNESS: harness },
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+}
+
+async function until(what: () => boolean, ms = 8_000): Promise<void> {
+  for (const end = Date.now() + ms; !what(); await Bun.sleep(20)) if (Date.now() > end) throw new Error("timed out");
+}
+
+const engineCalls = (calls: string[]) => calls.filter((c) => !c.startsWith("burrow tools-ready") && !c.startsWith("tmux kill-server"));
+
+describe("no engine starts before Burrow answers (core task 01a29e5b)", () => {
+  // Each harness's first own step, after the wait: a pi agent with no endpoint writes config_invalid.
+  const first: Record<string, (bin: ReturnType<typeof fakeBin>) => boolean> = {
+    claude_code: (b) => b.calls().some((c) => c.startsWith("burrow claude ")),
+    codex: (b) => b.calls().some((c) => c.startsWith("codex login status")),
+    openai_compatible: (b) => existsSync(join(b.dir, "work/.burrow-pi/status.json")),
+  };
+  for (const harness of Object.keys(first)) {
+    test(`no engine starts before Burrow answers: ${harness}`, async () => {
+      const b = fakeBin({ burrow: `case "$1" in tools-ready) while [ ! -e "$(dirname "$0")/up" ]; do sleep 0.05; done; echo '{"state":"ready","tools":3}';; esac` });
+      const child = startRunner(harness, b.dir);
+      try {
+        await until(() => b.calls().includes("burrow tools-ready --wait"));
+        await Bun.sleep(700);
+        expect(engineCalls(b.calls())).toEqual([]);
+        expect(first[harness]!(b)).toBe(false);
+        expect(readToolsState(toolsStateFile(A))?.state).toBe("waiting");
+        writeFileSync(join(b.dir, "up"), "");
+        await until(() => first[harness]!(b));
+        // `burrow pi` and nothing else writes it from here on.
+        expect(readToolsState(toolsStateFile(A))).toBeNull();
+        expect(b.calls()[0]).toBe("burrow tools-ready --wait");
+      } finally {
+        child.kill();
+        await child.exited;
+        rmSync(b.dir, { recursive: true, force: true });
+        rmSync(homeDir(A), { recursive: true, force: true });
+      }
+    }, 20_000);
+  }
+
+  test("stop ends the wait at once", async () => {
+    const b = fakeBin({ burrow: "exec sleep 60" });
+    const child = startRunner("claude_code", b.dir);
+    try {
+      await until(() => b.calls().length > 0 && readToolsState(toolsStateFile(A)) !== null);
+      const t0 = Date.now();
+      child.kill("SIGTERM");
+      expect(await child.exited).toBe(0);
+      expect(Date.now() - t0).toBeLessThan(2_000);
+      expect(readToolsState(toolsStateFile(A))).toBeNull();
+      expect(engineCalls(b.calls())).toEqual([]);
+    } finally {
+      rmSync(b.dir, { recursive: true, force: true });
+      rmSync(homeDir(A), { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  /** Only the exact verb has the wanted answer; anything else that is asked "works". */
+  function readyIo(exitCode: number, stdout = "") {
+    const states: (ToolsState | null)[] = [];
+    const logs: string[] = [];
+    const io = {
+      spawn: async (argv: string[]) => (argv.join(" ") === "burrow tools-ready --wait" ? { exitCode, stdout } : { exitCode: 0, stdout: "{}" }),
+      writeState: (s: ToolsState | null) => void states.push(s),
+      log: (l: string) => void logs.push(l),
+    };
+    const started: string[] = [];
+    const engine = (name: string) => async () => (started.push(name), 0);
+    return { io, states, logs, started, engines: { pi: engine("pi"), codex: engine("codex"), claude: engine("claude") } };
+  }
+
+  test("a refused token ends the start and says why", async () => {
+    const r = readyIo(3, '{"state":"refused"}');
+    for (const harness of ["claude_code", "codex", "openai_compatible"]) expect(await runHarness(harness, r.io, r.engines)).toBe(1);
+    expect(r.started).toEqual([]);
+    expect(r.states).toEqual(["waiting", "refused", "waiting", "refused", "waiting", "refused"]);
+    expect(r.logs[0]).toBe("Burrow refuses this agent's token; not starting");
+    const refused: ToolsStateFile = { state: "refused", since: "2026-01-01T00:00:00Z" };
+    for (const active of ["active", "activating", "failed"]) {
+      const unit = { active, sub: "" };
+      expect(overlayTools(observe(A, unit, { state: "ready" }), unit, refused)).toMatchObject({ state: "crashed", detail: "token_refused" });
+    }
+  });
+
+  test("an older burrow-cli starts as before", async () => {
+    const r = readyIo(2);
+    for (const harness of ["claude_code", "codex", "openai_compatible"]) expect(await runHarness(harness, r.io, r.engines)).toBe(0);
+    expect(r.started).toEqual(["claude", "codex", "pi"]);
+    expect(r.states.at(-1)).toBeNull();
+    expect(await waitForBurrow(r.io)).toEqual({ start: true, listedAt: undefined });
+  });
+
+  test("the listing before the start is told apart: a value, never, and a core that does not say", async () => {
+    expect(await waitForBurrow(readyIo(0, '{"state":"ready","tools":3,"listed_at":"v1"}').io)).toEqual({ start: true, listedAt: "v1" });
+    expect(await waitForBurrow(readyIo(0, '{"state":"ready","tools":3,"listed_at":null}').io)).toEqual({ start: true, listedAt: null });
+    expect(await waitForBurrow(readyIo(0, '{"state":"ready","tools":3}').io)).toEqual({ start: true, listedAt: undefined });
+  });
+
+  test("the state file: 0600, since kept while the state stays, a plain file only", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tools-state-"));
+    const file = join(dir, "a/b/suite-agent.burrow-tools.json");
+    writeToolsState(file, null);
+    writeToolsState(file, "waiting", new Date(1000));
+    writeToolsState(file, "waiting", new Date(2000));
+    expect(readToolsState(file)).toEqual({ state: "waiting", since: new Date(1000).toISOString() });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    writeToolsState(file, "missing", new Date(3000));
+    expect(readToolsState(file)).toEqual({ state: "missing", since: new Date(3000).toISOString() });
+    symlinkSync(file, join(dir, "link"));
+    expect(readToolsState(join(dir, "link"))).toBeNull();
+    writeFileSync(file, '{"state":"else","since":"x"}');
+    expect(readToolsState(file)).toBeNull();
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("what core sees of it", () => {
+  const since = "2026-01-01T00:00:00Z";
+  const up = { active: "active", sub: "running" };
+
+  test("an old ready status does not read as running while waiting", () => {
+    const waiting: ToolsStateFile = { state: "waiting", since };
+    for (const old of [observe(A, up, { state: "ready" }), observe(A, up, { state: "stuck" }), observePi(A, up, { state: "ok" })]) {
+      expect(overlayTools(old, up, waiting)).toEqual({ agent_id: A, state: "starting", detail: "waiting_for_burrow", files_applied: null });
+    }
+    // The file a crash left behind says nothing about a unit that is not up.
+    for (const unit of [{ active: "inactive", sub: "dead" }, { active: "failed", sub: "failed" }]) {
+      const o = observe(A, unit, { state: "ready" });
+      expect(overlayTools(o, unit, waiting)).toEqual(o);
+    }
+  });
+
+  test("missing tools show on a running agent with nothing else to say, and nowhere else", () => {
+    const missing: ToolsStateFile = { state: "missing", since };
+    expect(overlayTools(observe(A, up, { state: "ready" }), up, missing)).toMatchObject({ state: "running", detail: "burrow_tools_missing" });
+    expect(overlayTools(observePi(A, up, { state: "ok" }), up, missing)).toMatchObject({ state: "running", detail: "burrow_tools_missing" });
+    const login = observe(A, up, { state: "needs_login", login: { step: "browser" } });
+    expect(overlayTools(login, up, missing)).toEqual(login);
+    const unreachable = observePi(A, up, { state: "endpoint_unreachable" });
+    expect(overlayTools(unreachable, up, missing)).toEqual(unreachable);
+    const stopped = { active: "inactive", sub: "dead" };
+    for (const state of ["waiting", "refused", "missing"] as const) {
+      expect(overlayTools(observe(A, stopped, { state: "ready" }), stopped, { state, since }).state).toBe("stopped");
+    }
+  });
+
+  test("two minutes of waiting are logged without a connection to core", async () => {
+    const logs: string[] = [];
+    let state: ToolsStateFile | null = { state: "waiting", since: new Date(0).toISOString() };
+    let active = true;
+    const log = new WaitLog({ agents: () => [A, B], state: (id) => (id === A ? state : null), active: async () => active, log: (l) => void logs.push(l) });
+    for (let t = 0; t <= 23 * 60_000; t += WAIT_LOG_CHECK_MS) await log.check(t);
+    expect(logs).toEqual([2, 12, 22].map((n) => `agent ${A}: waiting for Burrow for ${n} minutes`));
+    state = null;
+    await log.check(24 * 60_000);
+    await log.check(25 * 60_000);
+    expect(logs.slice(3)).toEqual([`agent ${A}: no longer waiting for Burrow, after 24 minutes`]);
+    // A stopped agent's leftover file is not an agent waiting.
+    state = { state: "waiting", since: new Date(0).toISOString() };
+    active = false;
+    await log.check(60 * 60_000);
+    expect(logs).toHaveLength(4);
+    // main.ts runs it on its own timer, outside the one that needs the join.
+    const main = readFileSync(resolve(import.meta.dir, "../src/main.ts"), "utf8");
+    const timers = main.split("setInterval(").slice(1);
+    const own = timers.filter((t) => t.includes("waitLog.check("));
+    expect(own).toHaveLength(1);
+    expect(own[0]).toContain("WAIT_LOG_CHECK_MS");
+    expect(own[0]!.slice(0, own[0]!.indexOf("WAIT_LOG_CHECK_MS"))).not.toContain("isJoined");
+  });
+});
+
+/**
+ * One Claude agent in virtual time: the pane, its processes, its channel
+ * server and core. `at` changes it as time passes; a sleep is where it does.
+ */
+function world(change: { at?: (t: number, w: World) => void } = {}) {
+  const w = {
+    now: 0,
+    launches: 0,
+    launchedAt: 0,
+    ended: 0,
+    waits: 0,
+    baseline: null as string | null | undefined,
+    core: { ready: true, listed: null as string | null | undefined },
+    pane: "ready",
+    screen: (_t: number) => "idle",
+    processes: [{ id: "10:1", shell: false }, { id: "11:1", shell: false }] as Proc[] | null,
+    channel: { stopped: false, unread: false as boolean | null, killed: 0, present: true },
+    states: [] as (ToolsState | null)[],
+    asks: 0,
+    logs: [] as string[],
+    stop: false,
+    /** Every launch: does this Claude list the tools? */
+    lists: (_launch: number) => false,
+  };
+  const pass = async (ms: number) => {
+    for (const end = w.now + ms; w.now < end; ) {
+      w.now += Math.min(500, end - w.now);
+      change.at?.(w.now, w);
+    }
+  };
+  const answer = () => ({ ready: w.core.ready, refused: false, listedAt: w.core.ready ? w.core.listed : undefined });
+  const look: LookIo = {
+    ask: async () => (w.asks++, answer()),
+    paneState: async () => w.pane,
+    capture: async () => w.screen(w.now),
+    processes: () => w.processes,
+    channel: (): Channel | null =>
+      w.channel.present
+        ? {
+            stop: () => (w.channel.stopped = true),
+            resume: () => void (w.channel.stopped = false),
+            unread: () => w.channel.unread,
+            kill: () => void w.channel.killed++,
+          }
+        : null,
+    endSession: async () => void w.ended++,
+    writeState: (s) => void w.states.push(s),
+    now: () => w.now,
+    sleep: pass,
+    log: (l) => void w.logs.push(l),
+  };
+  const io: ClaudeRunnerIo = {
+    async spawn(argv) {
+      if (argv[1] === "claude") {
+        w.launches++;
+        w.launchedAt = w.now;
+        w.channel.stopped = false;
+        if (w.core.ready && w.lists(w.launches)) w.core.listed = `listed-${w.launches}`;
+      }
+      return { exitCode: 0, stdout: "" };
+    },
+    sleep: pass,
+    log: (l) => void w.logs.push(l),
+    stopping: () => w.stop,
+    modelInputs: () => ({ env: {}, files: [] }),
+  };
+  /** Run the agent for `ms` of its time. */
+  const run = async (ms: number) => {
+    const inner = change.at;
+    change.at = (t, x) => {
+      inner?.(t, x);
+      if (t >= ms) x.stop = true;
+    };
+    const wait = async () => (w.waits++, { start: true as const, listedAt: w.core.listed });
+    return await runAgent(io, "suite-agent", undefined, { listedAt: w.baseline, look, wait });
+  };
+  return Object.assign(w, { run });
+}
+type World = Omit<ReturnType<typeof world>, "run">;
+
+const MINUTE = 60_000;
+
+describe("one more look after a Claude start (core task 01a29e5b)", () => {
+  test("an engine that listed its tools is never looked at again", async () => {
+    const w = world();
+    w.lists = () => true;
+    await w.run(30 * MINUTE);
+    expect([w.asks, w.launches, w.ended, w.states]).toEqual([1, 1, 0, [null]]);
+  });
+
+  test("a normal agent stays up when core restarts", async () => {
+    const w = world({
+      at: (t, x) => {
+        x.core.ready = t < 5 * MINUTE || t > 7 * MINUTE;
+        // A core that comes back without its memory of the listing.
+        if (t > 7 * MINUTE) x.core.listed = null;
+      },
+    });
+    w.lists = () => true;
+    await w.run(30 * MINUTE);
+    expect([w.launches, w.ended]).toEqual([1, 0]);
+    expect(w.states).not.toContain("missing");
+  });
+
+  test("core gone at the start: one restart, then tools", async () => {
+    const w = world({ at: (t, x) => void (x.core.ready = t > 4 * MINUTE) });
+    w.core.ready = false;
+    w.lists = (launch) => launch === 2;
+    await w.run(30 * MINUTE);
+    expect([w.launches, w.ended, w.waits, w.channel.killed]).toEqual([2, 1, 1, 1]);
+    expect(w.states).toEqual(["missing", null]);
+    // Not before Burrow has answered for LOOK_AFTER_MS, and the screen has stood still for QUIET_MS.
+    expect(w.launchedAt).toBeGreaterThanOrEqual(4 * MINUTE + LOOK_AFTER_MS + QUIET_MS);
+    expect(w.launchedAt).toBeLessThan(6 * MINUTE);
+  });
+
+  test("an older core restarts nobody", async () => {
+    // One that never said, and one that stopped saying (core went back to an older version).
+    for (const baseline of [undefined, null, "listed-0"]) {
+      const w = world();
+      w.baseline = baseline;
+      w.core.listed = undefined;
+      await w.run(30 * MINUTE);
+      expect([w.launches, w.ended]).toEqual([1, 0]);
+      expect(w.states).not.toContain("missing");
+      expect(w.asks).toBeLessThanOrEqual(1);
+    }
+  });
+
+  test("still missing after one restart: no second one", async () => {
+    const w = world();
+    await w.run(3 * 60 * MINUTE);
+    expect([w.launches, w.ended]).toEqual([2, 1]);
+    expect(w.states).toEqual(["missing", "missing"]);
+    // About one question a minute from then on, and one line for it.
+    expect(w.asks).toBeLessThan(200);
+    expect(w.logs.filter((l) => l.includes("not restarting it again"))).toHaveLength(1);
+    // The file goes when the tools are listed after all.
+    const late = world({ at: (t, x) => void (t > 60 * MINUTE && (x.core.listed = "late")) });
+    await late.run(70 * MINUTE);
+    expect(late.states).toEqual(["missing", "missing", null]);
+    expect(late.launches).toBe(2);
+  });
+
+  test("a sign-in screen is not missing tools", async () => {
+    const w = world();
+    w.pane = "needs_login";
+    await w.run(30 * MINUTE);
+    expect([w.launches, w.ended, w.states]).toEqual([1, 0, []]);
+  });
+
+  test("a working agent is not restarted", async () => {
+    // Its clock on screen ticks; it stays `missing` for a person to see, and is restarted once the turn is over.
+    const w = world();
+    w.screen = (t) => (t < 60 * MINUTE ? `working ${Math.floor(t / 1000)}` : "idle");
+    await w.run(59 * MINUTE);
+    expect([w.launches, w.ended, w.states]).toEqual([1, 0, ["missing"]]);
+    const later = world();
+    later.screen = w.screen;
+    await later.run(65 * MINUTE);
+    expect(later.launches).toBe(2);
+  });
+
+  test("waiting for the first token with reduced motion is not restarted", async () => {
+    // Measured on 2.1.354: no clock for the first 16 s, one still screen. Here it stands still twice that long, again and again.
+    const w = world();
+    w.screen = (t) => `Working (${Math.floor(t / 32_000)})`;
+    await w.run(60 * MINUTE);
+    expect([w.launches, w.ended, w.states]).toEqual([1, 0, ["missing"]]);
+  });
+
+  test("a background shell after the turn is not restarted", async () => {
+    const shell = { id: "12:9", shell: true };
+    // Started later, and one that already ran when Claude's own processes were noted (a resumed conversation).
+    for (const from of [2 * MINUTE, 0]) {
+      const w = world({ at: (t, x) => void (t >= from && (x.processes = [{ id: "10:1", shell: false }, shell])) });
+      if (from > 0) w.core.ready = true;
+      w.screen = (t) => (t < 3 * MINUTE ? `working ${t}` : "idle");
+      await w.run(60 * MINUTE);
+      expect([from, w.launches, w.ended]).toEqual([from, 1, 0]);
+      expect(w.states).toEqual(["missing"]);
+    }
+    // The shell ends: idle again, and restarted.
+    const over = world({ at: (t, x) => void (x.processes = t < 10 * MINUTE ? [{ id: "10:1", shell: false }, shell] : [{ id: "10:1", shell: false }]) });
+    await over.run(20 * MINUTE);
+    expect(over.launches).toBe(2);
+  });
+
+  test("processes that cannot be read count as work", async () => {
+    // Never, only while the agent's own are noted, only afterwards.
+    for (const [from, to] of [[0, 1e12], [0, 1000], [40_000, 1e12]] as const) {
+      const w = world({ at: (t, x) => void (x.processes = t >= from && t < to ? null : [{ id: "10:1", shell: false }]) });
+      if (from === 0) w.processes = null;
+      await w.run(30 * MINUTE);
+      expect([from, to, w.launches, w.ended]).toEqual([from, to, 1, 0]);
+      expect(w.states).toEqual(["missing"]);
+    }
+  });
+
+  test("a process Claude restarted by itself blocks the restart", async () => {
+    const w = world({ at: (t, x) => void (t > 40_000 && (x.processes = [{ id: "10:1", shell: false }, { id: "99:7", shell: false }])) });
+    await w.run(30 * MINUTE);
+    expect([w.launches, w.states]).toEqual([1, ["missing"]]);
+  });
+
+  test("a message that arrives as the agent is ended is not lost", async () => {
+    // Nothing is ended without the channel server having been stopped first.
+    const ends: boolean[] = [];
+    // (1) Core sends one while the channel server is stopped: it lies unread, and the restart is off.
+    const w = world({ at: (_t, x) => void (x.channel.unread = x.channel.stopped) });
+    await w.run(10 * MINUTE);
+    ends.push(w.ended === 0 && w.channel.killed === 0);
+    expect([w.launches, w.channel.stopped, w.states]).toEqual([1, false, ["missing"]]);
+    // (2) One was handed to Claude, and acknowledged, just before: the screen changes while the channel is stopped.
+    let since = 0;
+    const handed = world({ at: (t, x) => void (since = x.channel.stopped ? since || t : 0) });
+    handed.screen = (t) => (since > 0 && t >= since + 3_000 ? "a new turn" : "idle");
+    await handed.run(10 * MINUTE);
+    ends.push(handed.ended === 0 && handed.channel.killed === 0);
+    // (3) It cannot be told whether something waits, or there is no channel server to stop.
+    for (const unknown of [{ unread: null }, { present: false }]) {
+      const u = world();
+      Object.assign(u.channel, unknown);
+      await u.run(10 * MINUTE);
+      ends.push(u.ended === 0 && u.channel.killed === 0 && !u.channel.stopped);
+    }
+    expect(ends).toEqual([true, true, true, true]);
+    // (4) Nothing arrives: stopped, then killed while stopped, and only then the session ends.
+    const quiet = world();
+    quiet.lists = (launch) => launch === 2;
+    await quiet.run(10 * MINUTE);
+    expect([quiet.channel.killed, quiet.ended, quiet.launches]).toEqual([1, 1, 2]);
+  });
+
+  test("a shell and everything below it is work, whatever its name; a pid is told apart by its start time", () => {
+    const stat = (name: string, start: number) => `1 (${name}) S 1${" 0".repeat(17)} ${start} 0\n`;
+    const files: Record<string, string> = {
+      "/proc/5/task/5/children": "6 7 ",
+      "/proc/6/stat": stat("node (x) y", 100),
+      "/proc/6/task/6/children": "",
+      "/proc/7/stat": stat("bash", 200),
+      "/proc/7/task/7/children": "8 ",
+      "/proc/8/stat": stat("sleep", 300),
+      "/proc/8/task/8/children": "",
+    };
+    const read = (p: string) => files[p] ?? (() => { throw new Error("ENOENT"); })();
+    const list = (p: string) => [p.split("/")[2]!];
+    expect(descendants(5, read, list)).toEqual([
+      { pid: 6, id: "6:100", shell: false },
+      { pid: 7, id: "7:200", shell: true },
+      { pid: 8, id: "8:300", shell: true },
+    ]);
+    delete files["/proc/8/stat"];
+    expect(() => descendants(5, read, list)).toThrow();
+    expect(onlyKnown(null, new Set())).toBe(false);
+    expect(onlyKnown([{ id: "6:101", shell: false }], new Set(["6:100"]))).toBe(false);
+  });
+
+  test("unread bytes are read for the channel server's own sockets only", () => {
+    const row = (inode: number, rx: string) => `   0: 0100007F:0FA0 0100007F:C350 01 00000000:${rx} 00:00000000 00000000  1000        0 ${inode} 1 0 20 4 30 10 -1`;
+    const table = ["  sl  local_address rem_address   st tx_queue rx_queue ...", row(41, "00000000"), row(42, "0000001F"), row(43, "00000100"), ""].join("\n");
+    expect(unreadBytes(table, new Set(["41", "42"]))).toEqual({ sockets: 2, bytes: 31 });
+    expect(unreadBytes(table, new Set(["41"]))).toEqual({ sockets: 1, bytes: 0 });
+    expect(unreadBytes(table, new Set())).toEqual({ sockets: 0, bytes: 0 });
+  });
+});
+
+describe("systemd's start limit and who asked for a start (core task 01a29e5b)", () => {
+  test("by_person, and only that, reaches the start; without it a start and a restart leave the limit alone", async () => {
+    const asked: (boolean | undefined)[] = [];
+    const runner: Runner = { run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) };
+    const deps = { runner, secrets: new SecretRegistry(), runnerCommand: ["x"], log: () => {} };
+    const startAgent = async (_: unknown, _cmd: unknown, byPerson?: boolean) => void asked.push(byPerson);
+    const host = new Host(deps, { push: async () => "ok" }, "full_machine", undefined, false, null, { startAgent });
+    const payload = { agent_id: A, runtime_id: "burrow-native-1a2b", runtime_token: "t".repeat(43), harness: "claude_code", core_url: "http://core:4000", env: {} };
+    for (const extra of [{ by_person: true }, {}, { by_person: false }, { by_person: "true" }]) {
+      await host.handleStart({ ...payload, ...extra });
+      await host.handleRestart({ ...payload, ...extra });
+    }
+    expect(asked).toEqual([true, true, false, false, false, false, false, false]);
+  });
+
+  test("a person's start clears the unit's failed state first; any other start does not", async () => {
+    const calls: string[][] = [];
+    const runner: Runner = { run: async (argv) => (calls.push(argv), { exitCode: 0, stdout: "", stderr: "" }) };
+    await startUnit(runner, A);
+    expect(calls.splice(0)).toEqual([["systemctl", "restart", unitName(A)]]);
+    await restartUnit(runner, A);
+    expect(calls).toEqual([["systemctl", "reset-failed", unitName(A)], ["systemctl", "restart", unitName(A)]]);
   });
 });

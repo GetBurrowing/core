@@ -157,7 +157,7 @@ defmodule Platform.Agents.Burrow do
          {:ok, _runtime} <- NativeAgents.set_endpoint(agent, endpoint),
          :ok <- put_or_remove_key(owner_id, agent, key) do
       # Not connected to a host is not an error here, as in `start/1`.
-      _ = AgentHost.restart_agent(agent)
+      _ = AgentHost.restart_agent(agent, by_person: true)
       {:ok, agent} |> assign_default_roles() |> ensure_front_door()
     end
   end

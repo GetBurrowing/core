@@ -26,7 +26,9 @@ import { Host, WATCH_MS } from "./host.ts";
 import { readBuildTree } from "./build.ts";
 import { liveDockerFetch, socketPath } from "./docker.ts";
 import { adoptLegacy, liveLegacyFs } from "./legacy.ts";
-import { knownAgents } from "./agents.ts";
+import { knownAgents, parseShow, refreshSandboxExecs } from "./agents.ts";
+import { WAIT_LOG_CHECK_MS, WaitLog, readToolsState } from "./burrow_ready.ts";
+import { toolsStateFile, unitName } from "./ids.ts";
 import { readAgentEnv } from "./auth.ts";
 import { reconcileBwrapProfile, sandboxedAgentEnabled } from "./apparmor.ts";
 import { PhoenixChannel, agentHostUrl, bunSocket } from "./phoenix.ts";
@@ -72,6 +74,9 @@ if (import.meta.main) {
       : undefined;
   const deps = { runner, secrets, runnerCommand, log, bwrapProfile };
   await bwrapProfile?.().catch((e: unknown) => log(`apparmor reconcile failed: ${String(e)}`));
+
+  // Before anything else can restart an agent an older host started (sandbox_exec.ts).
+  await refreshSandboxExecs(deps).catch((e: unknown) => log(`sandbox scripts not refreshed: ${String(e)}`));
 
   // Agents a pre-rename host runs as suite-agent@<id> move to burrow-agent@<id>
   // before any command arrives (legacy.ts). A failure is logged, not fatal.
@@ -123,4 +128,13 @@ if (import.meta.main) {
   setInterval(() => {
     if (channel.isJoined()) void host.watch().catch((e: unknown) => log(`watch failed: ${String(e)}`));
   }, WATCH_MS);
+
+  // NOT behind isJoined(): core is away exactly when agents wait for it.
+  const waitLog = new WaitLog({
+    agents: knownAgents,
+    state: (id) => readToolsState(toolsStateFile(id)),
+    active: async (id) => parseShow((await runner.run(["systemctl", "show", unitName(id), "--property=ActiveState,SubState"])).stdout).active === "active",
+    log,
+  });
+  setInterval(() => void waitLog.check(Date.now()).catch((e: unknown) => log(`wait log failed: ${String(e)}`)), WAIT_LOG_CHECK_MS);
 }

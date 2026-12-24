@@ -1,6 +1,9 @@
 /**
  * What `burrow-agent@<id>.service` runs, AS THE AGENT'S OWN USER.
  *
+ * 0. EVERY HARNESS: wait until Burrow lists this agent's tools
+ *    (burrow_ready.ts, core task 01a29e5b). Nothing below starts before that.
+ *
  * 1. `burrow claude --session suite-agent --remote-terminal` (CLAUDE_LAUNCH),
  *    then the model arguments claude_model.ts decides (burrow-cli hands Claude
  *    any argument it does not know, verbatim),
@@ -18,7 +21,9 @@
  * 2. Every few seconds, `burrow pane-status --session suite-agent --answer`:
  *    suite-cli looks at the pane, answers a known dialog if one is up, and
  *    writes the status file the agent host reads. There is no pane classifier
- *    here; it is suite-cli's.
+ *    here; it is suite-cli's. Until Claude has listed Burrow's tools, also
+ *    second_look.ts, which may end an idle Claude that missed them, once;
+ *    steps 0 and 1 then run again in this process.
  * 3. When the session is gone without a stop, exit 1, so systemd's
  *    Restart=on-failure brings the agent back and the host reports `crashed`
  *    if it keeps failing. On SIGTERM (systemctl stop), kill this agent's tmux
@@ -58,7 +63,9 @@
  *    exits 0. `burrow pane-status` reads a Claude pane and is not used.
  */
 import { mkdirSync } from "node:fs";
-import { SESSION, statusFile } from "./ids.ts";
+import { readToolsState, waitForBurrow, writeToolsState, type ListedAt, type ReadyIo, type StartAnswer } from "./burrow_ready.ts";
+import { SecondLook, liveLookIo, type LookIo } from "./second_look.ts";
+import { SESSION, channelFile, statusFile, toolsStateFile } from "./ids.ts";
 import { userInfo } from "node:os";
 import { modelArgs, readSettingsFiles, type ModelInputs } from "./claude_model.ts";
 import { assertCodexTerminal, superviseTerminalHost, type CodexTerminal, type TerminalHostIo } from "./terminal_host.ts";
@@ -103,24 +110,41 @@ export function claudeLaunch(session: string = SESSION): string[] {
 }
 export const CLAUDE_LAUNCH = claudeLaunch(SESSION);
 
-export async function runAgent(io: ClaudeRunnerIo, session: string = SESSION, terminal?: TerminalHostIo): Promise<number> {
-  const model = modelArgs(io.modelInputs());
-  io.log(model.log);
-  const launched = await io.spawn([...claudeLaunch(session), ...model.args]);
-  // `burrow claude` ends by trying to attach, which fails with no terminal; its
-  // exit code says nothing about the session. The session is the truth.
-  io.log(`burrow claude returned ${launched.exitCode}`);
-  // After the launch, so the record already carries remoteTerminal. Not awaited:
-  // it runs for the agent's life and never decides the runner's exit.
-  if (terminal !== undefined) void superviseTerminalHost(terminal);
-  for (;;) {
-    if (io.stopping()) return 0;
-    if (!(await alive(io, session))) {
+/** What {@link runAgent} needs to look once more after a launch (second_look.ts). */
+export interface BurrowTools {
+  /** From the wait before this start. */
+  listedAt: ListedAt;
+  look: LookIo;
+  /** The wait again, before the one relaunch. */
+  wait(): Promise<StartAnswer>;
+}
+
+export async function runAgent(io: ClaudeRunnerIo, session: string = SESSION, terminal?: TerminalHostIo, tools?: BurrowTools): Promise<number> {
+  let listedAt = tools?.listedAt;
+  for (let restarted = false; ; restarted = true) {
+    const model = modelArgs(io.modelInputs());
+    io.log(model.log);
+    const launched = await io.spawn([...claudeLaunch(session), ...model.args]);
+    // `burrow claude` ends by trying to attach, which fails with no terminal; its
+    // exit code says nothing about the session. The session is the truth.
+    io.log(`burrow claude returned ${launched.exitCode}`);
+    // After the launch, so the record already carries remoteTerminal. Not awaited:
+    // it runs for the agent's life and never decides the runner's exit.
+    if (terminal !== undefined && !restarted) void superviseTerminalHost(terminal);
+    const look = tools === undefined ? null : new SecondLook(tools.look, listedAt, restarted);
+    for (;;) {
       if (io.stopping()) return 0;
-      io.log(`session ${session} is gone without a stop; exiting so systemd can restart it`);
-      return 1;
+      if (!(await alive(io, session))) {
+        if (io.stopping()) return 0;
+        io.log(`session ${session} is gone without a stop; exiting so systemd can restart it`);
+        return 1;
+      }
+      if ((await look?.tick()) === "restart") break;
+      await io.sleep(POLL_MS);
     }
-    await io.sleep(POLL_MS);
+    const again = await tools!.wait();
+    if (!again.start) return 1;
+    listedAt = again.listedAt;
   }
 }
 
@@ -180,11 +204,27 @@ export async function runCodexAgent(
   }
 }
 
+/** One way to run an agent, per harness. Each resolves with the runner's exit code. */
+export interface Engines {
+  codex(): Promise<number>;
+  claude(listedAt: ListedAt): Promise<number>;
+}
+
+/** Step 0, then the harness. The one place an engine is started from. */
+export async function runHarness(harness: string | undefined, ready: ReadyIo, engines: Engines): Promise<number> {
+  const answer = await waitForBurrow(ready);
+  if (!answer.start) return 1;
+  if (harness === "codex") return await engines.codex();
+  return await engines.claude(answer.listedAt);
+}
+
 if (import.meta.main) {
   let stopping = false;
+  let waiting: { kill(): void } | null = null;
   const io: RunnerIo = {
     async spawn(argv) {
       const proc = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
+      if (argv[1] === "tools-ready") waiting = proc;
       const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
       return { exitCode, stdout };
     },
@@ -192,14 +232,26 @@ if (import.meta.main) {
     log: (line) => console.error(`burrow-agent: ${line}`),
     stopping: () => stopping,
   };
+  const agentId = process.env.BURROW_AGENT_ID ?? "";
+  const toolsFile = toolsStateFile(agentId);
+  const writeState: ReadyIo["writeState"] = (state) => {
+    try {
+      writeToolsState(toolsFile, state);
+    } catch (e) {
+      io.log(`${toolsFile} not written: ${e instanceof Error ? e.message : "error"}`);
+    }
+  };
+  const ready: ReadyIo = { spawn: io.spawn, writeState, log: io.log };
   process.on("SIGTERM", () => {
     stopping = true;
+    // A stop ends the wait for Burrow at once, and leaves no file saying it still waits.
+    waiting?.kill();
+    if (readToolsState(toolsFile)?.state === "waiting") writeState(null);
     // This agent's own tmux server only: TMUX_TMPDIR points at its runtime dir.
     // For codex that is also the owner's shell session (step 0).
     Bun.spawnSync(["tmux", "kill-server"]);
     process.exit(0);
   });
-  const agentId = process.env.BURROW_AGENT_ID ?? "";
   const terminal: TerminalHostIo = {
     // Its own output goes to the journal (`terminal <runtime_id>: attached for session suite-agent`).
     start: (argv) => ({ exited: Bun.spawn(argv, { stdin: "ignore", stdout: "inherit", stderr: "inherit" }).exited }),
@@ -207,7 +259,7 @@ if (import.meta.main) {
     log: io.log,
     stopping: io.stopping,
   };
-  if (process.env.BURROW_AGENT_HARNESS === "codex") {
+  const codex = async (): Promise<number> => {
     const codexHome = codexHomeFor(process.cwd());
     mkdirSync(codexHome, { recursive: true, mode: 0o700 });
     // A stop's SIGTERM exits above; systemd's KillMode=control-group ends a
@@ -247,7 +299,7 @@ if (import.meta.main) {
     if (typeof relay === "string") {
       io.log(`codex relay settings refused: ${relay}`);
       writeStatusFile(statusFile(agentId), { state: "starting", detail: "the relay settings are incomplete" });
-      process.exit(1);
+      return 1;
     }
     // The bridge runs for the agent's life: its output goes to the journal, not a buffer.
     const runBridge = async (argv: string[]) => await Bun.spawn(argv, { stdin: "ignore", stdout: "inherit", stderr: "inherit" }).exited;
@@ -259,8 +311,10 @@ if (import.meta.main) {
       workDir: process.cwd(),
       loginShell: me.shell ?? "/bin/bash",
     };
-    process.exit(await runCodexAgent(io, login, agentId, opts, runBridge, codexTerminal, SESSION, relay));
-  }
+    return await runCodexAgent(io, login, agentId, opts, runBridge, codexTerminal, SESSION, relay);
+  };
   const modelInputs = () => ({ env: process.env, files: readSettingsFiles(process.env.HOME ?? userInfo().homedir, process.cwd()) });
-  process.exit(await runAgent({ ...io, modelInputs }, SESSION, terminal));
+  const look = liveLookIo({ session: SESSION, channelFile: channelFile(agentId), spawn: io.spawn, writeState, sleep: io.sleep, log: io.log });
+  const claude = (listedAt: ListedAt) => runAgent({ ...io, modelInputs }, SESSION, terminal, { listedAt, look, wait: () => waitForBurrow(ready) });
+  process.exit(await runHarness(process.env.BURROW_AGENT_HARNESS, ready, { pi, codex, claude }));
 }

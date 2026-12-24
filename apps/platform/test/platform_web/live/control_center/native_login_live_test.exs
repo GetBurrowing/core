@@ -189,7 +189,11 @@ defmodule PlatformWeb.ControlCenter.NativeLoginLiveTest do
       agent_id = agent.id
 
       assert_receive {:host_push, "agent.restart",
-                      %{"agent_id" => ^agent_id, "env" => %{"ANTHROPIC_API_KEY" => @key}}}
+                      %{
+                        "agent_id" => ^agent_id,
+                        "by_person" => true,
+                        "env" => %{"ANTHROPIC_API_KEY" => @key}
+                      }}
 
       # The key never appears in rendered HTML, before or after.
       refute html =~ @key

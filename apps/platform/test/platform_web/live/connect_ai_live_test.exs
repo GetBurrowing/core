@@ -861,6 +861,32 @@ defmodule PlatformWeb.ConnectAiLiveTest do
     assert has_element?(view, "#connect-ai-failed.bg-error\\/10")
   end
 
+  # Task 01a29e5b. This test process is the host.
+  test "a saved key and Retry are a person's restarts", %{conn: conn} do
+    :ok = stop_supervised(FakeHost)
+    assert_eventually(fn -> Reconciler.host_pid() == nil end, 3_000)
+    :ok = Reconciler.host_joined(self(), %{"profile" => "contained"})
+
+    {:ok, view, _html} = live(conn, ~p"/setup/connect-ai")
+    choose(view, "api_key")
+
+    view
+    |> form("#connect-ai-api-key-form", api_key: %{value: @key})
+    |> render_submit()
+
+    assert_receive {:agent_host_push, "agent.restart",
+                    %{"agent_id" => agent_id, "by_person" => true}},
+                   3_000
+
+    :ok = Reconciler.agent_state(self(), %{"agent_id" => agent_id, "state" => "crashed"})
+    assert_eventually(fn -> has_element?(view, "#connect-ai-retry") end, 3_000)
+    view |> element("#connect-ai-retry") |> render_click()
+
+    assert_receive {:agent_host_push, "agent.restart",
+                    %{"agent_id" => ^agent_id, "by_person" => true}},
+                   3_000
+  end
+
   test "Burrow's instructions carry the setup guide", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/setup/connect-ai")
     assert_eventually(fn -> has_element?(view, "#connect-ai-code") end, 3_000)

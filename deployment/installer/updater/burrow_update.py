@@ -29,7 +29,8 @@ bin/burrow-agent-host-install, the copy routine the boot setup script also
 runs, restarts burrow-agent-host.service and writes the tree to
 /etc/burrow-agent-host/tree, which that routine installs at boot. Timer runs
 restart each active burrow-agent@ unit once per refreshed tree, inside
-[AGENT_RESTART_HOUR, +3h) with no live meeting. Since v4 every timer run, whatever
+[AGENT_RESTART_HOUR, +3h) with core healthy (since v5) and no live meeting: a
+working agent is not taken down for a core that is away. Since v4 every timer run, whatever
 its result, runs heal_agent_host_setup: it restarts a failed
 burrow-agent-host-setup.service and starts an enabled host that setup left
 inactive, and never waits on either job. TRUST:
@@ -137,7 +138,7 @@ UPDATER_SHA_LABEL = "burrow.updater.sha256"
 # This file's version. Every edit bumps it (test_updater pins the pair
 # (UPDATER_VERSION, sha256 of this file)); self_update installs only a strictly
 # greater one. The updaters before it carried none: they are version 1.
-UPDATER_VERSION = 4
+UPDATER_VERSION = 5
 UPDATER_REPO_PATH = "deployment/installer/updater/burrow_update.py"
 UPDATER_PATH = INSTALL_ROOT + "/bin/burrow-update"
 UPDATER_CAP = 512 * 1024
@@ -1643,6 +1644,9 @@ class Updater:
             info["agents_restart_pending"] = None
             return
         if (time.localtime(now()).tm_hour - self.cfg["restart_hour"]) % 24 > 2:
+            return
+        if not self.healthy(None):  # first: the wait would age the meeting count
+            info["agents_restart_error"] = "core is not healthy"
             return
         if self.live_meetings() != 0:  # None (unknowable) waits too
             return

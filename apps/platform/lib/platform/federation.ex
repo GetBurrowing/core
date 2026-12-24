@@ -485,6 +485,39 @@ defmodule Platform.Federation do
     end
   end
 
+  @tools_listed_timeout_ms 2_000
+
+  @doc """
+  Record that the engine of a native agent has just listed its tools (task
+  01a29e5b). An engine lists them once, when it starts, so the agent host can
+  tell from this value whether the engine it started has its Burrow tools.
+
+  Only for a runtime this install runs; nothing is written for a federated
+  one. Best effort: a slow or failing database is logged by error name and
+  never fails the listing. The cost of a lost write is one needless restart
+  of an idle agent. `updated_at` stays as it is.
+  """
+  @spec record_tools_listed(AgentRuntime.t()) :: :ok
+  def record_tools_listed(%AgentRuntime{managed_by: "install", id: id}) do
+    from(r in AgentRuntime, where: r.id == ^id)
+    |> Repo.update_all([set: [tools_listed_at: DateTime.utc_now()]],
+      timeout: @tools_listed_timeout_ms
+    )
+
+    :ok
+  rescue
+    error -> tools_listed_failed(inspect(error.__struct__))
+  catch
+    :exit, _reason -> tools_listed_failed("exit")
+  end
+
+  def record_tools_listed(%AgentRuntime{}), do: :ok
+
+  defp tools_listed_failed(name) do
+    Logger.warning("[federation] could not record a tool listing: #{name}")
+    :ok
+  end
+
   # `update_all` bypasses the changeset timestamps the previous
   # `Repo.update` bumped, so `updated_at` is set explicitly.
   defp guarded_touch(id, now, cutoff) do

@@ -61,6 +61,11 @@ export function envFile(agentId: string): string {
   return `${ENV_DIR}/${agentId}.env`;
 }
 
+/** The script a sandboxed agent's bridge runs its engine through (sandbox_exec.ts). Root's; never under /run. */
+export function sandboxExecFile(agentId: string): string {
+  return `${ENV_DIR}/${agentId}.sandbox-exec`;
+}
+
 /** The agent's private runtime dir, 0700: its tmux server's socket lives under it. */
 export function runDir(agentId: string): string {
   return `${RUN_DIR}/${agentId}`;
@@ -77,6 +82,16 @@ export function dropInDir(agentId: string): string {
 /** What burrow-cli's status file for this agent's session is called (`<state>/burrow/sessions`, 0.10.1+). */
 export function statusFile(agentId: string): string {
   return `${homeDir(agentId)}/.local/state/burrow/sessions/${SESSION}.status.json`;
+}
+
+/** What burrow_ready.ts and `burrow pi` say about Burrow's tools for this agent (`{state, since}`), beside the status file. Not `${SESSION}.tools.json`: `burrow watch` keeps its own snapshot there. */
+export function toolsStateFile(agentId: string): string {
+  return `${homeDir(agentId)}/.local/state/burrow/sessions/${SESSION}.burrow-tools.json`;
+}
+
+/** burrow-cli's channel file for this agent's session: whether the channel joined, and the channel server's pid. */
+export function channelFile(agentId: string): string {
+  return `${homeDir(agentId)}/.local/state/burrow/sessions/${SESSION}.channel.json`;
 }
 
 /**

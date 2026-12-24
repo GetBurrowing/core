@@ -286,7 +286,7 @@ defmodule Platform.Agents.ConfigFiles do
 
   defp run_restart(%{backend: :workspace_store, runtime: runtime} = ctx, opts) do
     if runtime.harness == "claude_code" do
-      case Platform.AgentHost.restart_with_tools(ctx.agent, opts) do
+      case Platform.AgentHost.restart_with_tools(ctx.agent, [by_person: true] ++ opts) do
         {:ok, %{outcome: outcome, before: before, after: after_snap}} ->
           {:ok,
            diff(ctx, before, after_snap, %{

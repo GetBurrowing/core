@@ -12,9 +12,9 @@ defmodule Platform.Doctor do
 
     * **agents** — every native agent whose host last reported `crashed` or
       `needs_login` (`Platform.AgentHost.status/1`), with its desired state,
-      plus an `openai_compatible` agent that runs but reports its endpoint
-      unreachable. Such an agent's condition (`Platform.AgentHost.Condition`:
-      `sandbox_unavailable`, `config_invalid`, `endpoint_unreachable`) rides
+      plus an agent that runs but reports a condition (its endpoint
+      unreachable, its Burrow tools missing). An agent's condition
+      (`Platform.AgentHost.Condition`) rides
       on its finding, and it is listed like the others with the condition and
       its fix (task 01a2337d stage 4);
     * **stuck dispatches** — `blocked` execution leases, split into
@@ -49,7 +49,10 @@ defmodule Platform.Doctor do
 
   An agent with a condition (restarting cannot create a sandbox, fix a
   refused setting or bring an endpoint back: the escalation names the
-  reason and the fix), a login (`needs_login` needs a human's credential), a held update (a human
+  reason and the fix), except a refused token, which a restart replaces and
+  which is healed like a crash, under the same bound: at most one restart per
+  agent in `restart_backoff_hours/0`, and until then every checkup escalates
+  (task 01a29e5b). Also a login (`needs_login` needs a human's credential), a held update (a human
   chooses whether an irreversible release goes out), a crash that came back
   after a restart, a failed restart, and an agent host that is not connected.
   The doctor never stops, deletes, rolls back, deploys, migrates, clears a
@@ -293,7 +296,8 @@ defmodule Platform.Doctor do
 
   # ── heals ──
 
-  # A condition is not healed by a restart: the sandbox still cannot be
+  # A condition is not healed by a restart (a refused token is, and takes the
+  # crash's path below: a restart mints a new one): the sandbox still cannot be
   # created, the setting is still refused, the endpoint is still down. Say
   # which, with the reason the host gave and what would change it. An agent
   # meant to be stopped is left alone, as a crash is.
@@ -302,15 +306,18 @@ defmodule Platform.Doctor do
          _actor_id,
          _restart,
          _now
-       ) do
+       )
+       when kind != :token_refused do
     {:escalate,
      %{
-       question: "#{agent.name}: #{String.downcase(Condition.label(kind))}",
+       question: "#{agent.name}: #{lower_first(Condition.label(kind))}",
        detail: Condition.explanation(kind, reason, agent.name) <> " " <> Condition.fix(kind)
      }}
   end
 
-  defp heal_agent(%{condition: {_kind, _reason}}, _actor_id, _restart, _now), do: :noop
+  defp heal_agent(%{condition: {kind, _reason}}, _actor_id, _restart, _now)
+       when kind != :token_refused,
+       do: :noop
 
   defp heal_agent(%{state: :needs_login} = agent, _actor_id, _restart, _now) do
     {:escalate,
@@ -325,22 +332,14 @@ defmodule Platform.Doctor do
 
   defp heal_agent(%{state: :crashed, desired_state: "running"} = agent, actor_id, restart, now) do
     if restarted_recently?(agent.agent_id, now) do
-      {:escalate,
-       %{
-         question: "#{agent.name} keeps crashing",
-         detail:
-           "The doctor restarted #{agent.name} (#{agent.agent_id}) in the last " <>
-             "#{@restart_backoff_hours} hours and it has crashed again. It will not restart " <>
-             "it again inside that window. Read its logs from its agent page and decide." <>
-             detail_suffix(agent.detail)
-       }}
+      {:escalate, came_back(agent)}
     else
       result = safe_call(fn -> restart.(Repo.get(Platform.Agents.Agent, agent.agent_id)) end)
       audit("restart_agent", agent.agent_id, actor_id, result)
 
       case result do
         :ok ->
-          {:healed, "restarted #{agent.name} (#{agent.agent_id}) after a crash"}
+          {:healed, "restarted #{agent.name} (#{agent.agent_id}) #{healed_reason(agent)}"}
 
         {:error, reason} ->
           {:escalate,
@@ -356,6 +355,36 @@ defmodule Platform.Doctor do
 
   # Crashed but meant to be stopped: nothing to heal, and nothing to ask.
   defp heal_agent(_agent, _actor_id, _restart, _now), do: :noop
+
+  # A new token was refused too, so another restart would only mint the next.
+  defp came_back(%{condition: {:token_refused, _reason}} = agent) do
+    %{
+      question: "Burrow keeps refusing #{agent.name}'s token",
+      detail:
+        "The doctor restarted #{agent.name} (#{agent.agent_id}) in the last " <>
+          "#{@restart_backoff_hours} hours, which gave it a new token, and Burrow refused " <>
+          "that one too. It will not restart it again inside that window. Read its logs " <>
+          "from its agent page and decide."
+    }
+  end
+
+  defp came_back(agent) do
+    %{
+      question: "#{agent.name} keeps crashing",
+      detail:
+        "The doctor restarted #{agent.name} (#{agent.agent_id}) in the last " <>
+          "#{@restart_backoff_hours} hours and it has crashed again. It will not restart " <>
+          "it again inside that window. Read its logs from its agent page and decide." <>
+          detail_suffix(agent.detail)
+    }
+  end
+
+  defp healed_reason(%{condition: {:token_refused, _reason}}),
+    do: "because Burrow refused its token"
+
+  defp healed_reason(_agent), do: "after a crash"
+
+  defp lower_first(<<first::utf8, rest::binary>>), do: String.downcase(<<first::utf8>>) <> rest
 
   defp heal_wait(%{task_id: task_id}, actor_id, reassess) do
     result = safe_call(fn -> reassess.(task_id) end)
