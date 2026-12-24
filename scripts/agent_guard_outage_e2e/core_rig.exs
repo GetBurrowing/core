@@ -24,7 +24,7 @@ defmodule Rig.Cloud do
   def base_url, do: "http://127.0.0.1:#{@port}/api/gateway/v1"
 
   def start do
-    {:ok, _} = Agent.start_link(fn -> %{mode: :answer, modes: %{}, held: [], calls: [], log: [], server: nil, hole: []} end, name: __MODULE__)
+    {:ok, _} = Agent.start_link(fn -> %{mode: :answer, modes: %{}, held: [], calls: [], log: [], rests: [], server: nil, hole: []} end, name: __MODULE__)
     up()
   end
 
@@ -105,6 +105,9 @@ defmodule Rig.Cloud do
   `ids` being the chat messages its body carries.
   """
   def log(agent_id), do: for({^agent_id, call} <- Agent.get(__MODULE__, &Enum.reverse(&1.log)), do: call)
+
+  @doc "When the rest of each paused answer went out, in ms, and whether core was still there."
+  def rests(agent_id), do: for({^agent_id, at, there?} <- Agent.get(__MODULE__, &Enum.reverse(&1.rests)), do: {at, there?})
 
   @doc "When each model call of `agent_id` arrived, in ms, oldest first."
   def calls(agent_id) do
@@ -372,7 +375,13 @@ defmodule Rig.Cloud do
         conn = open(conn)
         {:ok, conn} = chunk(conn, IO.iodata_to_binary(events(begun)))
         Process.sleep(ms)
-        chunk(conn, IO.iodata_to_binary(events(rest)))
+        # Core that hung up would show with the second one at the latest.
+        first = chunk(conn, IO.iodata_to_binary(events(Enum.drop(rest, -1))))
+        Process.sleep(200)
+        last = chunk(conn, IO.iodata_to_binary(events(Enum.take(rest, -1))))
+        there? = match?({{:ok, _}, {:ok, _}}, {first, last})
+        [agent_id] = get_req_header(conn, "x-burrow-agent-ref")
+        Agent.update(__MODULE__, &%{&1 | rests: [{agent_id, System.os_time(:millisecond), there?} | &1.rests]})
         conn
     end
   end
@@ -1211,7 +1220,12 @@ defmodule Cases do
 
         case tries do
           [slow] -> check("from one request, and not before the gateway sent it", hd(posted(chat)).at >= slow.at + chat.seconds * 1000)
-          [slow, next | _] when chat.seconds == 500 -> time("until it gave the call up and sent another", next.at - slow.at)
+          [slow, next | _] when chat.seconds == 500 ->
+            time("until it gave the call up and sent another", next.at - slow.at)
+            say("  the second one was #{if next.stream?, do: "streamed", else: "NOT streamed"} and carried #{if next.ids == slow.ids, do: "the same messages", else: "other messages"}")
+
+            for {at, there?} <- Rig.Cloud.rests(chat.agent.id), at > since + 400_000,
+                do: say("  the first one's answer went on after #{secs(at - slow.at)}, and core #{if there?, do: "took it to its end", else: "had hung up"}")
           _ -> check("from one request", false, length(tries))
         end
 
@@ -1359,7 +1373,14 @@ defmodule Cases do
       for space <- spaces, m <- shown(space), m.at >= since,
           do: {m.at, "  #{m.from} writes#{if m.of, do: " under #{of[m.of] || "?"}"}: #{inspect(m.text)}"}
 
-    for {at, what} <- Enum.sort(requests ++ lines), do: say("      +#{secs(at - since)} #{what}")
+    # Still open at core's relay, so without a row there.
+    open =
+      for call <- calls, not Enum.any?(Rig.Relay.rows(agent.id), &(call.at >= &1.at and call.at <= &1.over)) do
+        who = for {_, m, name} <- asked, m.id in call.ids, do: name
+        {call.at, "#{call.path}, #{if call.stream?, do: "streamed", else: "NOT STREAMED"}, carries #{inspect(who)}: still open, or its engine has gone"}
+      end
+
+    for {at, what} <- Enum.sort(requests ++ open ++ lines), do: say("      +#{secs(at - since)} #{what}")
     :ok
   end
 
