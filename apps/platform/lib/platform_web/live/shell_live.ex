@@ -191,6 +191,9 @@ defmodule PlatformWeb.ShellLive do
       # dead render and for an unknown zone; `PlatformWeb.MaskNamesLabel`
       # then prints UTC and says so.
       |> assign(:mask_zone, mask_zone(socket))
+      # Whether the page runs in the iPhone or Android app (task 01a29583
+      # stage 4), nil until it has connected: no buy link is drawn before.
+      |> assign(:store_app, store_app(socket))
       # Vendor support banner (task 01a1b362 stage 2): every live session,
       # read on mount and re-read on `{:support_access_changed, _}`.
       |> assign_support_banner(user_record)
@@ -1503,6 +1506,14 @@ defmodule PlatformWeb.ShellLive do
   defp mask_zone(socket) do
     if connected?(socket),
       do: CalendarWindow.resolve_time_zone((get_connect_params(socket) || %{})["timezone"])
+  end
+
+  # Also nil for a page loaded before app.js sent it, which may be in an app.
+  defp store_app(socket) do
+    case connected?(socket) && get_connect_params(socket) do
+      %{"store_app" => store_app?} when is_boolean(store_app?) -> store_app?
+      _ -> nil
+    end
   end
 
   # Stage 4 (task 019ee06b): no-ChatLive fallback for bar-initiated

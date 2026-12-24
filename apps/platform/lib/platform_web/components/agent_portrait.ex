@@ -8,7 +8,9 @@ defmodule PlatformWeb.AgentPortrait do
   shape carries a class (`.bg`, `.a`, `.c`, `.d`, `.k`, `.w`, `.s`,
   `.sa`) that app.css paints from `var(--ag)`, so a portrait wears whatever
   slot its container points `--ag` at. Pass `color` to set that slot here
-  with `data-agent-slot`; leave it nil to inherit the container's.
+  with `data-agent-slot`. An `agent` always has a slot of its own, the default
+  one when it has no colour (`ColorPalette.slot_for/1`): inheriting there would
+  paint a black disc. With neither, the portrait inherits the container's.
 
   An uploaded image is `agents.avatar_url` (written by
   `PlatformWeb.ControlCenter.AgentAvatarUpload`); when it is set the SVG
@@ -47,7 +49,12 @@ defmodule PlatformWeb.AgentPortrait do
 
   attr(:agent, Agent, default: nil, doc: "reads portrait, colour and avatar_url from the agent")
   attr(:portrait, :string, default: nil)
-  attr(:color, :string, default: nil, doc: "a ColorPalette slot id; nil inherits --ag")
+
+  attr(:color, :string,
+    default: nil,
+    doc: "a ColorPalette slot id; without an agent, nil inherits --ag"
+  )
+
   attr(:avatar_url, :string, default: nil)
   attr(:name, :string, default: nil)
   attr(:size, :integer, default: 48)
@@ -64,7 +71,7 @@ defmodule PlatformWeb.AgentPortrait do
 
     assigns
     |> assign(:portrait, if(Map.has_key?(@svg, portrait), do: portrait, else: @default))
-    |> assign(:slot, color && ColorPalette.slot_for(color))
+    |> assign(:slot, if(agent || color, do: ColorPalette.slot_for(color)))
     |> assign(:avatar_url, avatar_url)
     |> assign(:name, assigns.name || (agent && agent.name))
     |> render_portrait()

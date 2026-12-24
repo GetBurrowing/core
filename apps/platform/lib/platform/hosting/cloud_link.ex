@@ -37,7 +37,21 @@ defmodule Platform.Hosting.CloudLink do
   300_000) and on demand (`refresh/0`, the admin panel). A 404, a timeout or
   any other failure keeps the last applied state (GatewayRoute caches it in
   the vault, so it also survives a restart) and logs a code. Requests are
-  bounded at 10 s. Nothing on a request path calls this module.
+  bounded at 10 s.
+
+  ## Buying credits (task 01a29583 stage 4)
+
+  `purchase_url/1` and `check_purchase/0` are plain functions in the caller's
+  process, never through this GenServer: a cloud that answers slowly then
+  holds up the one person who pressed, not the poll. The answer to
+  `purchase_url/1` is a link that lets its holder buy for this install. It is
+  never logged and never stored; the caller redirects to it once.
+
+  `refresh_async/0` and `refresh_after_purchase/0` poll sooner than the
+  interval, under `Platform.TaskSupervisor`.
+
+  `recheck/1` is for a page that shows a stop over an unpaid invoice: one more
+  poll, now or as soon as the last one is 30 seconds old.
   """
 
   use GenServer
@@ -45,11 +59,14 @@ defmodule Platform.Hosting.CloudLink do
   require Logger
 
   alias Platform.Hosting.GatewayRoute
+  alias Platform.Hosting.ReturnTo
   alias Platform.Hosting.SystemMail
   alias Platform.Rollup.Link
 
   @default_poll_ms 300_000
   @timeout_ms 10_000
+  @recheck_ms 30_000
+  @refresh_waits_ms [0, 3_000, 5_000, 7_000, 15_000]
 
   # ── Client API ────────────────────────────────────────────────────────
 
@@ -80,6 +97,142 @@ defmodule Platform.Hosting.CloudLink do
     :exit, _ -> {:error, :not_linked}
   end
 
+  @purchase_refusals %{
+    "sales_off" => :sales_off,
+    "install_needs_update" => :install_needs_update,
+    "install_cannot_be_checked" => :install_cannot_be_checked,
+    "purchase_pending" => :purchase_pending,
+    "invalid_return" => :invalid_return
+  }
+
+  @type purchase_error ::
+          :sales_off
+          | :install_needs_update
+          | :install_cannot_be_checked
+          | :purchase_pending
+          | :invalid_return
+          | :not_linked
+          | :unreachable
+
+  @doc """
+  Ask Burrow Cloud for a link where this install's admin buys credits and comes
+  back to `return_to`, a path here (`Platform.Hosting.ReturnTo`; anything else is
+  `:invalid_return` and sends nothing). A new link each time. NEVER log it.
+  """
+  @spec purchase_url(term()) :: {:ok, String.t()} | {:error, purchase_error()}
+  def purchase_url(return_to) do
+    with {:ok, path} <- ReturnTo.safe(return_to),
+         {:ok, %{"url" => url}} when is_binary(url) <-
+           purchase_post("/purchase", %{return_to: path}) do
+      {:ok, url}
+    else
+      :error -> {:error, :invalid_return}
+      {:error, code} -> {:error, code}
+      {:ok, _no_url} -> {:error, :unreachable}
+    end
+  end
+
+  @doc """
+  Have Burrow Cloud ask its payment provider about this install's latest
+  purchase now. Its answer is applied by the next refresh.
+  """
+  @spec check_purchase() :: :ok | {:error, purchase_error()}
+  def check_purchase do
+    with {:ok, _answer} <- purchase_post("/purchase/check", %{}), do: :ok
+  end
+
+  defp purchase_post(path, body) do
+    case settings([]) do
+      nil -> {:error, :not_linked}
+      state -> do_purchase_post(state, path, body)
+    end
+  end
+
+  defp do_purchase_post(state, path, body) do
+    case Req.post(req(state), url: state.url <> "/api/installs/v1/link" <> path, json: body) do
+      {:ok, %{status: 200, body: answer}} -> with {:error, _} <- decode(answer), do: unreachable()
+      {:ok, %{status: status}} when status in [401, 403] -> {:error, :not_linked}
+      {:ok, %{status: status, body: answer}} when status in [409, 422] -> refused(answer)
+      _ -> unreachable()
+    end
+  rescue
+    _ -> unreachable()
+  end
+
+  defp refused(answer) do
+    with {:ok, %{"error" => %{"code" => code}}} <- decode(answer),
+         {:ok, reason} <- Map.fetch(@purchase_refusals, code) do
+      {:error, reason}
+    else
+      _ -> unreachable()
+    end
+  end
+
+  defp unreachable do
+    log("purchase_unreachable")
+    {:error, :unreachable}
+  end
+
+  @doc "`refresh/0` beside the caller: its result arrives by `GatewayRoute.subscribe/0`."
+  @spec refresh_async() :: :ok
+  def refresh_async do
+    beside(fn -> refresh() end)
+  end
+
+  @doc """
+  `page` shows a stop over an unpaid invoice that may be paid by now. Poll now,
+  or, when the last poll, whatever came of it, began less than 30 seconds ago, once
+  when they are over. The caller waits for nothing; news arrives by
+  `GatewayRoute.subscribe/0`.
+
+  However many pages ask, one poll waits. It is dropped when none of them is open
+  any more, when another poll came first, or when nothing says unpaid by then; and
+  it schedules no other. The one link process keeps the time, so all this holds for
+  the whole install, and it is reached from a node that doesn't run it.
+  """
+  @spec recheck(pid()) :: :ok
+  def recheck(page \\ self()) do
+    :abcast = GenServer.abcast(__MODULE__, {:recheck, page})
+    :ok
+  end
+
+  @doc """
+  Somebody came back from paying, or pressed Check again: poll now and again
+  after 3, 8, 15 and 30 seconds, until the latest purchase is credited or
+  failed. That credits are ON ends nothing: for a second purchase they were on
+  before. With `check: true` Burrow Cloud asks its payment provider first.
+  """
+  @spec refresh_after_purchase(keyword()) :: :ok
+  def refresh_after_purchase(opts \\ []) do
+    beside(fn ->
+      if opts[:check], do: check_purchase()
+      refresh_until_settled(refresh_waits())
+    end)
+  end
+
+  defp refresh_until_settled([wait | waits]) do
+    Process.sleep(wait)
+
+    # Only a poll that worked: before it the state may be an earlier purchase's.
+    with {:ok, _} <- refresh(),
+         %{state: state} when state in [:credited, :failed] <- GatewayRoute.credit_purchase() do
+      :ok
+    else
+      _ -> refresh_until_settled(waits)
+    end
+  end
+
+  defp refresh_until_settled([]), do: :ok
+
+  # The pauses BETWEEN the polls at 0, 3, 8, 15 and 30 seconds.
+  defp refresh_waits,
+    do: Application.get_env(:platform, :credit_purchase_refresh_waits_ms, @refresh_waits_ms)
+
+  defp beside(fun) do
+    _ = Task.Supervisor.start_child(Platform.TaskSupervisor, fun)
+    :ok
+  end
+
   # ── Server ────────────────────────────────────────────────────────────
 
   @impl GenServer
@@ -91,6 +244,8 @@ defmodule Platform.Hosting.CloudLink do
       |> Map.put(:acked, nil)
       |> Map.put(:rollup_acked, nil)
       |> Map.put(:system_mail_acked, nil)
+      |> Map.put(:polled_at, nil)
+      |> Map.put(:recheck, nil)
 
     {:ok, state}
   end
@@ -102,17 +257,79 @@ defmodule Platform.Hosting.CloudLink do
   end
 
   @impl GenServer
+  def handle_cast({:recheck, page}, state) do
+    left = if state.polled_at, do: state.polled_at + @recheck_ms - now_ms(), else: 0
+
+    if left > 0 do
+      {:noreply, recheck_later(state, page, left)}
+    else
+      {_reply, state} = poll(state)
+      {:noreply, state}
+    end
+  end
+
+  @impl GenServer
   def handle_info(:poll, state) do
     {_reply, state} = poll(state)
     Process.send_after(self(), :poll, state.poll_ms)
     {:noreply, state}
   end
 
+  def handle_info({:recheck, id}, %{recheck: %{id: id}} = state) do
+    if stopped_over_invoice?() do
+      {_reply, state} = poll(state)
+      {:noreply, state}
+    else
+      {:noreply, forget_recheck(state)}
+    end
+  end
+
+  # A page that waited is gone.
+  def handle_info({:DOWN, ref, :process, _page, _reason}, %{recheck: %{pages: pages}} = state)
+      when is_map_key(pages, ref) do
+    pages = Map.delete(pages, ref)
+
+    if pages == %{},
+      do: {:noreply, forget_recheck(state)},
+      else: {:noreply, put_in(state.recheck.pages, pages)}
+  end
+
   def handle_info(_message, state), do: {:noreply, state}
+
+  # ── One poll that waits ───────────────────────────────────────────────
+
+  defp recheck_later(%{recheck: nil} = state, page, left) do
+    id = make_ref()
+    timer = Process.send_after(self(), {:recheck, id}, left)
+    recheck_later(%{state | recheck: %{id: id, timer: timer, pages: %{}}}, page, left)
+  end
+
+  defp recheck_later(%{recheck: %{pages: pages}} = state, page, _left) do
+    if page in Map.values(pages),
+      do: state,
+      else: put_in(state.recheck.pages[Process.monitor(page)], page)
+  end
+
+  defp forget_recheck(%{recheck: nil} = state), do: state
+
+  defp forget_recheck(%{recheck: %{timer: timer, pages: pages}} = state) do
+    _ = Process.cancel_timer(timer)
+    Enum.each(pages, fn {ref, _page} -> Process.demonitor(ref, [:flush]) end)
+    %{state | recheck: nil}
+  end
+
+  defp stopped_over_invoice? do
+    GatewayRoute.entitlement().ai_usage_suspended or
+      match?(%{code: :ai_usage_suspended}, GatewayRoute.last_refusal())
+  end
 
   # ── Poll ──────────────────────────────────────────────────────────────
 
+  defp now_ms, do: System.monotonic_time(:millisecond)
+
   defp poll(state) do
+    state = forget_recheck(%{state | polled_at: now_ms()})
+
     case fetch(state) do
       {:ok, link} ->
         {reply, state} = apply_gateway(state, link)

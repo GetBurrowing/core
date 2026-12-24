@@ -516,7 +516,7 @@ defmodule Platform.Chat.ReplyFailureTest do
       {:monthly_cap_reached, %{},
        "Ada can't reply: this install reached its monthly limit. Ask an admin to raise it."},
       {:out_of_credits, %{},
-       "Ada can't reply: this install has no agent credits left. Ask an admin."},
+       "Ada can't reply: this install has no Burrow credits left. Ask an admin."},
       {:price_not_configured, %{}, "Ada can't reply: its model isn't available right now."},
       {:gateway_provider_unavailable, %{},
        "Ada can't reply right now: the model service is down."},

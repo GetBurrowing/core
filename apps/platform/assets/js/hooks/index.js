@@ -25,6 +25,7 @@ import CommandPalette from "./command_palette"
 import ComposeInput from "./compose_input"
 import ConnectAiCode from "./connect_ai_code"
 import CopyToClipboard from "./copy_to_clipboard"
+import {CreditsCard} from "./credits_card"
 import DateEntryGuard from "./date_entry_guard"
 import DoneColumnState from "./done_column_state"
 import DragDropUpload from "./drag_drop_upload"
@@ -139,6 +140,7 @@ export default {
   ComposeInput,
   ConnectAiCode,
   CopyToClipboard,
+  CreditsCard,
   DateEntryGuard,
   DoneColumnState,
   DragDropUpload,

@@ -506,7 +506,19 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
 
       assert content ==
                "#{name} couldn't reply to this message.\n" <>
-                 "#{name} can't reply: this install has no agent credits left. Ask an admin."
+                 "#{name} can't reply: this install has no Burrow credits left. Ask an admin."
+    end
+  end
+
+  test "a pause for too many requests keeps its reason in the notice", %{owner: owner} do
+    for route <- routes(owner) do
+      # The first call is over the limit: it pauses the agent and is refused.
+      guard!(max_requests_per_min: 0)
+      {space, message} = waiting_message!(route.agent)
+      call(route, channel_tag(message))
+
+      assert [%{metadata: %{"cause" => "agent_paused", "usage" => %{"reason" => "requests"}}}] =
+               notices(space)
     end
   end
 

@@ -31,6 +31,10 @@ defmodule Platform.Meetings.ServiceState do
       or reduced: hosted with no key, a tier too small for local speech)
       the room starts on the device tier at once, never waiting on the
       threshold.
+    * `Platform.Hosting.GatewayRoute.subscribe/0`: when the refusal that
+      stopped the rooms no longer stands (credits bought, an invoice paid), they
+      go back to normal quietly: whether transcription is back shows with the next
+      piece.
     * `assistant/3` and `spoken_replies/3`: the assistant hand-off
       (`Platform.Meetings.AssistantFallback`) and the voice runtime's
       `meeting_activity_push` service reports.
@@ -43,6 +47,12 @@ defmodule Platform.Meetings.ServiceState do
 
   require Logger
 
+  # What a database call exits with when its connection goes away while it waits for
+  # one: no exception, so `rescue` alone lets it through. This process holds every
+  # open room's state and must outlive it. Any other exit goes on.
+  defmacrop database_exit, do: quote(do: {_reason, {DBConnection.Holder, :checkout, _args}})
+
+  alias Platform.Hosting.GatewayRoute
   alias Platform.Meetings
   alias Platform.Meetings.PubSub, as: MeetingsPubSub
   alias Platform.Meetings.Readiness
@@ -271,7 +281,12 @@ defmodule Platform.Meetings.ServiceState do
   back."), and its gap closes.
   """
   @spec stt_recovered() :: :ok | {:error, :unavailable}
-  def stt_recovered, do: call(:stt_recovered)
+  def stt_recovered do
+    if refused_rooms() == [], do: :ok, else: call(:stt_recovered)
+  rescue
+    # No table: the process isn't running.
+    ArgumentError -> {:error, :unavailable}
+  end
 
   @doc """
   The install's server transcription route went away while rooms were live
@@ -320,6 +335,7 @@ defmodule Platform.Meetings.ServiceState do
     :ets.new(@table, [:named_table, :public, :set, read_concurrency: true])
     # The device-segment rate window lives with the room state it guards.
     :ets.new(Platform.Meetings.DeviceTranscription.rate_table(), [:named_table, :public, :set])
+    _ = GatewayRoute.subscribe()
     {:ok, %{}}
   end
 
@@ -490,34 +506,15 @@ defmodule Platform.Meetings.ServiceState do
   end
 
   def handle_call(:stt_recovered, _from, state) do
-    now = DateTime.utc_now()
-
-    for {room_id, current} <- :ets.tab2list(@table),
-        current.transcription.tier == :down,
-        refusal_reason?(current.transcription.reason) do
-      case Meetings.get_room(room_id) do
-        %Room{} = room -> close_gap(room, current.gap, now, nil)
-        nil -> :ok
-      end
-
-      transcription =
-        current.transcription
-        |> Map.delete(:refusal)
-        |> Map.merge(%{
-          tier: :normal,
-          since: now,
-          source: "primary",
-          reason: nil,
-          recovered_at: now
-        })
-
-      put_state(room_id, current, %{current | transcription: transcription, gap: nil})
-    end
-
+    refusal_over(refused_rooms(), DateTime.utc_now())
     {:reply, :ok, state}
   rescue
     error ->
       Logger.warning("[ServiceState] recovery failed: #{Exception.message(error)}")
+      {:reply, :ok, state}
+  catch
+    :exit, database_exit() ->
+      Logger.warning("[ServiceState] recovery failed: no database connection")
       {:reply, :ok, state}
   end
 
@@ -549,6 +546,10 @@ defmodule Platform.Meetings.ServiceState do
   rescue
     error ->
       Logger.warning("[ServiceState] route-gone failed: #{Exception.message(error)}")
+      {:reply, :ok, state}
+  catch
+    :exit, database_exit() ->
+      Logger.warning("[ServiceState] route-gone failed: no database connection")
       {:reply, :ok, state}
   end
 
@@ -584,11 +585,81 @@ defmodule Platform.Meetings.ServiceState do
     error ->
       Logger.warning("[ServiceState] presence check failed: #{Exception.message(error)}")
       {:noreply, state}
+  catch
+    :exit, database_exit() ->
+      Logger.warning("[ServiceState] presence check failed: no database connection")
+      {:noreply, state}
+  end
+
+  # The refusal that stopped the rooms may be over (`GatewayRoute.subscribe/0`).
+  # Another node may have written that. Without a stopped room nothing is read; a
+  # room opened from now on is seeded from a fresh `Readiness`. A route that is gone
+  # is `stt_route_gone/0`'s.
+  #
+  # A room stopped by the monthly transcription limit waits for the next piece that
+  # comes through: the record holds one refusal, and one of an agent may have taken
+  # its place and ended.
+  def handle_info(:hosting_entitlement, state) do
+    Readiness.Cache.clear()
+
+    rooms =
+      Enum.reject(
+        refused_rooms(),
+        &match?({_id, %{transcription: %{refusal: %{limit: "dictation"}}}}, &1)
+      )
+
+    if rooms != [] do
+      GatewayRoute.reset_cache()
+
+      if GatewayRoute.unrefused?(), do: refusal_over(rooms, nil)
+    end
+
+    {:noreply, state}
+  rescue
+    error ->
+      Logger.warning("[ServiceState] refusal check failed: #{Exception.message(error)}")
+      {:noreply, state}
+  catch
+    :exit, database_exit() ->
+      Logger.warning("[ServiceState] refusal check failed: no database connection")
+      {:noreply, state}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
 
   # ── Transitions ───────────────────────────────────────────────────────
+
+  defp refused_rooms do
+    for {_id, %{transcription: %{tier: :down, reason: reason}}} = row <- :ets.tab2list(@table),
+        refusal_reason?(reason),
+        do: row
+  end
+
+  # These rooms, stopped by a refusal, go back to normal and their gaps close.
+  # `recovered_at` set says "Transcription is back.".
+  defp refusal_over(rooms, recovered_at) do
+    now = DateTime.utc_now()
+
+    for {room_id, current} <- rooms do
+      case Meetings.get_room(room_id) do
+        %Room{} = room -> close_gap(room, current.gap, now, nil)
+        nil -> :ok
+      end
+
+      transcription =
+        current.transcription
+        |> Map.delete(:refusal)
+        |> Map.merge(%{
+          tier: :normal,
+          since: now,
+          source: "primary",
+          reason: nil,
+          recovered_at: recovered_at
+        })
+
+      put_state(room_id, current, %{current | transcription: transcription, gap: nil})
+    end
+  end
 
   defp apply_source(room, current, source) do
     t = current.transcription
@@ -668,6 +739,10 @@ defmodule Platform.Meetings.ServiceState do
         "[ServiceState] gap write failed room=#{room.id}: #{Exception.message(error)}"
       )
 
+      :error
+  catch
+    :exit, database_exit() ->
+      Logger.warning("[ServiceState] gap write failed room=#{room.id}: no database connection")
       :error
   end
 
@@ -763,9 +838,11 @@ defmodule Platform.Meetings.ServiceState do
   end
 
   defp standing_refusal do
-    refusal_details(Platform.Hosting.GatewayRoute.last_refusal() || %{})
+    refusal_details(GatewayRoute.last_refusal() || %{})
   rescue
     _ -> refusal_details(%{})
+  catch
+    :exit, database_exit() -> refusal_details(%{})
   end
 
   # Whether a room moves to the device tier when the server route goes away.
@@ -785,6 +862,8 @@ defmodule Platform.Meetings.ServiceState do
     Readiness.summary().pieces
   rescue
     _ -> %{}
+  catch
+    :exit, database_exit() -> %{}
   end
 
   defp initial(now) do

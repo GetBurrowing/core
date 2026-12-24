@@ -19,6 +19,7 @@ defmodule PlatformWeb.ControlCenterLive do
   alias Platform.Agents.NativeLogin
   alias Platform.Federation
   alias Platform.Federation.RuntimePresence
+  alias Platform.Hosting.{AgentUsage, CloudLink, CreditPurchases, GatewayRoute}
   alias Platform.Repo
 
   alias PlatformWeb.ControlCenter.AgentAvatarUpload
@@ -43,11 +44,12 @@ defmodule PlatformWeb.ControlCenterLive do
   alias PlatformWeb.ControlCenter.UnattachedRuntimes
   alias PlatformWeb.ControlCenter.VaultEvents
   alias PlatformWeb.ControlCenter.WorkspaceEvents
+  alias PlatformWeb.CreditsBuying
 
   import PlatformWeb.ControlCenter.Helpers
 
   @impl true
-  def mount(_params, session, socket) do
+  def mount(params, session, socket) do
     current_user_id = session["current_user_id"]
 
     # Live rows and header for native agents (task 01a10322 stage 4): every
@@ -122,6 +124,13 @@ defmodule PlatformWeb.ControlCenterLive do
      # 01a285ef stage 2): nil, or %{phase: :choose | :pick_model |
      # :federated, agent: agent, ...}.
      |> assign(:character_connect, nil)
+     # Buying Burrow credits on the way to an agent (task 01a29583 stage 6): the card
+     # in the chooser, and news of credits for both the builder and the chooser.
+     |> assign(:returned?, params["credits"] == "returned")
+     |> assign(:asked_cloud?, false)
+     |> assign(:hosting_news, 0)
+     |> CreditsBuying.init(params, "/control")
+     |> hear_hosting()
      # Onboarding flow assigns
      |> assign(:show_onboarding_chooser, false)
      |> assign(:onboarding_flow, nil)
@@ -202,7 +211,34 @@ defmodule PlatformWeb.ControlCenterLive do
         assign_empty_panel(socket)
       end
 
-    {:noreply, maybe_open_connect(socket, params)}
+    {:noreply, socket |> maybe_open_connect(params) |> ask_cloud_on_arrival()}
+  end
+
+  # Credits may have been bought or switched on since the last poll. Asked once when
+  # the page arrives, whatever it opens, and again whenever the builder or the
+  # chooser opens after that (`ask_cloud/1`). The news comes as `:hosting_entitlement`.
+  defp ask_cloud_on_arrival(%{assigns: %{asked_cloud?: false}} = socket) do
+    if connected?(socket),
+      do: socket |> assign(:asked_cloud?, true) |> ask_cloud(),
+      else: socket
+  end
+
+  defp ask_cloud_on_arrival(socket), do: socket
+
+  defp ask_cloud(%{assigns: %{asked_cloud?: true}} = socket) do
+    if AgentUsage.hosting_state() != :self_hosted, do: CloudLink.refresh_async()
+    socket
+  end
+
+  defp ask_cloud(socket), do: socket
+
+  # `CreditsBuying` hears the news for an install admin; for anyone else, here.
+  defp hear_hosting(socket) do
+    if connected?(socket) and is_nil(socket.assigns.buying) and
+         AgentUsage.hosting_state() != :self_hosted,
+       do: GatewayRoute.subscribe()
+
+    socket
   end
 
   # `?connect=1` (task 01a285ef stage 3): Connect and Choose another way, from
@@ -216,7 +252,7 @@ defmodule PlatformWeb.ControlCenterLive do
 
     if is_nil(socket.assigns.character_connect) and match?(%Agent{}, agent) and
          StartState.of(agent) in [:unconnected, :startfail] and may_connect?(scope, agent, socket),
-       do: assign(socket, :character_connect, choose(socket, agent)),
+       do: socket |> ask_cloud() |> open_connect(agent),
        else: socket
   end
 
@@ -283,9 +319,50 @@ defmodule PlatformWeb.ControlCenterLive do
         _ = AgentHost.start_agent(agent)
         {:noreply, push_patch(socket, to: ~p"/control/#{agent.slug}")}
 
+      # Saved first, then off to buy. The chooser is what the purchase leads back to,
+      # and the browser's Back too: its address takes the builder's place in the
+      # history before the page leaves. With a payment under way, or credits just on,
+      # there is nothing to buy: the chooser says how it stands.
+      %{way: "credits"} ->
+        path = CharacterWays.chooser_path(agent)
+        view = CreditPurchases.view()
+
+        unless CreditPurchases.settling?(view.state) or view.credits_on?,
+          do: send(self(), {:buy_credits, path})
+
+        {:noreply, push_patch(socket, to: path, replace: true)}
+
       _none ->
         {:noreply, push_patch(socket, to: ~p"/control/#{agent.slug}")}
     end
+  end
+
+  def handle_info({:buy_credits, path}, socket),
+    do: {:noreply, redirect(socket, to: CreditsBuying.buy_href(path))}
+
+  # Credits are on, but the key that agents use them with didn't come in time.
+  def handle_info({:credits_key_late, ref}, socket) do
+    case socket.assigns.character_connect do
+      %{phase: :choose, pending: ^ref} = c ->
+        {:noreply, assign(socket, :character_connect, %{c | pending: :late})}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  # Credits, the payment or an invoice changed: what an open builder or chooser
+  # offers is read again; what was typed and chosen stays.
+  def handle_info(:hosting_entitlement, socket) do
+    if is_nil(socket.assigns.buying), do: GatewayRoute.reset_cache()
+    scope = Platform.Access.Scope.for_user(%{id: socket.assigns.current_user_id})
+
+    {:noreply,
+     socket
+     |> assign_create_permission(scope)
+     |> assign_start_rows()
+     |> update(:hosting_news, &(&1 + 1))
+     |> refresh_connect()}
   end
 
   def handle_info({:character_builder, {:error, reason}}, socket) do
@@ -309,8 +386,13 @@ defmodule PlatformWeb.ControlCenterLive do
 
   def handle_async(:character_models, result, socket) do
     case {socket.assigns.character_connect, result} do
-      {%{phase: :pick_model} = c, {:ok, %{} = picker}} ->
-        {:noreply, assign(socket, :character_connect, %{c | picker: picker})}
+      {%{phase: :pick_model, picker: old} = c, {:ok, %{} = picker}} ->
+        {:noreply,
+         assign(socket, :character_connect, %{c | picker: MeteredPicker.reread(picker, old)})}
+
+      # Read again under a list that is there: it stays.
+      {%{phase: :pick_model, picker: %{status: :ready}}, _failed} ->
+        {:noreply, socket}
 
       {%{phase: :pick_model, picker: %{} = picker} = c, _failed} ->
         {:noreply, assign(socket, :character_connect, %{c | picker: %{picker | status: :failed}})}
@@ -360,7 +442,7 @@ defmodule PlatformWeb.ControlCenterLive do
 
     Map.new(waiting, fn {agent, state} ->
       can? = state in [:unconnected, :startfail] and may_connect?(scope, agent, socket)
-      opts = CharacterWays.options(scope, agent)
+      opts = CharacterWays.options(scope, agent, socket.assigns[:store_app])
 
       {agent.id,
        %{
@@ -460,6 +542,8 @@ defmodule PlatformWeb.ControlCenterLive do
       buttons: NativeStatus.header_buttons(view, connected?, restarting?),
       # Login (stage 6): is an API key saved, and which step to show.
       key_set?: key_set?,
+      # Who pays: the question the start environment is built by (task 01a29eec).
+      credits?: NativeLogin.metered?(entry.agent),
       login_mode: login_mode,
       login_step: NativeLogin.step(entry.observed, key_set?, login_mode)
     }
@@ -561,6 +645,8 @@ defmodule PlatformWeb.ControlCenterLive do
     "character_connect_close" => :ui,
     "character_connect_submit" => :connect_character,
     "character_connect_model" => :connect_character,
+    "character_connect_model_pick" => :ui,
+    "character_connect_retry" => :ui,
     # Retry on a character agent that didn't start (task 01a285ef stage 3).
     # `StartState.retry/2` is the gate (`Access.Agents.manage?/2` on the
     # agent the param names), so a forged retry changes nothing.
@@ -1101,7 +1187,7 @@ defmodule PlatformWeb.ControlCenterLive do
 
   defp handle_control_event("character_connect_open", _params, socket) do
     case socket.assigns.selected_agent do
-      %Agent{} = agent -> {:noreply, assign(socket, :character_connect, choose(socket, agent))}
+      %Agent{} = agent -> {:noreply, socket |> ask_cloud() |> open_connect(agent)}
       _ -> {:noreply, socket}
     end
   end
@@ -1123,7 +1209,7 @@ defmodule PlatformWeb.ControlCenterLive do
   defp handle_control_event("character_connect_back", _params, socket) do
     case socket.assigns.character_connect do
       %{phase: :pick_model} = c ->
-        {:noreply, assign(socket, :character_connect, %{c | phase: :choose, picker: nil})}
+        {:noreply, put_connect(socket, choose(socket, c.agent))}
 
       _ ->
         {:noreply, assign(socket, :character_connect, nil)}
@@ -1151,18 +1237,7 @@ defmodule PlatformWeb.ControlCenterLive do
             {:noreply, socket}
 
           way == "metered" ->
-            admin? = Platform.Tenancy.root_admin?(%{id: socket.assigns.current_user_id})
-
-            {:noreply,
-             socket
-             |> assign(:character_connect, %{
-               c
-               | phase: :pick_model,
-                 way: way,
-                 refusal: nil,
-                 picker: MeteredPicker.loading(admin?)
-             })
-             |> start_async(:character_models, fn -> MeteredPicker.load(admin?) end)}
+            {:noreply, open_models(socket, c)}
 
           true ->
             connect_character(socket, agent, way, CharacterWays.to_way(way, nil))
@@ -1184,6 +1259,33 @@ defmodule PlatformWeb.ControlCenterLive do
           do: {:noreply, socket},
           else:
             connect_character(socket, agent, "metered", CharacterWays.to_way("metered", model))
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  # The models couldn't be loaded, or the key for them didn't come: ask again.
+  defp handle_control_event("character_connect_retry", _params, socket) do
+    case socket.assigns.character_connect do
+      %{phase: :pick_model} = c ->
+        {:noreply, open_models(socket, %{c | picker: nil})}
+
+      %{phase: :choose, pending: :late} = c ->
+        CloudLink.refresh_after_purchase()
+        {:noreply, put_connect(socket, %{c | pending: true})}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  # Kept, so that a list read again keeps it too.
+  defp handle_control_event("character_connect_model_pick", params, socket) do
+    case socket.assigns.character_connect do
+      %{phase: :pick_model, picker: %{} = picker} = c ->
+        picker = MeteredPicker.change(picker, params)
+        {:noreply, assign(socket, :character_connect, %{c | picker: picker})}
 
       _ ->
         {:noreply, socket}
@@ -1419,13 +1521,19 @@ defmodule PlatformWeb.ControlCenterLive do
         metered_picker={@metered_picker}
       />
 
-      <CharacterWays.connect_modal :if={@character_connect} connect={@character_connect} />
+      <CharacterWays.connect_modal
+        :if={@character_connect}
+        connect={@character_connect}
+        buying={@buying}
+      />
 
       <.live_component
         :if={@builder}
         module={CharacterBuilder}
         id="character-builder"
         current_user_id={@current_user_id}
+        store_app={@store_app}
+        news={@hosting_news}
         agents={@agents}
         step={@builder.step}
         cls={@builder.cls}
@@ -1815,6 +1923,7 @@ defmodule PlatformWeb.ControlCenterLive do
                 agent={@selected_agent}
                 can_manage?={@native_header.can_manage?}
                 key_set?={@native_header.key_set?}
+                credits?={@native_header.credits?}
                 step={@native_header.login_step}
                 mode={@native_header.login_mode}
                 connect_ai?={Burrow.burrow?(@selected_agent)}
@@ -1921,19 +2030,120 @@ defmodule PlatformWeb.ControlCenterLive do
 
   # ── Private: the way chooser (task 01a285ef stage 2) ──────────────
 
+  # `awaiting?`: credits are on their way, by a purchase from here or one that is
+  # settling. Then no other way is chosen for the person, and once the credits are
+  # there the model step opens by itself (`credits_here?/2`). Buying is the card's
+  # above the ways, not a way among them (`buy?`).
   defp choose(socket, %Agent{} = agent) do
-    opts = CharacterWays.options(socket.assigns.access_scope, agent)
+    scope = Platform.Access.Scope.for_user(%{id: socket.assigns.current_user_id})
+    opts = CharacterWays.options(scope, agent, socket.assigns[:store_app])
+    buying = socket.assigns.buying
+    settling? = buying != nil and CreditPurchases.settling?(buying.state)
+    ways = opts.ways -- ["credits"]
+    buy? = "credits" in opts.ways
+    pending? = buying != nil and ways != [] and AgentUsage.hosting_state() == :pending
+    awaiting? = buy? or pending? or settling?
 
     %{
       phase: :choose,
       agent: agent,
-      ways: opts.ways,
+      ways: ways,
+      buy?: buy?,
+      pending: if(pending? and not settling?, do: true),
+      awaiting?: awaiting?,
+      linked?: opts.linked?,
       stopped: opts.stopped,
-      way: List.first(opts.ways),
+      way: if(awaiting?, do: nil, else: List.first(ways)),
       picker: nil,
       refusal: nil
     }
   end
+
+  # Back from the purchase with the credits there already: straight to the models.
+  defp open_connect(socket, agent) do
+    connect = choose(socket, agent)
+    returned? = socket.assigns.returned?
+    socket = assign(socket, :returned?, false)
+
+    if returned? and credits_here?(socket, %{connect | awaiting?: true, way: nil}),
+      do: open_models(socket, connect),
+      else: put_connect(socket, connect)
+  end
+
+  # `pending`: nil, a reference while the key is awaited (`{:credits_key_late, ref}`
+  # comes when it took too long), then `:late`.
+  defp put_connect(socket, %{pending: true} = connect) do
+    ref = make_ref()
+    wait = Application.get_env(:platform, :credits_key_wait_ms, 30_000)
+    Process.send_after(self(), {:credits_key_late, ref}, wait)
+    assign(socket, :character_connect, %{connect | pending: ref})
+  end
+
+  defp put_connect(socket, connect), do: assign(socket, :character_connect, connect)
+
+  defp credits_here?(%{assigns: %{buying: %{state: :buy}}}, connect),
+    do: connect.awaiting? and is_nil(connect.way) and "metered" in connect.ways
+
+  defp credits_here?(_socket, _connect), do: false
+
+  defp open_models(socket, connect) do
+    user_id = socket.assigns.current_user_id
+    admin? = Platform.Tenancy.root_admin?(%{id: user_id})
+    credits? = CreditPurchases.offer_buy?(user_id, socket.assigns[:store_app])
+
+    picker =
+      case connect.picker do
+        %{status: :ready} = picker -> picker
+        _none -> MeteredPicker.loading(admin?, credits?)
+      end
+
+    socket
+    |> assign(:character_connect, %{
+      connect
+      | phase: :pick_model,
+        way: "metered",
+        refusal: nil,
+        picker: picker
+    })
+    |> start_async(:character_models, fn -> MeteredPicker.load(admin?, credits?) end)
+  end
+
+  # What the open chooser offers, after news. A way the person picked stays while it
+  # is offered, and so does having picked none while credits are on their way.
+  defp refresh_connect(%{assigns: %{character_connect: %{phase: phase} = held}} = socket)
+       when phase in [:choose, :pick_model] do
+    now = choose(socket, held.agent)
+
+    cond do
+      phase == :pick_model and "metered" in now.ways ->
+        open_models(socket, held)
+
+      phase == :pick_model ->
+        put_connect(socket, now)
+
+      true ->
+        way =
+          cond do
+            held.way in now.ways -> held.way
+            held.awaiting? and is_nil(held.way) -> nil
+            true -> now.way
+          end
+
+        next = %{
+          now
+          | way: way,
+            awaiting?: held.awaiting? or now.awaiting?,
+            pending: now.pending && (held.pending || true),
+            refusal: held.refusal
+        }
+
+        if credits_here?(socket, next),
+          do: open_models(socket, next),
+          else: put_connect(socket, next)
+    end
+  end
+
+  defp refresh_connect(socket), do: socket
 
   # A saved character with nothing behind it (B-unconnected): built in the
   # builder, never given a runtime.
@@ -1957,7 +2167,7 @@ defmodule PlatformWeb.ControlCenterLive do
         {:noreply, assign(socket, :character_connect, federated(agent, runtime, token))}
 
       {:ok, %{agent: agent}} when way_id == "install" ->
-        _ = AgentHost.start_agent(agent)
+        _ = start_connected(agent)
 
         {:noreply,
          socket
@@ -1965,7 +2175,7 @@ defmodule PlatformWeb.ControlCenterLive do
          |> push_navigate(to: ~p"/control/#{agent.slug}/claude-login")}
 
       {:ok, %{agent: agent}} ->
-        _ = AgentHost.start_agent(agent)
+        _ = start_connected(agent)
 
         {:noreply,
          socket
@@ -1980,6 +2190,17 @@ defmodule PlatformWeb.ControlCenterLive do
 
       {:error, reason} ->
         {:noreply, refuse(socket, "Couldn't connect #{agent.name} (#{inspect(reason)}).")}
+    end
+  end
+
+  # `AgentHost.start_agent/1` sends nothing to an agent the host reports as
+  # anything but stopped, and "Choose another way" is offered on one that did
+  # not start. Its process has the old way's environment, so replace it (task
+  # 01a29eec).
+  defp start_connected(agent) do
+    case AgentHost.status(agent) do
+      %{state: state} when state != :stopped -> AgentHost.restart_agent(agent)
+      _stopped_or_unknown -> AgentHost.start_agent(agent)
     end
   end
 
@@ -2011,7 +2232,7 @@ defmodule PlatformWeb.ControlCenterLive do
 
     if CharacterWays.builder_noway?(scope),
       do: socket,
-      else: do_open_builder(socket, scope, opts)
+      else: socket |> ask_cloud() |> do_open_builder(scope, opts)
   end
 
   defp do_open_builder(socket, scope, opts) do

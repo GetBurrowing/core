@@ -9,13 +9,19 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
 
   | Install                          | Ways, in preselection order        |
   |----------------------------------|------------------------------------|
-  | hosted, agent credits on         | `metered`, `federate`              |
-  | hosted, agent credits off        | `install` (sign in with Claude)    |
+  | hosted, credits on               | `metered`, `install`, `federate`   |
+  | hosted, credits off              | `credits`, `install`               |
   | hosted, usage suspended          | none; the stopped row              |
   | self-hosted, agent host connected| `install`, `federate`              |
   | self-hosted, no agent host       | `federate`                         |
 
-  `install` and `metered` need the agent host connected
+  `credits` (buy credits first, task 01a29583 stage 6) is offered only to whom
+  `Platform.Hosting.CreditPurchases.offer_buy?/2` lets buy; while an unpaid invoice
+  is what stands in the way, such a person gets the stopped row beside `install`.
+  On a hosted install `install` is "Run it on a subscription": both of its ways run
+  here, so where doesn't tell them apart.
+
+  `install`, `metered` and `credits` need the agent host connected
   (`Platform.AgentHost.connected?/0`); without it they are not offered.
   Core has no desktop connect flow, so there is no desktop row. The
   install kind is `Platform.Hosting.AgentUsage.hosting_state/0`; `:pending`
@@ -35,37 +41,54 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   """
   use Phoenix.Component
 
+  alias Phoenix.LiveView.JS
+
   import PlatformWeb.AgentPortrait, only: [agent_portrait: 1]
 
   alias Platform.Access.Agents, as: AccessAgents
   alias Platform.Access.Scope
   alias Platform.AgentHost
-  alias Platform.Hosting.AgentUsage
+  alias Platform.Hosting.{AgentUsage, CreditPurchases}
   alias PlatformWeb.AgentUsageCopy, as: Copy
+  alias PlatformWeb.Components.CreditsCard
   alias PlatformWeb.ControlCenter.MeteredPicker
+  alias PlatformWeb.CreditsBuying
 
   @type way :: String.t()
 
   @doc """
   The ways open to `scope` on this install: `%{ways: [way], stopped:
-  nil | %{line: text, action: nil | %{label, href}}, admin?: boolean,
-  may_add?: boolean}`. `admin?` is `Access.Agents.may_create_ownerless?/1`
-  (who may "Save for later").
+  nil | %{name: text, line: text, action: nil | %{label, href}}, admin?: boolean,
+  may_add?: boolean, linked?: boolean}`. `admin?` is
+  `Access.Agents.may_create_ownerless?/1` (who may "Save for later"); `linked?`
+  picks the names of the ways. `store_app`: where the page runs, as for
+  `CreditPurchases.offer_buy?/2`.
   """
-  @spec options(Scope.t(), Platform.Agents.Agent.t() | nil) :: map()
-  def options(scope, agent \\ nil)
+  @spec options(Scope.t(), Platform.Agents.Agent.t() | nil, boolean() | nil) :: map()
+  def options(scope, agent \\ nil, store_app \\ nil)
 
-  def options(%Scope{} = scope, agent) do
+  def options(%Scope{} = scope, agent, store_app) do
     admin? = AccessAgents.may_create_ownerless?(scope)
     may_add? = may_open?(scope, agent)
-    {ways, stopped?} = ways_for(AgentUsage.hosting_state(), AgentHost.connected?())
-    {ways, stopped?} = native_ways(scope, agent, ways, stopped?)
+    kind = AgentUsage.hosting_state()
+    host? = AgentHost.connected?()
+    off? = kind in [:credits_off, :pending]
+    user_id = scope.actor && scope.actor.id
+    buy? = off? and host? and CreditPurchases.offer_buy?(user_id, store_app)
+
+    invoice? =
+      off? and host? and CreditPurchases.view().suspended? and
+        CreditPurchases.may_buy?(user_id)
+
+    {ways, stopped?} = ways_for(kind, host?, buy?)
+    {ways, stopped?} = native_ways(scope, agent, ways, stopped? or invoice?)
 
     %{
       ways: if(may_add?, do: ways, else: []),
-      stopped: if(may_add? and stopped?, do: stopped_line(admin?), else: nil),
+      stopped: if(may_add? and stopped?, do: stopped_line(kind, admin?), else: nil),
       admin?: admin?,
-      may_add?: may_add?
+      may_add?: may_add?,
+      linked?: kind != :self_hosted
     }
   end
 
@@ -85,7 +108,7 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   defp native_ways(scope, _agent, ways, stopped?) do
     if AccessAgents.may_add?(scope),
       do: {ways, stopped?},
-      else: {Enum.reject(ways, &(&1 in ["install", "metered"])), false}
+      else: {Enum.reject(ways, &(&1 in ["credits", "install", "metered"])), false}
   end
 
   @doc """
@@ -108,54 +131,84 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   def noway_entry_line,
     do: "No way to run a new agent is open to you right now. Ask an admin to set one up."
 
-  @doc "The ways an install kind offers, and whether its install-run way is stopped."
-  @spec ways_for(atom(), boolean()) :: {[way()], boolean()}
-  def ways_for(:on, host?), do: {if(host?, do: ["metered"], else: []) ++ ["federate"], false}
-  def ways_for(:suspended, _host?), do: {[], true}
+  @doc """
+  The ways an install kind offers, and whether its install-run way is stopped.
+  `buy?`: whether credits may be bought here.
+  """
+  @spec ways_for(atom(), boolean(), boolean()) :: {[way()], boolean()}
+  def ways_for(:on, true, _buy?), do: {["metered", "install", "federate"], false}
+  def ways_for(:on, false, _buy?), do: {["federate"], false}
+  def ways_for(:suspended, _host?, _buy?), do: {[], true}
 
-  def ways_for(kind, host?) when kind in [:credits_off, :pending],
-    do: {if(host?, do: ["install"], else: []), false}
+  def ways_for(kind, true, buy?) when kind in [:credits_off, :pending],
+    do: {if(buy?, do: ["credits"], else: []) ++ ["install"], false}
 
-  def ways_for(_self_hosted, true), do: {["install", "federate"], false}
-  def ways_for(_self_hosted, false), do: {["federate"], false}
+  def ways_for(kind, false, _buy?) when kind in [:credits_off, :pending], do: {[], false}
+
+  def ways_for(_self_hosted, true, _buy?), do: {["install", "federate"], false}
+  def ways_for(_self_hosted, false, _buy?), do: {["federate"], false}
 
   # 01a22e24's stop line for this role. Suspension is the only stop known
   # without asking the gateway; the picker reads the balance's own stops.
-  defp stopped_line(true) do
-    {text, _action} = Copy.panel_stop(:unavailable, nil, true)
-    %{line: text, action: %{label: Copy.action_label(:pay_invoice), href: "/admin#agent-usage"}}
+  defp stopped_line(:suspended, true) do
+    %{
+      name: way_name("install"),
+      line: invoice_line(),
+      action: %{label: Copy.action_label(:pay_invoice), href: "/admin#agent-usage"}
+    }
   end
 
-  defp stopped_line(false),
-    do: %{line: Copy.stopped_line(:suspended, :unavailable, :member), action: nil}
+  # Where buying would be. No button: there is nowhere in Burrow to pay an invoice.
+  defp stopped_line(_credits_off, true),
+    do: %{name: way_name("credits"), line: invoice_line(), action: nil}
 
-  @doc "The `Character.create/3` way of a way id (`\"metered\"` needs its model)."
+  defp stopped_line(_kind, false),
+    do: %{
+      name: way_name("install"),
+      line: Copy.stopped_line(:suspended, :unavailable, :member),
+      action: nil
+    }
+
+  defp invoice_line, do: :unavailable |> Copy.panel_stop(nil, true) |> elem(0)
+
+  @doc """
+  The `Character.create/3` way of a way id (`"metered"` needs its model).
+  `"credits"` saves the character without a runtime: it gets one after the purchase.
+  """
   @spec to_way(String.t(), String.t() | nil) :: term()
   def to_way("install", _model), do: :native
   def to_way("federate", _model), do: :federate
-  def to_way("none", _model), do: :none
+  def to_way(w, _model) when w in ["none", "credits"], do: :none
 
   def to_way("metered", model) when is_binary(model) and model != "",
     do: {:native, :metered, model}
 
   def to_way(_, _), do: :invalid
 
-  @doc "A way's name."
-  def way_name(w) when w in ["install", "metered"], do: "Run it on this install"
-  def way_name("federate"), do: "Connect an agent you run"
+  @doc "A way's name; `linked?` on an install linked to Burrow Cloud."
+  def way_name(way, linked? \\ false)
+  def way_name(w, _linked?) when w in ["credits", "metered"], do: "Run it on Burrow credits"
+  def way_name("install", true), do: "Run it on a subscription"
+  def way_name("install", false), do: "Run it on this install"
+  def way_name("federate", _linked?), do: "Connect an agent you run"
 
   @doc "The line under a way."
   def way_line("install", name), do: "Sign in with Claude next. #{name} uses your subscription."
 
-  def way_line("metered", name),
-    do: "Pick a model next. #{name} uses this install's agent credits."
+  def way_line("credits", name), do: "Buy credits next, then pick a model for #{name}."
+
+  def way_line("metered", name), do: "Pick a model next. " <> credits_line(name)
 
   def way_line("federate", name),
     do:
       "For an agent already running on your computer or server. It takes #{name}'s name and face."
 
+  @doc "Who pays for an agent on credits; the agent's page says it too."
+  def credits_line(name), do: "#{name} uses Burrow credits."
+
   @doc "The final button's label for the selected way (nil: Save for later)."
   def button_label("install", _name), do: "Next: sign in"
+  def button_label("credits", _name), do: "Next: buy credits"
   def button_label("metered", _name), do: "Next: pick a model"
   def button_label("federate", _name), do: "Next: connect your agent"
   def button_label(_none, name), do: "Save #{name} for later"
@@ -204,6 +257,7 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
     ~H"""
     <div
       id={@id}
+      tabindex="-1"
       data-role="character-strip"
       class="flex items-center gap-3 rounded-box bg-base-200 px-4 py-3 text-base-content"
     >
@@ -233,6 +287,7 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   attr :ways, :list, required: true
   attr :selected, :string, default: nil
   attr :stopped, :map, default: nil
+  attr :linked?, :boolean, default: false
 
   def fieldset(assigns) do
     ~H"""
@@ -249,7 +304,7 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
           class="radio radio-primary radio-sm mt-1 shrink-0"
         />
         <label for={"#{@id}-#{w}"} class="min-w-0 flex-1 cursor-pointer">
-          <span class="block font-medium">{way_name(w)}</span>
+          <span class="block font-medium">{way_name(w, @linked?)}</span>
           <span id={"#{@id}-#{w}-line"} class="block text-sm">{way_line(w, @name)}</span>
         </label>
       </div>
@@ -265,7 +320,7 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
           class="radio radio-sm mt-1 shrink-0"
         />
         <label for={"#{@id}-stopped"} class="min-w-0 flex-1">
-          <span class="block font-medium">Run it on this install</span>
+          <span class="block font-medium">{@stopped.name}</span>
           <span id={"#{@id}-stopped-line"} class="block text-sm">{@stopped.line}</span>
         </label>
         <.link
@@ -282,38 +337,23 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   end
 
   @doc """
-  The metered model step: the gateway's offer as one radio set
-  (`native[model]`), then the picker's blocked line if any.
+  The metered model step: the gateway's offer (`MeteredPicker.model_list/1`,
+  field `model`), then the picker's blocked line if any, and Retry where the models
+  couldn't be loaded (`retry` is its event, `target` its component).
   """
   attr :id, :string, required: true
   attr :picker, :map, required: true
+  attr :retry, :string, required: true
+  attr :target, :any, default: nil
 
   def model_choices(assigns) do
     assigns = assign(assigns, :blocked, MeteredPicker.blocked_reason(assigns.picker))
 
     ~H"""
-    <fieldset id={@id} data-role="character-models" class="space-y-1 text-left text-base-content">
-      <legend class="mb-1 text-base font-semibold">Model</legend>
-      <p :if={@picker.status == :loading} class="text-sm">Loading models…</p>
-      <div
-        :for={m <- (@picker.status == :ready && @picker.models) || []}
-        class="flex items-start gap-3 py-1.5"
-      >
-        <input
-          type="radio"
-          name="model"
-          value={m["model"]}
-          id={"#{@id}-#{m["model"]}"}
-          checked={m["model"] == @picker.selected}
-          class="radio radio-primary radio-sm mt-1 shrink-0"
-        />
-        <label for={"#{@id}-#{m["model"]}"} class="min-w-0 flex-1 cursor-pointer">
-          <span class="block font-medium">{MeteredPicker.display_name(m)}</span>
-          <span :if={MeteredPicker.card_price_hint(m)} class="block text-sm">
-            {MeteredPicker.card_price_hint(m)}
-          </span>
-        </label>
-      </div>
+    <div data-role="character-models" class="space-y-1 text-left text-base-content">
+      <MeteredPicker.model_list id={@id} name="model" picker={@picker}>
+        <p :if={@picker.status == :loading} class="text-sm">Loading models…</p>
+      </MeteredPicker.model_list>
       <p
         :if={@blocked && @picker.status != :loading}
         id={"#{@id}-blocked"}
@@ -321,8 +361,33 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
         role="status"
       >
         {@blocked}
+        <MeteredPicker.add_credits picker={@picker} />
       </p>
-    </fieldset>
+      <.retry
+        :if={@picker.status == :failed}
+        id={"#{@id}-retry"}
+        event={@retry}
+        target={@target}
+      />
+    </div>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :event, :string, required: true
+  attr :target, :any, default: nil
+
+  defp retry(assigns) do
+    ~H"""
+    <button
+      id={@id}
+      type="button"
+      phx-click={@event}
+      phx-target={@target}
+      class="btn btn-outline min-h-11"
+    >
+      Retry
+    </button>
     """
   end
 
@@ -398,8 +463,13 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   The way chooser and its connect screens for a saved agent (B-choose),
   as a modal over the Control Center: `connect` is `%{phase: :choose |
   :pick_model | :federated, agent, ...}`.
+
+  `buying` (`PlatformWeb.CreditsBuying`) puts the credits card above the ways: here
+  it is how to buy, so there is no `credits` way beside it, and it says how a payment
+  is going.
   """
   attr :connect, :map, required: true
+  attr :buying, :map, default: nil
 
   def connect_modal(assigns) do
     ~H"""
@@ -428,11 +498,18 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
           <% :pick_model -> %>
             <form
               id="character-connect-model-form"
+              phx-change="character_connect_model_pick"
               phx-submit="character_connect_model"
-              class="space-y-4"
+              tabindex="-1"
+              phx-mounted={JS.focus()}
+              class="space-y-4 outline-none"
             >
               <.strip id="character-connect-strip" name={@connect.agent.name} agent={@connect.agent} />
-              <.model_choices id="character-connect-models" picker={@connect.picker} />
+              <.model_choices
+                id="character-connect-models"
+                picker={@connect.picker}
+                retry="character_connect_retry"
+              />
               <div class="flex flex-wrap items-center justify-end gap-2">
                 <button
                   id="character-connect-back"
@@ -463,6 +540,25 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
               <p :if={@connect.refusal} id="character-connect-refusal" role="alert" class="text-sm">
                 {@connect.refusal}
               </p>
+              <CreditsCard.card
+                id="character-credits"
+                buying={card_buying(@buying, @connect)}
+                heading="h3"
+                add?={false}
+                focus="character-connect-strip"
+                class="rounded-box border border-edge bg-base-100 p-4"
+              />
+              <%!-- Credits are on, their key isn't here yet. --%>
+              <div :if={@connect.pending} id="character-connect-pending" class="space-y-2">
+                <p role="status" class="text-sm text-base-content">
+                  {if @connect.pending == :late, do: "Couldn't load models.", else: "Loading models…"}
+                </p>
+                <.retry
+                  :if={@connect.pending == :late}
+                  id="character-connect-pending-retry"
+                  event="character_connect_retry"
+                />
+              </div>
               <.fieldset
                 :if={@connect.ways != [] or @connect.stopped}
                 id="character-connect-ways"
@@ -470,6 +566,7 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
                 ways={@connect.ways}
                 selected={@connect.way}
                 stopped={@connect.stopped}
+                linked?={@connect.linked?}
               />
               <p
                 :if={@connect.ways == [] and is_nil(@connect.stopped)}
@@ -502,6 +599,21 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
     </div>
     """
   end
+
+  # Buying is offered here where the `credits` way would be, and the way back from it
+  # is this agent's chooser.
+  defp card_buying(nil, _connect), do: nil
+
+  defp card_buying(buying, %{agent: agent, buy?: buy?}) do
+    %{
+      buying
+      | href: CreditsBuying.buy_href(chooser_path(agent)),
+        offer?: if(buying.credits_on?, do: buying.offer?, else: buy?)
+    }
+  end
+
+  @doc "The address of a saved agent's way chooser."
+  def chooser_path(agent), do: "/control/#{agent.slug}?connect=1"
 
   @doc """
   The Not connected yet row on a saved character's detail (B-unconnected):

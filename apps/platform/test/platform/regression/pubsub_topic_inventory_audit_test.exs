@@ -316,6 +316,12 @@ defmodule Platform.Regression.PubSubTopicInventoryAuditTest do
     # atom or `{:agent, agent_id}`: an id, never a token or a log line.
     # Receivers re-read observed state through `Platform.AgentHost.status/1`.
     {"agent_host:status", :global},
+    # Task 01a29583 stage 4. Payload is the bare atom `:hosting_entitlement`.
+    # The subscribers are an install admin's Agent usage panel and usage page,
+    # which read `Platform.Hosting.GatewayRoute.entitlement/0` again. A
+    # non-member learns only that the install's credits, or its latest credit
+    # purchase, changed at that moment.
+    {"hosting:entitlement", :global},
     {"mail:inbound", :global},
     # Task 01a155a6 stage 3. Platform.Role.Relay broadcasts a web node's
     # telemetry here as {:role_relay, event, measurements, metadata}: the
