@@ -397,7 +397,9 @@ defmodule PlatformWeb.Components.Meetings.ServiceNoticeTest do
     end
 
     defp lead(state, role, recording \\ false) do
-      [n | _] = ServiceNotice.notices(state, role: role, recording: recording)
+      [n | _] =
+        ServiceNotice.notices(state, role: role, recording: recording, offer_credits: true)
+
       n
     end
 
@@ -505,12 +507,21 @@ defmodule PlatformWeb.Components.Meetings.ServiceNoticeTest do
     end
 
     test "the strap renders an admin's action as a new-tab link to the panel" do
-      [n] = ServiceNotice.notices(refused(:out_of_credits, %{}), role: :admin)
+      [n] =
+        ServiceNotice.notices(refused(:out_of_credits, %{}), role: :admin, offer_credits: true)
+
       html = render_component(&ServiceNotice.strap/1, id: "s", notices: [n])
       assert html =~ ~s(href="/admin#agent-usage")
       assert html =~ ~s(target="_blank")
       assert html =~ "Add credits"
       refute html =~ ~s(phx-value-action="retry")
+
+      # Where buying isn't offered (a phone app) the line stands alone.
+      [bare] = ServiceNotice.notices(refused(:out_of_credits, %{}), role: :admin)
+      assert bare.text == n.text
+      assert {bare.action, bare.href} == {nil, nil}
+      html = render_component(&ServiceNotice.strap/1, id: "s", notices: [bare])
+      refute html =~ "Add credits"
 
       [m] = ServiceNotice.notices(refused(:out_of_credits, %{}), role: :member)
       html = render_component(&ServiceNotice.strap/1, id: "s", notices: [m])

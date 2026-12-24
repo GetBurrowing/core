@@ -168,21 +168,6 @@ defmodule PlatformWeb.AgentUsageCopyTest do
   end
 
   describe "credits, the ceiling and the warnings" do
-    test "Add credits: the owner buys on the install-status page" do
-      owner_line =
-        "The install's owner adds credits on the install-status page; the link is in the " <>
-          "email they got when the install was set up."
-
-      assert Copy.add_credits_line() == owner_line
-      refute Copy.add_credits_line() =~ "Acme Hosting"
-
-      Application.put_env(:platform, :agent_credits_contact, "help@example.test")
-      assert Copy.add_credits_line() == owner_line <> " Questions: help@example.test."
-
-      Application.put_env(:platform, :agent_credits_contact, "")
-      assert Copy.add_credits_line() == owner_line
-    end
-
     test "the ceiling line, verbatim" do
       assert Copy.ceiling_line(%{"ceiling_millicredits" => 50_000}) ==
                "Your limit is at the ceiling of 50 credits set by the install's owner. Ask the owner to raise it " <>
@@ -337,11 +322,10 @@ defmodule PlatformWeb.AgentUsageCopyTest do
 
     rest = [
       Copy.credits_off_lines(),
-      Copy.add_credits_line(),
       Copy.ceiling_ask(),
       Copy.strap(%{@postpaid | "used_pct" => 91}),
       Enum.map([:prepaid, :postpaid, :unknown], &Copy.unavailable_line/1),
-      Enum.map([:add_credits, :pay_invoice, :update_card], &Copy.contact_line/1),
+      Enum.map([:pay_invoice, :update_card], &Copy.contact_line/1),
       Enum.map([:raise_limit, :add_credits, :pay_invoice, :update_card], &Copy.action_label/1),
       for(usage <- [@postpaid, at_ceiling, %{}], do: Copy.ceiling_line(usage)),
       for(pct <- [50, 90], usage <- [@postpaid, at_ceiling, %{}], do: Copy.notice(pct, usage)),

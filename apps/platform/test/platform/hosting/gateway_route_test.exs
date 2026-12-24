@@ -237,4 +237,82 @@ defmodule Platform.Hosting.GatewayRouteTest do
       assert GatewayRoute.current() == {:gateway, @gateway}
     end
   end
+
+  describe "the latest credit purchase and support (task 01a29583 stage 4)" do
+    defp told(purchase, contact \\ nil) do
+      true
+      |> link()
+      |> Map.merge(%{"credit_purchase" => purchase, "support_contact" => contact})
+      |> GatewayRoute.apply_link()
+    end
+
+    defp purchase(state, age \\ 5, id \\ "p1"),
+      do: %{"id" => id, "state" => state, "age_seconds" => age, "amount" => 1}
+
+    test "kept across a restart, with the moment it entered its state" do
+      told(purchase("confirming", 20))
+      GatewayRoute.reset_cache()
+
+      assert %{id: "p1", state: :confirming, since: since} = GatewayRoute.credit_purchase()
+      assert DateTime.diff(DateTime.utc_now(), since) in 20..22
+
+      # The same state again, whatever its age now: the same moment.
+      told(purchase("confirming", 0))
+      assert GatewayRoute.credit_purchase().since == since
+
+      told(purchase("credited", 0))
+      assert GatewayRoute.credit_purchase().since != since
+
+      told(nil)
+      assert GatewayRoute.credit_purchase() == nil
+    end
+
+    test "a state nobody here knows is no purchase" do
+      told(purchase("a_state_from_the_future"))
+      assert GatewayRoute.credit_purchase() == nil
+    end
+
+    # T9. Mutant: broadcast on every answer -> red.
+    test "one message per change, none for a repeated answer" do
+      :ok = GatewayRoute.subscribe()
+
+      told(purchase("open"))
+      assert_received :hosting_entitlement
+      told(purchase("open", 60))
+      told(purchase("open", 120), "mailto:help@example.test")
+      refute_received :hosting_entitlement
+
+      told(purchase("confirming"))
+      assert_received :hosting_entitlement
+      told(purchase("confirming", 5, "p2"))
+      assert_received :hosting_entitlement
+      refute_received :hosting_entitlement
+
+      GatewayRoute.apply_link(%{link(true) | "ai_usage_suspended" => true})
+      assert_received :hosting_entitlement
+      refute_received :hosting_entitlement
+      GatewayRoute.apply_link(link(false))
+      assert_received :hosting_entitlement
+      GatewayRoute.apply_link(link(false))
+      refute_received :hosting_entitlement
+    end
+
+    # T16. Mutant: any address kept -> red.
+    test "only a mail or https address is kept as the way to support" do
+      for {told, kept} <- [
+            {"mailto:help@example.test", "mailto:help@example.test"},
+            {"https://help.example.test/a", "https://help.example.test/a"},
+            {"javascript:alert(1)", nil},
+            {"http://help.example.test", nil},
+            {" https://help.example.test", nil},
+            {"help@example.test", nil},
+            {"mailto:", nil},
+            {7, nil},
+            {nil, nil}
+          ] do
+        told(nil, told)
+        assert {told, GatewayRoute.entitlement().support_contact} == {told, kept}
+      end
+    end
+  end
 end

@@ -319,7 +319,6 @@ defmodule PlatformWeb.AdminAgentUsageTest do
                "To pay the invoice, contact"
 
       refute has_element?(view, "[data-role=agent-usage-raise-limit]")
-      refute has_element?(view, "[data-role=agent-usage-contact]")
     end
 
     test "a standing out_of_credits refusal reads as out of Burrow credits", %{admin: admin} do
@@ -337,32 +336,8 @@ defmodule PlatformWeb.AdminAgentUsageTest do
       assert view |> element("[data-role=agent-usage-stopped]") |> render() =~
                "Out of Burrow credits. Agents and transcription are stopped until credits are added."
 
-      assert has_element?(view, "[data-role=agent-usage-contact]")
-
-      assert view |> element("[data-role=agent-usage-contact]") |> render() =~
-               "The install&#39;s owner adds credits on the install-status page; the link is " <>
-                 "in the email they got when the install was set up."
-
-      refute view |> element("[data-role=agent-usage-contact]") |> render() =~ "Questions:"
-    end
-
-    test "out of credits with a contact configured adds the Questions sentence",
-         %{admin: admin} do
-      Application.put_env(:platform, :agent_credits_contact, "help@example.test")
-      on_exit(fn -> Application.delete_env(:platform, :agent_credits_contact) end)
-
-      state =
-        link!(
-          %{refusal: %{code: :out_of_credits, action: "buy_agent_credits", notice: nil}},
-          @postpaid
-        )
-
-      gateway!(state, @postpaid)
-      {:ok, view, _html} = live(authed(admin), "/admin")
-      contact = view |> element("[data-role=agent-usage-contact]") |> render()
-      assert contact =~ "adds credits on the install-status page"
-      assert contact =~ "Questions: help@example.test."
-      refute contact =~ "To add credits, contact"
+      # What to do about it: credits_buying_test.exs.
+      refute render(view) =~ "install-status page"
     end
 
     test "the dictation cap: the proposed line, owner-raised", %{admin: admin} do
@@ -472,10 +447,6 @@ defmodule PlatformWeb.AdminAgentUsageTest do
       assert caption =~ ~r/Updated \d\d:\d\d/
       assert caption =~ "text-secondary"
       refute caption =~ "text-subtle"
-
-      contact = view |> element("[data-role=agent-usage-contact]") |> render()
-      assert contact =~ "text-secondary"
-      refute contact =~ "text-subtle"
 
       state = link!(%{billing_mode: "postpaid"}, @postpaid)
       gateway!(state, @postpaid)

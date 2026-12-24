@@ -247,7 +247,9 @@ defmodule Platform.Hosting.AgentUsageTest do
                agent_credits: true,
                ai_usage_suspended: false,
                token_held: true,
-               billing_mode: "prepaid"
+               billing_mode: "prepaid",
+               credit_purchase: nil,
+               support_contact: nil
              }
 
       {:ok, _} =

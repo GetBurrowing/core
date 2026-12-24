@@ -79,7 +79,7 @@ defmodule PlatformWeb.ControlCenter.ModelListLiveTest do
     Enum.reverse(claudes ++ gpts)
   end
 
-  defp offer!(models) do
+  defp offer!(models, credits_left \\ 18_200) do
     link!()
 
     Req.Test.stub(AgentUsage, fn conn ->
@@ -88,7 +88,7 @@ defmodule PlatformWeb.ControlCenter.ModelListLiveTest do
           Req.Test.json(conn, %{"models" => models})
 
         "/api/gateway/v1/balance" ->
-          Req.Test.json(conn, %{"mode" => "prepaid", "balance_millicredits" => 18_200})
+          Req.Test.json(conn, %{"mode" => "prepaid", "balance_millicredits" => credits_left})
 
         "/api/gateway/v1/usage" ->
           Req.Test.json(conn, %{"by_agent" => []})
@@ -99,8 +99,11 @@ defmodule PlatformWeb.ControlCenter.ModelListLiveTest do
   end
 
   # Opens `surface`'s model step; answers {the form's selector, the list's}.
-  defp open(:dialog, user) do
-    view = control(user, "/control")
+  # `store_app`: whether the page says it runs in a phone app.
+  defp open(surface, user, store_app \\ nil)
+
+  defp open(:dialog, user, store_app) do
+    view = control(user, "/control", store_app)
     view |> element("#add-agent-btn-sidebar") |> render_click()
     view |> element("#ba-advanced") |> render_click()
     view |> element("#choose-native") |> render_click()
@@ -108,8 +111,8 @@ defmodule PlatformWeb.ControlCenter.ModelListLiveTest do
     {view, "#native-agent-form", "#metered-model"}
   end
 
-  defp open(:builder, user) do
-    view = control(user, "/control?create=1&step=name")
+  defp open(:builder, user, store_app) do
+    view = control(user, "/control?create=1&step=name", store_app)
     view |> form("#ba-name-form") |> render_change(%{"n" => "Wren #{unique()}"})
     for _ <- 1..5, do: view |> element("#ba-next") |> render_click()
     view |> form("#ba-life-form", %{"way" => "metered"}) |> render_submit()
@@ -117,20 +120,23 @@ defmodule PlatformWeb.ControlCenter.ModelListLiveTest do
     {view, "#ba-models", "#ba-model-list"}
   end
 
-  defp open(:connect, user) do
+  defp open(:connect, user, store_app) do
     {:ok, %{agent: agent}} =
       Character.create(%{Character.new("scout") | n: "Wren #{unique()}"}, user)
 
-    view = control(user, "/control/#{agent.slug}")
+    view = control(user, "/control/#{agent.slug}", store_app)
     view |> element("#character-connect-open") |> render_click()
     view |> form("#character-connect-form", %{"way" => "metered"}) |> render_submit()
     _ = render_async(view)
     {view, "#character-connect-model-form", "#character-connect-models"}
   end
 
-  defp control(user, path) do
+  defp control(user, path, store_app) do
     {:ok, view, _html} =
-      live(init_test_session(build_conn(), current_user_id: user.id), path)
+      build_conn()
+      |> init_test_session(current_user_id: user.id)
+      |> put_connect_params(%{"store_app" => store_app})
+      |> live(path)
 
     view
   end
@@ -196,6 +202,23 @@ defmodule PlatformWeb.ControlCenter.ModelListLiveTest do
       assert texts(view, "#{list} [data-role=group-heading]") == headings, at
       assert values(view, "#{list} input[type=radio]") == order, at
       assert values(view, "#{list} input[type=radio][checked]") == [default], at
+    end
+  end
+
+  # Task 01a29583 stage 4. Mutant: a surface that doesn't ask offer_buy? -> red.
+  test "out of credits: Add credits opens the panel, except in a phone app", %{admin: admin} do
+    offer!(eight("claude-a"), 0)
+
+    for surface <- @surfaces do
+      {view, form, _list} = open(surface, admin, false)
+      link = view |> element("#{form} [data-role=picker-add-credits]") |> render()
+      assert link =~ "Add credits"
+      assert link =~ ~s(href="/admin#agent-usage")
+
+      {view, form, _list} = open(surface, admin, true)
+      html = view |> element(form) |> render()
+      assert html =~ "Out of Burrow credits.", inspect(surface)
+      refute html =~ "Add credits", inspect(surface)
     end
   end
 

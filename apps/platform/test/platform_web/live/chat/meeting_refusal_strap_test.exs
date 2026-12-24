@@ -165,13 +165,20 @@ defmodule PlatformWeb.ChatLive.MeetingRefusalStrapTest do
 
   test "an empty agent pool: an admin reads out of Burrow credits; recovery is back",
        %{conn: conn, path: path} do
-    view = join!(admin_conn(conn), path)
+    view = conn |> admin_conn() |> put_connect_params(%{"store_app" => false}) |> join!(path)
     :ok = ServiceState.stt_refused(:out_of_credits, %{action: "buy_agent_credits"})
 
     assert strap(view).text ==
              "Transcription stopped: this install is out of Burrow credits. Audio and video continue."
 
     assert strap(view).action == "Add credits"
+    assert strap(view).href == "/admin#agent-usage"
+
+    # In a phone app (task 01a29583 stage 4) the line stands without it.
+    phone = conn |> admin_conn() |> put_connect_params(%{"store_app" => true}) |> join!(path)
+    assert strap(phone).text == strap(view).text
+    assert strap(phone).action == ""
+    assert strap(phone).href == nil
 
     :ok = ServiceState.stt_recovered()
     refute strap(view).text =~ "Transcription stopped"
