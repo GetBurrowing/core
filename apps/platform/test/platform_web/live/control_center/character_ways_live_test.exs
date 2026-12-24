@@ -604,7 +604,10 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       assert agents() == before + 1
       assert Platform.Agents.StartState.of(agent) == :unconnected
 
-      {to, _flash} = assert_redirect(view)
+      # The chooser's address first: the browser's Back leads there, not to an empty
+      # builder.
+      assert_patch(view, "/control/#{agent.slug}?connect=1", 2_000)
+      {to, _flash} = assert_redirect(view, 2_000)
 
       back =
         "/hosting/credits/returned?" <> URI.encode_query(to: "/control/#{agent.slug}?connect=1")
@@ -626,6 +629,16 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       refute has_element?(chooser, "#character-connect-submit")
       chooser |> form("#character-connect-form") |> render_change(%{"way" => "install"})
       assert has_element?(chooser, "#character-connect-submit", "Next: sign in")
+
+      # Buying from here is for the same character; a new one is still a new one.
+      assert agents() == before + 1
+      chooser |> element("#character-connect-back") |> render_click()
+      chooser |> element("#add-agent-btn-sidebar") |> render_click()
+      assert has_element?(chooser, "#character-builder")
+      for _ <- 1..6, do: chooser |> element("#ba-next") |> render_click()
+      refute text(chooser, "#ba-ways legend") == "How #{n} will run"
+      life(chooser, "credits")
+      assert agents() == before + 2
     end
 
     # T5. Mutant: no guard on the press -> red.
@@ -762,13 +775,91 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
                 ["Buy Burrow credits"]}
     end
 
-    # Credits are on, their key isn't here yet: nothing to buy, nothing to pick.
-    test "credits on without their key: it loads", %{admin: a} do
+    # Credits are on, their key isn't here yet: nothing to buy, nothing to pick. Mutants:
+    # it waits for ever; Retry asks nobody; the late key doesn't open the models -> red.
+    test "credits on without their key: it loads, says when that fails, and goes on", %{
+      admin: a
+    } do
+      before = Application.fetch_env(:platform, :credits_key_wait_ms)
+      Application.put_env(:platform, :credits_key_wait_ms, 60_000)
+
+      on_exit(fn ->
+        case before do
+          {:ok, ms} -> Application.put_env(:platform, :credits_key_wait_ms, ms)
+          :error -> Application.delete_env(:platform, :credits_key_wait_ms)
+        end
+      end)
+
+      pending = "#character-connect-pending"
       link!(%{agent_credits: true, token: nil}, @prepaid)
-      view = chooser!(a, saved!(a))
-      assert text(view, "#character-connect-pending") == "Loading models…"
+      agent = saved!(a)
+      view = chooser!(a, agent)
+      assert text(view, pending) == "Loading models…"
       news!(@on)
       assert has_element?(view, "#character-connect-model-form")
+
+      # It doesn't come: said, with a way to ask again, and the other way is there.
+      Application.put_env(:platform, :credits_key_wait_ms, 0)
+      link!(%{agent_credits: true, token: nil}, @prepaid)
+      view = chooser!(a, agent)
+      assert_eventually(fn -> text(view, pending) == "Couldn't load models. Retry" end, 3_000)
+      assert has_element?(view, "#character-connect-ways-install")
+      # Other news doesn't start the wait anew.
+      news!(%{credit_purchase: purchase(:open)})
+      assert text(view, pending) == "Couldn't load models. Retry"
+
+      Application.put_env(:platform, :credits_key_wait_ms, 60_000)
+      test = self()
+
+      Req.Test.stub(CloudLink, fn conn ->
+        send(test, {:cloud, conn.request_path})
+        Plug.Conn.send_resp(conn, 500, "")
+      end)
+
+      Application.put_env(:platform, :burrow_cloud_link, url: "https://c.test", token: "t-key")
+      on_exit(fn -> Application.delete_env(:platform, :burrow_cloud_link) end)
+      start_supervised!({CloudLink, poll_ms: 3_600_000})
+      _ = :sys.get_state(CloudLink)
+      assert_received {:cloud, _}
+
+      view |> element("#character-connect-pending-retry") |> render_click()
+      assert text(view, pending) == "Loading models…"
+      assert_receive {:cloud, "/api/installs/v1/link"}, 5_000
+
+      # Late, but there.
+      news!(@on)
+      assert has_element?(view, "#character-connect-model-form")
+    end
+
+    # Mutant: no way to load them again -> red.
+    test "models that can't be loaded can be asked for again", %{admin: a} do
+      link!(@on, @prepaid)
+      body = Platform.AgentUsageFixtures.models_body()
+      fails = :atomics.new(1, [])
+
+      Req.Test.stub(Platform.Hosting.AgentUsage, fn conn ->
+        if :atomics.add_get(fails, 1, 1) <= 4,
+          do: Plug.Conn.send_resp(conn, 500, ""),
+          else: Req.Test.json(conn, body)
+      end)
+
+      builder = built(a, name())
+      life(builder, "metered")
+      _ = render_async(builder)
+      assert text(builder, "#ba-model-list-blocked") == "Couldn't load models."
+
+      chooser = chooser!(a, saved!(a), "&credits=returned")
+      _ = render_async(chooser)
+      assert text(chooser, "#character-connect-models-blocked") == "Couldn't load models."
+
+      :atomics.put(fails, 1, 100)
+
+      for {view, id} <- [{builder, "#ba-model-list"}, {chooser, "#character-connect-models"}] do
+        view |> element(id <> "-retry") |> render_click()
+        _ = render_async(view)
+        assert has_element?(view, id <> " input[value=fake-claude][checked]")
+        refute has_element?(view, id <> "-retry")
+      end
     end
 
     # T7. Mutant: asked at the page's arrival only -> red.
