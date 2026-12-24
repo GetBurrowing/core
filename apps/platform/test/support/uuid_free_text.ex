@@ -15,7 +15,13 @@ defmodule Platform.UuidFreeText do
 
   @uuid ~r/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/
 
-  @doc "`text` with every whole UUID removed."
-  @spec strip(String.t()) :: String.t()
-  def strip(text) when is_binary(text), do: String.replace(text, @uuid, "")
+  @doc """
+  `text` with every whole UUID removed, except the ids listed under
+  `:keep` (ids the test itself chose and wants the check to see).
+  """
+  @spec strip(String.t(), keep: [String.t()]) :: String.t()
+  def strip(text, opts \\ []) when is_binary(text) do
+    keep = Keyword.get(opts, :keep, [])
+    Regex.replace(@uuid, text, fn id -> if id in keep, do: id, else: "" end)
+  end
 end
