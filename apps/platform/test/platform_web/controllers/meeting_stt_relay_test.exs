@@ -107,6 +107,27 @@ defmodule PlatformWeb.MeetingSttRelayTest do
     end
   end
 
+  # An install whose meetings are transcribed through this relay.
+  defp rendered_relay! do
+    before = Application.fetch_env(:platform, :meetings_rendered)
+
+    Application.put_env(:platform, :meetings_rendered, %{
+      transcription: "on",
+      stt_primary: "relay"
+    })
+
+    Platform.Meetings.Readiness.Cache.clear()
+
+    on_exit(fn ->
+      case before do
+        {:ok, value} -> Application.put_env(:platform, :meetings_rendered, value)
+        :error -> Application.delete_env(:platform, :meetings_rendered)
+      end
+
+      Platform.Meetings.Readiness.Cache.clear()
+    end)
+  end
+
   defp calls do
     receive do
       {:upstream, _, _, _, _} = call -> [call | calls()]
@@ -344,8 +365,9 @@ defmodule PlatformWeb.MeetingSttRelayTest do
   # Task 01a29583. Mutants: the rooms don't hear of it; every answer frees them; it
   # says "back" before a piece came through; a new room is seeded from old news -> red.
   test "a refusal that Burrow Cloud ends takes the notice from open rooms and from new ones" do
-    {room, late} = {Ecto.UUID.generate(), Ecto.UUID.generate()}
-    for id <- [room, late], do: on_exit(fn -> ServiceState.reset(id) end)
+    rendered_relay!()
+    [room, early, late] = rooms = for _ <- 1..3, do: Ecto.UUID.generate()
+    for id <- rooms, do: on_exit(fn -> ServiceState.reset(id) end)
     settled = fn -> :sys.get_state(ServiceState) end
     # The stopped notice is a tier and a reason; nil is a room without one.
     seen = fn id ->
@@ -386,6 +408,11 @@ defmodule PlatformWeb.MeetingSttRelayTest do
       answer.(keeps)
       assert {code, seen.(room)} == {code, atom}
 
+      # The control: a room opened now is stopped from the start.
+      _ = ServiceState.open(%Room{id: early})
+      assert {code, seen.(early)} == {code, atom}
+      ServiceState.reset(early)
+
       answer.(ends)
       assert {code, seen.(room)} == {code, nil}
       # Quietly: nothing has come through yet.
@@ -408,14 +435,16 @@ defmodule PlatformWeb.MeetingSttRelayTest do
   # Mutant: the refusal outlives the answer -> red.
   test "refused over an unpaid invoice, then paid: transcription goes to the gateway again",
        %{conn: conn} do
-    ready = fn -> Platform.Meetings.Readiness.pieces().transcription_primary end
+    rendered_relay!()
+    ready = fn -> Platform.Meetings.Readiness.pieces().transcription_primary.state end
     gateway_on!()
-    before = ready.()
+    assert ready.() == :ok
 
     upstream!(refuse(402, "ai_usage_suspended"))
     capture_log(fn -> assert relay(build_conn()).status == 402 end)
     assert [_refused] = calls()
     assert GatewayRoute.last_refusal().code == :ai_usage_suspended
+    assert ready.() == :down
 
     {:ok, {:stored, _}} =
       GatewayRoute.apply_link(%{
@@ -425,7 +454,7 @@ defmodule PlatformWeb.MeetingSttRelayTest do
       })
 
     assert GatewayRoute.last_refusal() == nil
-    assert ready.() == before
+    assert ready.() == :ok
 
     upstream!(fn conn -> Req.Test.json(conn, %{text: "back"}) end)
     assert relay(conn).status == 200
