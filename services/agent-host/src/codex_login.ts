@@ -310,6 +310,69 @@ export function writeRelayConfig(codexHome: string, relay: CodexRelay): void {
   renameSync(tmp, path);
 }
 
+/**
+ * What a Codex run that the agent starts itself needs (core task 01a2a5fc): the
+ * access the agent's own Codex has (runner.ts CODEX_BRIDGE). Without them a
+ * nested `codex exec` uses Codex's own sandbox. Measured with codex-cli 0.162.0
+ * on Ubuntu 24.04: bubblewrap can't start ("bwrap: loopback: Failed
+ * RTM_NEWADDR: Operation not permitted"), no command runs, exit code 0.
+ *
+ * The container's image sets both machine-wide (packaging/codex-config.toml). A
+ * full_machine host is people's own computer too, so there they go into the
+ * agent's own config.toml.
+ */
+export const NESTED_RUN_DEFAULTS = { sandbox_mode: "danger-full-access", approval_policy: "never" } as const;
+export const MACHINE_CODEX_CONFIG = "/etc/codex/config.toml";
+
+/**
+ * `text` with the {@link NESTED_RUN_DEFAULTS} that neither it nor the
+ * machine-wide config sets, each key by itself; no other byte changes. They go
+ * below every other top-level line: Burrow's two relay lines stay lines 1 and 2,
+ * where {@link readRelayConfig} looks for them. Null when nothing is to be
+ * added, or when the file can't be read as TOML or would not say the same
+ * afterwards: then it is left alone. `default_permissions` is Codex's other way
+ * to set the sandbox, so with it `sandbox_mode` counts as set.
+ */
+export function addNestedRunDefaults(text: string, machineWide: string | null): string | null {
+  try {
+    const own = Bun.TOML.parse(text) as Record<string, unknown>;
+    const all = { ...(machineWide === null ? {} : (Bun.TOML.parse(machineWide) as Record<string, unknown>)), ...own };
+    const missing = Object.entries(NESTED_RUN_DEFAULTS).filter(([key]) => !(key in all) && !(key === "sandbox_mode" && "default_permissions" in all));
+    if (missing.length === 0) return null;
+    const lines = text.split(/(?<=\n)/);
+    const table = lines.findIndex((l) => TOML_TABLE.test(l));
+    const top = (table === -1 ? lines : lines.slice(0, table)).join("");
+    const eol = text.includes("\r\n") ? "\r\n" : "\n";
+    const added = missing.map(([key, value]) => `${key} = "${value}"${eol}`).join("");
+    const out = `${top}${top === "" || top.endsWith("\n") ? "" : eol}${added}${table === -1 ? "" : lines.slice(table).join("")}`;
+    return Bun.deepEquals(Bun.TOML.parse(out), { ...own, ...Object.fromEntries(missing) }) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * {@link addNestedRunDefaults} on `$CODEX_HOME/config.toml` (temp file and
+ * rename; a link is left alone). It never keeps an agent from starting: without
+ * the lines only its nested runs fail, and say so.
+ */
+export function writeNestedRunDefaults(codexHome: string, log: (line: string) => void, machineConfig: string = MACHINE_CODEX_CONFIG): void {
+  const path = join(codexHome, "config.toml");
+  const tmp = `${path}.tmp.${process.pid}`;
+  try {
+    const there = existsSync(path);
+    if (there && !lstatSync(path).isFile()) return log("codex's config.toml is a link; the settings for nested runs were not added");
+    const out = addNestedRunDefaults(there ? readFileSync(path, "utf8") : "", existsSync(machineConfig) ? readFileSync(machineConfig, "utf8") : null);
+    if (out === null) return;
+    writeFileSync(tmp, out, { mode: there ? lstatSync(path).mode & 0o777 : 0o600 });
+    renameSync(tmp, path);
+    log("added the settings for nested runs to codex's config.toml");
+  } catch {
+    rmSync(tmp, { force: true });
+    log("the settings for nested runs could not be added to codex's config.toml");
+  }
+}
+
 export type RelayLoginResult = "ready" | "failed" | "stopping";
 
 /**

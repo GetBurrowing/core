@@ -270,7 +270,19 @@ The container is not loosened for it. The image has `/etc/codex/config.toml`
 gives a nested run the access its parent has. The agent's own `config.toml` and
 an explicit `--sandbox` win. It is not in `install-tools.sh`, because on a
 full_machine host it would take the sandbox and the questions away from every
-person's own Codex. A nested `claude -p` has no such sandbox, but writes files
+person's own Codex.
+
+On full_machine a nested run fails too. Measured on Ubuntu 24.04, where
+AppArmor keeps ordinary users from what bubblewrap needs:
+
+    bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted
+
+There the runner adds the same two settings to the agent's own `config.toml` at
+its start (`src/codex_login.ts` `writeNestedRunDefaults`), each only when neither
+that file nor `/etc/codex/config.toml` sets it. They go below the lines Burrow
+writes for credits. `test/live/nested_runs_on_a_host.ts` checks it on a host.
+
+A nested `claude -p` has no such sandbox, but writes files
 only with `--dangerously-skip-permissions`.
 `test/live/nested_runs.sh` checks all of this in a real container.
 

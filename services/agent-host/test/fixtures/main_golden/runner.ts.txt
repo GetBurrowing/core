@@ -74,6 +74,7 @@ import {
   ownLoginKind,
   CREDITS_LOGIN_LEFT,
   relayFromEnv,
+  writeNestedRunDefaults,
   writeStatusFile,
   type CodexRelay,
   type CodexLoginIo,
@@ -153,6 +154,7 @@ export async function runCodexAgent(
   session: string = SESSION,
   relay: CodexRelay | null = null,
   writeConfig?: (codexHome: string, relay: CodexRelay) => void,
+  nestedRuns?: (codexHome: string, log: (line: string) => void) => void,
 ): Promise<number> {
   login.writeStatus({ state: "starting" });
   let finished = false;
@@ -181,6 +183,8 @@ export async function runCodexAgent(
       if (result === "failed") return 1;
     } else if (!(await ensureCodexLogin(agentId, login, opts))) return 0;
     login.writeStatus({ state: "ready", login_kind: relay !== null ? "relay" : await ownLoginKind(login, opts) });
+    // Last, so that the relay's lines are where they belong first (task 01a2a5fc).
+    nestedRuns?.(opts.codexHome, login.log);
     const exitCode = await runBridge(CODEX_BRIDGE);
     if (io.stopping()) return 0;
     io.log(`burrow codex --no-session exited ${exitCode} without a stop; exiting so systemd can restart it`);
@@ -276,7 +280,7 @@ if (import.meta.main) {
       workDir: process.cwd(),
       loginShell: me.shell ?? "/bin/bash",
     };
-    process.exit(await runCodexAgent(io, login, agentId, opts, runBridge, codexTerminal, SESSION, relay));
+    process.exit(await runCodexAgent(io, login, agentId, opts, runBridge, codexTerminal, SESSION, relay, undefined, writeNestedRunDefaults));
   }
   const modelInputs = () => ({ env: process.env, files: readSettingsFiles(process.env.HOME ?? userInfo().homedir, process.cwd()) });
   process.exit(await runAgent({ ...io, modelInputs }, SESSION, terminal));
