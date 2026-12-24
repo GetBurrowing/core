@@ -280,40 +280,6 @@ defmodule Platform.Orchestration.TaskRouterLateAckResumeTest do
 
   defp status(task), do: Tasks.get_task_record(task.id).status
 
-  # The watcher stops a blocked task. It failed once in CI and could not be
-  # reproduced (task 01a299ec), so a failure names what it saw: above all
-  # whether the router still registered is the one that blocked the task or a
-  # new one, and whether the watcher had work left. One look, no waiting; the
-  # facts are read only once the check has failed, the shortest-lived first.
-  defp refute_router_running!(task_id) do
-    if TaskRouterWatcher.router_running?(task_id) do
-      watcher =
-        Process.info(Process.whereis(TaskRouterWatcher), [:message_queue_len, :current_function])
-
-      registered =
-        for {pid, _} <- Registry.lookup(Platform.Orchestration.Registry, task_id), do: pid
-
-      routers = for pid <- registered, do: {pid, alive: Process.alive?(pid)}
-      record = Tasks.get_task_record(task_id)
-
-      flunk("""
-      the watcher stops a blocked task, but a router is still registered
-        registered routers: #{inspect(routers)}
-        router that blocked the task: #{inspect(Process.get(:late_ack_blocking_router))}
-        router state: #{inspect(Enum.map(registered, &router_status/1), pretty: true)}
-        task status: #{inspect(record.status)}
-        blocked_cause: #{inspect((record.metadata || %{})["blocked_cause"])}
-        watcher: #{inspect(watcher)}
-      """)
-    end
-  end
-
-  defp router_status(pid) do
-    GenServer.call(pid, :current_status, 1_000)
-  catch
-    :exit, reason -> {:no_answer, reason}
-  end
-
   defp reconciled(task) do
     task.id
     |> PhaseTransitions.list_for_task()
@@ -322,9 +288,13 @@ defmodule Platform.Orchestration.TaskRouterLateAckResumeTest do
 
   # ── drivers ────────────────────────────────────────────────────────────
 
-  defp fire_no_ack!(task) do
+  defp router_pid!(task) do
     [{pid, _}] = Registry.lookup(Platform.Orchestration.Registry, task.id)
-    Process.put(:late_ack_blocking_router, pid)
+    pid
+  end
+
+  defp fire_no_ack!(task) do
+    pid = router_pid!(task)
     lease = LeaseManager.get(task.id)
     assert lease, "expected a lease from the watcher-started router's dispatch"
     assert lease.no_ack_at, "expected an armed no-ack deadline"
@@ -361,10 +331,12 @@ defmodule Platform.Orchestration.TaskRouterLateAckResumeTest do
       assert [_] = collect_dispatches(f.stage1, 2_000),
              "anti-vacuity: the watcher-started router must dispatch stage 1 exactly once"
 
+      router = router_pid!(f.task)
       lease = fire_no_ack!(f.task)
       assert lease.owner_runtime_id == ctx.runtime_id
       assert status(f.task) == "blocked"
-      refute_router_running!(f.task.id)
+      # the watcher stops a blocked task
+      assert_router_stopped(router, f.task.id)
       assert LeaseManager.get(f.task.id) == nil
       drain_attention()
 
@@ -478,10 +450,12 @@ defmodule Platform.Orchestration.TaskRouterLateAckResumeTest do
       f = build!(ctx, :coding)
       assert [_] = collect_dispatches(f.stage1, 2_000)
 
+      router = router_pid!(f.task)
       fire_no_ack!(f.task)
 
       assert status(f.task) == "blocked"
-      refute_router_running!(f.task.id)
+      # the watcher stops a blocked task
+      assert_router_stopped(router, f.task.id)
       assert reconciled(f.task) == []
       assert collect_dispatches(f.stage1, 1_000) == []
     end
