@@ -58,7 +58,7 @@ defmodule PlatformWeb.ShellLive do
     # while new code adopts `root_admin?` via the LiveAuth hook.
     root_user = Platform.Tenancy.root_admin_preloaded?(user_record)
 
-    active_module = derive_active_module(socket.view)
+    active_module = PlatformWeb.ShellPageTitle.for_view(socket.view)
 
     socket =
       socket
@@ -1264,102 +1264,6 @@ defmodule PlatformWeb.ShellLive do
           mic: socket.assigns[:shell_bar_mic_on] != false,
           camera: socket.assigns[:shell_bar_camera_on] == true
         }
-    end
-  end
-
-  # Derive a human-readable module name from the LiveView module atom.
-  defp derive_active_module(view) do
-    case view do
-      PlatformWeb.GameStudioLive ->
-        "Studio"
-
-      PlatformWeb.ChatLive ->
-        "Chat"
-
-      PlatformWeb.ControlCenterLive ->
-        "Agents"
-
-      PlatformWeb.AgentConfigLive ->
-        "Agents"
-
-      # Task 01a29f4c: the fallback would print "AgentChatgptLogin".
-      PlatformWeb.AgentChatgptLoginLive ->
-        "Agents"
-
-      PlatformWeb.TasksLive ->
-        "Tasks"
-
-      PlatformWeb.MeetingLive ->
-        "Meetings"
-
-      PlatformWeb.SkillsLive ->
-        "Skills"
-
-      PlatformWeb.ChangelogLive ->
-        "Changelog"
-
-      PlatformWeb.BookingSettingsLive ->
-        "Booking links"
-
-      PlatformWeb.SettingsLive ->
-        "Settings"
-
-      PlatformWeb.UsageLive ->
-        "Usage"
-
-      PlatformWeb.AdminPromptsLive ->
-        "Admin"
-
-      PlatformWeb.AdminFederationLive ->
-        "Admin"
-
-      PlatformWeb.AdminOrgsLive ->
-        "Admin"
-
-      PlatformWeb.AdminSignInUsersLive ->
-        "Admin"
-
-      PlatformWeb.AdminVaultLive ->
-        "Admin"
-
-      # Task 01a10315 stage 5: "Connect your AI", not the module name.
-      PlatformWeb.ConnectAiLive ->
-        "Connect your AI"
-
-      PlatformWeb.GettingStartedLive ->
-        "Getting started"
-
-      # Task 01a19554-fd07 stage 2: the first-run goal box at /start; the
-      # fallback below would print "FirstRun" in the mobile header.
-      PlatformWeb.FirstRunLive ->
-        "Get started"
-
-      # Task 01a1a2e4-9265 stage 4: the fallback would print "AccessRoles".
-      PlatformWeb.AccessRolesLive ->
-        "Custom roles"
-
-      # Task 01a1b7b6 stage 3: the fallback would print "AdminUpdates".
-      PlatformWeb.AdminUpdatesLive ->
-        "Updates"
-
-      # Task 01a23366 stage 4: the fallback would print "AdminAgentsAcrossOrgs".
-      PlatformWeb.AdminAgentsAcrossOrgsLive ->
-        "Agents across organisations"
-
-      # Task 01a23287 stage 5: the fallback would print "Rollup" and
-      # "AdminHeadquarters". Both views exist only on a linked install.
-      PlatformWeb.RollupLive ->
-        "Locations"
-
-      PlatformWeb.AdminHeadquartersLive ->
-        "Headquarters"
-
-      _ ->
-        view
-        |> Module.split()
-        |> List.last()
-        |> String.replace("Live", "")
-        |> String.replace("_", " ")
     end
   end
 
