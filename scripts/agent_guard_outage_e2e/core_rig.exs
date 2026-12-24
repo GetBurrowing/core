@@ -1193,8 +1193,7 @@ defmodule Cases do
 
     for {what, way} <- [
           {"The first event comes after 230 s, comments before it.", {:late, 230}},
-          {"The answer begins at once, then pauses for 280 s.", {:pause, 280}},
-          {"It pauses for 500 s. Both engines end such a stream themselves: when, and what then?", {:pause, 500}}
+          {"The answer begins at once, then pauses for 280 s.", {:pause, 280}}
         ] do
       say(" #{what}")
       since = now()
@@ -1223,16 +1222,11 @@ defmodule Cases do
         # The slow call, and no other until its answer was there.
         tries = for c <- asked(chat.agent, since), chat.message.id in c.ids, c.tools?, c.at < since + chat.seconds * 1000, do: c
 
-        case tries do
-          [slow] -> check("from one request, and not before the gateway sent it", hd(posted(chat)).at >= slow.at + chat.seconds * 1000)
-          [slow, next | _] when chat.seconds == 500 ->
-            time("until it gave the call up and sent another", next.at - slow.at)
-            say("  the second one was #{if next.stream?, do: "streamed", else: "NOT streamed"} and carried #{if next.ids == slow.ids, do: "the same messages", else: "other messages"}")
-
-            for {at, there?} <- Rig.Cloud.rests(chat.agent.id), at > since + 400_000,
-                do: say("  the first one's answer went on after #{secs(at - slow.at)}, and core #{if there?, do: "took it to its end", else: "had hung up"}")
-          _ -> check("from one request", false, length(tries))
-        end
+        check(
+          "from one request, and not before the gateway sent it",
+          match?([_], tries) and hd(posted(chat)).at >= hd(tries).at + chat.seconds * 1000,
+          length(tries)
+        )
 
         check("the agent doesn't wait and isn't paused", not waiting?(chat.agent) and not paused?(chat.agent), usage(chat.agent))
       end
@@ -1241,32 +1235,50 @@ defmodule Cases do
     Enum.each(agents, &stop/1)
   end
 
-  def run("pinged-pause", ctx) do
-    say("Measurement. An answer pauses for 400 s, with a keep-alive event every 10 s. Both engines.")
+  def run("long-pause", ctx) do
+    say("Measurement. An answer that begins and then pauses for longer than the engines wait. Both at once.")
     pat = person("Pat")
     agents = for {n, e} <- [{"Pia", :codex}, {"Pip", :claude}], do: ctx.admin |> agent(n, e) |> start!(ctx.admin)
-    since = now()
 
-    chats =
-      for agent <- agents do
-        Rig.Cloud.set({:pinged_pause, 400}, agent.id)
-        {space, message} = dm(pat, agent, "Take your time")
-        wait(30, fn -> Enum.any?(asked(agent, since), &(message.id in &1.ids and &1.tools?)) end)
-        Rig.Cloud.set(:answer, agent.id)
-        %{agent: agent, space: space, message: message}
+    for {what, {_, seconds} = way} <- [{"Nothing comes for 400 s.", {:pause, 400}}, {"A keep-alive event comes every 10 s, for 400 s.", {:pinged_pause, 400}}] do
+      say(" #{what}")
+      since = now()
+
+      chats =
+        for agent <- agents do
+          Rig.Cloud.set(way, agent.id)
+          {space, message} = dm(pat, agent, "Take your time")
+          wait(30, fn -> Enum.any?(asked(agent, since), &(message.id in &1.ids and &1.tools?)) end)
+          Rig.Cloud.set(:answer, agent.id)
+          %{agent: agent, space: space, message: message}
+        end
+
+      rest = fn agent -> for {at, there?} <- Rig.Cloud.rests(agent.id), at >= since, do: {at, there?} end
+      wait(seconds + 60, fn -> Enum.all?(agents, &(rest.(&1) != [])) end)
+      Process.sleep(20_000)
+
+      for chat <- chats do
+        say("  #{chat.agent.name} (#{chat.agent.engine})")
+        timeline(chat.agent, since, [{chat.space, chat.message, "Pat"}])
+        [first | later] = for c <- asked(chat.agent, since), chat.message.id in c.ids, c.tools?, do: c
+
+        case Enum.filter(later, &(&1.at < first.at + seconds * 1000)) do
+          [] ->
+            say("  it waited for the rest")
+
+          [next | _] ->
+            time("until it gave the call up and sent another", next.at - first.at)
+            say("  that one was #{if next.stream?, do: "streamed", else: "NOT streamed"} and carried #{if next.ids == first.ids, do: "the same messages", else: "other messages"}")
+        end
+
+        for {at, there?} <- rest.(chat.agent),
+            do: say("  the gateway sent the rest of the first answer after #{secs(at - first.at)}; core #{if there?, do: "read it to its end", else: "hung up then"}")
+
+        check("Pat has one answer", for(m <- posted(chat), do: m.text) == ["On it."], texts(chat.space))
       end
-
-    wait(480, fn -> Enum.all?(chats, &(posted(&1) != [])) end)
-    Process.sleep(10_000)
-
-    for chat <- chats do
-      say("  #{chat.agent.name} (#{chat.agent.engine})")
-      timeline(chat.agent, since, [{chat.space, chat.message, "Pat"}])
-      tries = for c <- asked(chat.agent, since), chat.message.id in c.ids, c.tools?, c.at < since + 400_000, do: c
-      say("  #{if length(tries) == 1, do: "it waited: keep-alives count for it", else: "it gave the call up all the same"}")
-      check("it has one answer", for(m <- posted(chat), do: m.text) == ["On it."], texts(chat.space))
-      stop(chat.agent)
     end
+
+    Enum.each(agents, &stop/1)
   end
 
   def run("one-hangs", ctx) do
