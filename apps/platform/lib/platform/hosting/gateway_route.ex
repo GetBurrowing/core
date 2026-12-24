@@ -188,8 +188,9 @@ defmodule Platform.Hosting.GatewayRoute do
   def credit_purchase, do: purchase(state()["credit_purchase"])
 
   @doc """
-  Get `:hosting_entitlement` whenever credits, the gateway token, suspension or
-  the latest purchase changed: once per change, nothing for a repeated answer.
+  Get `:hosting_entitlement` whenever credits, the gateway token, suspension, the
+  latest purchase or the standing refusal changed: once per change, nothing for a
+  repeated answer.
   """
   @spec subscribe() :: :ok | {:error, term()}
   def subscribe, do: Phoenix.PubSub.subscribe(Platform.PubSub, @topic)
@@ -223,9 +224,14 @@ defmodule Platform.Hosting.GatewayRoute do
     gateway = link_value(link, :gateway) || %{}
     base_url = blank_to_nil(link_value(gateway, :base_url))
     token = blank_to_nil(link_value(gateway, :token))
-    before = shown(state())
 
-    result = apply_state(link, agent?, base_url, token)
+    telling(fn -> apply_state(link, agent?, base_url, token) end)
+  end
+
+  # Runs `change` and tells everybody once if a page would now show something else.
+  defp telling(change) do
+    before = shown(state())
+    result = change.()
     if shown(state()) != before, do: broadcast()
     result
   end
@@ -233,8 +239,7 @@ defmodule Platform.Hosting.GatewayRoute do
   # What a page shows of the state: a change of anything else tells nobody.
   defp shown(state) do
     {state["agent_credits"], present?(state["gateway_token"]), state["ai_usage_suspended"],
-     match?(%{"code" => "ai_usage_suspended"}, state["refusal"]),
-     Map.take(state["credit_purchase"] || %{}, ["id", "state"])}
+     state["refusal"]["code"], Map.take(state["credit_purchase"] || %{}, ["id", "state"])}
   end
 
   defp apply_state(link, agent?, base_url, token) do
@@ -364,10 +369,12 @@ defmodule Platform.Hosting.GatewayRoute do
         })
 
       _ =
-        update(fn state ->
-          if same_refusal?(state["refusal"], refusal),
-            do: {state, :ok},
-            else: {%{state | "refusal" => Map.put(refusal, "at", now_iso())}, :ok}
+        telling(fn ->
+          update(fn state ->
+            if same_refusal?(state["refusal"], refusal),
+              do: {state, :ok},
+              else: {%{state | "refusal" => Map.put(refusal, "at", now_iso())}, :ok}
+          end)
         end)
     end
 
@@ -402,7 +409,7 @@ defmodule Platform.Hosting.GatewayRoute do
   @spec clear_refusal() :: :ok
   def clear_refusal do
     if state()["refusal"] != nil do
-      _ = update(fn state -> {%{state | "refusal" => nil}, :ok} end)
+      _ = telling(fn -> update(fn state -> {%{state | "refusal" => nil}, :ok} end) end)
     end
 
     :ok

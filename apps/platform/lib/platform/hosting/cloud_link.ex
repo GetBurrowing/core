@@ -50,8 +50,8 @@ defmodule Platform.Hosting.CloudLink do
   `refresh_async/0` and `refresh_after_purchase/0` poll sooner than the
   interval, under `Platform.TaskSupervisor`.
 
-  `recheck/0` is for a page that shows a stop over an unpaid invoice: one more
-  poll, unless the last one is under 30 seconds old.
+  `recheck/1` is for a page that shows a stop over an unpaid invoice: one more
+  poll, now or as soon as the last one is 30 seconds old.
   """
 
   use GenServer
@@ -180,14 +180,19 @@ defmodule Platform.Hosting.CloudLink do
   end
 
   @doc """
-  Poll now unless the last poll, whatever came of it, began less than 30 seconds
-  ago. The caller waits for nothing; news arrives by `GatewayRoute.subscribe/0`.
-  The one link process keeps the time, so the limit holds for the whole install,
-  and it is reached from a node that doesn't run it.
+  `page` shows a stop over an unpaid invoice that may be paid by now. Poll now,
+  or, when the last poll, whatever came of it, began less than 30 seconds ago, once
+  when they are over. The caller waits for nothing; news arrives by
+  `GatewayRoute.subscribe/0`.
+
+  However many pages ask, one poll waits. It is dropped when none of them is open
+  any more, when another poll came first, or when nothing says unpaid by then; and
+  it schedules no other. The one link process keeps the time, so all this holds for
+  the whole install, and it is reached from a node that doesn't run it.
   """
-  @spec recheck() :: :ok
-  def recheck do
-    :abcast = GenServer.abcast(__MODULE__, :recheck)
+  @spec recheck(pid()) :: :ok
+  def recheck(page \\ self()) do
+    :abcast = GenServer.abcast(__MODULE__, {:recheck, page})
     :ok
   end
 
@@ -240,6 +245,7 @@ defmodule Platform.Hosting.CloudLink do
       |> Map.put(:rollup_acked, nil)
       |> Map.put(:system_mail_acked, nil)
       |> Map.put(:polled_at, nil)
+      |> Map.put(:recheck, nil)
 
     {:ok, state}
   end
@@ -251,9 +257,11 @@ defmodule Platform.Hosting.CloudLink do
   end
 
   @impl GenServer
-  def handle_cast(:recheck, state) do
-    if state.polled_at && now_ms() - state.polled_at < @recheck_ms do
-      {:noreply, state}
+  def handle_cast({:recheck, page}, state) do
+    left = if state.polled_at, do: state.polled_at + @recheck_ms - now_ms(), else: 0
+
+    if left > 0 do
+      {:noreply, recheck_later(state, page, left)}
     else
       {_reply, state} = poll(state)
       {:noreply, state}
@@ -267,14 +275,60 @@ defmodule Platform.Hosting.CloudLink do
     {:noreply, state}
   end
 
+  def handle_info({:recheck, id}, %{recheck: %{id: id}} = state) do
+    if stopped_over_invoice?() do
+      {_reply, state} = poll(state)
+      {:noreply, state}
+    else
+      {:noreply, forget_recheck(state)}
+    end
+  end
+
+  # A page that waited is gone.
+  def handle_info({:DOWN, ref, :process, _page, _reason}, %{recheck: %{pages: pages}} = state)
+      when is_map_key(pages, ref) do
+    pages = Map.delete(pages, ref)
+
+    if pages == %{},
+      do: {:noreply, forget_recheck(state)},
+      else: {:noreply, put_in(state.recheck.pages, pages)}
+  end
+
   def handle_info(_message, state), do: {:noreply, state}
+
+  # ── One poll that waits ───────────────────────────────────────────────
+
+  defp recheck_later(%{recheck: nil} = state, page, left) do
+    id = make_ref()
+    timer = Process.send_after(self(), {:recheck, id}, left)
+    recheck_later(%{state | recheck: %{id: id, timer: timer, pages: %{}}}, page, left)
+  end
+
+  defp recheck_later(%{recheck: %{pages: pages}} = state, page, _left) do
+    if page in Map.values(pages),
+      do: state,
+      else: put_in(state.recheck.pages[Process.monitor(page)], page)
+  end
+
+  defp forget_recheck(%{recheck: nil} = state), do: state
+
+  defp forget_recheck(%{recheck: %{timer: timer, pages: pages}} = state) do
+    _ = Process.cancel_timer(timer)
+    Enum.each(pages, fn {ref, _page} -> Process.demonitor(ref, [:flush]) end)
+    %{state | recheck: nil}
+  end
+
+  defp stopped_over_invoice? do
+    GatewayRoute.entitlement().ai_usage_suspended or
+      match?(%{code: :ai_usage_suspended}, GatewayRoute.last_refusal())
+  end
 
   # ── Poll ──────────────────────────────────────────────────────────────
 
   defp now_ms, do: System.monotonic_time(:millisecond)
 
   defp poll(state) do
-    state = %{state | polled_at: now_ms()}
+    state = forget_recheck(%{state | polled_at: now_ms()})
 
     case fetch(state) do
       {:ok, link} ->

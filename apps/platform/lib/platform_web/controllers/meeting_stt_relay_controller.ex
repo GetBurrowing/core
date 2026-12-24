@@ -111,12 +111,13 @@ defmodule PlatformWeb.MeetingSttRelayController do
   end
 
   # The next success after a refusal: the refusal clears and every refused
-  # room comes back ("Transcription is back.", task 01a22918 stage 4).
+  # room comes back ("Transcription is back.", task 01a22918 stage 4). The rooms
+  # first: once the refusal is gone they'd come back without saying so.
   defp cleared do
     if GatewayRoute.last_refusal() do
+      _ = ServiceState.stt_recovered()
       GatewayRoute.clear_refusal()
       Readiness.Cache.clear()
-      _ = ServiceState.stt_recovered()
     end
 
     :ok

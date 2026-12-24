@@ -38,7 +38,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
   """
   use Phoenix.Component
 
-  alias Platform.Hosting.AgentUsage
+  alias Platform.Hosting.{AgentUsage, CreditPurchases}
   alias PlatformWeb.AgentUsageCopy, as: Copy
 
   @doc """
@@ -54,6 +54,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
       usage: :unavailable,
       admin?: admin?,
       offer_credits?: offer_credits?,
+      refused?: false,
       name: "",
       name_error: nil,
       default: nil,
@@ -65,7 +66,8 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
   @doc "Read the offer and this month's usage, server-side. For `start_async`."
   @spec load(boolean(), boolean()) :: map()
   def load(admin?, offer_credits? \\ false) do
-    base = loading(admin?, offer_credits?)
+    # Before the balance is asked for: the balance is the newer of the two.
+    base = %{loading(admin?, offer_credits?) | refused?: CreditPurchases.refused_over_invoice?()}
 
     usage =
       case AgentUsage.balance() do
@@ -108,11 +110,19 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
 
   def blocked_reason(%{status: :none}), do: "No models are available yet."
 
-  def blocked_reason(%{usage: usage, admin?: admin?}) do
-    case Copy.stopped(usage) do
+  def blocked_reason(%{usage: usage, admin?: admin?} = picker) do
+    case stop(picker) do
       nil -> nil
+      :invoice_unpaid when admin? -> :unavailable |> Copy.panel_stop(nil, true) |> elem(0)
       reason -> Copy.stopped_line(reason, usage, if(admin?, do: :admin, else: :member))
     end
+  end
+
+  # An unpaid invoice comes first: buying doesn't end that stop.
+  defp stop(%{usage: usage} = picker) do
+    if Copy.invoice_unpaid?(usage, Map.get(picker, :refused?, false), false),
+      do: :invoice_unpaid,
+      else: Copy.stopped(usage)
   end
 
   attr :picker, :map, required: true
@@ -121,10 +131,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
   def add_credits(assigns) do
     ~H"""
     <a
-      :if={
-        @picker.offer_credits? && !Copy.invoice_unpaid?(@picker.usage, false, false) &&
-          Copy.stopped(@picker.usage) == :out_of_credits
-      }
+      :if={@picker.offer_credits? && stop(@picker) == :out_of_credits}
       href="/admin#agent-usage"
       data-role="picker-add-credits"
       class="link inline-flex min-h-11 items-center font-medium"
@@ -136,9 +143,9 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
 
   # The stopped line's one action for an admin: Raise limit below the
   # owner's ceiling; at it the line itself carries the ceiling ask.
-  defp stop_action(usage) do
-    case Copy.stopped(usage) do
-      :monthly_cap_reached -> Copy.raise_or_ceiling(usage)
+  defp stop_action(picker) do
+    case stop(picker) do
+      :monthly_cap_reached -> Copy.raise_or_ceiling(picker.usage)
       _ -> nil
     end
   end
@@ -360,8 +367,8 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
     assigns =
       assigns
       |> assign(:blocked, blocked_reason(picker))
-      |> assign(:stopped?, Copy.stopped(picker.usage) != nil)
-      |> assign(:stop_action, stop_action(picker.usage))
+      |> assign(:stopped?, stop(picker) != nil)
+      |> assign(:stop_action, stop_action(picker))
       |> assign(:grouped?, grouped?(picker))
 
     ~H"""
