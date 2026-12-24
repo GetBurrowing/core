@@ -160,13 +160,20 @@ A start that was cut short is finished by the next one.
   `openai_base_url`, as it always did. The next change to ChatGPT asks for a new
   sign-in.
 - `login_kind` (`relay`, `chatgpt`, `api_key`, `unknown`) goes to core with
-  `running`. An older core ignores it.
+  `running`. An older core ignores it. The status file of an agent that was
+  started before the runner wrote it has none; then the daemon asks the runner's
+  own code, as the agent (`src/codex_login_kind.ts`). `relay` means "still on what
+  credits left behind": the relay login, or an own login that `config.toml` still
+  sends to the relay.
 
 **How a change here reaches agents.** systemd runs `src/runner.ts` from disk at
 every start of an agent, so `runner.ts` and `codex_login.ts` work from the next
 start after the host has the new files, and choosing another login is a start.
 `agents.ts` and `host.ts` belong to the daemon, which restarts in the update run
-that installs the files; that restarts no agent. On full_machine, running agents
+that installs the files; that restarts no agent. One exception, from core's side:
+the daemon now reports an agent that left credits but still runs on their login,
+and core restarts that one agent, once, when the host joins. It could answer
+nobody, because its key is dead. On full_machine, running agents
 restart once in the update's night window. On contained, a new image restarts
 all of them.
 

@@ -79,6 +79,7 @@ import {
   ensureRelayLogin,
   leaveRelay,
   ownLoginKind,
+  runLoginStatus,
   CREDITS_LOGIN_LEFT,
   relayFromEnv,
   writeStatusFile,
@@ -258,12 +259,7 @@ if (import.meta.main) {
         await proc.stdin.end();
         return await proc.exited;
       },
-      // Its stderr can hold part of a key: codex_login.ts loginKind reads it, nothing else.
-      async loginStatus(argv, env) {
-        const proc = Bun.spawn(argv, { env, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
-        const [stderr, exitCode] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
-        return { exitCode, stderr };
-      },
+      loginStatus: runLoginStatus,
       writeStatus: (status) => writeStatusFile(statusFile(agentId), status),
       now: () => Date.now(),
       sleep: io.sleep,

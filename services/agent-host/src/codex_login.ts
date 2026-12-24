@@ -525,9 +525,37 @@ function configState(codexHome: string): { config: ConfigState; link: boolean } 
  * The login of an agent that is not on credits. A `brk_` key beside a base URL
  * that is not Burrow's, with no marker, may be a person's own: `unknown`.
  */
-async function ownLogin(io: CodexLoginIo, opts: CodexLoginOptions, config: ConfigState): Promise<LoginKind | "none"> {
+async function ownLogin(io: Pick<CodexLoginIo, "loginStatus">, opts: CodexLoginOptions, config: ConfigState): Promise<LoginKind | "none"> {
   const kind = loginKind(await io.loginStatus([opts.codexBin, "login", "status"], opts.env));
   return kind === "relay" && config.base === "foreign" && readRelayMarker(opts.codexHome) === null ? "unknown" : kind;
+}
+
+/**
+ * True when an agent without a relay key still has something of Burrow credits:
+ * its next start cleans up, and until then it can answer nobody, because the
+ * login is dead or its own login goes to the relay.
+ */
+function creditsLeft(login: LoginKind | "none", config: ConfigState): boolean {
+  return login === "relay" || config.base === "ours";
+}
+
+/** `codex login status` for real. Its stderr can hold part of a key: {@link loginKind} reads it, nothing else. */
+export async function runLoginStatus(argv: string[], env: Record<string, string>, cwd?: string): Promise<{ exitCode: number; stderr: string }> {
+  const proc = Bun.spawn(argv, { cwd, env, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
+  const [stderr, exitCode] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+  return { exitCode, stderr };
+}
+
+/**
+ * The login of an agent as it is now, for one whose status file does not say it:
+ * it was started before the runner wrote `login_kind`. `relay` also when the
+ * login is the owner's but config.toml still sends it to the relay.
+ */
+export async function currentLoginKind(io: Pick<CodexLoginIo, "loginStatus">, opts: CodexLoginOptions): Promise<LoginKind> {
+  const { config } = configState(opts.codexHome);
+  const login = await ownLogin(io, opts, config);
+  if (creditsLeft(login, config)) return "relay";
+  return login === "none" ? "unknown" : login;
 }
 
 /** What `ready` reports for an agent that is not on credits: never `relay`, which only a start with a relay key is. */
@@ -555,7 +583,7 @@ export async function leaveRelay(agentId: string, io: CodexLoginIo, opts: CodexL
     return reason;
   };
   if (login === "unknown") io.log(`agent ${agentId}: codex login not recognised as Burrow's; left alone`);
-  if (login !== "relay" && config.base !== "ours") {
+  if (!creditsLeft(login, config)) {
     try {
       files.removeMarker(home);
     } catch {

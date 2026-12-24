@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -25,9 +25,9 @@ import {
   type CodexStatus,
   type LeaveFiles,
 } from "../src/codex_login.ts";
-import { observe, parseShow } from "../src/agents.ts";
+import { codexLoginKind, observe, parseShow, withLoginKind } from "../src/agents.ts";
 import { Host, type Transport } from "../src/host.ts";
-import { SecretRegistry } from "../src/exec.ts";
+import { SecretRegistry, liveRunner } from "../src/exec.ts";
 import { runCodexAgent, type RunnerIo } from "../src/runner.ts";
 
 const A = "01a2a006-5080-7000-be6d-6d7501930bdc";
@@ -417,5 +417,110 @@ describe("what the host reports", () => {
     // A reason nobody fixed is never passed on; a unit already up again is starting.
     expect(observe(A, unit("failed"), { state: CREDITS_LOGIN_LEFT, reason: "brk_FAKE" })).toMatchObject({ detail: "the agent kept exiting" });
     expect(observe(A, unit("active"), { state: CREDITS_LOGIN_LEFT, reason: LEAVE_REFUSALS[0] })).toMatchObject({ state: "starting" });
+  });
+});
+
+describe("a running agent whose status file is of a runner before login_kind", () => {
+  const unit = parseShow("ActiveState=active\nSubState=running\n");
+  const FOREIGN = 'openai_base_url = "https://models.example/v1"\n';
+
+  /**
+   * The daemon's question for real: the command it runs, without `runuser`
+   * (root only) and `timeout`, against a `codex` that prints a measured text.
+   */
+  async function asked(o: { text: { exitCode: number; stderr: string }; config?: string; exit?: number }) {
+    const root = mkdtempSync(join(tmpdir(), "codex-kind-"));
+    const work = join(root, "work");
+    mkdirSync(join(work, ".codex"), { recursive: true });
+    mkdirSync(join(root, "bin"));
+    if (o.config !== undefined) writeFileSync(join(work, ".codex", "config.toml"), o.config);
+    writeFileSync(join(root, "text"), STATUS.path_warning + o.text.stderr);
+    writeFileSync(join(root, "bin", "codex"), `#!/bin/sh\n[ "$*" = "login status" ] || exit 9\ncat "${root}/text" >&2\nexit ${o.text.exitCode}\n`, { mode: 0o755 });
+    const status = join(root, "status.json");
+    writeFileSync(status, '{"state":"ready"}');
+    const calls: Array<{ argv: string[]; env: Record<string, string> }> = [];
+    const answers: string[] = [];
+    const logs: string[] = [];
+    const live = liveRunner(new SecretRegistry());
+    const deps = {
+      runnerCommand: [process.execPath, "run", "runner.ts"],
+      log: (l: string) => logs.push(l),
+      runner: {
+        async run(argv: string[], options: { env?: Record<string, string>; cwd?: string } = {}) {
+          calls.push({ argv, env: options.env ?? {} });
+          if (o.exit !== undefined) return { exitCode: o.exit, stdout: "", stderr: "" };
+          const real = [...argv.slice(argv.indexOf("timeout") + 2, -1), work];
+          const r = await live.run(real, { cwd: options.cwd, env: { ...options.env, HOME: root, PATH: `${root}/bin:/usr/bin:/bin` } });
+          answers.push(r.stdout + r.stderr);
+          return r;
+        },
+      },
+    };
+    const id = `01a2a006-0000-7000-8000-${String(++asks).padStart(12, "0")}`;
+    const ask = () => codexLoginKind(deps, id, status);
+    const report = () => withLoginKind(observe(id, unit, JSON.parse(readFileSync(status, "utf8"))), "codex", ask);
+    return { ask, report, calls, answers, logs, status, id };
+  }
+  let asks = 0;
+
+  test("H15 the daemon works the kind out: a stuck agent is reported with the relay's login", async () => {
+    const cases = [
+      { name: "stuck: dead login and Burrow's two lines", text: STATUS.relay, config: OURS, kind: "relay" },
+      { name: "on credits, healthy", text: STATUS.relay, config: `${OURS}# notes\n`, kind: "relay" },
+      { name: "signed in by hand, still sent to the relay", text: STATUS.chatgpt, config: OURS, kind: "relay" },
+      { name: "logged out by hand, still sent to the relay", text: STATUS.none, config: OURS, kind: "relay" },
+      { name: "ChatGPT", text: STATUS.chatgpt, config: 'model = "own-model"\n', kind: "chatgpt" },
+      { name: "own key", text: STATUS.own_key, config: FOREIGN, kind: "api_key" },
+      { name: "unclear", text: STATUS.relay, config: FOREIGN, kind: "unknown" },
+      { name: "no login", text: STATUS.none, kind: "unknown" },
+    ];
+    for (const c of cases) {
+      const a = await asked(c);
+      expect({ name: c.name, ...(await a.report()) }).toMatchObject({ name: c.name, state: "running", login_kind: c.kind as never });
+      // Only the word came back.
+      expect(a.answers).toEqual([`${c.kind}\n`]);
+      expect(a.logs).toEqual([]);
+    }
+  });
+
+  test("H15 asked as the agent, with none of the daemon's environment, once per status file", async () => {
+    process.env.AGENT_HOST_TOKEN = "made-up-daemon-token";
+    try {
+      const a = await asked({ text: STATUS.relay, config: OURS });
+      await a.report();
+      await a.report();
+      expect(a.calls).toHaveLength(1);
+      expect(a.calls[0]!.argv.slice(0, 4)).toEqual(["runuser", "-u", `agent-${a.id.slice(-12)}`, "--"]);
+      expect(Object.keys(a.calls[0]!.env).sort()).toEqual(["HOME", "PATH", "USER"]);
+      utimesSync(a.status, new Date(1), new Date(1));
+      await a.report();
+      expect(a.calls).toHaveLength(2);
+    } finally {
+      delete process.env.AGENT_HOST_TOKEN;
+    }
+  });
+
+  test("H15 no answer changes nothing, is logged without a value, and is asked again", async () => {
+    const a = await asked({ text: STATUS.relay, config: OURS, exit: 124 });
+    expect(await a.report()).toEqual(observe(a.id, unit, { state: "ready" }));
+    await a.report();
+    expect(a.calls).toHaveLength(2);
+    expect(a.logs[0]).toBe(`agent ${a.id}: which login codex has could not be read (exit 124)`);
+  });
+
+  test("H15 nobody else is asked: another engine, another state, a kind that is known", async () => {
+    const never = async () => {
+      throw new Error("asked");
+    };
+    const running = observe(A, unit, { state: "ready" });
+    for (const harness of ["claude_code", "openai_compatible", undefined]) expect(await withLoginKind(running, harness, never)).toBe(running);
+    const known = observe(A, unit, { state: "ready", login_kind: "chatgpt" });
+    expect(await withLoginKind(known, "codex", never)).toBe(known);
+    // No status file, a broken one, or one that says another state: not running, so never connected.
+    for (const status of [null, {}, { state: "starting" }, { state: "needs_login", login: { step: "device_code" } }]) {
+      const o = observe(A, unit, status);
+      expect(o.state).not.toBe("running");
+      expect(await withLoginKind(o, "codex", never)).toBe(o);
+    }
   });
 });

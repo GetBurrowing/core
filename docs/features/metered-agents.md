@@ -78,14 +78,18 @@ restart, a retry, a stop and start, or an agent host that reconnects.
 * The host reports which login a running Codex agent has (`login_kind` in
   `Platform.AgentHost.State`). "Connected to ChatGPT" is shown for `:chatgpt` only
   (`ConnectAiLive.codex_connection/1`).
-* An agent that left credits while its host was away is restarted once when the
-  host comes back.
+* An agent that left credits and is still reported with the relay's login when its
+  host joins is restarted once: it was switched while the host was away, or it was
+  stuck and the host has just been updated. It could answer nobody, because its key
+  is dead. An agent on credits, or on a login of its own, is never restarted here.
 * An agent whose old login could not be removed reads crashed, "Can't start". The
   reason is in its state detail (`credits_login_left: ...`), the way out in
   [the runbook](../runbooks/codex-leaving-credits.md).
 * An agent host older than this task does none of this and sends no `login_kind`:
-  the agent keeps its dead login until the host is updated, and the page says it is
-  connected, without naming ChatGPT.
+  the agent keeps its dead login, and the page says it is connected, without naming
+  ChatGPT. Once the host is updated, its daemon works out the login of agents that
+  are still running from before, so the page asks for the sign-in at once and core
+  restarts the stuck agent. Nobody waits for the nightly restart.
 
 ## Token rule
 

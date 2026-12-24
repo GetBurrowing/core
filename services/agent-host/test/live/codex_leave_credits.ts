@@ -4,7 +4,7 @@
  * Prints what was there, never a key, a sign-in link or a code.
  */
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 
 const CORE = "http://127.0.0.1:4000";
 const RELAY = "/api/agents/llm/openai/v1";
@@ -68,6 +68,7 @@ Bun.serve({
     if (req.headers.get("content-encoding") === "zstd") body = new Uint8Array(Bun.zstdDecompressSync(body));
     const model = (JSON.parse(new TextDecoder().decode(body)) as { model?: string }).model ?? null;
     requests.push({ path: url.pathname, key: sha((req.headers.get("authorization") ?? "").replace("Bearer ", "")), model });
+    if (dead.has(requests.at(-1)!.key)) return new Response('{"error":{"code":"invalid_api_key","message":"Invalid relay key."}}', { status: 401 });
     return new Response(answer(model ?? "?"), { headers: { "content-type": "text/event-stream" } });
   },
   websocket: {
@@ -93,6 +94,8 @@ const home = (id: string) => `/home/agent-${id.slice(-12)}/work`;
 const config = (id: string) => `${home(id)}/.codex/config.toml`;
 const text = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
 const aside = (id: string) => (existsSync(`${home(id)}/.burrow-codex`) ? readdirSync(`${home(id)}/.burrow-codex`).filter((f) => f.startsWith("threads.left-credits-")).length : 0);
+/** Keys core refuses now, as it does from the moment an agent leaves credits. */
+const dead = new Set<string>();
 const topic = (id: string) => `runtime:stand-in-${id.slice(-4)}`;
 
 /** agent.start as core sends it; resolves with the first settled state after it. */
@@ -159,7 +162,8 @@ async function leaves(round: string): Promise<void> {
   const before = requests.length;
   const s = await start(AGENT, {});
   check(`${round}: it asks for a ChatGPT sign-in, with a code`, s.state === "needs_login" && s.code, s.state);
-  check(`${round}: it was never reported running`, !observed.get(AGENT)!.some((o) => o.state === "running" && o.kind !== "relay"));
+  // Nor for one look: the status file of the process before is gone at the start.
+  check(`${round}: it was never reported running`, !observed.get(AGENT)!.some((o) => o.state === "running"));
   const left = parts(AGENT);
   const lines = owners.top.split("\n");
   check(`${round}: the config had Burrow's two lines, and lost exactly those`, lines[0]!.includes(RELAY) && lines[1]!.includes(CREDITS_MODEL) && left.top === lines.slice(2).join("\n") && left.tables === owners.tables);
@@ -218,6 +222,51 @@ unlinkSync(config(AGENT));
 writeFileSync(`${config(AGENT)}.real`, text(`${config(AGENT)}.real`));
 renameSync(`${config(AGENT)}.real`, config(AGENT));
 await leaves("a config that is a link, made a file again");
+
+// The host is updated under agents an older one started: their status files do not say which login they have.
+if (existsSync("/older/src/runner.ts")) {
+  const src = "/opt/burrow/agent-host/src";
+  const OWNER = "01a2a006-0000-7000-8000-0000000000b2";
+  const PAYING = "01a2a006-0000-7000-8000-0000000000b3";
+  const daemon = async (files: string) => {
+    const before = host;
+    for (const f of readdirSync(src)) unlinkSync(`${src}/${f}`);
+    cpSync(files, src, { recursive: true });
+    Bun.spawnSync(["systemctl", "restart", "burrow-agent-host.service"]);
+    await until(60, () => host !== before);
+    await sleep(10_000);
+  };
+  const pid = (id: string) => new TextDecoder().decode(Bun.spawnSync(["systemctl", "show", `burrow-agent@${id}.service`, "--property=MainPID", "--value"]).stdout).trim();
+  cpSync(src, "/tmp/new-src", { recursive: true });
+  await daemon("/older/src");
+
+  await start(PAYING, credits("brk_MADE-UP-paying"));
+  await start(OWNER, {});
+  await asAgent(OWNER, ["sh", "-c", "cat > .codex/config.toml"], hand);
+  await asAgent(OWNER, ["codex", "login", "--with-api-key"], `${ownKey}\n`);
+  await start(OWNER, {});
+  await start(AGENT, credits("brk_MADE-UP-stuck"));
+  await message(AGENT);
+  dead.add(sha("brk_MADE-UP-stuck"));
+  const stuck = await start(AGENT, {});
+  check("host updated: before it, the agent is stuck, and the older host names no login", stuck.state === "running" && stuck.kind === null, `${stuck.state} ${stuck.kind}`);
+  check("host updated: before it, the agent answers nobody", !(await message(AGENT)).finished);
+
+  const all = [AGENT, PAYING, OWNER];
+  const state = (id: string) => [pid(id), sha(readFileSync(config(id))), sha(readFileSync(`${home(id)}/.codex/auth.json`))].join(" ");
+  const was = all.map(state);
+  for (const id of all) observed.set(id, []);
+  await daemon("/tmp/new-src");
+  const kinds = (id: string) => [...new Set(observed.get(id)!.map((o) => `${o.state} ${o.kind}`))].join(", ");
+  check("host updated: the stuck agent is reported with the relay's login from the first look on", kinds(AGENT) === "running relay", kinds(AGENT));
+  check("host updated: so is the agent on credits, and it still answers", kinds(PAYING) === "running relay" && (await message(PAYING)).finished, kinds(PAYING));
+  check("host updated: the own key is reported as one", kinds(OWNER) === "running api_key", kinds(OWNER));
+  check("host updated: the update itself restarted nobody and changed no login or config", all.map(state).join() === was.join());
+  // Core restarts an agent that is not on credits and reported with the relay's login (reconciler.ex).
+  await leaves("host updated, then the restart core sends");
+} else {
+  console.log("NOT RUN: the host updated under running agents (--older-ref)");
+}
 
 console.log(failures === 0 ? "RESULT: PASS" : `RESULT: FAIL (${failures})`);
 process.exit(failures === 0 ? 0 : 1);
