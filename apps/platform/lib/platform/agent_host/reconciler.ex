@@ -668,9 +668,14 @@ defmodule Platform.AgentHost.Reconciler do
     observed = observed_state(agent_id)
 
     case {runtime.desired_state, observed} do
-      {"running", state} when state in [nil, :stopped] -> send_start(host, entry, "agent.start", extra)
-      {"stopped", state} when state not in [nil, :stopped] -> send_stop(host, agent_id)
-      _ -> :ok
+      {"running", state} when state in [nil, :stopped] ->
+        send_start(host, entry, "agent.start", extra)
+
+      {"stopped", state} when state not in [nil, :stopped] ->
+        send_stop(host, agent_id)
+
+      _ ->
+        :ok
     end
   end
 
