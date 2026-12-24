@@ -205,6 +205,33 @@ defmodule Platform.Agents.JoinCreditsTest do
       assert usage(agent)["model"] == "fake-claude"
     end
 
+    # Mutant: a transaction around the question for the offer -> red.
+    test "no database connection waits for Burrow Cloud's offer", %{admin: admin} do
+      agent!(admin, "codex")
+      body = Platform.AgentUsageFixtures.codex_models_body()
+      Platform.Hosting.AgentUsage.reset_cache()
+      test = self()
+
+      Req.Test.stub(Platform.Hosting.AgentUsage, fn conn ->
+        send(test, {:asked, conn.request_path, Repo.in_transaction?()})
+        Req.Test.json(conn, body)
+      end)
+
+      assert {:ok, agent} = Burrow.connect_metered(admin.id, "fake-claude")
+      assert usage(agent)["model"] == "fake-claude"
+      assert_received {:asked, "/api/gateway/v1/models", false}
+      refute_received {:asked, _path, true}
+    end
+
+    # Mutant: the starter's end outside the transaction -> red.
+    test "a last step that fails takes the rest back", %{admin: admin} do
+      agent = agent!(admin, "codex")
+      before = facts(agent)
+      also = fn _joined -> {:error, :no} end
+      assert NativeAgents.join_credits(agent, admin.id, "fake-claude", also) == {:error, :no}
+      assert facts(agent) == before
+    end
+
     # T10. Two presses, one after the other or crossing: the one agent, the last
     # choice, and one key that works.
     test "two admins connect at once: one agent, one working key", %{admin: admin} do

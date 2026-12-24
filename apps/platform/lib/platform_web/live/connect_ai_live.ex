@@ -986,12 +986,11 @@ defmodule PlatformWeb.ConnectAiLive do
           </.link>
         </div>
 
-        <h1
-          :if={!@done? and @linked? and !@connected?}
-          class="text-2xl font-semibold text-base-content"
-        >
-          Connect your AI
-        </h1>
+        <%!-- Until the page has connected it isn't known what it may offer. --%>
+        <div :if={!@done? and @linked? and !@connected?} class="space-y-6">
+          <h1 class="text-2xl font-semibold text-base-content">Connect your AI</h1>
+          <p id="connect-ai-loading" role="status" class="text-base text-secondary">Loading…</p>
+        </div>
 
         <div :if={!@done? and (@connected? or !@linked?)} class="space-y-6">
           <h1 :if={@credits?} class="text-2xl font-semibold text-base-content">Connect your AI</h1>
@@ -1114,7 +1113,7 @@ defmodule PlatformWeb.ConnectAiLive do
                     href={device_href(@login)}
                     target="_blank"
                     rel="noopener noreferrer"
-                    class="btn btn-primary min-h-11"
+                    class={["btn", if(@credits?, do: "btn-outline", else: "btn-primary"), "min-h-11"]}
                   >
                     Open ChatGPT sign-in
                   </a>

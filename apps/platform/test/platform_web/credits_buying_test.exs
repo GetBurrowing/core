@@ -26,6 +26,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
   @waiting "Confirming your payment. This page updates by itself."
   @still_waiting "Your payment is taking longer than usual. Don't pay again."
   @no_answer "We can't confirm this payment. Contact support before you pay again."
+  @no_answer_alone "We don't know yet if your payment went through. Don't pay again. Check back in a few minutes."
   @failed "Your payment didn't go through."
 
   setup context do
@@ -367,10 +368,58 @@ defmodule PlatformWeb.CreditsBuyingTest do
       assert_receive {:cloud, "/api/installs/v1/link/purchase/check", _}, 5_000
     end
 
-    # T16. Mutant: the button without an address -> red.
-    test "no way to support, no button for it", %{admin: admin} do
+    # T16. Mutants: the button without an address; the sentence that asks for it -> red.
+    test "no way to support: no button for it, and no line that asks for it", %{admin: admin} do
       link!(Map.put(@off, :credit_purchase, purchase(:unresolved)))
-      assert card(open!(admin, "/admin")) == {@no_answer, ["Check again"]}
+      assert card(open!(admin, "/admin")) == {@no_answer_alone, ["Check again"]}
+
+      prepaid!(%{credit_purchase: purchase(:unresolved)})
+      assert card(open!(admin, "/admin")) == {@no_answer_alone, ["Check again"]}
+      assert card(open!(admin, "/control/usage")) == {@no_answer_alone, ["Check again"]}
+    end
+
+    # Every state and every refusal of the card, with a way to support and without:
+    # the word is there exactly where the button is.
+    for {state, contact?} <- [
+          buy: false,
+          waiting: false,
+          still_waiting: false,
+          no_answer: true,
+          failed: false,
+          unreachable: false,
+          sales_off: false,
+          not_linked: true,
+          install_needs_update: false,
+          install_cannot_be_checked: false
+        ] do
+      test "the card names support only where it leads there: #{state}" do
+        {state, contact?} = {unquote(state), unquote(contact?)}
+
+        for contact <- [nil, @contact], credits_on? <- [false, true] do
+          buying = %{
+            state:
+              if(state in ~w(buy waiting still_waiting no_answer failed)a, do: state, else: :buy),
+            error:
+              if(state in ~w(buy waiting still_waiting no_answer failed)a, do: nil, else: state),
+            offer?: true,
+            credits_on?: credits_on?,
+            suspended?: false,
+            support_contact: contact,
+            href: "/hosting/credits/buy"
+          }
+
+          html =
+            render_component(&PlatformWeb.Components.CreditsCard.card/1,
+              buying: buying,
+              focus: "x"
+            )
+
+          link? = html =~ ~s(data-role="credits-contact")
+          assert {contact, link?} == {contact, contact? and contact != nil}
+          said = html |> LazyHTML.from_fragment() |> LazyHTML.text()
+          assert {contact, said =~ ~r/support/i} == {contact, link?}
+        end
+      end
     end
 
     test "a refusal goes when there is news", %{admin: admin} do

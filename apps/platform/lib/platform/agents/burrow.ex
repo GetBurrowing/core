@@ -199,14 +199,8 @@ defmodule Platform.Agents.Burrow do
   end
 
   defp metered_agent(owner_id, model, %Agent{} = agent) do
-    Platform.Repo.transaction(fn ->
-      with {:ok, agent} <- NativeAgents.join_credits(agent, owner_id, model),
-           {:ok, agent} <-
-             if(Starter.active?(agent), do: Starter.retire(agent), else: {:ok, agent}) do
-        agent
-      else
-        {:error, reason} -> Platform.Repo.rollback(reason)
-      end
+    NativeAgents.join_credits(agent, owner_id, model, fn joined ->
+      if Starter.active?(joined), do: Starter.retire(joined), else: {:ok, joined}
     end)
   end
 

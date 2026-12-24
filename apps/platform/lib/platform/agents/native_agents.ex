@@ -339,11 +339,17 @@ defmodule Platform.Agents.NativeAgents do
   deleted for them. A Codex agent's ChatGPT login is on the agent host, which
   replaces it with the relay key at the next start.
 
+  `also` is a last step on the joined agent, in the same transaction. A caller
+  opens none of its own around this one: the offer comes from Burrow Cloud, and no
+  database connection is held while it is asked.
+
   The caller restarts the agent it returns.
   """
-  @spec join_credits(Agent.t(), binary(), String.t()) :: {:ok, Agent.t()} | {:error, term()}
-  def join_credits(%Agent{} = agent, actor_id, model) when is_binary(actor_id) do
-    # The offer comes from the gateway: asked before any row is locked.
+  @spec join_credits(Agent.t(), binary(), String.t(), (Agent.t() ->
+                                                         {:ok, Agent.t()} | {:error, term()})) ::
+          {:ok, Agent.t()} | {:error, term()}
+  def join_credits(%Agent{} = agent, actor_id, model, also \\ &{:ok, &1})
+      when is_binary(actor_id) do
     with {:ok, harness, usage} <- metered_usage(%{usage: :metered, model: model}, nil) do
       Repo.transaction(fn ->
         # The runtime before the agent, as `leave_credits/1` says.
@@ -352,7 +358,8 @@ defmodule Platform.Agents.NativeAgents do
              :ok <- authorize_join(row, actor_id),
              # First, because a real switch takes the agent off credits.
              {:ok, _runtime} <- set_harness(row, harness),
-             {:ok, agent} <- put_on_credits(row, usage) do
+             {:ok, agent} <- put_on_credits(row, usage),
+             {:ok, agent} <- also.(agent) do
           agent
         else
           {:error, reason} -> Repo.rollback(reason)

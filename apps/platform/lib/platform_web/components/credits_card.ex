@@ -8,6 +8,9 @@ defmodule PlatformWeb.Components.CreditsCard do
   A payment under way outranks everything, and while it lasts there is no
   button that buys. No line holds an amount.
 
+  Burrow Cloud may send a way to reach support, or not. Without one no line here asks
+  anybody to contact support: a sentence never names something that isn't on the page.
+
   The `role=status` region is there from the first render, empty or not, so that
   a screen reader hears each change once. The `CreditsCard` hook moves the focus
   only when the element that had it went away, to the first of `focus` on the page.
@@ -19,7 +22,6 @@ defmodule PlatformWeb.Components.CreditsCard do
   @lines %{
     waiting: "Confirming your payment. This page updates by itself.",
     still_waiting: "Your payment is taking longer than usual. Don't pay again.",
-    no_answer: "We can't confirm this payment. Contact support before you pay again.",
     failed: "Your payment didn't go through.",
     unreachable: "Couldn't open the purchase page. Try again in a minute.",
     sales_off: "Burrow credits can't be bought right now.",
@@ -156,6 +158,15 @@ defmodule PlatformWeb.Components.CreditsCard do
   # Before the first purchase, the line says what the button is for. With credits
   # on the button stands alone, and without a button there is nothing to say.
   defp line(:buy, %{offer?: true, credits_on?: false}), do: "Buy credits, then pick a model."
+
+  defp line(:no_answer, %{support_contact: nil}),
+    do:
+      "We don't know yet if your payment went through. Don't pay again. " <>
+        "Check back in a few minutes."
+
+  defp line(:no_answer, _buying),
+    do: "We can't confirm this payment. Contact support before you pay again."
+
   defp line(state, _buying), do: @lines[state]
 
   defp buy_label(%{credits_on?: true}), do: "Add credits"

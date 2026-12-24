@@ -140,6 +140,9 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
     view |> form("#connect-ai-options") |> render_change(%{"provider" => "codex"})
     assert has_element?(view, "#provider-panel-codex #connect-ai-codex-card")
     assert has_element?(view, @card)
+    # Mutant: its sign-in button orange beside Buy -> red.
+    assert has_element?(view, "#connect-ai-codex-open.btn-outline:not(.btn-primary)")
+    assert has_element?(view, "#{@card} [data-role=credits-buy].btn-primary")
     view |> element("#connect-ai-api-key-link") |> render_click()
     assert has_element?(view, "#provider-panel-api_key")
     view |> form("#connect-ai-options") |> render_change(%{"provider" => "claude_subscription"})
@@ -481,13 +484,22 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
     assert_eventually(fn -> has_element?(view, "#connect-credits-continue") end, 3_000)
   end
 
-  test "before the page has connected it says only what it is", %{admin: admin} do
+  # Mutants: nothing under the heading; it stays; no live region -> red.
+  test "before the page has connected it says what it is and that it loads", %{admin: admin} do
     hosted!(%{})
     html = admin |> conn(false) |> get(@path) |> html_response(200)
     assert html =~ "Connect your AI"
     refute html =~ "Burrow credits"
     refute html =~ "Which subscription do you use?"
     refute html =~ "connect-ai-options"
+
+    loading = html |> LazyHTML.from_document() |> LazyHTML.query("#connect-ai-loading")
+    assert LazyHTML.text(loading) == "Loading…"
+    assert LazyHTML.attribute(loading, "role") == ["status"]
+
+    view = open!(admin)
+    refute has_element?(view, "#connect-ai-loading")
+    assert has_element?(view, @card)
   end
 
   test "an agent that runs on its owner's own plan keeps the connected page", %{
