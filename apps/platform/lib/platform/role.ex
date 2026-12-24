@@ -322,6 +322,8 @@ defmodule Platform.Role do
     Platform.Memory.Insights.Purger,
     Platform.Habits.Pruner,
     Platform.Calendar.DraftPruner,
+    # Records due times of agents' timed jobs on a timer: it acts (01a2a5fc).
+    Platform.AgentJobs.Ticker,
     Platform.Memory.Insights.Disseminator,
     Platform.Files.CatalogEmitter,
     Platform.Tasks.DeployMergeReconciler,
@@ -375,6 +377,8 @@ defmodule Platform.Role do
     Platform.Agents.SystemEventScheduler,
     Platform.Responsibilities.Router,
     Platform.Mail.Outbox,
+    # Each node would wake the agent for the same run.
+    Platform.AgentJobs.Ticker,
     # Each node would tick its own claimer over the same queue.
     Platform.Plugins.Directory.Publisher,
     Platform.Memory.Insights.Disseminator,

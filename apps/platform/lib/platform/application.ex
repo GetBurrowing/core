@@ -420,6 +420,7 @@ defmodule Platform.Application do
     |> maybe_add_insight_purger(flag)
     |> maybe_add_habits_pruner(flag)
     |> maybe_add_calendar_draft_pruner(flag)
+    |> maybe_add_agent_jobs_ticker(flag)
     |> maybe_add_insight_disseminator(flag)
     |> maybe_add_catalog_emitter(flag)
     |> maybe_add_deploy_merge_reconciler(flag)
@@ -902,6 +903,26 @@ defmodule Platform.Application do
     if flag.(:platform, :start_calendar_draft_pruner, true) do
       idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
       List.insert_at(children, idx, Platform.Calendar.DraftPruner)
+    else
+      children
+    end
+  end
+
+  # Timed jobs of agents (task 01a2a5fc): every 30 seconds it records the due
+  # times that have come, wakes the agents and posts the reports. Needs Repo,
+  # PubSub and runtime presence. Disabled in config/test.exs: tests start
+  # their own ticker with `tick_ms: :manual`.
+  defp maybe_add_agent_jobs_ticker(children, flag) do
+    if flag.(:platform, :start_agent_jobs_ticker, true) do
+      idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
+
+      List.insert_at(
+        children,
+        idx,
+        {Platform.AgentJobs.Ticker,
+         dispatcher: &Platform.AgentJobs.Dispatch.wake/2,
+         reporter: &Platform.AgentJobs.Report.post/2}
+      )
     else
       children
     end

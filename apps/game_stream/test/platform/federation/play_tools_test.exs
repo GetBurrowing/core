@@ -73,6 +73,8 @@ defmodule Platform.Federation.PlayToolsTest do
   # 01a246ee stage 1).
   # 152 with `plugin_call` after `react` in `messaging` (task 01a249a1 stage
   # 2), the one generic entry for plugin-declared tools.
+  # 157 with the five `timed_job_*` tools after `dm_create` (task 01a2a5fc
+  # stage 2).
   @main_tool_names ~w(
     canvas_create canvas_patch canvas_describe canvas_list_kinds canvas_template canvas_versions
     canvas_restore send_media react plugin_call blocker_recheck blocker_verify project_list org_list_descendants project_update project_create
@@ -88,6 +90,7 @@ defmodule Platform.Federation.PlayToolsTest do
     validation_pass stage_complete report_blocker validation_list prompt_template_list
     prompt_template_update review_request_create review_request_get review_item_list
     design_critique_request design_critique_complete space_create space_list space_list_agents space_leave space_rename dm_create
+    timed_job_save timed_job_list timed_job_delete timed_job_run_start timed_job_run_finish
     space_get_context space_search_messages space_get_messages canvas_list canvas_get
     principal_search calendar_list calendar_propose calendar_draft federation_status vault_fetch vault_list sharing_list sharing_set memory_view memory_create
     memory_str_replace memory_insert
@@ -185,7 +188,7 @@ defmodule Platform.Federation.PlayToolsTest do
 
   describe "GUARD: with GAME_STREAM_ENABLED unset the tool list is main's" do
     test "tool_definitions/0 names include the two Calendar tools in order" do
-      assert length(@main_tool_names) == 152
+      assert length(@main_tool_names) == 157
       assert catalogue_names() == @main_tool_names
     end
 

@@ -248,6 +248,10 @@ function codexWorld(opts: { sessionUp?: boolean; record?: string | null } = {}) 
       order.push(argv.join(" "));
       return 0;
     },
+    async loginStatus(argv) {
+      order.push(argv.join(" "));
+      return { exitCode: 0, stderr: "Logged in using ChatGPT\n" };
+    },
     writeStatus: () => {},
     now: () => 0,
     sleep: async () => {},

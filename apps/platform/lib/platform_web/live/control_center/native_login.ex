@@ -3,6 +3,13 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
   Logging a native agent in, and its read-only "Recent output", on the
   agent's detail pane (task 01a10322 stage 6).
 
+  ## A Codex agent
+
+  It signs in to ChatGPT, in every login mode, so it gets none of the Claude
+  steps below: the panel says so and sends whoever manages it to its sign-in
+  page (`PlatformWeb.AgentChatgptLoginLive`; Burrow to Connect your AI). The
+  code itself is only on that page (task 01a29f4c).
+
   ## What the login steps offer, and why there is no paste field
 
   The design canvas (01a10325-8f2d-7001-b858-b92639451ceb, "Login steps")
@@ -47,6 +54,8 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
   use PlatformWeb, :verified_routes
 
   alias Platform.Agents.NativeLogin, as: Login
+  alias PlatformWeb.AgentSignInPath
+  alias PlatformWeb.ControlCenter.CharacterWays
 
   @doc "What a non-manager sees in place of the login controls."
   def locked_message(name), do: "Someone who manages #{name} can log it in."
@@ -70,10 +79,44 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
   # agent's step 1 says the plan sign-in is Burrow's only.
   attr :connect_ai?, :boolean, default: false
 
+  # The agent's harness; nil reads as Claude Code.
+  attr :harness, :string, default: nil
+
   @doc """
   The login steps. Shown in place of "Agent files" while the agent waits for
   a login (observed `needs_login`).
   """
+  # Before the operator clause: that one is about Claude Code's own terminal,
+  # and Codex's device login needs no terminal in either mode.
+  def panel(%{harness: "codex"} = assigns) do
+    ~H"""
+    <section
+      id="native-login"
+      class="rounded-3xl border border-edge bg-base-100 p-5 shadow-sm"
+      data-step={@step}
+      data-harness="codex"
+    >
+      <h2 class="break-words text-[22px] font-semibold leading-7 text-base-content">
+        Sign {@agent.name} in to ChatGPT
+      </h2>
+      <p class="mt-1 max-w-prose text-sm text-base-content">
+        {@agent.name} runs Codex on this server. It can't answer until someone signs it in to ChatGPT.
+      </p>
+      <.link
+        :if={@can_manage?}
+        id="native-login-chatgpt-login"
+        navigate={AgentSignInPath.sign_in_path(@agent, @harness)}
+        class="btn btn-primary mt-4 min-h-11"
+      >
+        Sign in to ChatGPT
+      </.link>
+      <p :if={!@can_manage?} id="native-login-locked" class="mt-4 text-sm text-subtle">
+        {locked_message(@agent.name)}
+      </p>
+    </section>
+    """
+  end
+
   def panel(%{mode: :operator} = assigns) do
     assigns = assign(assigns, :command, Login.attach_command_template())
 
@@ -210,11 +253,14 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
   attr :mode, :atom, default: :api_key
   # See `panel/1`.
   attr :connect_ai?, :boolean, default: false
+  # NativeLogin.metered?/1: the agent runs on this install's agent credits.
+  attr :credits?, :boolean, default: false
 
   @doc """
   The compact "Claude login" card shown under "Agent files" when the agent is
   not waiting for a login: whether a key is saved, waiting while the agent
-  starts with it, and the logged-in line.
+  starts with it, and the logged-in line. An agent on credits uses no login of
+  its own, so in both login modes one line says who pays instead of all these.
   """
   def summary(%{mode: :operator} = assigns) do
     ~H"""
@@ -225,14 +271,23 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
       data-mode="operator"
     >
       <h2 class="text-lg font-semibold text-base-content">Claude login</h2>
-      <p :if={@step == :logged_in} id="native-login-success" class="mt-1 text-sm text-base-content">
+      <.credits_line :if={@credits?} agent={@agent} />
+      <p
+        :if={!@credits? and @step == :logged_in}
+        id="native-login-success"
+        class="mt-1 text-sm text-base-content"
+      >
         <span class="hero-check-circle mr-1 inline-block h-4 w-4 align-text-bottom" />
         {logged_in_message(@agent.name)}
       </p>
-      <p :if={@step == :waiting} id="native-login-waiting" class="mt-1 text-sm text-base-content">
+      <p
+        :if={!@credits? and @step == :waiting}
+        id="native-login-waiting"
+        class="mt-1 text-sm text-base-content"
+      >
         Waiting for {@agent.name} to start.
       </p>
-      <p class="mt-1 text-sm text-subtle">
+      <p :if={!@credits?} class="mt-1 text-sm text-subtle">
         {@agent.name} logs in at its own terminal, by someone with access to this server.
         No API key is used.
       </p>
@@ -248,15 +303,24 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
       data-step={@step}
     >
       <h2 class="text-lg font-semibold text-base-content">Claude login</h2>
-      <p :if={@step == :logged_in} id="native-login-success" class="mt-1 text-sm text-base-content">
+      <.credits_line :if={@credits?} agent={@agent} />
+      <p
+        :if={!@credits? and @step == :logged_in}
+        id="native-login-success"
+        class="mt-1 text-sm text-base-content"
+      >
         <span class="hero-check-circle mr-1 inline-block h-4 w-4 align-text-bottom" />
         {logged_in_message(@agent.name)}
       </p>
-      <p :if={@step == :waiting} id="native-login-waiting" class="mt-1 text-sm text-base-content">
+      <p
+        :if={!@credits? and @step == :waiting}
+        id="native-login-waiting"
+        class="mt-1 text-sm text-base-content"
+      >
         Waiting for {@agent.name} to start with the API key.
       </p>
       <p
-        :if={@step not in [:logged_in, :waiting]}
+        :if={!@credits? and @step not in [:logged_in, :waiting]}
         class="mt-1 text-sm text-subtle"
       >
         {if @key_set?,
@@ -289,6 +353,16 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
         {locked_message(@agent.name)}
       </p>
     </section>
+    """
+  end
+
+  attr :agent, :map, required: true
+
+  defp credits_line(assigns) do
+    ~H"""
+    <p id="native-login-credits" class="mt-1 text-sm text-base-content">
+      {CharacterWays.credits_line(@agent.name)}
+    </p>
     """
   end
 

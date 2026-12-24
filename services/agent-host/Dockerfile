@@ -1,8 +1,9 @@
 # Burrow's agent host, `contained` capability profile (core task 01a10322 stage 3).
 #
 # A SYSTEMD-INIT image: systemd is PID 1 (podman runs it in systemd mode), so
-# agents use the same `sudo systemctl`, `systemctl --user` and `crontab` as on
-# full_machine, and stage 2's burrow-agent@ units run unchanged.
+# agents use the same `sudo systemctl` and `systemctl --user` as on
+# full_machine, and stage 2's burrow-agent@ units run unchanged. `crontab` works
+# too, but not across an update, and says so (packaging/crontab).
 #
 # An openai_compatible agent is the exception (core task 01a2337d): group
 # burrow-sandboxed, no sudo, and its engine runs under bubblewrap (src/sandbox.ts)
@@ -53,6 +54,11 @@ RUN groupadd --system burrow-agents \
     && install -m 0644 packaging/burrow-agent-host.service /etc/systemd/system/burrow-agent-host.service \
     && install -m 0644 "packaging/burrow-agent@.service" "/etc/systemd/system/burrow-agent@.service" \
     && systemctl enable burrow-agent-host.service
+
+# Only in this image, never on a full_machine host (core task 01a2a5fc): there
+# /etc/codex would apply to every person's own Codex, and crontabs last.
+RUN test -e /etc/codex/config.toml || install -D -m 0644 packaging/codex-config.toml /etc/codex/config.toml
+RUN install -m 0755 packaging/crontab /usr/local/bin/crontab
 
 # Build identity: the git TREE id of services/agent-host this image was built
 # from (`git rev-parse HEAD:services/agent-host`, passed by CI). The daemon

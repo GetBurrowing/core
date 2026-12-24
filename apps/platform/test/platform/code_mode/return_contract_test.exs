@@ -131,7 +131,8 @@ defmodule Platform.CodeMode.ReturnContractTest do
                             execution_lease_list runtime_event_list federation_status
                             space_get_messages principal_search intent_ack meeting_say
                             meeting_scribe_complete meeting_triage_file
-                            burrow_run_describe))
+                            burrow_run_describe timed_job_save timed_job_list
+                            timed_job_delete timed_job_run_start timed_job_run_finish))
     end
 
     test "POSITIVE CONTROL: the validator rejects a stray key and a wrong type" do

@@ -112,6 +112,16 @@ defmodule Platform.RepoLookupBoundaryTest do
 
   # {relative_path, call_kind, schema_alias, call_count, classification, reason}
   @inventory [
+    {"platform/agent_jobs.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "task 01a2a5fc stage 1: `get/2` checks a timed job's id and `agent_for/2` an agent's id (both can come from a tool argument or a LiveView param) with Platform.UUID.valid?/1 before their `Repo.one`; a malformed id answers `:not_found`. Pinned by agent_jobs/jobs_test.exs \"a runtime's own Scope is not a person's, and no actor is nobody\""},
+    {"platform/agent_jobs/runs.ex", :platform_uuid_guard, "-", 1, :must_cast,
+     "task 01a2a5fc stage 1: `with_run/2` checks the run id of `start/2` and `finish/4` (a tool argument from stage 2 on) before any query; a malformed id answers `{:error, :not_found}`"},
+    {"platform/agent_jobs/artifacts.ex", :platform_uuid_guard, "-", 3, :must_cast,
+     "task 01a2a5fc stage 2: the artifact ids an agent names in `timed_job_run_finish` are checked with Platform.UUID.valid?/1 before each lookup (a project file, a canvas, an attachment); a malformed id is an artifact that was not found. Pinned by agent_jobs/check_test.exs \"one that isn't there, or that the agent may not read, was not found\""},
+    {"platform/agent_jobs/report.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "task 01a2a5fc stage 3: `read/1` checks a message's id and the run id in its metadata (any message can carry one) before its query; a malformed id is a report without a run. Pinned by components/timed_job_row_test.exs \"a message that is not the run's own report shows nothing of the run\""},
+    {"platform/federation/agent_job_tools.ex", :platform_uuid_guard, "-", 1, :must_cast,
+     "task 01a2a5fc stage 2: `own_run/2` checks the run_id of `timed_job_run_start` and `timed_job_run_finish` before its query; a malformed id answers `:not_found`. Pinned by agent_jobs/tools_test.exs \"another agent can't start or finish a run\""},
     {"platform/rollup/ledger.ex", :platform_uuid_guard, "-", 1, :must_cast,
      "task 01a23287 stage 3: `export/1` casts a batch id (an operator argument, and a download route param from stage 5 on) with Platform.UUID.cast/1 before `Repo.get(SentBatch)`; a malformed id is `{:error, :not_found}`"},
     {"platform/rollup/ledger.ex", :get, "SentBatch", 1, :must_cast,
@@ -134,10 +144,6 @@ defmodule Platform.RepoLookupBoundaryTest do
      "`by_agent/1` keeps only `agent_ref` labels from the usage gateway's /usage that pass the guard before they reach an `a.id in ^ids` query; any other label is shown as a removed agent"},
     {"platform_web/live/admin_live.ex", :get, "Platform.Agents.Agent", 1, :safe_internal,
      "`handle_event(\"agent_usage_resume\")` looks the agent up only after `Platform.UUID.valid?/1` accepted the LiveView param; a malformed id is a flash, not a raise"},
-    {"platform/hosting/agent_guard.ex", :get, "Agent", 1, :safe_internal,
-     "`update_usage/2` re-reads `agent.id` from the %Agent{} struct its caller already loaded (the relay's RelayKey.verify/1 result or an admin's loaded agent), a UUIDv7 primary key that cannot be malformed"},
-    {"platform/hosting/agent_usage/relay_key.ex", :get, "Agent", 1, :safe_internal,
-     "`put_key_id/2` re-reads `agent.id` from the %Agent{} struct `mint/1` was handed (created by NativeAgents.create/3 or listed by the reconciler), a UUIDv7 primary key that cannot be malformed"},
     {"platform/gaming/new_game.ex", :get_by!, "Chat.Participant", 1, :safe_internal,
      "Space ID comes from Chat.create_channel in the committed provisioning transaction; user ID comes from the authenticated Accounts.User struct"},
     {"platform/gaming/studio.ex", :get_by, "Chat.Participant", 1, :safe_internal,
@@ -1231,6 +1237,10 @@ defmodule Platform.RepoLookupBoundaryTest do
      "fetch_plan/1 receives the `{:ok, uuid}` output of the cast above, which is always a well-formed 36-character UUID by construction; the guard itself is Platform.UUID.cast/1, recorded on the `:platform_uuid_guard` key for this file"},
     {"platform_web/live/agent_config/agent_config_live.ex", :get_by, "Agent", 1, :safe_internal,
      "`Repo.get_by(Agent, slug: slug)`: the URL segment is matched against `slug`, a text column, so a malformed segment is a miss (nil, then a redirect), never a cast. No id is cast here"},
+    {"platform_web/live/agent_chatgpt_login_live.ex", :get_by, "Agent", 1, :safe_internal,
+     "`Repo.get_by(Agent, slug: slug)` (task 01a29f4c): the same shape as agent_claude_login_live.ex below. The URL segment is matched against `slug`, a text column, so a malformed segment is a miss (nil, then a redirect to /control), never a cast. No id is cast here"},
+    {"platform_web/live/agent_chatgpt_login_live.ex", :get, "Agent", 1, :safe_internal,
+     "`Repo.get(Agent, socket.assigns.agent.id)` (task 01a29f4c): the id of the row `mount/3` loaded by slug, read again so a changed owner, harness or way of paying is seen. Never a param"},
     {"platform_web/live/agent_claude_login_live.ex", :get_by, "Agent", 1, :safe_internal,
      "`Repo.get_by(Agent, slug: slug)` (issue #405): the same shape as agent_config_live.ex above. The URL segment is matched against `slug`, a text column, so a malformed segment is a miss (nil, then a redirect to /control), never a cast. No id is cast here"},
     {"platform_web/live/terminal_live.ex", :get_by, "Agent", 1, :safe_internal,
@@ -1465,10 +1475,32 @@ defmodule Platform.RepoLookupBoundaryTest do
     # `Starter.state/1` pins `a.id == ^id` with the id of a loaded `%Agent{}`
     # (Burrow.get/0 or NativeAgents.create/2), never a boundary value.
     "platform/agents/burrow/starter.ex" => 1,
+    # Task 01a2a5fc stage 1: a job and an agent by id, each behind the
+    # Platform.UUID.valid?/1 guard above; the same job re-read `FOR UPDATE`;
+    # the agent row locked by an id read off a row. The running run of a job
+    # that is deleted, by the id of the locked job row.
+    "platform/agent_jobs.ex" => 5,
+    # Task 01a2a5fc stage 1: a sum with no id lookup; a job locked and re-read
+    # by an id a query selected; a run's job id and the run itself, both behind
+    # the guard above. Stage 2 adds the latest report of a job whose id
+    # comes from a row.
+    "platform/agent_jobs/runs.ex" => 6,
+    # Task 01a2a5fc stage 2: agent, job, runtime and message ids read off a
+    # loaded %Run{} or %AgentRuntime{}; `agent_job_tools.ex` also reads a run
+    # by an argument, and `report.ex` (stage 3) one by a message's metadata,
+    # both behind the guards above. `dispatch.ex` reads the agent and the
+    # job's start window.
+    "platform/agent_jobs/cause.ex" => 1,
+    "platform/agent_jobs/dispatch.ex" => 2,
+    "platform/agent_jobs/report.ex" => 4,
+    "platform/federation/agent_job_tools.ex" => 2,
     # `lock_runtime/1` pins `r.id == ^runtime_pk` with `Agent.runtime_id`, the
     # :binary_id FK on a loaded `%Agent{}` (FOR UPDATE in transfer_owner/4), written
     # by the runtime insert; never a boundary value.
-    "platform/agents/native_agents.ex" => 1,
+    # 1 → 2 for task 01a29eec: `lock_row/1` pins `a.id == ^id` with the id of the
+    # loaded `%Agent{}` it matches on (leave_credits/1, RelayKey.mint/1 and
+    # AgentGuard.update_usage/2, whose two `Repo.get` calls it replaced).
+    "platform/agents/native_agents.ex" => 2,
     # Task 01a285eb: `AddPolicy.get/0` reads the install_agent_settings
     # singleton with `limit: 1` and no where clause, so no id is ever pinned.
     "platform/agents/add_policy.ex" => 1,

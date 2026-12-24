@@ -9,7 +9,7 @@ defmodule Platform.Federation do
   alias Ecto.Multi
 
   alias Platform.Access.{Agents, RuntimeProfile, RuntimeProfiles, Scope}
-  alias Platform.Agents.{Agent, AgentRuntime}
+  alias Platform.Agents.{Agent, AgentRuntime, NativeAgents}
   alias Platform.Chat
   alias Platform.Chat.{Participant, Space}
   alias Platform.Federation.AttentionDispatch
@@ -579,7 +579,8 @@ defmodule Platform.Federation do
       revoked and detached (`agent_id` cleared) first, so the agent ends
       with exactly one runtime and `Access.Agents.manage?/2` sees exactly
       one owner. Through a `%Scope{}`, the actor must already `manage?` the
-      agent, otherwise `{:error, :unauthorized}`.
+      agent, otherwise `{:error, :unauthorized}`. It also leaves agent
+      credits (`NativeAgents.leave_credits/1`, task 01a29eec).
     * `runtime_attrs` are the runtime's attrs, atom or string keys.
       `status` starts "pending" and becomes "active" on activation. With no
       `runtime_id`, one is generated here, `<agent slug>-<8 hex>`, as
@@ -687,6 +688,7 @@ defmodule Platform.Federation do
            agent_attrs = put_provision_org(agent_attrs, org_id),
            roster = provision_roster(org_id, Keyword.get(opts, :roster, :org_channels)),
            {:ok, detached} <- detach_previous_runtimes(agent_attrs),
+           {:ok, agent_attrs} <- leave_credits(agent_attrs),
            {:ok, runtime} <- register_runtime(owner_user_id, runtime_attrs),
            {:ok, agent} <- link_agent(runtime, agent_attrs, roster: roster, org_id: org_id),
            {:ok, runtime, raw_token} <- activate_runtime(runtime) do
@@ -787,6 +789,18 @@ defmodule Platform.Federation do
   end
 
   defp detach_previous_runtimes(_new_agent_attrs), do: {:ok, []}
+
+  # Replacing how a saved agent runs also replaces who pays (task 01a29eec), so
+  # it leaves agent credits here, once for every way to connect it. Choosing
+  # credits writes the setting again (`NativeAgents.connect/3`). The agent
+  # returned is the one to link: the caller's struct still has the setting.
+  # After `detach_previous_runtimes/1`, so runtimes are locked before the agent,
+  # the order deleting an agent takes them in.
+  defp leave_credits(%Agent{} = agent) do
+    with {:ok, _left, agent} <- NativeAgents.leave_credits(agent), do: {:ok, agent}
+  end
+
+  defp leave_credits(new_agent_attrs), do: {:ok, new_agent_attrs}
 
   # An existing agent's org is set by `link_agent/3` (`:org_id`), and only
   # when it has none.

@@ -132,6 +132,47 @@ Do not make the line go away by allowing user namespaces for bwrap. That opens
 them to every local user, and the host does it only while an
 `openai_compatible` agent is enabled (below).
 
+## A Codex agent that leaves Burrow credits (core task 01a2a006)
+
+On credits, the runner logs Codex in with the agent's relay key and writes
+`openai_base_url` and `model` into its `config.toml` (`src/codex_login.ts`).
+At every start WITHOUT a relay key, `leaveRelay` takes both away again before
+Codex's own sign-in: it logs Codex out, sets burrow-cli's thread map aside,
+removes the two lines, and removes its note `burrow-relay.json`, in that order.
+A start that was cut short is finished by the next one.
+
+- **Every conversation starts without its earlier context.** A Codex thread keeps
+  the model of its last turn, whatever `config.toml` says, so the old threads
+  would go on asking the owner's own login for the credits model. Codex starts a
+  new thread in each space. The messages stay in Burrow, Codex's thread files
+  stay on disk, and the old map is `.burrow-codex/threads.left-credits-<ms>.json`.
+- **Only what Burrow put there.** The login: an API key starting `brk_`. The base
+  URL: the path `/api/agents/llm/openai/v1`, on any host. The model: the one in
+  the note. An agent that left credits before there was a note loses the `model`
+  line only when it is line 2, right below Burrow's base URL on line 1; a value
+  somebody changed by hand on exactly that line cannot be told apart. Everything
+  else in the file stays byte for byte. A `brk_` key beside another base URL is
+  left alone and logged.
+- **When it cannot be done** the agent does not start: a sign-in would be sent to
+  the relay. It reads `crashed`, detail `credits_login_left: <reason>`, a fixed
+  word. The way out is docs/runbooks/codex-leaving-credits.md.
+- **Going back to credits** replaces the owner's login, `model` and
+  `openai_base_url`, as it always did. The next change to ChatGPT asks for a new
+  sign-in.
+- `login_kind` (`relay`, `chatgpt`, `api_key`, `unknown`) goes to core with
+  `running`. An older core ignores it.
+
+**How a change here reaches agents.** systemd runs `src/runner.ts` from disk at
+every start of an agent, so `runner.ts` and `codex_login.ts` work from the next
+start after the host has the new files, and choosing another login is a start.
+`agents.ts` and `host.ts` belong to the daemon, which restarts in the update run
+that installs the files; that restarts no agent. On full_machine, running agents
+restart once in the update's night window. On contained, a new image restarts
+all of them.
+
+`test/live/codex_leave_credits.sh` checks both directions, twice, with the real
+Codex and burrow-cli.
+
 ## The sandboxed harness: `openai_compatible` (core task 01a2337d)
 
 An `openai_compatible` agent runs the pi coding agent (pinned in
@@ -197,7 +238,7 @@ ships it.
   Caddy, like a federated agent.
 - **contained** (shared hosts such as the root install on test-host): this directory's
   `Dockerfile`, a systemd-init image (systemd is PID 1; podman's systemd mode).
-  Agents use the same `sudo systemctl`, `systemctl --user` and `crontab` as on
+  Agents use the same `sudo systemctl` and `systemctl --user` as on
   full_machine. The container joins ONLY the agents network, created with
   `isolate=strict`; core-platform joins both. Measured on test-host
   (`test/contained/reachability.sh`): the agent host reaches core-platform:4000
@@ -205,7 +246,45 @@ ships it.
   `isolate=true` or no isolation it DOES reach Postgres by address, because
   `true` only separates networks that both set it. `/home` is a volume; an
   image update re-creates each agent's user with the uid that owns its home.
-  Packages an agent installs live in the image layer and go with an update.
+  Packages an agent installs live in the image layer and go with an update, and
+  so do its crontabs.
+
+**Work on a schedule** (core task 01a2a5fc). An agent's own recurring work is a
+timed job in core (`timed_job_save`), never a crontab: core records each run and
+reports it, also when it is missed. The conventions a Claude Code agent reads say
+so (`src/conventions.ts` `TIMED_WORK`). `crontab` stays, for housekeeping of the
+computer. On contained it doesn't survive an update, on purpose, and
+`packaging/crontab` in front of it says so whenever a schedule is written. On
+full_machine it does survive, and there is no such wrapper.
+
+**A Codex run that an agent starts itself.** The agent's own Codex runs without
+a sandbox. A nested `codex exec` doesn't inherit that: it uses Codex's sandbox,
+bubblewrap, which can't start inside this container. Its commands then don't run,
+Codex says so in its text, and it exits 0. Measured with Codex 0.162.0 in an
+unmodified container (podman, AppArmor):
+
+    bwrap: Failed to make / slave: Permission denied
+
+The container is not loosened for it. The image has `/etc/codex/config.toml`
+(`packaging/codex-config.toml`) instead, Codex's lowest configuration layer, which
+gives a nested run the access its parent has. The agent's own `config.toml` and
+an explicit `--sandbox` win. It is not in `install-tools.sh`, because on a
+full_machine host it would take the sandbox and the questions away from every
+person's own Codex.
+
+On full_machine a nested run fails too. Measured on Ubuntu 24.04, where
+AppArmor keeps ordinary users from what bubblewrap needs:
+
+    bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted
+
+There the runner adds the same two settings to the agent's own `config.toml` at
+its start (`src/codex_login.ts` `writeNestedRunDefaults`), each only when neither
+that file nor `/etc/codex/config.toml` sets it. They go below the lines Burrow
+writes for credits. `test/live/nested_runs_on_a_host.ts` checks it on a host.
+
+A nested `claude -p` has no such sandbox, but writes files
+only with `--dangerously-skip-permissions`.
+`test/live/nested_runs.sh` checks all of this in a real container.
 
 **Isolation limit (option A).** An install is one trust group. Per-agent users
 stop accidental crossing, not malicious crossing. On full_machine an agent
