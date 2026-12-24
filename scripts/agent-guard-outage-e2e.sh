@@ -10,7 +10,8 @@
 #       [--subnet A.B.C] [--to-the-cap] [--answer-start SECONDS]
 #
 #   --case N              1 to 7, silent, silent-claude, silent-kept-alive, slow,
-#                         one-hangs or unreachable; repeatable; default 1 to 7
+#                         pinged-pause, one-hangs or unreachable; repeatable;
+#                         default 1 to 7
 #   --ref REF             test core at this commit instead of HEAD, with this
 #                         checkout's rig and agent host (for the control on main)
 #   --elixir-image IMAGE  Elixir 1.20 / OTP 28 with git, CA certificates and a C
@@ -67,6 +68,8 @@
 #   slow     Both engines. A first event after 230 s, and an answer that pauses for
 #      280 s in the middle: answered from that one request, no line. Then a pause of
 #      500 s: both engines end the stream themselves, and it prints when. 25 min.
+#   pinged-pause   A measurement: do keep-alives during such a pause keep the engines
+#      from ending the stream? 8 min.
 #   one-hangs   One call hangs while the agent answers somebody else: it doesn't
 #      begin to wait. 7 min.
 #
@@ -117,7 +120,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ ${#CASES[@]} -gt 0 ] || CASES=(1 2 3 4 5 6 7)
-for c in "${CASES[@]}"; do case "$c" in [1-7]|silent|silent-claude|silent-kept-alive|slow|one-hangs|unreachable) ;; *) echo "unknown case: $c (see --help)" >&2; exit 2 ;; esac; done
+for c in "${CASES[@]}"; do case "$c" in [1-7]|silent|silent-claude|silent-kept-alive|slow|pinged-pause|one-hangs|unreachable) ;; *) echo "unknown case: $c (see --help)" >&2; exit 2 ;; esac; done
 command -v podman >/dev/null || { echo "podman is required" >&2; exit 2; }
 SHA="$(git -C "$ROOT" rev-parse --verify "$REF^{commit}")"
 CORE_KEY="$(git -C "$ROOT" rev-parse "$SHA:apps")"

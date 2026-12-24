@@ -28,7 +28,7 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
       another was given up" goes red;
     * leave the task's messages -> "nothing of the task stays" goes red;
     * no link to the task -> "a killed request process" goes red;
-    * ignore `answer_start_ms`, or no upper limit for Codex -> "how long core waits"
+    * ignore `answer_start_ms`, or no upper limit -> "how long core waits"
       goes red;
     * a full pool is a silent call -> "a full pool does not make" goes red;
     * an answer does not end the run of silent calls -> "an answer in between" goes
@@ -782,32 +782,27 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
   end
 
   describe "how long core waits" do
-    test "20 s longer than the gateway says, 80 to 620 s, Codex 280 at most" do
-      for {said, messages, responses} <- [
-            {120_000, 140_000, 140_000},
-            {240_000, 260_000, 260_000},
-            {260_000, 280_000, 280_000},
-            {300_000, 320_000, 280_000},
-            {60_000, 80_000, 80_000},
-            {1, 80_000, 80_000},
-            {600_000, 620_000, 280_000},
-            {86_400_000, 620_000, 280_000},
+    test "20 s longer than the gateway says, 80 s at least and 280 s at most" do
+      for {said, ms} <- [
+            {120_000, 140_000},
+            {240_000, 260_000},
+            {260_000, 280_000},
+            {60_000, 80_000},
+            {1, 80_000},
+            {300_000, 280_000},
+            {600_000, 280_000},
+            {86_400_000, 280_000},
             # Missing or broken: the gateway's usual 240 s.
-            {nil, 260_000, 260_000},
-            {0, 260_000, 260_000},
-            {-5, 260_000, 260_000},
-            {"240000", 260_000, 260_000},
-            {240_000.5, 260_000, 260_000}
+            {nil, 260_000},
+            {0, 260_000},
+            {-5, 260_000},
+            {"240000", 260_000},
+            {240_000.5, 260_000}
           ] do
-        model = %{"answer_start_ms" => said}
-
-        assert {AgentLlmRelayPool.not_begun_ms(:messages, model),
-                AgentLlmRelayPool.not_begun_ms(:responses, model)} == {messages, responses},
-               inspect(said)
+        assert AgentLlmRelayPool.not_begun_ms(%{"answer_start_ms" => said}) == ms, inspect(said)
       end
 
-      for model <- [nil, %{}],
-          do: assert(AgentLlmRelayPool.not_begun_ms(:messages, model) == 260_000)
+      for model <- [nil, %{}], do: assert(AgentLlmRelayPool.not_begun_ms(model) == 260_000)
     end
 
     test "a model call asks for the limit of the agent's model, and makes no request for it", %{
@@ -816,21 +811,16 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
       routes = for name <- [:messages, :responses], do: route(name, owner)
       ScriptedGateway.start!()
 
-      for {said, messages, responses} <- [
-            {150_000, 170_000, 170_000},
-            {300_000, 320_000, 280_000}
-          ] do
+      for {said, ms} <- [{600_000, 280_000}, {150_000, 170_000}] do
         list_models!(said)
-
-        for {route, ms} <- Enum.zip(routes, [messages, responses]),
-            do: assert(limit_asked_for(route) == ms)
+        for route <- routes, do: assert(limit_asked_for(route) == ms)
       end
 
       # An old list is better than none, and is not fetched again here.
       {key, {fp, _at, models}} = cached_models()
       long_ago = System.monotonic_time(:millisecond) - 3_600_000
       :persistent_term.put(key, {fp, long_ago, models})
-      assert limit_asked_for(hd(routes)) == 320_000
+      assert limit_asked_for(hd(routes)) == 170_000
 
       # Another install's token, or no list at all.
       :persistent_term.put(key, {"another", long_ago, models})
@@ -872,7 +862,7 @@ defmodule PlatformWeb.AgentLlmRelayPoolTest do
     # The number the relay gets from the pool's module for one call, which is then ended.
     defp limit_asked_for(route) do
       Code.ensure_loaded!(AgentLlmRelayPool)
-      function = {AgentLlmRelayPool, :not_begun_ms, 2}
+      function = {AgentLlmRelayPool, :not_begun_ms, 1}
       test_pid = self()
 
       {request, ref} =

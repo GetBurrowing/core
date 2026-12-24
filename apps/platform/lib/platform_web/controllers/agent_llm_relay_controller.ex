@@ -680,7 +680,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
     asked = [
       begun: fn -> answer_begins(call, kind, notes) end,
-      not_begun_ms: if(stream?, do: AgentLlmRelayPool.not_begun_ms(kind, model))
+      not_begun_ms: if(stream?, do: AgentLlmRelayPool.not_begun_ms(model))
     ]
 
     sent_at = System.monotonic_time(:millisecond)

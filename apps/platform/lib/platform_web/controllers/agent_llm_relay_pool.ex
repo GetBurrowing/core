@@ -49,7 +49,7 @@ defmodule PlatformWeb.AgentLlmRelayPool do
 
   A gateway can take a call and never answer it. A STREAMED call is therefore given
   up when its answer has not begun (`PlatformWeb.AgentLlmAnswerStart`) within
-  `not_begun_ms/2`: the connection is closed and the call is
+  `not_begun_ms/1`: the connection is closed and the call is
   `{:error, :not_begun}`. Once the answer has begun only the request's
   `receive_timeout` holds, 600 s between two pieces, so that long thinking in the middle
   of an answer is not cut. That is also why the limit is not simply a smaller
@@ -59,9 +59,10 @@ defmodule PlatformWeb.AgentLlmRelayPool do
       says per model when, `answer_start_ms` in its `/models`, and core waits
       20 s longer: they cover the wait for a connection and the time to connect.
       Without that field its usual 240 s are assumed.
-    * NEVER LESS THAN 80 s and never more than 620 s, whatever the gateway says.
-    * CODEX AT MOST 280 s: it gives a silent stream up by itself after 300 s and
-      sends the call again, so core must have ended it before.
+    * NEVER LESS THAN 80 s, and NEVER MORE THAN 280 s, whatever the gateway says.
+      Codex and Claude Code give a silent stream up by themselves after 300 s and
+      send the call again, Claude Code then without streaming, which has no such
+      limit here. So core must have ended it before.
 
   A call that is not streamed has no such limit: its first byte is its end.
 
@@ -92,8 +93,7 @@ defmodule PlatformWeb.AgentLlmRelayPool do
   @gateway_waits 240_000
   @longer 20_000
   @least 80_000
-  @most 620_000
-  @codex_most 280_000
+  @most 280_000
 
   @doc """
   The Req options for a call to the gateway. `overrides` replace single ones
@@ -119,16 +119,12 @@ defmodule PlatformWeb.AgentLlmRelayPool do
   gateway's word on the agent's model, or nil (`AgentUsage.known_model/1`).
   `config :platform, #{inspect(__MODULE__)}, not_begun_ms:` replaces it, for a test.
   """
-  @spec not_begun_ms(:messages | :responses, map() | nil) :: pos_integer()
-  def not_begun_ms(kind, model) do
-    setting(:not_begun_ms) || limit(kind, model)
-  end
+  @spec not_begun_ms(map() | nil) :: pos_integer()
+  def not_begun_ms(model), do: setting(:not_begun_ms) || limit(model)
 
   defp setting(key), do: Application.get_env(:platform, __MODULE__, [])[key]
 
-  defp limit(:responses, model), do: min(limit(:messages, model), @codex_most)
-
-  defp limit(_kind, model) do
+  defp limit(model) do
     gateway =
       case model do
         %{"answer_start_ms" => ms} when is_integer(ms) and ms > 0 -> ms

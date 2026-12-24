@@ -71,7 +71,8 @@ defmodule Rig.Cloud do
     * `:comments`: a comment every 10 s, for ever;
     * `:accepted`: "the call was accepted", and nothing more;
     * `{:late, seconds}`: comments, "accepted", and the answer after that long;
-    * `{:pause, seconds}`: the answer begins at once, and goes on after that long.
+    * `{:pause, seconds}`: the answer begins at once, and goes on after that long;
+    * `{:pinged_pause, seconds}`: the same, with a keep-alive event every 10 s.
   """
   def set(mode), do: Agent.update(__MODULE__, &%{&1 | mode: mode})
 
@@ -158,7 +159,7 @@ defmodule Rig.Cloud do
       end)
 
     case mode do
-      {way, seconds} when way in [:late, :pause] ->
+      {way, seconds} when way in [:late, :pause, :pinged_pause] ->
         Process.put(:way, {way, seconds * 1000})
         answer(conn, path, asked, {10, 2})
 
@@ -369,12 +370,12 @@ defmodule Rig.Cloud do
         conn
 
       # "Accepted" alone is no beginning, so the OpenAI answer gets a real first event.
-      {:pause, ms} ->
+      {way, ms} ->
         {first, rest} = Enum.split(events, 1)
         begun = if match?([{"response.created", _}], first), do: first ++ [thinking()], else: first
         conn = open(conn)
         {:ok, conn} = chunk(conn, IO.iodata_to_binary(events(begun)))
-        Process.sleep(ms)
+        if way == :pinged_pause, do: comments(conn, ms, keep_alive(events)), else: Process.sleep(ms)
         # Core that hung up would show with the second one at the latest.
         first = chunk(conn, IO.iodata_to_binary(events(Enum.drop(rest, -1))))
         Process.sleep(200)
@@ -385,6 +386,10 @@ defmodule Rig.Cloud do
         conn
     end
   end
+
+  # As each provider sends them.
+  defp keep_alive([{"response.created", _} | _]), do: IO.iodata_to_binary(events([{"keepalive", %{}}]))
+  defp keep_alive(_events), do: IO.iodata_to_binary(events([{"ping", %{}}]))
 
   defp thinking,
     do: {"response.output_item.added", %{output_index: 0, item: %{type: "reasoning", id: "rs_stub", summary: []}}}
@@ -1234,6 +1239,34 @@ defmodule Cases do
     end
 
     Enum.each(agents, &stop/1)
+  end
+
+  def run("pinged-pause", ctx) do
+    say("Measurement. An answer pauses for 400 s, with a keep-alive event every 10 s. Both engines.")
+    pat = person("Pat")
+    agents = for {n, e} <- [{"Pia", :codex}, {"Pip", :claude}], do: ctx.admin |> agent(n, e) |> start!(ctx.admin)
+    since = now()
+
+    chats =
+      for agent <- agents do
+        Rig.Cloud.set({:pinged_pause, 400}, agent.id)
+        {space, message} = dm(pat, agent, "Take your time")
+        wait(30, fn -> Enum.any?(asked(agent, since), &(message.id in &1.ids and &1.tools?)) end)
+        Rig.Cloud.set(:answer, agent.id)
+        %{agent: agent, space: space, message: message}
+      end
+
+    wait(480, fn -> Enum.all?(chats, &(posted(&1) != [])) end)
+    Process.sleep(10_000)
+
+    for chat <- chats do
+      say("  #{chat.agent.name} (#{chat.agent.engine})")
+      timeline(chat.agent, since, [{chat.space, chat.message, "Pat"}])
+      tries = for c <- asked(chat.agent, since), chat.message.id in c.ids, c.tools?, c.at < since + 400_000, do: c
+      say("  #{if length(tries) == 1, do: "it waited: keep-alives count for it", else: "it gave the call up all the same"}")
+      check("it has one answer", for(m <- posted(chat), do: m.text) == ["On it."], texts(chat.space))
+      stop(chat.agent)
+    end
   end
 
   def run("one-hangs", ctx) do
