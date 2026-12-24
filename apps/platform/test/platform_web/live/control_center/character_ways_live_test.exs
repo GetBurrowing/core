@@ -125,13 +125,18 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       assert has_element?(view, "#ba-life", "Next: connect your agent")
     end
 
-    test "hosted, credits on: metered then federate", %{conn: conn, admin: a} do
+    test "hosted, credits on: metered, then the subscription, then federate", %{
+      conn: conn,
+      admin: a
+    } do
       host!()
       link!()
       n = name()
       view = reveal(conn, a, n)
 
-      assert ways(view) == ["metered", "federate"]
+      assert ways(view) == ["metered", "install", "federate"]
+      assert text(view, "#ba-ways-metered + label span.font-medium") == "Run it on Burrow credits"
+      assert text(view, "#ba-ways-install + label span.font-medium") == "Run it on a subscription"
 
       assert text(view, "#ba-ways-metered-line") ==
                "Pick a model next. #{n} uses Burrow credits."
@@ -139,7 +144,7 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       assert has_element?(view, "#ba-life", "Next: pick a model")
     end
 
-    test "hosted, credits off: Run it on this install with Claude sign-in only", %{
+    test "hosted, credits off, before the page says where it runs: the subscription only", %{
       conn: conn,
       admin: a
     } do
@@ -418,6 +423,445 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       render_hook(view, "choose_onboarding", %{"flow" => "federate"})
       refute has_element?(view, "#federate-form")
       refute render(view) =~ "Federate an Agent"
+    end
+  end
+
+  # ── Burrow credits first (task 01a29583 stage 6) ─────────────────────
+
+  describe "Burrow credits" do
+    alias Platform.Hosting.{CloudLink, GatewayRoute}
+    alias Platform.Hosting.AgentUsage.GatewayStub
+
+    @off %{agent_credits: false, token: nil}
+    @on %{agent_credits: true, token: "bgw_ways-test-0123"}
+    @prepaid %{"mode" => "prepaid", "balance_millicredits" => 25_000}
+
+    setup context do
+      Req.Test.set_req_test_to_shared(context)
+      unless context[:no_host], do: host!()
+      :ok
+    end
+
+    defp purchase(state, seconds \\ 0),
+      do: %{id: "p1", state: state, since: DateTime.add(DateTime.utc_now(), -seconds, :second)}
+
+    defp news!(changes) do
+      GatewayStub.set(Map.merge(GatewayStub.state(), changes))
+      GatewayRoute.broadcast()
+    end
+
+    # A signed-in browser that says where it runs, as app.js does.
+    defp at(user, store_app),
+      do: put_connect_params(as(build_conn(), user), %{"store_app" => store_app})
+
+    defp open_path!(user, path, store_app \\ false) do
+      {:ok, view, _html} = live(at(user, store_app), path)
+      view
+    end
+
+    defp built(user, name, store_app \\ false) do
+      view = open_path!(user, "/control?create=1&step=name", store_app)
+      view |> form("#ba-name-form") |> render_change(%{"n" => name})
+      for _ <- 1..5, do: view |> element("#ba-next") |> render_click()
+      view
+    end
+
+    defp saved!(admin) do
+      {:ok, %{agent: agent}} = Character.create(%{Character.new("scout") | n: name()}, admin)
+      agent
+    end
+
+    defp chooser!(user, agent, more \\ "", store_app \\ false),
+      do: open_path!(user, "/control/#{agent.slug}?connect=1" <> more, store_app)
+
+    defp chooser_ways(view),
+      do: view |> q("#character-connect-ways [data-way]") |> LazyHTML.attribute("data-way")
+
+    defp card(view) do
+      {text(view, "#character-credits"),
+       view
+       |> q("#character-credits a, #character-credits button")
+       |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))}
+    end
+
+    # T1. Mutants: credits for everyone; no install beside credits that are on -> red.
+    @tag :no_host
+    test "the ways and their order for every install kind, role and credits state", %{
+      admin: a,
+      member: m
+    } do
+      unpaid = Map.put(@off, :ai_usage_suspended, true)
+      pending = %{agent_credits: true, token: nil}
+      all = ["metered", "install", "federate"]
+
+      check = fn state, host?, admin, member ->
+        if state, do: link!(state, %{}), else: unlink!()
+
+        for {who, user, expected} <- [{:admin, a, admin}, {:member, m, member}] do
+          opts = CharacterWays.options(Scope.for_user(user), nil, false)
+          got = opts.ways ++ if(opts.stopped, do: [:stopped], else: [])
+          assert {state, host?, who, got} == {state, host?, who, expected}
+          assert opts.linked? == (state != nil)
+        end
+      end
+
+      check.(nil, false, ["federate"], ["federate"])
+      check.(@off, false, [], [])
+      check.(unpaid, false, [], [])
+      check.(@on, false, ["federate"], ["federate"])
+
+      host!()
+      check.(nil, true, ["install", "federate"], ["install", "federate"])
+      check.(@off, true, ["credits", "install"], ["install"])
+      check.(pending, true, ["credits", "install"], ["install"])
+      check.(unpaid, true, ["install", :stopped], ["install"])
+      check.(@on, true, all, all)
+      check.(Map.put(@on, :ai_usage_suspended, true), true, [:stopped], [:stopped])
+    end
+
+    # The person with an unpaid invoice reads why, where they would buy.
+    test "an unpaid invoice stands where buying would", %{admin: a} do
+      link!(Map.put(@off, :ai_usage_suspended, true), %{})
+      view = built(a, name())
+      assert ways(view) == ["install", "stopped"]
+      assert text(view, "#ba-ways-stopped + label span.font-medium") == "Run it on Burrow credits"
+
+      assert text(view, "#ba-ways-stopped-line") ==
+               "Agent usage is off for this install because an invoice is unpaid. " <>
+                 "Agents and transcription are stopped."
+
+      refute render(view) =~ "buy credits"
+      refute has_element?(view, "#ba-ways-stopped-action")
+
+      chooser = chooser!(a, saved!(a))
+      assert chooser_ways(chooser) == ["install", "stopped"]
+      assert card(chooser) == {"", []}
+    end
+
+    # T2. Mutant: renamed everywhere -> red.
+    test "an unlinked install keeps its names", %{admin: a} do
+      view = built(a, name())
+      assert ways(view) == ["install", "federate"]
+      assert text(view, "#ba-ways-install + label span.font-medium") == "Run it on this install"
+      refute render(view) =~ "subscription</span>"
+      refute render(view) =~ "Burrow credits"
+
+      chooser = chooser!(a, saved!(a))
+      assert chooser_ways(chooser) == ["install", "federate"]
+      refute has_element?(chooser, "#character-credits")
+      refute render(chooser) =~ "Burrow credits"
+    end
+
+    # T3. Mutant: root_admin? alone; the page's own place not asked -> red.
+    test "neither a support-session admin nor a phone app is offered the credits way", %{
+      admin: a
+    } do
+      link!(@off, %{})
+      agent = saved!(a)
+
+      vendor =
+        Platform.TenancyFixtures.root_admin!()
+        |> Ecto.Changeset.change(support_vendor: true)
+        |> Repo.update!()
+
+      assert CharacterWays.options(Scope.for_user(vendor), nil, false).ways == ["install"]
+      assert CharacterWays.options(Scope.for_user(vendor), agent, false).ways == ["install"]
+      # Nor is anybody before the page has said where it runs.
+      assert CharacterWays.options(Scope.for_user(a), nil, nil).ways == ["install"]
+
+      view = built(a, name(), true)
+      assert ways(view) == ["install"]
+      assert has_element?(view, "#ba-life", "Next: sign in")
+
+      chooser = chooser!(a, agent, "", true)
+      assert card(chooser) == {"", []}
+      assert has_element?(chooser, "#character-connect-ways-install[checked]")
+
+      # A press that the page never offered saves nothing and leads nowhere.
+      before = agents()
+      view |> with_target("#character-builder") |> render_click("life", %{"way" => "credits"})
+      assert agents() == before
+
+      assert ways(built(a, name())) == ["credits", "install"]
+    end
+
+    # T4. Mutant: off to buy before the character is saved -> red.
+    test "buying saves one character, unconnected, and returns to its chooser", %{admin: a} do
+      link!(@off, %{})
+      n = name()
+      view = built(a, n)
+      assert has_element?(view, "#ba-ways-credits[checked]")
+
+      assert text(view, "#ba-ways-credits-line") ==
+               "Buy credits next, then pick a model for #{n}."
+
+      assert text(view, "#ba-ways-credits + label span.font-medium") == "Run it on Burrow credits"
+      assert has_element?(view, "#ba-life", "Next: buy credits")
+
+      before = agents()
+      life(view, "credits")
+      agent = Repo.get_by!(Agent, name: n)
+      assert agents() == before + 1
+      assert Platform.Agents.StartState.of(agent) == :unconnected
+
+      {to, _flash} = assert_redirect(view)
+
+      back =
+        "/hosting/credits/returned?" <> URI.encode_query(to: "/control/#{agent.slug}?connect=1")
+
+      assert to == "/hosting/credits/buy?" <> URI.encode_query(return_to: back)
+
+      # Left without paying: the ordinary card, and the other way to run it.
+      chooser = chooser!(a, agent)
+
+      assert has_element?(chooser, "#character-connect-strip", n)
+      assert has_element?(chooser, "#character-connect-strip", "Not connected yet")
+
+      assert card(chooser) ==
+               {"Burrow credits Buy credits, then pick a model. Buy Burrow credits",
+                ["Buy Burrow credits"]}
+
+      assert chooser |> q("[data-role=credits-buy]") |> LazyHTML.attribute("href") == [to]
+      assert chooser_ways(chooser) == ["install"]
+      refute has_element?(chooser, "#character-connect-submit")
+      chooser |> form("#character-connect-form") |> render_change(%{"way" => "install"})
+      assert has_element?(chooser, "#character-connect-submit", "Next: sign in")
+    end
+
+    # T5. Mutant: no guard on the press -> red.
+    test "pressing twice makes one character", %{admin: a} do
+      link!(@off, %{})
+
+      # The second press is there before the page has heard of the first and closed the
+      # builder, so the component gets both.
+      {:ok, socket} = CharacterBuilder.mount(%Phoenix.LiveView.Socket{})
+
+      {:ok, socket} =
+        CharacterBuilder.update(
+          %{id: "character-builder", current_user_id: a.id, store_app: false, agents: []},
+          socket
+        )
+
+      before = agents()
+      press = &CharacterBuilder.handle_event("life", %{"way" => "credits"}, &1)
+      {:noreply, socket} = press.(socket)
+      assert_received {:character_builder, {:created, %Agent{}, %{way: "credits"}}}
+      {:noreply, _socket} = press.(socket)
+      refute_received {:character_builder, _}
+      assert agents() == before + 1
+    end
+
+    # T6. Mutant: the news ignored -> red.
+    test "credits arriving keep the typed name and offer the models", %{admin: a, member: m} do
+      for {user, first} <- [{a, "credits"}, {m, "install"}] do
+        link!(@off, %{})
+        n = name()
+        view = built(user, n)
+        assert has_element?(view, "#ba-ways-#{first}[checked]")
+
+        news!(@on)
+        assert text(view, "#ba-ways legend") == "How #{n} will run"
+        assert ways(view) == ["metered", "install", "federate"]
+      end
+
+      # Chosen by hand before: it stays.
+      link!(@off, %{})
+      view = built(a, name())
+      view |> form("#ba-life-form") |> render_change(%{"way" => "install"})
+      news!(@on)
+      assert has_element?(view, "#ba-ways-install[checked]")
+    end
+
+    test "after a purchase the chooser opens the models by itself", %{admin: a} do
+      link!(@off, @prepaid)
+      agent = saved!(a)
+      view = chooser!(a, agent, "&credits=returned")
+
+      news!(%{credit_purchase: purchase(:confirming)})
+      waiting = "Burrow credits Confirming your payment. This page updates by itself."
+      assert card(view) == {waiting, []}
+      assert chooser_ways(view) == ["install"]
+      refute has_element?(view, "#character-connect-submit")
+
+      # Credits are on, this payment isn't through yet: it goes on saying so.
+      news!(@on)
+      assert card(view) == {waiting, []}
+      assert chooser_ways(view) == ["metered", "install", "federate"]
+
+      news!(%{credit_purchase: purchase(:credited)})
+      _ = render_async(view)
+
+      assert has_element?(
+               view,
+               "#character-connect-model-form #character-connect-strip",
+               agent.name
+             )
+
+      assert has_element?(view, "#character-connect-models input[value=fake-claude][checked]")
+
+      # Chosen, then more news: the choice stays.
+      view
+      |> form("#character-connect-model-form")
+      |> render_change(%{"model" => "fake-claude-big"})
+
+      news!(%{credit_purchase: purchase(:closed)})
+      _ = render_async(view)
+      assert has_element?(view, "#character-connect-models input[value=fake-claude-big][checked]")
+
+      # Back leads to the ways, not round in a circle.
+      view |> element("#character-connect-back") |> render_click()
+      assert has_element?(view, "#character-connect-ways-metered[checked]")
+      news!(%{credit_purchase: purchase(:open)})
+      assert has_element?(view, "#character-connect-ways")
+    end
+
+    test "credits that were there before the person was back: the models at once", %{admin: a} do
+      link!(Map.put(@on, :credit_purchase, purchase(:credited)), @prepaid)
+      agent = saved!(a)
+      view = chooser!(a, agent, "&credits=returned")
+      assert has_element?(view, "#character-connect-model-form")
+
+      # Without coming from a purchase, the ways.
+      view = chooser!(a, agent)
+      assert has_element?(view, "#character-connect-ways-metered[checked]")
+    end
+
+    test "another way chosen by hand isn't taken away by the credits", %{admin: a} do
+      link!(Map.put(@off, :credit_purchase, purchase(:confirming)), @prepaid)
+      view = chooser!(a, saved!(a))
+      view |> form("#character-connect-form") |> render_change(%{"way" => "install"})
+      news!(Map.put(@on, :credit_purchase, purchase(:credited)))
+      assert has_element?(view, "#character-connect-ways-install[checked]")
+      refute has_element?(view, "#character-connect-model-form")
+    end
+
+    test "the chooser says how the payment went", %{admin: a} do
+      link!(@off, %{})
+      agent = saved!(a)
+
+      alone =
+        "We don't know yet if your payment went through. Don't pay again. Check back in a few minutes."
+
+      for {state, said, buttons} <- [
+            {purchase(:confirming, 60),
+             "Your payment is taking longer than usual. Don't pay again.", ["Check again"]},
+            {purchase(:unresolved), alone, ["Check again"]},
+            {purchase(:failed), "Your payment didn't go through.", ["Buy Burrow credits"]}
+          ] do
+        link!(Map.put(@off, :credit_purchase, state), %{})
+        view = chooser!(a, agent)
+        assert card(view) == {Enum.join(["Burrow credits", said | buttons], " "), buttons}
+        assert chooser_ways(view) == ["install"]
+      end
+
+      # The purchase page couldn't be opened: said here, and the way to try again.
+      link!(@off, %{})
+
+      assert card(chooser!(a, agent, "&credits=unreachable")) ==
+               {"Burrow credits Couldn't open the purchase page. Try again in a minute. Buy Burrow credits",
+                ["Buy Burrow credits"]}
+    end
+
+    # Credits are on, their key isn't here yet: nothing to buy, nothing to pick.
+    test "credits on without their key: it loads", %{admin: a} do
+      link!(%{agent_credits: true, token: nil}, @prepaid)
+      view = chooser!(a, saved!(a))
+      assert text(view, "#character-connect-pending") == "Loading models…"
+      news!(@on)
+      assert has_element?(view, "#character-connect-model-form")
+    end
+
+    # T7. Mutant: asked at the page's arrival only -> red.
+    test "opening the builder or the chooser asks Burrow Cloud once", %{admin: a, member: m} do
+      test = self()
+
+      Req.Test.stub(CloudLink, fn conn ->
+        send(test, {:cloud, conn.request_path})
+        Plug.Conn.send_resp(conn, 500, "")
+      end)
+
+      Application.put_env(:platform, :burrow_cloud_link, url: "https://c.test", token: "t-ways")
+      on_exit(fn -> Application.delete_env(:platform, :burrow_cloud_link) end)
+      start_supervised!({CloudLink, poll_ms: 3_600_000})
+      _ = :sys.get_state(CloudLink)
+      assert_received {:cloud, _}
+
+      once = fn ->
+        assert_receive {:cloud, "/api/installs/v1/link"}, 5_000
+        refute_receive {:cloud, _}, 200
+      end
+
+      link!(@off, %{})
+      agent = saved!(a)
+
+      for user <- [a, m] do
+        view = open_path!(user, "/control")
+        once.()
+        view |> element("#add-agent-btn-sidebar") |> render_click()
+        once.()
+      end
+
+      # Opened by the address: arriving and opening are one.
+      _ = open_path!(a, "/control?create=1")
+      once.()
+      view = chooser!(a, agent)
+      once.()
+      view |> element("#character-connect-back") |> render_click()
+      view |> element("#character-connect-open") |> render_click()
+      once.()
+
+      # Without Burrow Cloud nobody is asked.
+      unlink!()
+      _ = open_path!(a, "/control?create=1")
+      refute_receive {:cloud, _}, 200
+    end
+
+    # T8. Mutant: always off to buy -> red.
+    test "a settling payment shows its state instead of a second trip to buy", %{admin: a} do
+      for {state, said} <- [
+            {Map.put(@off, :credit_purchase, purchase(:confirming)),
+             "Confirming your payment. This page updates by itself."},
+            {Map.put(@off, :credit_purchase, purchase(:unresolved)), "Don't pay again."}
+          ] do
+        link!(state, %{})
+        n = name()
+        view = built(a, n)
+        life(view, "credits")
+        agent = Repo.get_by!(Agent, name: n)
+        assert_patch(view, "/control/#{agent.slug}?connect=1", 2_000)
+        assert text(view, "#character-credits") =~ said
+        refute has_element?(view, "[data-role=credits-buy]")
+      end
+    end
+
+    # T9. Mutant: no install once credits are on -> red.
+    test "with credits on, the subscription way leads to an agent with no credits setting", %{
+      admin: a
+    } do
+      link!(@on, @prepaid)
+      n = name()
+      view = built(a, n)
+      life(view, "install")
+      agent = Repo.get_by!(Agent, name: n)
+      refute Map.has_key?(agent.metadata || %{}, "usage")
+      assert Platform.Agents.NativeAgents.get_managed_runtime(agent)
+
+      # And one that was on credits leaves them.
+      saved = saved!(a)
+      chooser = chooser!(a, saved)
+      chooser |> form("#character-connect-form", %{"way" => "install"}) |> render_submit()
+      refute Map.has_key?(Repo.reload!(saved).metadata || %{}, "usage")
+    end
+
+    test "no price, and members read nothing of a payment", %{admin: a, member: m} do
+      link!(Map.put(@off, :credit_purchase, purchase(:confirming)), %{})
+
+      {:ok, %{agent: agent}} =
+        Character.create(%{Character.new("scout") | n: name()}, m, way: :federate)
+
+      refute render(chooser!(a, saved!(a))) =~ "$"
+      view = open_path!(m, "/control/#{agent.slug}?connect=1")
+      refute render(view) =~ "Confirming your payment"
     end
   end
 
