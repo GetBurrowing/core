@@ -7,13 +7,19 @@ defmodule Platform.CodeMode.Permits do
 
   ## Why
 
-  Wasmex 0.15.1 runs every guest, and the engine's 10 ms epoch ticker, on
-  ONE tokio runtime with `available_parallelism` workers. A CPU-bound guest
-  yields only when the epoch advances, and the epoch advances only when the
-  ticker gets a worker. With as many spinning guests as workers the ticker
-  starves, so no wall deadline lands and runs end by fuel, seconds late.
-  Capping guests at one fewer than the workers always leaves the ticker a
-  worker.
+  Wasmex runs every guest on ONE tokio runtime with `available_parallelism`
+  workers, and that runtime's timers, which carry each run's wall deadline,
+  are driven by a worker with nothing else to do. A CPU-bound guest gives its
+  worker up only for a moment at each 10 ms epoch tick. With a guest on every
+  worker the deadlines are therefore noticed late: 73 to 249 ms on 4 workers
+  with wasmex 0.18.1, against about 25 ms with one worker free (task
+  01a299ec). Capping guests at one fewer than the workers keeps that worker
+  free on every node with more than one processor.
+
+  The gate no longer has to protect the epoch ticker itself. Up to wasmex
+  0.15.1 the ticker was a task on the same workers. The gate made its
+  starvation rare, not impossible, and a stalled ticker left every running
+  guest looping until its fuel ran out. Since 0.16.0 it has its own thread.
 
   ## Size
 

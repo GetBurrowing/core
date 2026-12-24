@@ -275,7 +275,10 @@ defmodule Platform.MixProject do
       # instead of running natively in the BEAM. `rustler_precompiled`
       # fetches the NIF per target at compile time (aarch64 and x86_64 linux
       # gnu are both in the package's checksum file); nothing compiles Rust.
-      {:wasmex, "== 0.15.1"},
+      # Not below 0.16.0: before it the clock that interrupts scripts shared
+      # the scripts' worker threads and could stall, so a looping script ran
+      # on past its wall limit (task 01a299ec, runtime_full_occupancy_test.exs).
+      {:wasmex, "== 0.18.1"},
       # imp: Imp (DSPy for Elixir). PILOT dependency for task 01a0e8b5, used
       # ONLY by the meeting open_question classifier pilot
       # (lib/platform/meetings/open_question_pilot/**, the

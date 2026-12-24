@@ -3,12 +3,13 @@ defmodule Platform.CodeMode.RuntimeContentionTest do
   Task 01a17b0b stage 2: the wall limit holds end to end when more guests
   loop than wasmex has tokio workers.
 
-  Wasmex 0.15.1 runs every guest and the engine's 10 ms epoch ticker on one
-  tokio runtime sized to the host's parallelism. Oversubscribe it and,
-  without `Platform.CodeMode.Permits`, the ticker starves: the interrupt
-  lands late, a run returns `timeout` at its wall + grace while its guest
-  keeps a worker for seconds more. This test asserts the LIMIT STATE of
-  every run, not how long the test took:
+  Wasmex runs every guest on one tokio runtime sized to the host's
+  parallelism; `Platform.CodeMode.Permits` keeps one of its workers free. Up
+  to wasmex 0.15.1 the 10 ms epoch ticker that interrupts guests was a task
+  on those same workers and could still stall now and then: a run returned
+  `timeout` at its wall + grace while its guest kept a worker for seconds
+  more (task 01a299ec; `RuntimeFullOccupancyTest` provokes that every time).
+  This test asserts the LIMIT STATE of every run, not how long the test took:
 
     * it ends `fuel` or `timeout`;
     * its Store is idle within the runtime's 500 ms grace of the run
