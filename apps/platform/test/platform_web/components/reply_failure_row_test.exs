@@ -270,7 +270,10 @@ defmodule PlatformWeb.Components.ReplyFailureRowTest do
       }
 
       admin_html = agent |> usage_notice("monthly_cap_reached", ctx) |> row_html(admin)
-      assert text(admin_html) =~ "Ada can't reply: this install reached its $50 monthly limit."
+
+      assert text(admin_html) =~
+               "Ada can't reply: this install reached its monthly limit of 50 credits."
+
       assert admin_html =~ ~s(data-usage-role="admin")
       doc = LazyHTML.from_fragment(admin_html)
       [action] = doc |> LazyHTML.query(~s([data-role="usage-refusal-action"])) |> Enum.to_list()

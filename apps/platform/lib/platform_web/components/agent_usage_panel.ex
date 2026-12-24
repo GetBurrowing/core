@@ -38,7 +38,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
       contact line, since nothing can charge a card yet;
     * a HOSTED install with agent credits off shows two lines (not in
       canvas, proposed): transcription runs on each person's device, and
-      agent credits turn on server transcription. A self-hosted install shows
+      Burrow credits turn on server transcription. A self-hosted install shows
       nothing;
     * Raise limit and Save limit are outline buttons: orange is spent once,
       on Create agent (canvas 01a22e27 rev 9).
@@ -48,7 +48,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
   import Ecto.Query, only: [from: 2]
 
   alias Platform.Agents.Agent
-  alias Platform.Hosting.AgentUsage
+  alias Platform.Hosting.{AgentGuard, AgentUsage, UsageNotices}
   alias Platform.Repo
   alias PlatformWeb.AgentUsageCopy, as: Copy
 
@@ -74,7 +74,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
         %{
           status: :ok,
           balance: balance,
-          by_agent: by_agent(usage),
+          by_agent: by_agent_rows(usage),
           paused: paused,
           at: DateTime.utc_now(),
           limit_open?: false,
@@ -109,28 +109,43 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
     )
   end
 
-  # `/usage`'s by_agent rows, named from this install's agents. The ref is
-  # a label the relay sent (an agent id); an unknown ref keeps a neutral
-  # name and never the raw value.
-  defp by_agent(%{"by_agent" => rows}) when is_list(rows) do
+  @doc """
+  `/usage`'s `by_agent` rows with this install's agents, highest first:
+  `%{agent, name, millicredits, calls}`. The ref is a label the relay sent (an
+  agent id). Refs of no agent here become ONE last row, "Removed agents", with
+  `agent: nil`; the raw value is never shown.
+  """
+  @spec by_agent_rows(map()) :: [map()]
+  def by_agent_rows(%{"by_agent" => rows}) when is_list(rows) do
+    rows = Enum.filter(rows, &is_integer(&1["millicredits"]))
     ids = rows |> Enum.map(& &1["agent_ref"]) |> Enum.filter(&Platform.UUID.valid?/1)
+    agents = Repo.all(from(a in Agent, where: a.id in ^ids)) |> Map.new(&{&1.id, &1})
+    {known, unknown} = Enum.split_with(rows, &Map.has_key?(agents, &1["agent_ref"]))
 
-    names =
-      Repo.all(from(a in Agent, where: a.id in ^ids, select: {a.id, a.name})) |> Map.new()
+    known =
+      for row <- known, agent = agents[row["agent_ref"]] do
+        row(agent, agent.name, [row])
+      end
 
-    rows
-    |> Enum.filter(&is_integer(&1["millicredits"]))
-    |> Enum.map(fn row ->
-      %{
-        name: Map.get(names, row["agent_ref"], "Removed agent"),
-        millicredits: row["millicredits"],
-        calls: row["calls"] || 0
-      }
-    end)
-    |> Enum.sort_by(& &1.millicredits, :desc)
+    removed = if unknown == [], do: [], else: [row(nil, "Removed agents", unknown)]
+    Enum.sort_by(known, & &1.millicredits, :desc) ++ removed
   end
 
-  defp by_agent(_), do: []
+  def by_agent_rows(_usage), do: []
+
+  defp row(agent, name, rows) do
+    %{
+      agent: agent,
+      name: name,
+      millicredits: Enum.sum_by(rows, & &1["millicredits"]),
+      calls: Enum.sum_by(rows, &(&1["calls"] || 0))
+    }
+  end
+
+  defp paused_line(agent) do
+    reason = %{"reason" => AgentGuard.paused_reason(agent)}
+    Copy.refusal(:agent_paused, agent.name, :admin, reason).text
+  end
 
   attr :panel, :map, required: true
 
@@ -185,17 +200,17 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
       <%= if @panel.status == :unavailable or (@mode == :postpaid and is_nil(Copy.spent(@balance))) do %>
         <p class="mt-2 text-sm text-base-content" data-role="agent-usage-unavailable">
           {Copy.unavailable_line(@mode || Map.get(@panel, :billing_mode, :unknown))}
-          <button type="button" phx-click="agent_usage_retry" class="btn btn-ghost btn-xs">
+          <button type="button" phx-click="agent_usage_retry" class="btn btn-ghost btn-xs min-h-11">
             Retry
           </button>
         </p>
       <% else %>
         <div :if={@mode == :postpaid} data-role="agent-usage-figure">
           <p class="mt-2 text-3xl font-semibold tabular-nums text-base-content">
-            {Copy.money(Copy.spent(@balance))}
+            {Copy.credits(Copy.spent(@balance))}
           </p>
           <p class="text-sm text-secondary" data-role="agent-usage-quiet">
-            used this month, of your {Copy.money(@balance["monthly_limit_millicredits"])} monthly limit
+            {Copy.monthly_limit_caption(@balance["monthly_limit_millicredits"])}
           </p>
           <p class="text-sm text-secondary" data-role="agent-usage-quiet">
             Resets on {Copy.reset_date(@balance)} · updated {Calendar.strftime(@panel.at, "%H:%M")}
@@ -203,10 +218,10 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
         </div>
         <div :if={@mode == :prepaid} data-role="agent-usage-figure">
           <p class="mt-2 text-3xl font-semibold tabular-nums text-base-content">
-            {Copy.money(max(@balance["balance_millicredits"] || 0, 0))}
+            {Copy.credits(max(@balance["balance_millicredits"] || 0, 0))} left
           </p>
           <p class="text-sm text-secondary" data-role="agent-usage-quiet">
-            in agent credits · updated {Calendar.strftime(@panel.at, "%H:%M")}
+            Updated {Calendar.strftime(@panel.at, "%H:%M")}
           </p>
           <p class="text-sm text-base-content">Agents and transcription stop when credits run out.</p>
         </div>
@@ -252,7 +267,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             type="button"
             phx-click="agent_usage_open_limit"
             data-role="agent-usage-raise-limit"
-            class="btn btn-outline btn-sm"
+            class="btn btn-outline btn-sm min-h-11"
           >
             Raise limit
           </button>
@@ -262,10 +277,9 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             phx-submit="agent_usage_set_limit"
             class="space-y-2"
           >
-            <label class="form-control">
+            <label class="form-control block">
               <span class="mb-1 text-sm font-semibold text-base-content">Monthly limit</span>
               <span class="flex items-center gap-2">
-                <span class="text-sm text-base-content">{Copy.currency()}</span>
                 <input
                   type="number"
                   name="limit"
@@ -273,12 +287,13 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
                   step="1"
                   max={div(@balance["ceiling_millicredits"] || 0, 1000)}
                   value={div(@balance["monthly_limit_millicredits"] || 0, 1000)}
-                  class="input input-bordered input-sm w-32 tabular-nums"
+                  class="input input-bordered input-sm min-h-11 w-32 tabular-nums"
                 />
+                <span class="text-sm text-base-content">credits</span>
               </span>
             </label>
             <p class="text-xs text-subtle">
-              You can set up to {Copy.money(@balance["ceiling_millicredits"] || 0)}, the ceiling set by the install's owner.
+              You can set up to {Copy.credits(@balance["ceiling_millicredits"] || 0)}, the ceiling set by the install's owner.
             </p>
             <p class="text-xs text-subtle">
               Agents stop at this amount each month.
@@ -290,7 +305,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             >
               {@panel.limit_error}
             </p>
-            <button type="submit" class="btn btn-outline btn-sm">Save limit</button>
+            <button type="submit" class="btn btn-outline btn-sm min-h-11">Save limit</button>
           </form>
         </div>
 
@@ -307,13 +322,11 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
           <ul class="mt-1 space-y-1">
             <li
               :for={row <- @panel.by_agent}
-              class="flex justify-between gap-4 text-sm text-base-content"
+              class="flex flex-wrap justify-between gap-x-4 text-sm text-base-content"
             >
-              <span class="truncate">{row.name}</span>
-              <span class="tabular-nums">
-                {Copy.money(row.millicredits)} · {row.calls} {if row.calls == 1,
-                  do: "call",
-                  else: "calls"}
+              <span class="min-w-0 break-words">{row.name}</span>
+              <span class="ml-auto whitespace-nowrap tabular-nums">
+                {Copy.credits(row.millicredits)} · {calls(row.calls)}
               </span>
             </li>
           </ul>
@@ -327,12 +340,12 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             :for={agent <- @panel.paused}
             class="flex items-center justify-between gap-4 text-sm text-base-content"
           >
-            <span>{Copy.refusal(:agent_paused, agent.name, :admin).text}</span>
+            <span>{paused_line(agent)}</span>
             <button
               type="button"
               phx-click="agent_usage_resume"
               phx-value-agent_id={agent.id}
-              class="btn btn-outline btn-xs"
+              class="btn btn-outline btn-xs min-h-11"
             >
               Resume
             </button>
@@ -342,4 +355,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
     </section>
     """
   end
+
+  defp calls(1), do: "1 call"
+  defp calls(n), do: "#{UsageNotices.thousands(n)} calls"
 end

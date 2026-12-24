@@ -3,7 +3,9 @@ defmodule PlatformWeb.UsageLive do
 
   alias Platform.Analytics
   alias Platform.Agents.Agent
+  alias Platform.Hosting.UsageMode
   alias Platform.Repo
+  alias PlatformWeb.UsageLive.Credits
 
   import Ecto.Query
 
@@ -11,17 +13,39 @@ defmodule PlatformWeb.UsageLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    agents = list_agents()
+    socket = assign(socket, page_title: "Usage", mode: UsageMode.mode())
 
-    socket =
-      socket
-      |> assign(:page_title, "Usage")
-      |> assign(:agents, agents)
-      |> assign(:selected_agent_id, nil)
-      |> assign(:date_range, @default_range)
-      |> load_data()
+    case socket.assigns.mode do
+      :credits -> {:ok, mount_credits(socket)}
+      :api_key -> {:ok, mount_api_key(socket)}
+    end
+  end
 
-    {:ok, socket}
+  # An install on Burrow credits: credits alone (task 01a29583). The gateway may
+  # take its whole time limit, and the browser gives up on a page that doesn't
+  # answer for 2.5 seconds, so its figures are read beside the page
+  # (`start_async`, which starts nothing before the page is connected).
+  defp mount_credits(socket) do
+    case Credits.start(socket.assigns[:current_user_record]) do
+      %{status: :loading} -> load_credits(socket)
+      credits -> assign(socket, :credits, credits)
+    end
+  end
+
+  defp load_credits(socket) do
+    user = socket.assigns[:current_user_record]
+
+    socket
+    |> assign(:credits, Credits.loading())
+    |> start_async(:credits, fn -> Credits.load(user) end)
+  end
+
+  defp mount_api_key(socket) do
+    socket
+    |> assign(:agents, list_agents())
+    |> assign(:selected_agent_id, nil)
+    |> assign(:date_range, @default_range)
+    |> load_data()
   end
 
   @impl true
@@ -30,7 +54,17 @@ defmodule PlatformWeb.UsageLive do
   end
 
   @impl true
-  def handle_event("filter_changed", params, socket) do
+  def handle_event(
+        "credits_retry",
+        _params,
+        %{assigns: %{mode: :credits, credits: %{status: :unavailable}}} = socket
+      ),
+      do: {:noreply, load_credits(socket)}
+
+  # A second press: the read it asks for is under way or done.
+  def handle_event("credits_retry", _params, socket), do: {:noreply, socket}
+
+  def handle_event("filter_changed", params, %{assigns: %{mode: :api_key}} = socket) do
     agent_id =
       case params["agent_id"] do
         "" -> nil
@@ -47,6 +81,13 @@ defmodule PlatformWeb.UsageLive do
 
     {:noreply, socket}
   end
+
+  @impl true
+  def handle_async(:credits, {:ok, credits}, socket),
+    do: {:noreply, assign(socket, :credits, credits)}
+
+  def handle_async(:credits, {:exit, _reason}, socket),
+    do: {:noreply, assign(socket, :credits, Credits.unavailable())}
 
   defp load_data(socket) do
     filters = build_filters(socket.assigns)
@@ -171,6 +212,8 @@ defmodule PlatformWeb.UsageLive do
   end
 
   @impl true
+  def render(%{mode: :credits} = assigns), do: ~H"<Credits.page credits={@credits} />"
+
   def render(assigns) do
     ~H"""
     <div class="flex flex-col h-full overflow-y-auto p-4 md:p-6 space-y-6 clears-tab-bar">

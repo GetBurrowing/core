@@ -12,7 +12,7 @@ defmodule PlatformWeb.ControlCenter.RolesPanel do
       OR — when unassigned — an `UNFILLED` badge with a `Fill role`
       button that deep-links into the External Agent onboarding flow
       (stage 6 wires the actual prefill).
-    * A row of four cost-stat chips (runs / last / avg / $/run) which
+    * A row of three stat chips (runs / last / avg) which
       Decision 5 explicitly defers — these render literally as em-dash
       placeholders for now.
 
@@ -89,7 +89,6 @@ defmodule PlatformWeb.ControlCenter.RolesPanel do
               <span>runs —</span>
               <span>last —</span>
               <span>avg —</span>
-              <span>$/run —</span>
             </div>
           </div>
 

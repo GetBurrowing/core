@@ -594,7 +594,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
             <form
               :if={@phase == :pick_model}
               id="ba-models"
-              class="ba-fbody ba-ways"
+              class="ba-fbody ba-ways space-y-4"
               phx-change="pick_model"
               phx-submit="models_submit"
               phx-target={@myself}
@@ -617,7 +617,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
               <button
                 id="ba-models-back"
                 type="button"
-                class="ba-link"
+                class="ba-link min-h-11"
                 style="padding:4px"
                 phx-click="models_back"
                 phx-target={@myself}

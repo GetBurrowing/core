@@ -109,7 +109,7 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
           :if={@admin? && @copy.action in [:raise_limit, :resume]}
           navigate="/admin#agent-usage"
           data-role="usage-refusal-action"
-          class="btn btn-sm btn-outline mt-2"
+          class="btn btn-sm btn-outline mt-2 min-h-11"
         >
           {@action_label}
         </.link>

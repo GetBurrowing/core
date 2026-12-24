@@ -134,7 +134,7 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       assert ways(view) == ["metered", "federate"]
 
       assert text(view, "#ba-ways-metered-line") ==
-               "Pick a model next. #{n} uses this install's agent credits."
+               "Pick a model next. #{n} uses Burrow credits."
 
       assert has_element?(view, "#ba-life", "Next: pick a model")
     end

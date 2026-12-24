@@ -1,36 +1,27 @@
 defmodule PlatformWeb.AgentUsageCopy do
   @moduledoc """
   Every customer-facing line about metered agent usage (task 01a22e24 stage
-  4), in one place: the New agent picker's limit sentence, the chat refusal
-  lines, the admin panel, and the 50%/90% notices.
+  4), in one place: the chat refusal lines, the New agent picker's stopped
+  line, the admin panel, and the 50%/90% notices.
 
-  Copy is VERBATIM from the design canvases: 01a22e27 rev 9 (the picker and
-  the chat lines) and 01a22e21 rev 11 (the billing words, placeholders,
-  ceiling line and warnings), with two declared deviations (task 01a22e24,
-  posted in its execution space):
-
-    * The monthly limit covers AGENTS only (the gateway tags usage by pool;
-      transcription is bounded by the balance alone), so the postpaid lines
-      say "Agents stop", not "Agents and transcription stop". The prepaid
-      lines keep "Agents and transcription stop": both stop at an empty
-      balance.
-    * The limit is not a hard cap. A call's hold covers its maximum output
-      but not input the request body never carried (an image or file by
-      reference, a server tool's results), and a call already running is
-      finished and billed. So the postpaid admin sentence no longer
-      promises "won't go over"; it says the month can end slightly over.
+  Copy follows the design canvases 01a22e27 rev 9 (the chat lines) and
+  01a22e21 rev 11 (placeholders, ceiling line and warnings), with every
+  amount and the name of credits from canvas 01a29f47 rev 3 (task
+  01a29583), and one declared deviation (task 01a22e24): the monthly limit
+  covers AGENTS only (the gateway tags usage by pool; transcription is
+  bounded by the balance alone), so the postpaid lines say "Agents stop",
+  not "Agents and transcription stop".
 
   ## Roles
 
   `role` is `:admin` (a root-org admin, `Platform.Tenancy.root_admin?/1`) or
-  `:member`. Only admins see amounts. A member line never contains the
-  currency symbol or a figure.
+  `:member`. Only admins see amounts. A member line never contains a figure.
 
-  ## Money
+  ## Amounts
 
-  1 credit = 1 unit of the configured currency; amounts arrive in
-  millicredits. The symbol comes from `config :platform,
-  :agent_usage_currency` (default: the dollar sign), never from a template.
+  Amounts arrive in millicredits and read in credits (`credits/1`), never in
+  money. People read "Burrow credits" at first mention on a screen and
+  "credits" after it.
 
   ## Usage map
 
@@ -41,8 +32,8 @@ defmodule PlatformWeb.AgentUsageCopy do
   is `:unavailable`, and no figure is ever shown for it.
   """
 
-  @stop_phrase "Agents and transcription stop"
-  @limit_stop_phrase "Agents stop"
+  alias Platform.Hosting.AgentGuard
+
   @ceiling_ask "Ask the install's owner to raise the ceiling."
 
   @doc """
@@ -59,45 +50,9 @@ defmodule PlatformWeb.AgentUsageCopy do
     end
   end
 
-  @doc "The currency symbol, from config."
-  @spec currency() :: String.t()
-  def currency, do: Application.get_env(:platform, :agent_usage_currency, "$")
-
-  @doc "Millicredits as money: `<cur>50`, `<cur>12.40`."
-  @spec money(integer()) :: String.t()
-  def money(millicredits) when is_integer(millicredits) do
-    if rem(millicredits, 1000) == 0 do
-      currency() <> Integer.to_string(div(millicredits, 1000))
-    else
-      currency() <> :erlang.float_to_binary(millicredits / 1000, decimals: 2)
-    end
-  end
-
-  @doc "Micros (the gateway's price unit, 1_000_000 = one currency unit) as money."
-  @spec micros(number() | String.t()) :: String.t()
-  def micros(value) do
-    n = to_number(value)
-
-    decimals =
-      cond do
-        n >= 100_000 -> 2
-        n >= 1_000 -> 3
-        true -> 4
-      end
-
-    currency() <> :erlang.float_to_binary(n / 1_000_000, decimals: decimals)
-  end
-
-  defp to_number(n) when is_number(n), do: n
-
-  defp to_number(s) when is_binary(s) do
-    case Float.parse(s) do
-      {n, _} -> n
-      :error -> 0
-    end
-  end
-
-  defp to_number(_), do: 0
+  @doc "Millicredits as credits: `50 credits`, `12.40 credits`, `1 credit`."
+  @spec credits(integer()) :: String.t()
+  defdelegate credits(millicredits), to: Platform.Hosting.UsageNotices
 
   @doc """
   The panel's line when the figure can't be loaded (canvas 01a22e21 rev 11,
@@ -158,88 +113,18 @@ defmodule PlatformWeb.AgentUsageCopy do
 
   def stopped(_), do: nil
 
-  # ── The limit sentence (the picker's promise) ──────────────────────────
-
-  @doc """
-  The limit sentence under the model list, by role, as
-  `%{text: String.t(), action: :raise_limit | :ceiling | :add_credits | nil}`.
-  Members never see an amount. On a failed read the admin sentence drops
-  its figure (never a stale number).
-  """
-  @spec limit_sentence(map() | :unavailable, :admin | :member) :: %{
-          text: String.t(),
-          action: atom() | nil
-        }
-  def limit_sentence(:unavailable, :admin),
-    do: %{text: "This month's usage is unavailable right now.", action: nil}
-
-  def limit_sentence(usage, :member) do
-    case usage do
-      %{} = u ->
-        case mode(u) do
-          :postpaid ->
-            %{
-              text: "Agents stop replying when this install reaches its monthly limit.",
-              action: nil
-            }
-
-          :prepaid ->
-            %{
-              text: "Agents stop replying if this install runs out of agent credits.",
-              action: nil
-            }
-        end
-
-      _ ->
-        %{text: "Agents stop replying when this install reaches its monthly limit.", action: nil}
-    end
-  end
-
-  def limit_sentence(%{} = usage, :admin) do
-    case mode(usage) do
-      :postpaid ->
-        limit = usage["monthly_limit_millicredits"]
-
-        case spent(usage) do
-          spent when is_integer(spent) and is_integer(limit) ->
-            %{
-              text:
-                "#{money(spent)} used this month. #{@limit_stop_phrase} at your #{money(limit)} monthly limit. " <>
-                  "A reply that's already running still finishes, so the month can end slightly over #{money(limit)}.",
-              action: raise_or_ceiling(usage)
-            }
-
-          _ when is_integer(limit) ->
-            %{text: "#{@limit_stop_phrase} at your #{money(limit)} monthly limit.", action: nil}
-
-          _ ->
-            %{text: "This month's usage is unavailable right now.", action: nil}
-        end
-
-      :prepaid ->
-        case usage["balance_millicredits"] do
-          balance when is_integer(balance) ->
-            %{
-              text:
-                "#{money(max(balance, 0))} in agent credits. #{@stop_phrase} when they run out, " <>
-                  "so you're never charged more than you've added.",
-              action: :add_credits
-            }
-
-          _ ->
-            %{text: "#{@stop_phrase} when credits run out.", action: nil}
-        end
-    end
-  end
+  @doc "The caption under the postpaid figure, for admins."
+  @spec monthly_limit_caption(integer()) :: String.t()
+  def monthly_limit_caption(limit), do: "used this month, of your #{credits(limit)} monthly limit"
 
   @doc "`:raise_limit` below the ceiling, `:ceiling` at it."
   @spec raise_or_ceiling(map()) :: :raise_limit | :ceiling
   def raise_or_ceiling(usage), do: if(at_ceiling?(usage), do: :ceiling, else: :raise_limit)
 
-  @doc "The panel's ceiling line (canvas 01a22e21 rev 11, verbatim)."
+  @doc "The panel's ceiling line (canvas 01a22e21 rev 11, in credits)."
   @spec ceiling_line(map()) :: String.t()
   def ceiling_line(%{"ceiling_millicredits" => ceiling}) when is_integer(ceiling) do
-    "Your limit is at the #{money(ceiling)} ceiling set by the install's owner. Ask the owner " <>
+    "Your limit is at the ceiling of #{credits(ceiling)} set by the install's owner. Ask the owner " <>
       "to raise it on the install-status page; the link is in the email they got when the " <>
       "install was set up."
   end
@@ -283,7 +168,7 @@ defmodule PlatformWeb.AgentUsageCopy do
     do: cap_line(usage, at_ceiling?(usage))
 
   def stopped_line(:out_of_credits, _usage, :admin),
-    do: "Out of agent credits. Agents and transcription are stopped until credits are added."
+    do: "Out of Burrow credits. Agents and transcription are stopped until credits are added."
 
   # ── The panel's stop line (task 01a22918 stage 4) ──────────────────────
 
@@ -309,7 +194,7 @@ defmodule PlatformWeb.AgentUsageCopy do
 
   def panel_stop(_usage, %{code: :out_of_credits, notice: "reload_card_declined"}, _s),
     do:
-      {"Out of agent credits: auto-reload couldn't charge your card. " <>
+      {"Out of Burrow credits: auto-reload couldn't charge your card. " <>
          "Agents and transcription are stopped until the card is updated.", :update_card}
 
   def panel_stop(usage, %{code: :out_of_credits}, _s),
@@ -317,7 +202,7 @@ defmodule PlatformWeb.AgentUsageCopy do
 
   def panel_stop(_usage, %{code: :insufficient_credits_for_estimate}, _s),
     do:
-      {"Not enough agent credits to continue. " <>
+      {"Not enough Burrow credits to continue. " <>
          "Agents and transcription are stopped until credits are added.", :add_credits}
 
   # not in canvas, proposed: the postpaid dictation cap, owner-raised only.
@@ -329,7 +214,7 @@ defmodule PlatformWeb.AgentUsageCopy do
 
   def panel_stop(usage, %{code: :monthly_cap_reached, limit: "auto_reload"} = r, _s) do
     base =
-      "Auto-reload has reached your#{limit_amount(r)} monthly limit. " <>
+      "Auto-reload has reached your monthly limit#{limit_amount(r)}. " <>
         "Agents and transcription are stopped until #{reset_date(usage_map(usage))}"
 
     if Map.get(r, :raised_by) == "install_admin",
@@ -364,7 +249,7 @@ defmodule PlatformWeb.AgentUsageCopy do
       "Monthly limit reached. Agents are stopped until #{reset_date(usage)}, " <>
         "or until you raise the limit."
 
-  defp limit_amount(%{cap_millicredits: cap}) when is_integer(cap), do: " " <> money(cap)
+  defp limit_amount(%{cap_millicredits: cap}) when is_integer(cap), do: " of " <> credits(cap)
   defp limit_amount(_), do: ""
 
   @doc """
@@ -403,7 +288,7 @@ defmodule PlatformWeb.AgentUsageCopy do
 
     [
       "Transcription runs on each person's device.",
-      "Agent credits turn on server transcription." <> contact
+      "Burrow credits turn on server transcription." <> contact
     ]
   end
 
@@ -430,8 +315,8 @@ defmodule PlatformWeb.AgentUsageCopy do
   The chat refusal line for `cause`, agent `name`, by role:
   `%{text: String.t(), action: atom() | nil}`. `ctx` carries what the
   notice recorded when it was posted: `limit_millicredits` and
-  `at_ceiling` (for `monthly_cap_reached`), and the guard's numbers for
-  `agent_paused`. Members never see an amount.
+  `at_ceiling` (for `monthly_cap_reached`), and the guard's numbers and
+  `reason` ("spend" or "requests") for `agent_paused`. Members never see an amount.
   """
   @spec refusal(atom(), String.t(), :admin | :member, map()) :: %{
           text: String.t(),
@@ -444,7 +329,7 @@ defmodule PlatformWeb.AgentUsageCopy do
     base =
       case ctx["limit_millicredits"] do
         limit when is_integer(limit) ->
-          "#{name} can't reply: this install reached its #{money(limit)} monthly limit."
+          "#{name} can't reply: this install reached its monthly limit of #{credits(limit)}."
 
         _ ->
           "#{name} can't reply: this install reached its monthly limit."
@@ -459,10 +344,10 @@ defmodule PlatformWeb.AgentUsageCopy do
     do: line("#{name} can't reply. Ask an admin about the monthly limit.", nil)
 
   def refusal(:out_of_credits, name, :admin, _ctx),
-    do: line("#{name} can't reply: this install is out of agent credits.", :add_credits)
+    do: line("#{name} can't reply: this install is out of Burrow credits.", :add_credits)
 
   def refusal(:out_of_credits, name, :member, _ctx),
-    do: line("#{name} can't reply. Ask an admin about agent credits.", nil)
+    do: line("#{name} can't reply. Ask an admin about credits.", nil)
 
   # Invoice unpaid is only what `ai_usage_suspended` means; usage switched
   # off (credits off, no link) has the plan's own line.
@@ -503,25 +388,20 @@ defmodule PlatformWeb.AgentUsageCopy do
     do: line("#{name} can't reply: its model isn't available right now.", nil)
 
   def refusal(:agent_paused, name, :admin, ctx) do
-    max = ctx["max_millicredits"] || guard(:max_millicredits)
-    minutes = div(ctx["window_s"] || guard(:window_s), 60)
-
     %{
-      text: "#{name} is paused: it spent more than #{money(max)} in #{minutes} minutes.",
+      text: AgentGuard.paused_line(name, :admin, ctx),
       action: :resume,
       note: "If it keeps happening, check what #{name} is doing."
     }
   end
 
-  def refusal(:agent_paused, name, :member, _ctx),
-    do: line("#{name} is paused for spending too fast. Ask an admin to resume it.", nil)
+  def refusal(:agent_paused, name, :member, ctx),
+    do: line(AgentGuard.paused_line(name, :member, ctx), nil)
 
   def refusal(_cause, name, _role, _ctx),
     do: line("Something went wrong before #{name} could reply.", nil)
 
   defp line(text, action), do: %{text: text, action: action, note: nil}
-
-  defp guard(key), do: Platform.Hosting.AgentGuard.config()[key]
 
   @doc "An action's button label."
   @spec action_label(atom()) :: String.t() | nil
