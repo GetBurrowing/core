@@ -390,7 +390,7 @@ defmodule Platform.AgentHost.FakeHost do
   @doc false
   def observation(id, %{harness: "codex"}, state) do
     if MapSet.member?(state.completed, id) do
-      %{"agent_id" => id, "state" => "running"}
+      %{"agent_id" => id, "state" => "running", "login_kind" => "chatgpt"}
     else
       %{
         "agent_id" => id,

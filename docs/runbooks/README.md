@@ -30,6 +30,10 @@ rollback, verification.
   — After the task `01a114a8` deploy: grant `code_mode`, create and start the
   `dispatch.code_mode` experiment for five agents, install the usage hook per
   host, the dsh and Oddjob follow-ups, and how to read `code_mode_report`.
+- [`codex-leaving-credits.md`](codex-leaving-credits.md)
+  — Get a Codex agent out by hand when it still has its Burrow credits login:
+  the agent host refused to start it (`credits_login_left`), or the host is
+  older than task `01a2a006`.
 - [`burrow-rename-deferred.md`](burrow-rename-deferred.md)
   — The ledger of `suite`-named identifiers the Burrow rename (task
   `01a14ba9`) keeps on purpose, each with its reason and removal condition.

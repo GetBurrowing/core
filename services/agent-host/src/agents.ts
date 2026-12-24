@@ -59,7 +59,7 @@ import {
   type FilesShas,
 } from "./files.ts";
 import { loadBurrowConventions, renderUserMemory, writeUserMemory } from "./conventions.ts";
-import { DEVICE_CODE } from "./codex_login.ts";
+import { CREDITS_LOGIN_LEFT, DEVICE_CODE, LEAVE_REFUSALS, LOGIN_KINDS, type LoginKind } from "./codex_login.ts";
 import { readAgentEnv } from "./auth.ts";
 import { scrubEndpointText } from "./pane.ts";
 
@@ -85,6 +85,11 @@ export interface Observation {
    * only in the shapes {@link deviceLogin} accepts.
    */
   login?: { step: string; url?: string; code?: string };
+  /**
+   * Only for a running Codex agent: which login it has (codex_login.ts), so
+   * that core calls it a ChatGPT login only when it is one (core task 01a2a006).
+   */
+  login_kind?: LoginKind;
 }
 
 export interface StartCommand {
@@ -554,6 +559,7 @@ export interface PaneStatus {
   dialog?: string;
   title?: string;
   reason?: string;
+  login_kind?: unknown;
 }
 
 function readStatus(agentId: string): PaneStatus | null {
@@ -584,6 +590,8 @@ export function loginScreenStatus(status: PaneStatus | null): boolean {
 /**
  * The observed state, from the unit and suite-cli's status file:
  *
+ *   unit failed or restarting, status      crashed ("credits_login_left: <reason>", codex_login.ts leaveRelay)
+ *     credits_login_left
  *   unit failed                            crashed (it kept exiting without a stop)
  *   unit inactive                          stopped
  *   unit activating / auto-restart         starting
@@ -604,6 +612,10 @@ export function observe(
   filesApplied: Record<string, number> | null = null,
 ): Observation {
   const base = { agent_id: agentId, detail: null, files_applied: filesApplied };
+  const refusal = status?.state === CREDITS_LOGIN_LEFT ? LEAVE_REFUSALS.find((r) => r === status.reason) : undefined;
+  if (refusal !== undefined && (unit.active === "failed" || unit.active === "activating")) {
+    return { ...base, state: "crashed", detail: `${CREDITS_LOGIN_LEFT}: ${refusal}` };
+  }
   if (unit.active === "failed") return { ...base, state: "crashed", detail: "the agent kept exiting" };
   if (unit.active === "inactive" || unit.active === "unknown") return { ...base, state: "stopped" };
   if (unit.active !== "active") return { ...base, state: "starting", detail: unit.sub || null };
@@ -615,7 +627,10 @@ export function observe(
     // copied, so it never leaves this host (core task 01a17b10).
     return { ...base, state: "needs_login", detail: step, login: { step } };
   }
-  if (status?.state === "ready") return { ...base, state: "running" };
+  if (status?.state === "ready") {
+    const kind = LOGIN_KINDS.find((k) => k === status.login_kind);
+    return { ...base, state: "running", ...(kind === undefined ? {} : { login_kind: kind }) };
+  }
   if (status?.state === "stuck") {
     const what = typeof status.reason === "string" && status.reason !== "" ? status.reason : "Claude's input box did not appear";
     return { ...base, state: "crashed", detail: `stuck: ${what}`.slice(0, 300) };

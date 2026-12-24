@@ -18,13 +18,14 @@ defmodule Platform.Hosting.AgentUsage.RelayKey do
   Minted at `NativeAgents.create/3` and minted AGAIN at every start
   (`NativeLogin.start_env/1`), exactly like the runtime token: the new key
   replaces the old one, so no key outlives the process it was handed to.
-  `revoke/1` drops it; an agent that is not active, not install-managed or
-  no longer metered is refused whatever key it presents.
+  `revoke/1` drops it, when the agent leaves credits
+  (`NativeAgents.leave_credits/1`); an agent that is not active, not
+  install-managed or no longer metered is refused whatever key it presents.
   """
 
   import Ecto.Query, only: [from: 2]
 
-  alias Platform.Agents.{Agent, NativeAgents}
+  alias Platform.Agents.{Agent, NativeAgents, NativeLogin}
   alias Platform.Repo
   alias Platform.Vault
 
@@ -38,15 +39,28 @@ defmodule Platform.Hosting.AgentUsage.RelayKey do
   Mint a fresh key for `agent`, replacing any earlier one. Returns
   `{:ok, key, agent}` with the agent's metadata updated; the key itself is
   returned to the caller only and never stored or logged.
+
+  `{:error, :not_on_credits}`, storing nothing, when the agent's row is not on
+  credits (any more): the struct a caller holds may predate the switch.
   """
   @spec mint(Agent.t()) :: {:ok, String.t(), Agent.t()} | {:error, term()}
   def mint(%Agent{} = agent) do
     key = @prefix <> Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
     hash = hash(key)
 
-    with :ok <- store(agent, hash),
-         {:ok, agent} <- put_key_id(agent, key_id(hash)) do
-      {:ok, key, agent}
+    Repo.transaction(fn ->
+      with %Agent{} = agent <- NativeAgents.lock_row(agent) || {:error, :not_found},
+           true <- NativeLogin.metered?(agent) || {:error, :not_on_credits},
+           :ok <- store(agent, hash),
+           {:ok, agent} <- put_key_id(agent, key_id(hash)) do
+        agent
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+    |> case do
+      {:ok, agent} -> {:ok, key, agent}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -63,7 +77,8 @@ defmodule Platform.Hosting.AgentUsage.RelayKey do
   @doc """
   The agent a presented key belongs to: `{:ok, agent}` for a live,
   install-managed, metered agent whose stored hash matches, else
-  `:error`. Constant-time on the hash.
+  `:error`. Constant-time on the hash. Metered is `NativeLogin.metered?/1`,
+  the predicate `NativeLogin.start_env/1` hands the key out by.
   """
   @spec verify(String.t() | nil) :: {:ok, Agent.t()} | :error
   def verify(@prefix <> _ = presented) when byte_size(presented) <= 128 do
@@ -76,7 +91,7 @@ defmodule Platform.Hosting.AgentUsage.RelayKey do
          true <- Plug.Crypto.secure_compare(stored, hash),
          "active" <- agent.status,
          true <- NativeAgents.managed?(agent),
-         %{"mode" => "metered"} <- get_in(agent.metadata || %{}, ["usage"]) do
+         true <- NativeLogin.metered?(agent) do
       {:ok, agent}
     else
       _ -> :error
@@ -125,14 +140,10 @@ defmodule Platform.Hosting.AgentUsage.RelayKey do
     end
   end
 
-  # Read back first: the struct a caller holds may predate a guard pause.
+  # `agent` is the locked row, so a guard pause written meanwhile is kept.
   defp put_key_id(agent, id) do
-    agent = Repo.get(Agent, agent.id) || agent
-    metadata = agent.metadata || %{}
-    usage = Map.get(metadata, "usage") || %{}
-
     agent
-    |> Agent.changeset(%{metadata: Map.put(metadata, "usage", Map.put(usage, "key_id", id))})
+    |> Agent.changeset(%{metadata: put_in(agent.metadata, ["usage", "key_id"], id)})
     |> Repo.update()
   end
 end

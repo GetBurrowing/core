@@ -1125,6 +1125,8 @@ defmodule PlatformWeb.Router do
       # plan, the same two steps as /setup/connect-ai does for Burrow. The
       # view checks `NativeAgents.can_manage?/2` and the harness on mount.
       live("/control/:agent_slug/claude-login", AgentClaudeLoginLive, :show)
+      # The same for any Codex agent and ChatGPT (task 01a29f4c).
+      live("/control/:agent_slug/chatgpt-login", AgentChatgptLoginLive, :show)
       # Task 01a17b17 stage 3: the owner's remote terminal. Keyed by runtime id
       # so a direct URL for someone else's runtime reaches the same refusal
       # core's channel gives.
