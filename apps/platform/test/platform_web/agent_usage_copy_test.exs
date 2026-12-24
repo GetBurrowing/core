@@ -55,6 +55,17 @@ defmodule PlatformWeb.AgentUsageCopyTest do
     :ok
   end
 
+  # Mutant: the hosting provider is named, or a contact that is set nowhere -> red.
+  test "what ends an invoice stop or a declined card, whatever contact is set" do
+    for contact <- [nil, "help@example.test"] do
+      if contact, do: Application.put_env(:platform, :agent_credits_contact, contact)
+      assert Copy.ends_line(:pay_invoice) == "They start again once it's paid."
+
+      assert Copy.ends_line(:update_card) ==
+               "The owner can update the card with the link in the newest email about this Burrow."
+    end
+  end
+
   describe "chat refusals" do
     test "admin lines, verbatim" do
       cap = %{
@@ -336,7 +347,7 @@ defmodule PlatformWeb.AgentUsageCopyTest do
       Copy.ceiling_ask(),
       Copy.strap(%{@postpaid | "used_pct" => 91}),
       Enum.map([:prepaid, :postpaid, :unknown], &Copy.unavailable_line/1),
-      Enum.map([:pay_invoice, :update_card], &Copy.contact_line/1),
+      Enum.map([:pay_invoice, :update_card], &Copy.ends_line/1),
       Enum.map([:raise_limit, :add_credits, :pay_invoice, :update_card], &Copy.action_label/1),
       for(usage <- [@postpaid, at_ceiling, %{}], do: Copy.ceiling_line(usage)),
       for(pct <- [50, 90], usage <- [@postpaid, at_ceiling, %{}], do: Copy.notice(pct, usage)),

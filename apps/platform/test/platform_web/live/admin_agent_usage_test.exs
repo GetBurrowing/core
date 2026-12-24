@@ -302,8 +302,6 @@ defmodule PlatformWeb.AdminAgentUsageTest do
     end
 
     test "suspended: the figure stays, the invoice line, no Raise limit", %{admin: admin} do
-      Application.put_env(:platform, :agent_credits_contact, "help@example.test")
-      on_exit(fn -> Application.delete_env(:platform, :agent_credits_contact) end)
       state = link!(%{ai_usage_suspended: true}, @postpaid)
       gateway!(state, @postpaid)
       {:ok, view, _html} = live(authed(admin), "/admin")
@@ -315,8 +313,8 @@ defmodule PlatformWeb.AdminAgentUsageTest do
                "Agent usage is off for this install because an invoice is unpaid. " <>
                  "Agents and transcription are stopped."
 
-      assert view |> element("[data-role=agent-usage-stop-contact]") |> render() =~
-               "To pay the invoice, contact"
+      assert view |> element("[data-role=agent-usage-stop-ends]") |> render() =~
+               "They start again once it&#39;s paid."
 
       refute has_element?(view, "[data-role=agent-usage-raise-limit]")
     end
@@ -464,13 +462,11 @@ defmodule PlatformWeb.AdminAgentUsageTest do
       end
     end
 
-    test "a standing invoice stop's contact line uses the secondary slot", %{admin: admin} do
-      Application.put_env(:platform, :agent_credits_contact, "help@example.test")
-      on_exit(fn -> Application.delete_env(:platform, :agent_credits_contact) end)
+    test "the line under a standing invoice stop uses the secondary slot", %{admin: admin} do
       state = link!(%{ai_usage_suspended: true, billing_mode: "postpaid"}, @postpaid)
       gateway!(state, @postpaid)
       {:ok, view, _html} = live(authed(admin), "/admin")
-      line = view |> element("[data-role=agent-usage-stop-contact]") |> render()
+      line = view |> element("[data-role=agent-usage-stop-ends]") |> render()
       assert line =~ "text-secondary"
       refute line =~ "text-subtle"
     end

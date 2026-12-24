@@ -106,7 +106,7 @@ defmodule PlatformWeb.Components.ConnectCredits do
         <%= case @step do %>
           <% {:stopped, _line, action} -> %>
             <p :if={action in [:update_card, :pay_invoice]} class="text-sm text-base-content">
-              {Copy.contact_line(action)}
+              {Copy.ends_line(action)}
             </p>
           <% :done -> %>
             <p class="flex items-center gap-2 text-base font-medium text-base-content">

@@ -383,10 +383,10 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
       </p>
       <p
         :if={@action in [:update_card, :pay_invoice]}
-        data-role="agent-usage-stop-contact"
+        data-role="agent-usage-stop-ends"
         class="mt-1 text-sm text-secondary"
       >
-        {Copy.contact_line(@action)}
+        {Copy.ends_line(@action)}
       </p>
     </div>
     """

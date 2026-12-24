@@ -274,22 +274,15 @@ defmodule PlatformWeb.AgentUsageCopy do
   defp limit_amount(_), do: ""
 
   @doc """
-  The contact line under a stop that only the hosting provider can help with.
-  `not in canvas, proposed`.
+  What ends a stop that nothing on the page can end, under its line. An unpaid
+  invoice is settled outside the app; it isn't said where, because Burrow doesn't
+  know. The card for auto-reload is the owner's to change.
   """
-  @spec contact_line(atom()) :: String.t()
-  def contact_line(:pay_invoice), do: contact("To pay the invoice")
-  def contact_line(:update_card), do: contact("To update the card")
+  @spec ends_line(:pay_invoice | :update_card) :: String.t()
+  def ends_line(:pay_invoice), do: "They start again once it's paid."
 
-  defp contact(lead) do
-    case Application.get_env(:platform, :agent_credits_contact) do
-      contact when is_binary(contact) and contact != "" ->
-        "#{lead}, contact #{provider()}: #{contact}"
-
-      _ ->
-        "#{lead}, contact #{provider()}."
-    end
-  end
+  def ends_line(:update_card),
+    do: "The owner can update the card with the link in the newest email about this Burrow."
 
   @doc """
   A hosted install with agent credits OFF (Dalton's ruling, 1 Dec:

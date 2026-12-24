@@ -276,14 +276,15 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
            "Not enough Burrow credits to continue.", "[data-role=credits-buy]"},
           {%{}, cap, "Monthly limit reached.", "[data-role=connect-credits-raise-limit]"},
           {refused.(:out_of_credits, %{notice: "reload_card_declined"}), empty,
-           "auto-reload couldn't charge your card.", "To update the card"},
+           "auto-reload couldn't charge your card.",
+           "The owner can update the card with the link in the newest email about this Burrow."},
           {%{ai_usage_suspended: true}, @prepaid, "because an invoice is unpaid.",
-           "To pay the invoice"},
+           "They start again once it's paid."},
           {Map.put(refused.(:ai_usage_suspended, %{}), :credit_purchase, purchase(:failed)),
-           @prepaid, "because an invoice is unpaid.", "To pay the invoice"},
+           @prepaid, "because an invoice is unpaid.", "They start again once it's paid."},
           # The balance says so before the last check does.
           {%{credit_purchase: purchase(:failed)}, Map.put(empty, "ai_usage_suspended", true),
-           "because an invoice is unpaid.", "To pay the invoice"}
+           "because an invoice is unpaid.", "They start again once it's paid."}
         ] do
       hosted!(state, balance)
       view = open!(admin)

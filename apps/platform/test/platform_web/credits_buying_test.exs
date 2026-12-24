@@ -517,7 +517,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
     # Mutant: a sentence of its own, or none -> red.
     test "the usage page explains an unpaid invoice in the panel's words", %{admin: admin} do
       stopped = "[data-role=agent-usage-stopped]"
-      contact = "[data-role=agent-usage-stop-contact]"
+      ends = "[data-role=agent-usage-stop-ends]"
 
       for {overrides, balance} <- [
             {%{ai_usage_suspended: true}, @prepaid},
@@ -528,7 +528,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
         page = open!(admin, "/control/usage")
         assert text(page, stopped) =~ "because an invoice is unpaid"
         assert text(page, stopped) == text(panel, stopped)
-        assert text(page, contact) == text(panel, contact)
+        assert text(page, ends) == text(panel, ends)
       end
 
       # The figures can't be read: the last check still says why.
