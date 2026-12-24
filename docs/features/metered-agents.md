@@ -29,6 +29,68 @@ Claude Code (agent, ANTHROPIC_BASE_URL=<core>/api/agents/llm, brk_ key)
 * The relay rewrites the request's `model` to the agent's chosen model, so
   cost is pinned to what the picker showed.
 
+## Leaving credits
+
+How an agent runs and who pays for it are one choice (task 01a29eec). Replacing
+how an existing agent runs takes it off agent credits, and choosing credits
+writes the setting again. `NativeAgents.leave_credits/1` does it in one
+transaction on the locked agent row: it drops the whole `metadata["usage"]` map
+and revokes the relay key. It never asks the gateway, so it also works while
+credits are off or suspended, or the install is unlinked.
+
+These take an agent off credits:
+
+| The owner | Code |
+| --- | --- |
+| connects it on their own login, or uses "Connect an agent you run" | `Federation.provision_agent_runtime/3`, for every existing agent it gives a runtime |
+| saves an own API key, on its page or on Connect your AI | `NativeLogin.put_api_key/3` |
+| signs in with a Claude plan; the agent is restarted, because the host restarts it with the old environment | `AgentHost.claude_login_submit/4`, on the host's `ok` only |
+| sets an own endpoint | `NativeAgents.set_endpoint/2` |
+| picks another engine | `NativeAgents.set_harness/2` |
+| picks a provider on Connect your AI, the same engine included | `Burrow.ensure/2` |
+
+These do not: opening one of those pages, asking for a sign-in link, a wrong
+code, a plan without a subscription, a timeout, a logout, a refused key. Nor a
+restart, a retry, a stop and start, or an agent host that reconnects.
+
+* `NativeAgents.connect/3` writes the setting and mints a key again when credits
+  were chosen. An agent that has already connected has no such way back.
+* `NativeLogin.metered?/1` is the one question asked by the start environment,
+  by the relay's key check, and by whatever writes to the setting. A mint or a
+  guard pause that began before the switch writes nothing after it.
+* From the commit on, every new relay call with the old key gets the usual 401
+  and makes no gateway call. A call admitted before the commit finishes and is
+  charged once.
+* The "Claude login" card on the agent's page asks `NativeLogin.metered?/1` too,
+  so it says who pays from the same setting the next start uses.
+
+### A Codex agent that leaves credits (task 01a2a006)
+
+* The agent host logs Codex out of the relay and removes exactly the two settings
+  it wrote (`openai_base_url`, `model`) at the next start without a relay key,
+  which leaving credits causes. Then Codex asks for its own sign-in. An own login,
+  key, base URL or model is never touched.
+* **Codex starts every conversation without its earlier context afterwards.** Its
+  old threads would go on asking for the credits model. The messages stay in
+  Burrow.
+* Going back to credits replaces the owner's login, so a later change to ChatGPT
+  needs a new sign-in.
+* The host reports which login a running Codex agent has (`login_kind` in
+  `Platform.AgentHost.State`). "Connected to ChatGPT" is shown for `:chatgpt` only
+  (`ConnectAiLive.codex_connection/1`).
+* An agent that left credits and is still reported with the relay's login when its
+  host joins is restarted once: it was switched while the host was away, or it was
+  stuck and the host has just been updated. It could answer nobody, because its key
+  is dead. An agent on credits, or on a login of its own, is never restarted here.
+* An agent whose old login could not be removed reads crashed, "Can't start". The
+  reason is in its state detail (`credits_login_left: ...`), the way out in
+  [the runbook](../runbooks/codex-leaving-credits.md).
+* An agent host older than this task does none of this and sends no `login_kind`:
+  the agent keeps its dead login, and the page says it is connected, without naming
+  ChatGPT. Once the host is updated, its daemon works out the login of agents that
+  are still running from before, so the page asks for the sign-in at once and core
+  restarts the stuck agent. Nobody waits for the nightly restart.
+
 ## Token rule
 
 The `bgw_` token is never exposed through any Burrow surface; if an agent

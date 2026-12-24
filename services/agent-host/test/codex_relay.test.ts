@@ -51,6 +51,9 @@ function fakeCodex(o: { acceptKey?: boolean; stop?: () => boolean } = {}) {
       calls.push({ argv, env, stdin: null });
       return loggedIn ? 0 : 1;
     },
+    async loginStatus() {
+      return { exitCode: loggedIn ? 0 : 1, stderr: "" };
+    },
     async feed(argv, env, stdin) {
       calls.push({ argv, env, stdin });
       if (o.acceptKey === false) return 1;
@@ -239,7 +242,7 @@ describe("the runner's codex loop with a relay", () => {
     const bridges: string[][] = [];
     const code = await runCodexAgent(runnerIo(), c.io, A, opts(home), async (argv) => {
       bridges.push(argv);
-      expect(c.statuses.at(-1)).toEqual({ state: "ready" });
+      expect(c.statuses.at(-1)).toEqual({ state: "ready", login_kind: "relay" });
       return 0;
     }, undefined, undefined, RELAY);
     expect(code).toBe(1);

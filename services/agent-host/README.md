@@ -132,6 +132,54 @@ Do not make the line go away by allowing user namespaces for bwrap. That opens
 them to every local user, and the host does it only while an
 `openai_compatible` agent is enabled (below).
 
+## A Codex agent that leaves Burrow credits (core task 01a2a006)
+
+On credits, the runner logs Codex in with the agent's relay key and writes
+`openai_base_url` and `model` into its `config.toml` (`src/codex_login.ts`).
+At every start WITHOUT a relay key, `leaveRelay` takes both away again before
+Codex's own sign-in: it logs Codex out, sets burrow-cli's thread map aside,
+removes the two lines, and removes its note `burrow-relay.json`, in that order.
+A start that was cut short is finished by the next one.
+
+- **Every conversation starts without its earlier context.** A Codex thread keeps
+  the model of its last turn, whatever `config.toml` says, so the old threads
+  would go on asking the owner's own login for the credits model. Codex starts a
+  new thread in each space. The messages stay in Burrow, Codex's thread files
+  stay on disk, and the old map is `.burrow-codex/threads.left-credits-<ms>.json`.
+- **Only what Burrow put there.** The login: an API key starting `brk_`. The base
+  URL: the path `/api/agents/llm/openai/v1`, on any host. The model: the one in
+  the note. An agent that left credits before there was a note loses the `model`
+  line only when it is line 2, right below Burrow's base URL on line 1; a value
+  somebody changed by hand on exactly that line cannot be told apart. Everything
+  else in the file stays byte for byte. A `brk_` key beside another base URL is
+  left alone and logged.
+- **When it cannot be done** the agent does not start: a sign-in would be sent to
+  the relay. It reads `crashed`, detail `credits_login_left: <reason>`, a fixed
+  word. The way out is docs/runbooks/codex-leaving-credits.md.
+- **Going back to credits** replaces the owner's login, `model` and
+  `openai_base_url`, as it always did. The next change to ChatGPT asks for a new
+  sign-in.
+- `login_kind` (`relay`, `chatgpt`, `api_key`, `unknown`) goes to core with
+  `running`. An older core ignores it. The status file of an agent that was
+  started before the runner wrote it has none; then the daemon asks the runner's
+  own code, as the agent (`src/codex_login_kind.ts`). `relay` means "still on what
+  credits left behind": the relay login, or an own login that `config.toml` still
+  sends to the relay.
+
+**How a change here reaches agents.** systemd runs `src/runner.ts` from disk at
+every start of an agent, so `runner.ts` and `codex_login.ts` work from the next
+start after the host has the new files, and choosing another login is a start.
+`agents.ts` and `host.ts` belong to the daemon, which restarts in the update run
+that installs the files; that restarts no agent. One exception, from core's side:
+the daemon now reports an agent that left credits but still runs on their login,
+and core restarts that one agent, once, when the host joins. It could answer
+nobody, because its key is dead. On full_machine, running agents
+restart once in the update's night window. On contained, a new image restarts
+all of them.
+
+`test/live/codex_leave_credits.sh` checks both directions, twice, with the real
+Codex and burrow-cli.
+
 ## The sandboxed harness: `openai_compatible` (core task 01a2337d)
 
 An `openai_compatible` agent runs the pi coding agent (pinned in

@@ -24,7 +24,7 @@
  * a root write. Secrets reach that child on stdin, never in argv.
  */
 import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import type { Runner, SecretRegistry } from "./exec.ts";
 import {
   ENV_DIR,
@@ -41,6 +41,7 @@ import {
   piStatusFile,
   statusFile,
   unitName,
+  homeDir,
   userName,
   workDir,
 } from "./ids.ts";
@@ -59,7 +60,7 @@ import {
   type FilesShas,
 } from "./files.ts";
 import { loadBurrowConventions, renderUserMemory, writeUserMemory } from "./conventions.ts";
-import { DEVICE_CODE } from "./codex_login.ts";
+import { CREDITS_LOGIN_LEFT, DEVICE_CODE, LEAVE_REFUSALS, LOGIN_KINDS, type LoginKind } from "./codex_login.ts";
 import { readAgentEnv } from "./auth.ts";
 import { scrubEndpointText } from "./pane.ts";
 
@@ -85,6 +86,11 @@ export interface Observation {
    * only in the shapes {@link deviceLogin} accepts.
    */
   login?: { step: string; url?: string; code?: string };
+  /**
+   * Only for a running Codex agent: which login it has (codex_login.ts), so
+   * that core calls it a ChatGPT login only when it is one (core task 01a2a006).
+   */
+  login_kind?: LoginKind;
 }
 
 export interface StartCommand {
@@ -496,6 +502,9 @@ export async function startAgent(deps: AgentsDeps, cmd: StartCommand): Promise<v
   }
   // Claude Code's user memory; the sandboxed engine never sees the real home.
   if (cmd.harness !== SANDBOXED_HARNESS) await writeConventions(deps, user, cmd.agent_id);
+  // The status file is of the process before this start. A Codex agent's says
+  // `ready` for as long as that one ran, and would be read once more below.
+  if (cmd.harness === "codex") await deps.runner.run(["runuser", "-u", user.name, "--", "rm", "-f", "--", statusFile(cmd.agent_id)]);
   // restart, not start: a start command for a running agent carries a new
   // token, which only a fresh process picks up.
   const r = await deps.runner.run(["systemctl", "restart", unitName(cmd.agent_id)]);
@@ -554,6 +563,7 @@ export interface PaneStatus {
   dialog?: string;
   title?: string;
   reason?: string;
+  login_kind?: unknown;
 }
 
 function readStatus(agentId: string): PaneStatus | null {
@@ -584,6 +594,8 @@ export function loginScreenStatus(status: PaneStatus | null): boolean {
 /**
  * The observed state, from the unit and suite-cli's status file:
  *
+ *   unit failed or restarting, status      crashed ("credits_login_left: <reason>", codex_login.ts leaveRelay)
+ *     credits_login_left
  *   unit failed                            crashed (it kept exiting without a stop)
  *   unit inactive                          stopped
  *   unit activating / auto-restart         starting
@@ -604,6 +616,10 @@ export function observe(
   filesApplied: Record<string, number> | null = null,
 ): Observation {
   const base = { agent_id: agentId, detail: null, files_applied: filesApplied };
+  const refusal = status?.state === CREDITS_LOGIN_LEFT ? LEAVE_REFUSALS.find((r) => r === status.reason) : undefined;
+  if (refusal !== undefined && (unit.active === "failed" || unit.active === "activating")) {
+    return { ...base, state: "crashed", detail: `${CREDITS_LOGIN_LEFT}: ${refusal}` };
+  }
   if (unit.active === "failed") return { ...base, state: "crashed", detail: "the agent kept exiting" };
   if (unit.active === "inactive" || unit.active === "unknown") return { ...base, state: "stopped" };
   if (unit.active !== "active") return { ...base, state: "starting", detail: unit.sub || null };
@@ -615,7 +631,10 @@ export function observe(
     // copied, so it never leaves this host (core task 01a17b10).
     return { ...base, state: "needs_login", detail: step, login: { step } };
   }
-  if (status?.state === "ready") return { ...base, state: "running" };
+  if (status?.state === "ready") {
+    const kind = LOGIN_KINDS.find((k) => k === status.login_kind);
+    return { ...base, state: "running", ...(kind === undefined ? {} : { login_kind: kind }) };
+  }
   if (status?.state === "stuck") {
     const what = typeof status.reason === "string" && status.reason !== "" ? status.reason : "Claude's input box did not appear";
     return { ...base, state: "crashed", detail: `stuck: ${what}`.slice(0, 300) };
@@ -696,13 +715,56 @@ export function observePi(agentId: string, unit: UnitState, status: PiStatus | n
   return { ...base, state: "starting", detail: state };
 }
 
+/** The kind worked out per agent, and the write of the status file (mtime) it belongs to. */
+const workedOut = new Map<string, { status: number; kind: LoginKind }>();
+
+/**
+ * Which login a running Codex agent has, when its status file does not say so:
+ * the runner that wrote it is older than `login_kind`, and until the agent's
+ * next start, which can be a night away, nobody else would (core task
+ * 01a2a006). Asked as the agent, by the runner's own code
+ * (codex_login_kind.ts); only the word comes back. Once per write of the status
+ * file, again at the next look when there was no answer.
+ */
+export async function codexLoginKind(deps: Pick<AgentsDeps, "runner" | "runnerCommand" | "log">, agentId: string, file: string = statusFile(agentId)): Promise<LoginKind | undefined> {
+  const bun = deps.runnerCommand[0];
+  if (bun === undefined) return undefined;
+  try {
+    const status = lstatSync(file).mtimeMs;
+    const known = workedOut.get(agentId);
+    if (known?.status === status) return known.kind;
+    const user = userName(agentId);
+    const r = await deps.runner.run(
+      ["runuser", "-u", user, "--", "timeout", "20", bun, "run", resolve(import.meta.dir, "codex_login_kind.ts"), workDir(agentId)],
+      // Its own few names: nothing of the daemon's environment reaches the agent's user.
+      // PATH also finds runuser itself, which is in /usr/sbin.
+      { cwd: "/", env: { HOME: homeDir(agentId), USER: user, PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" } },
+    );
+    const kind = r.exitCode === 0 ? LOGIN_KINDS.find((k) => k === r.stdout.trim()) : undefined;
+    if (kind === undefined) deps.log(`agent ${agentId}: which login codex has could not be read (exit ${r.exitCode})`);
+    else workedOut.set(agentId, { status, kind });
+    return kind;
+  } catch (e) {
+    deps.log(`agent ${agentId}: which login codex has could not be asked (${(e as { code?: string }).code ?? "error"})`);
+    return undefined;
+  }
+}
+
+/** `obs` with the login kind its status file left out: a running Codex agent only, any other as it is. */
+export async function withLoginKind(obs: Observation, harness: string | undefined, kind: () => Promise<LoginKind | undefined>): Promise<Observation> {
+  if (harness !== "codex" || obs.state !== "running" || obs.login_kind !== undefined) return obs;
+  const login_kind = await kind();
+  return login_kind === undefined ? obs : { ...obs, login_kind };
+}
+
 export async function observeAgent(deps: AgentsDeps, agentId: string): Promise<Observation> {
   const r = await deps.runner.run(["systemctl", "show", unitName(agentId), "--property=ActiveState,SubState"]);
   const env = readAgentEnv(agentId);
-  const obs =
+  const seen =
     env?.BURROW_AGENT_HARNESS === SANDBOXED_HARNESS
       ? observePi(agentId, parseShow(r.stdout), readPiStatus(agentId), knownSecrets(env), readApplied(agentId))
       : observe(agentId, parseShow(r.stdout), readStatus(agentId), readApplied(agentId));
+  const obs = await withLoginKind(seen, env?.BURROW_AGENT_HARNESS, () => codexLoginKind(deps, agentId));
   const shas = readShas(agentId);
   if (shas === null) return obs;
   const files_drifted = await detectDrift(deps.runner, { name: userName(agentId), work: workDir(agentId) }, shas);
