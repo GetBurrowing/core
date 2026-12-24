@@ -1282,6 +1282,10 @@ defmodule PlatformWeb.ShellLive do
       PlatformWeb.AgentConfigLive ->
         "Agents"
 
+      # Task 01a29f4c: the fallback would print "AgentChatgptLogin".
+      PlatformWeb.AgentChatgptLoginLive ->
+        "Agents"
+
       PlatformWeb.TasksLive ->
         "Tasks"
 

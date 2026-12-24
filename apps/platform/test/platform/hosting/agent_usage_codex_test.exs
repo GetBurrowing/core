@@ -12,8 +12,8 @@ defmodule Platform.Hosting.AgentUsageCodexTest do
 
     * put the held bgw_ in a metered codex agent's start_env -> "metered
       codex start_env never carries a gateway token or key" goes red;
-    * offer codex in the own-login `available_harnesses/0` -> "the
-      non-metered form is byte-identical to main" goes red.
+    * drop codex from the own-login `available_harnesses/0` -> "the
+      non-metered form offers both harnesses" goes red.
   """
   use PlatformWeb.ChannelCase, async: false
 
@@ -149,10 +149,10 @@ defmodule Platform.Hosting.AgentUsageCodexTest do
       refute_received {:gateway_get, _, _}
     end
 
-    test "the non-metered form is byte-identical to main" do
-      # The own-login form offers Claude Code only; codex is reached only
-      # through a metered model.
-      assert NativeAgentEvents.available_harnesses() == ["claude_code"]
+    test "the non-metered form offers both harnesses" do
+      # Until task 01a29f4c codex was reached only through a metered model: a
+      # Codex agent on its owner's own login had no page to sign in on.
+      assert NativeAgentEvents.available_harnesses() == ["claude_code", "codex"]
     end
   end
 

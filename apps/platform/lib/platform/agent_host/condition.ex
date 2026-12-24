@@ -1,7 +1,8 @@
 defmodule Platform.AgentHost.Condition do
   @moduledoc """
-  The conditions an `openai_compatible` agent reports through the agent host
-  (task 01a2337d stage 4), read from an observation's `detail`.
+  The conditions an agent reports through the agent host, read from an
+  observation's `detail`: three of an `openai_compatible` agent (task 01a2337d
+  stage 4) and one of a Codex agent (task 01a2a006).
 
   They are DETAILS, not new states: the host keeps its five observed states
   (`services/agent-host/src/agents.ts` `observePi`) and says why in the
@@ -12,7 +13,12 @@ defmodule Platform.AgentHost.Condition do
     * `crashed`, detail `"config_invalid: <why>"`: the engine refused the
       endpoint settings before its first launch;
     * `running`, detail `"endpoint_unreachable: <why>"`: the agent is up and
-      answers every turn that it cannot reach its model.
+      answers every turn that it cannot reach its model;
+    * `crashed`, detail `"credits_login_left: <why>"`: a Codex agent left agent
+      credits, and its old login or settings could not be removed, so it was not
+      started. The words for it carry no reason: it is for whoever runs the
+      install, who finds it in the detail and the journal, and the way out in
+      docs/runbooks/codex-leaving-credits.md.
 
   `of/1` parses an observation into `{kind, reason}`; `label/1`,
   `explanation/3` and `fix/1` are the words Control Center and the doctor
@@ -28,13 +34,14 @@ defmodule Platform.AgentHost.Condition do
 
   alias Platform.AgentHost.Redact
 
-  @type kind :: :sandbox_unavailable | :config_invalid | :endpoint_unreachable
+  @type kind ::
+          :sandbox_unavailable | :config_invalid | :endpoint_unreachable | :credits_login_left
   @type t :: {kind(), String.t() | nil}
 
   @max_reason 300
 
   @doc """
-  The condition an observation reports, or nil. Only the three prefixes, and
+  The condition an observation reports, or nil. Only the prefixes above, and
   each only on the state the host reports it with.
   """
   @spec of(map() | nil) :: t() | nil
@@ -46,6 +53,10 @@ defmodule Platform.AgentHost.Condition do
 
   def of(%{state: :running, detail: "endpoint_unreachable" <> rest}),
     do: condition(:endpoint_unreachable, rest)
+
+  def of(%{state: :crashed, detail: "credits_login_left" <> rest}) do
+    with {kind, _reason} <- condition(:credits_login_left, rest), do: {kind, nil}
+  end
 
   def of(_observed), do: nil
 
@@ -67,6 +78,7 @@ defmodule Platform.AgentHost.Condition do
   def label(:sandbox_unavailable), do: "Sandbox unavailable"
   def label(:config_invalid), do: "Endpoint settings refused"
   def label(:endpoint_unreachable), do: "Endpoint unreachable"
+  def label(:credits_login_left), do: "Can't start"
 
   @doc """
   The condition as a row's status tag: short enough to sit beside the name
@@ -77,6 +89,7 @@ defmodule Platform.AgentHost.Condition do
   def tag(:sandbox_unavailable), do: "No sandbox"
   def tag(:config_invalid), do: "Settings refused"
   def tag(:endpoint_unreachable), do: "Endpoint unreachable"
+  def tag(:credits_login_left), do: "Can't start"
 
   @doc "What happened, in a sentence, with the host's reason when it gave one."
   @spec explanation(kind(), String.t() | nil, String.t()) :: String.t()
@@ -95,6 +108,9 @@ defmodule Platform.AgentHost.Condition do
       "#{name} is running but can't reach its model endpoint, so it answers that it can't " <>
         "reach its model." <> reason_sentence(reason)
 
+  def explanation(:credits_login_left, _reason, name),
+    do: "#{name} can't start because its old Burrow credits login couldn't be removed."
+
   @doc "What would change it."
   @spec fix(kind()) :: String.t()
   def fix(:sandbox_unavailable),
@@ -111,6 +127,8 @@ defmodule Platform.AgentHost.Condition do
     do:
       "Check that the endpoint is up and reachable from this install, or change it in " <>
         "Connect your AI."
+
+  def fix(:credits_login_left), do: "Ask whoever runs this install for help."
 
   defp reason_sentence(nil), do: ""
 

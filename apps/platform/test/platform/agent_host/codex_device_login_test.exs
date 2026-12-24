@@ -66,6 +66,35 @@ defmodule Platform.AgentHost.CodexDeviceLoginTest do
   defp needs_login(agent_id, login),
     do: %{"agent_id" => agent_id, "state" => "needs_login", "login" => login}
 
+  describe "the reconciler keeps which login a running agent has (task 01a2a006)" do
+    setup %{owner: owner} do
+      {agent, _} = native!(owner, "Cody", "codex")
+      %{agent: agent, host: join_test_host!()}
+    end
+
+    defp kind_after(host, agent, state, kind) do
+      payload = %{"agent_id" => agent.id, "state" => state, "login_kind" => kind}
+      :ok = Reconciler.agent_state(host, payload)
+      State.get(agent.id).login_kind
+    end
+
+    test "P7 the four words, as atoms, only while it runs", %{agent: agent, host: host} do
+      for kind <- ~w(relay chatgpt api_key unknown) do
+        assert to_string(kind_after(host, agent, "running", kind)) == kind
+
+        for state <- ~w(starting stopped crashed needs_login),
+            do: assert({state, kind_after(host, agent, state, kind)} == {state, nil})
+      end
+    end
+
+    test "P7 an unknown word from a host is stored as nil", %{agent: agent, host: host} do
+      for other <- ["claude", "Chatgpt", "", nil, 1, ["chatgpt"], %{}] do
+        assert kind_after(host, agent, "running", "chatgpt") == :chatgpt
+        assert {other, kind_after(host, agent, "running", other)} == {other, nil}
+      end
+    end
+  end
+
   describe "the reconciler keeps a device code only in its measured shape" do
     setup %{owner: owner} do
       {agent, _} = native!(owner, "Cody", "codex")

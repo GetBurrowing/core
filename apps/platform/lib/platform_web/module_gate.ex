@@ -36,6 +36,9 @@ defmodule PlatformWeb.ModuleGate do
     # permission as the agent page; the view and `AgentHost` re-check
     # `NativeAgents.can_manage?/2`.
     PlatformWeb.AgentClaudeLoginLive => {:agents, "agents.manage_own"},
+    # ChatGPT sign-in for one Codex agent (task 01a29f4c): the same; the view
+    # asks `NativeAgents.can_manage?/2` on mount and before every render.
+    PlatformWeb.AgentChatgptLoginLive => {:agents, "agents.manage_own"},
     PlatformWeb.ExtensionPageLive => {:extension, nil},
     PlatformWeb.UsageLive => {:admin, "agents.manage_own"},
     PlatformWeb.ExperimentsLive => {:experiments, nil},
