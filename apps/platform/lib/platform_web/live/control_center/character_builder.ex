@@ -30,7 +30,12 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
   sign in", "Next: pick a model", "Next: connect your agent", or, for an
   admin on an install with no way, "Save <Name> for later"). "metered"
   first shows the model step inside the builder; the agent is saved when a
-  model is chosen, because a metered agent cannot exist without one.
+  model is chosen, because a metered agent cannot exist without one. "credits"
+  (task 01a29583 stage 6) saves it with no way to run, and the parent goes on to the
+  purchase; the agent's chooser is where it comes back to.
+
+  `news` is a counter of the parent: when it changes, the ways are read again, and
+  everything typed and chosen stays.
 
   Events here target the component, so the Control Center's event policy
   never sees them. "life" therefore asks the one gate itself,
@@ -95,6 +100,8 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
      |> assign(:phase, :steps)
      |> assign(:picker, nil)
      |> assign(:refusal, nil)
+     |> assign(:saved?, false)
+     |> assign(:news, 0)
      |> allow_upload(AgentAvatarUpload.upload_name(),
        accept: AgentAvatarUpload.accept(),
        max_entries: 1,
@@ -109,7 +116,8 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
   def update(assigns, socket) do
     agents = Map.get(assigns, :agents, [])
     scope = Platform.Access.Scope.for_user(%{id: assigns.current_user_id})
-    opts = CharacterWays.options(scope)
+    opts = CharacterWays.options(scope, nil, assigns[:store_app])
+    news? = Map.get(assigns, :news, 0) != socket.assigns.news
 
     way =
       if socket.assigns.way in opts.ways, do: socket.assigns.way, else: List.first(opts.ways)
@@ -121,13 +129,14 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
       |> assign(:store_app, assigns[:store_app])
       |> assign(:can_create?, opts.may_add?)
       |> assign(:opts, opts)
+      |> assign(:news, Map.get(assigns, :news, 0))
       |> assign(:way, way)
       |> assign(:used_names, Enum.map(agents, & &1.name))
       |> assign(:used_by, used_by(agents))
       |> assign(:number, length(agents) + 1)
 
     socket = if socket.assigns.b, do: socket, else: init(socket, assigns)
-    {:ok, socket}
+    {:ok, if(news?, do: refresh_models(socket), else: socket)}
   end
 
   defp init(socket, assigns) do
@@ -151,6 +160,18 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
     |> assign(:step, step_index(Map.get(assigns, :step)))
     |> assign(:viewer, viewer)
   end
+
+  # The model step, when credits changed under it.
+  defp refresh_models(%{assigns: %{phase: :pick_model, opts: opts, picker: old}} = socket) do
+    if "metered" in opts.ways do
+      socket = open_models(socket)
+      if old.status == :ready, do: assign(socket, :picker, old), else: socket
+    else
+      socket |> assign(:phase, :steps) |> assign(:picker, nil)
+    end
+  end
+
+  defp refresh_models(socket), do: socket
 
   # The first agent wearing each slot, for the swatch's small label.
   defp used_by(agents) do
@@ -349,7 +370,10 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
   # The final button. Its way goes through the one create gate,
   # `Access.Agents.may_create?/2` with the way's path: `:builder` for a
   # way with a runtime, `:builder_none` for "Save for later". A way this
-  # install does not offer now is ignored.
+  # install does not offer now is ignored. So is every press after the one that saved
+  # the character: it may arrive before the parent has closed the builder.
+  def handle_event("life", _params, %{assigns: %{saved?: true}} = socket), do: {:noreply, socket}
+
   def handle_event("life", params, socket) do
     way_id = params["way"]
     scope = Platform.Access.Scope.for_user(%{id: socket.assigns.current_user_id})
@@ -385,6 +409,9 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
     end
   end
 
+  def handle_event("models_submit", _params, %{assigns: %{saved?: true}} = socket),
+    do: {:noreply, socket}
+
   def handle_event("models_submit", params, socket) do
     picker = socket.assigns.picker
     scope = Platform.Access.Scope.for_user(%{id: socket.assigns.current_user_id})
@@ -406,16 +433,18 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
 
   @impl true
   def handle_async(:models, {:ok, %{} = picker}, socket),
-    do: {:noreply, assign(socket, :picker, picker)}
+    do: {:noreply, assign(socket, :picker, MeteredPicker.reread(picker, socket.assigns.picker))}
 
   def handle_async(:models, _failed, socket) do
     case socket.assigns.picker do
+      # Read again under a list that is there: it stays.
+      %{status: :ready} -> {:noreply, socket}
       %{} = picker -> {:noreply, assign(socket, :picker, %{picker | status: :failed})}
       _ -> {:noreply, socket}
     end
   end
 
-  defp way_id_path("none"), do: :none
+  defp way_id_path(way) when way in ["none", "credits"], do: :none
   defp way_id_path(_runtime_way), do: :runtime
 
   defp open_models(socket) do
@@ -457,7 +486,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
 
         info = %{way: way_id, token: result[:token], runtime: result[:runtime]}
         send(self(), {:character_builder, {:created, agent, info}})
-        {:noreply, socket}
+        {:noreply, assign(socket, :saved?, true)}
 
       {:error, _step, reason} when reason in [:adding_restricted, :unauthorized] ->
         {:noreply, refuse(socket, way_id)}
@@ -645,6 +674,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
                     ways={@opts.ways}
                     selected={@way}
                     stopped={@opts.stopped}
+                    linked?={@opts.linked?}
                   />
                   <%= cond do %>
                     <% !@can_create? -> %>

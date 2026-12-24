@@ -241,6 +241,20 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
     end
   end
 
+  @doc """
+  `new` instead of `old` after the offer was read again: what the person chose stays,
+  if it is still on offer, and a list that is there stays if the read failed.
+  """
+  @spec reread(map(), map()) :: map()
+  def reread(new, %{status: :ready} = old) do
+    if new.status == :failed,
+      do: %{old | usage: new.usage, refused?: new.refused?},
+      else:
+        change(%{new | expanded: old.expanded}, %{"model" => old.selected, "name" => old.name})
+  end
+
+  def reread(new, _old), do: new
+
   @doc "Keep the chosen model and typed name (`phx-change`)."
   @spec change(map(), map()) :: map()
   def change(picker, params) do
