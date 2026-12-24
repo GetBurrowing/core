@@ -47,6 +47,7 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
   use PlatformWeb, :verified_routes
 
   alias Platform.Agents.NativeLogin, as: Login
+  alias PlatformWeb.ControlCenter.CharacterWays
 
   @doc "What a non-manager sees in place of the login controls."
   def locked_message(name), do: "Someone who manages #{name} can log it in."
@@ -210,11 +211,14 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
   attr :mode, :atom, default: :api_key
   # See `panel/1`.
   attr :connect_ai?, :boolean, default: false
+  # NativeLogin.metered?/1: the agent runs on this install's agent credits.
+  attr :credits?, :boolean, default: false
 
   @doc """
   The compact "Claude login" card shown under "Agent files" when the agent is
   not waiting for a login: whether a key is saved, waiting while the agent
-  starts with it, and the logged-in line.
+  starts with it, and the logged-in line. An agent on credits uses no login of
+  its own, so in both login modes one line says who pays instead of all these.
   """
   def summary(%{mode: :operator} = assigns) do
     ~H"""
@@ -225,14 +229,23 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
       data-mode="operator"
     >
       <h2 class="text-lg font-semibold text-base-content">Claude login</h2>
-      <p :if={@step == :logged_in} id="native-login-success" class="mt-1 text-sm text-base-content">
+      <.credits_line :if={@credits?} agent={@agent} />
+      <p
+        :if={!@credits? and @step == :logged_in}
+        id="native-login-success"
+        class="mt-1 text-sm text-base-content"
+      >
         <span class="hero-check-circle mr-1 inline-block h-4 w-4 align-text-bottom" />
         {logged_in_message(@agent.name)}
       </p>
-      <p :if={@step == :waiting} id="native-login-waiting" class="mt-1 text-sm text-base-content">
+      <p
+        :if={!@credits? and @step == :waiting}
+        id="native-login-waiting"
+        class="mt-1 text-sm text-base-content"
+      >
         Waiting for {@agent.name} to start.
       </p>
-      <p class="mt-1 text-sm text-subtle">
+      <p :if={!@credits?} class="mt-1 text-sm text-subtle">
         {@agent.name} logs in at its own terminal, by someone with access to this server.
         No API key is used.
       </p>
@@ -248,15 +261,24 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
       data-step={@step}
     >
       <h2 class="text-lg font-semibold text-base-content">Claude login</h2>
-      <p :if={@step == :logged_in} id="native-login-success" class="mt-1 text-sm text-base-content">
+      <.credits_line :if={@credits?} agent={@agent} />
+      <p
+        :if={!@credits? and @step == :logged_in}
+        id="native-login-success"
+        class="mt-1 text-sm text-base-content"
+      >
         <span class="hero-check-circle mr-1 inline-block h-4 w-4 align-text-bottom" />
         {logged_in_message(@agent.name)}
       </p>
-      <p :if={@step == :waiting} id="native-login-waiting" class="mt-1 text-sm text-base-content">
+      <p
+        :if={!@credits? and @step == :waiting}
+        id="native-login-waiting"
+        class="mt-1 text-sm text-base-content"
+      >
         Waiting for {@agent.name} to start with the API key.
       </p>
       <p
-        :if={@step not in [:logged_in, :waiting]}
+        :if={!@credits? and @step not in [:logged_in, :waiting]}
         class="mt-1 text-sm text-subtle"
       >
         {if @key_set?,
@@ -289,6 +311,16 @@ defmodule PlatformWeb.ControlCenter.NativeLogin do
         {locked_message(@agent.name)}
       </p>
     </section>
+    """
+  end
+
+  attr :agent, :map, required: true
+
+  defp credits_line(assigns) do
+    ~H"""
+    <p id="native-login-credits" class="mt-1 text-sm text-base-content">
+      {CharacterWays.credits_line(@agent.name)}
+    </p>
     """
   end
 

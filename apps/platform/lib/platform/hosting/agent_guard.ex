@@ -78,7 +78,7 @@ defmodule Platform.Hosting.AgentGuard do
 
   require Logger
 
-  alias Platform.Agents.Agent
+  alias Platform.Agents.{Agent, NativeAgents, NativeLogin}
   alias Platform.Repo
 
   @table __MODULE__
@@ -303,14 +303,21 @@ defmodule Platform.Hosting.AgentGuard do
     :ok
   end
 
+  # On the locked row, and only while it is on credits: a call that ends just
+  # after its agent left credits must not write the setting back.
   defp update_usage(agent, fun) do
-    agent = Repo.get(Agent, agent.id) || agent
-    metadata = agent.metadata || %{}
-    usage = fun.(Map.get(metadata, "usage") || %{})
-
-    agent
-    |> Agent.changeset(%{metadata: Map.put(metadata, "usage", usage)})
-    |> Repo.update()
+    Repo.transaction(fn ->
+      with %Agent{} = agent <- NativeAgents.lock_row(agent) || {:error, :not_found},
+           true <- NativeLogin.metered?(agent) || {:error, :not_on_credits},
+           {:ok, agent} <-
+             agent
+             |> Agent.changeset(%{metadata: Map.update!(agent.metadata, "usage", fun)})
+             |> Repo.update() do
+        agent
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
   end
 
   defp start_call(agent_id) do
