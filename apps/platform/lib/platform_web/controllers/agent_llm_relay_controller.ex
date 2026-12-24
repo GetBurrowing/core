@@ -552,8 +552,13 @@ defmodule PlatformWeb.AgentLlmRelayController do
         # `tap_line/2` has counted an SSE answer that cost something already.
         if sse?(resp), do: AgentGuard.failed(call), else: AgentGuard.counted(call)
         conn = finish_ok(state, resp)
-        _ = Gateway.impl().clear_refusal()
-        if kind in [:messages, :responses], do: settle(agent, kind, state)
+
+        # A token count is free: it succeeds without credits and ends no refusal.
+        if kind in [:messages, :responses] do
+          _ = Gateway.impl().clear_refusal()
+          settle(agent, kind, state)
+        end
+
         UsageNotices.maybe_check()
         conn
 
@@ -810,11 +815,15 @@ defmodule PlatformWeb.AgentLlmRelayController do
     end
   end
 
-  # The gateway's `mode` (monthly_cap_reached always carries one).
+  # The gateway's `mode` and `limit` (monthly_cap_reached always carries both).
+  # Without the limit nobody could tell whose it is (`GatewayRoute.clear_refusal/1`).
   defp refusal_details(body) do
     case Jason.decode(body) do
-      {:ok, %{"error" => %{"mode" => mode}}} when is_binary(mode) -> %{"mode" => mode}
-      _ -> %{}
+      {:ok, %{"error" => %{} = error}} ->
+        Map.filter(error, fn {key, value} -> key in ["mode", "limit"] and is_binary(value) end)
+
+      _ ->
+        %{}
     end
   end
 

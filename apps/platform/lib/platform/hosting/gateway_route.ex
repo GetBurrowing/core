@@ -405,15 +405,34 @@ defmodule Platform.Hosting.GatewayRoute do
   defp same_refusal?(%{} = held, refusal), do: Map.delete(held, "at") == refusal
   defp same_refusal?(_held, _refusal), do: false
 
-  @doc "Clear a standing refusal (a later gateway success)."
-  @spec clear_refusal() :: :ok
-  def clear_refusal do
-    if state()["refusal"] != nil do
-      _ = telling(fn -> update(fn state -> {%{state | "refusal" => nil}, :ok} end) end)
+  # The limit that doesn't stop such a call, so its success says nothing about it.
+  @others_limit %{agent: "dictation", transcription: "agent"}
+
+  @doc """
+  A later gateway success ends the standing refusal, if that refusal would have
+  stopped this call too. There is one record for the whole install: an agent's
+  answer doesn't end the monthly transcription limit, nor a transcribed piece the
+  agents' limit. Everything else (credits, an unpaid invoice, auto-reload's limit)
+  either of them ends.
+  """
+  @spec clear_refusal(:agent | :transcription) :: :ok
+  def clear_refusal(by) when is_map_key(@others_limit, by) do
+    if ends?(state()["refusal"], by) do
+      _ =
+        telling(fn ->
+          update(fn state ->
+            if ends?(state["refusal"], by),
+              do: {%{state | "refusal" => nil}, :ok},
+              else: {state, :ok}
+          end)
+        end)
     end
 
     :ok
   end
+
+  defp ends?(nil, _by), do: false
+  defp ends?(refusal, by), do: refusal["limit"] != @others_limit[by]
 
   @doc """
   The standing refusal as `%{code: atom, at: iso8601, mode: "prepaid" |
