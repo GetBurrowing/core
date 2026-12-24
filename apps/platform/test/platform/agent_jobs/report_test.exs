@@ -20,7 +20,7 @@ defmodule Platform.AgentJobs.ReportTest do
 
   setup do
     on_exit(fn -> State.clear() end)
-    ctx = agent_with_space!(%{name: "Robin"})
+    ctx = agent_with_space!(%{name: "Ada"})
     job = job!(ctx, %{name: "Nightly review", schedule: "0 2 * * *"}, @now)
     Map.merge(ctx, %{job: job, due: job.next_due_at, me: {:agent, ctx.agent.id}})
   end
@@ -277,20 +277,20 @@ defmodule Platform.AgentJobs.ReportTest do
       for minutes <- [0, 1, 2], do: Ticker.tick(t, now: at(minutes, ctx.due))
 
       assert [%Message{content: content}] = messages(ctx.space)
-      assert content =~ "This job is paused because Robin can no longer post in its space."
+      assert content =~ "This job is paused because Ada can no longer post in its space."
       assert Chat.get_agent_participant(ctx.space.id, ctx.agent.id) == nil
     end
   end
 
   describe "why a run was missed" do
     for {name, sentence} <- [
-          {"offline", "Robin was offline."},
-          {"signed out", "Robin was not signed in."},
-          {"stopped by the host", "Robin was stopped."},
-          {"told to stop", "Robin was stopped."},
-          {"paused", "Robin was paused."},
-          {"paused by the spending guard", "Robin was paused."},
-          {"refused model call", "Robin's AI model was not available."},
+          {"offline", "Ada was offline."},
+          {"signed out", "Ada was not signed in."},
+          {"stopped by the host", "Ada was stopped."},
+          {"told to stop", "Ada was stopped."},
+          {"paused", "Ada was paused."},
+          {"paused by the spending guard", "Ada was paused."},
+          {"refused model call", "Ada's AI model was not available."},
           {"nothing core can see", "Not known."}
         ] do
       test "#{name}: #{sentence}", ctx do
@@ -385,7 +385,7 @@ defmodule Platform.AgentJobs.ReportTest do
                "Check: Two links are dead."
              ]
 
-      assert "Due 13 Jan, 02:00 UTC · Robin could not finish the work" in lines(
+      assert "Due 13 Jan, 02:00 UTC · Ada could not finish the work" in lines(
                ended!(ctx, "failed", %{cause: "agent_failed"})
              )
 
@@ -397,7 +397,7 @@ defmodule Platform.AgentJobs.ReportTest do
       assert lines(ended) == [
                "Failed · Nightly review",
                "Due 14 Jan, 02:00 UTC · Run started but did not finish by 03:00",
-               "Reason: Robin was offline."
+               "Reason: Ada was offline."
              ]
     end
 
@@ -420,11 +420,11 @@ defmodule Platform.AgentJobs.ReportTest do
             {3, "3 earlier runs were also missed."}
           ] do
         missed = %Run{status: "missed", missed_before: n}
-        assert Words.extra_lines(missed, ctx.job, "Robin") == [line]
+        assert Words.extra_lines(missed, ctx.job, "Ada") == [line]
       end
 
       one = %Run{status: "failed", missed_before: 1}
-      assert Words.extra_lines(one, ctx.job, "Robin") == ["1 earlier run was missed."]
+      assert Words.extra_lines(one, ctx.job, "Ada") == ["1 earlier run was missed."]
     end
 
     test "the lines of a job that stops", ctx do
@@ -435,12 +435,12 @@ defmodule Platform.AgentJobs.ReportTest do
 
       {:ok, _} = AgentJobs.turn_on(ctx.me, ctx.job.id, now: List.last(runs).due_at)
       # It still says so when it is read later.
-      assert paused in Words.extra_lines(Repo.reload!(List.last(runs)), ctx.job, "Robin")
+      assert paused in Words.extra_lines(Repo.reload!(List.last(runs)), ctx.job, "Ada")
 
       Repo.update_all(Agent, set: [status: "paused"])
       {:ok, waits} = Runs.claim(ctx.job.id, Repo.reload!(ctx.job).next_due_at)
 
-      assert ["Reason: Robin was paused.", "This job waits until Robin is active again."] =
+      assert ["Reason: Ada was paused.", "This job waits until Ada is active again."] =
                Enum.drop(lines(waits), 2)
     end
 
@@ -451,7 +451,7 @@ defmodule Platform.AgentJobs.ReportTest do
       assert lines(run) == [
                "Missed · Nightly review",
                "Due 12 Jan, 02:00 UTC · Run did not start",
-               "This job is paused because its schedule or time zone is no longer valid. Ask Robin to set it up again."
+               "This job is paused because its schedule or time zone is no longer valid. Ask Ada to set it up again."
              ]
     end
 
@@ -464,7 +464,7 @@ defmodule Platform.AgentJobs.ReportTest do
           core_check: %{"problems" => [problem]}
         }
 
-        assert [line] = Words.check_lines(run, "Robin")
+        assert [line] = Words.check_lines(run, "Ada")
         line
       end
 
@@ -473,7 +473,7 @@ defmodule Platform.AgentJobs.ReportTest do
       end
 
       assert line.(%{"problem" => "before_start", "name" => "a"}) == "a was made before this run."
-      assert line.(%{"problem" => "not_by_agent", "name" => "a"}) == "a was not made by Robin."
+      assert line.(%{"problem" => "not_by_agent", "name" => "a"}) == "a was not made by Ada."
       assert line.(%{"problem" => "not_found", "name" => "a"}) == "a was not found."
       assert line.(%{"problem" => "empty", "name" => "a"}) == "a is empty."
       assert few.("file", 2, 1) == "Expected 2 files, but only 1 was made."
@@ -490,7 +490,7 @@ defmodule Platform.AgentJobs.ReportTest do
         core_check: %{"problems" => []}
       }
 
-      assert Words.check_lines(silent, "Robin") == ["Robin did not say what was checked."]
+      assert Words.check_lines(silent, "Ada") == ["Ada did not say what was checked."]
     end
 
     test "times are in the job's zone, which is always named" do
