@@ -118,6 +118,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "task 01a2a5fc stage 1: `with_run/2` checks the run id of `start/2` and `finish/4` (a tool argument from stage 2 on) before any query; a malformed id answers `{:error, :not_found}`"},
     {"platform/agent_jobs/artifacts.ex", :platform_uuid_guard, "-", 3, :must_cast,
      "task 01a2a5fc stage 2: the artifact ids an agent names in `timed_job_run_finish` are checked with Platform.UUID.valid?/1 before each lookup (a project file, a canvas, an attachment); a malformed id is an artifact that was not found. Pinned by agent_jobs/check_test.exs \"one that isn't there, or that the agent may not read, was not found\""},
+    {"platform/agent_jobs/report.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "task 01a2a5fc stage 3: `read/1` checks a message's id and the run id in its metadata (any message can carry one) before its query; a malformed id is a report without a run. Pinned by components/timed_job_row_test.exs \"a message that is not the run's own report shows nothing of the run\""},
     {"platform/federation/agent_job_tools.ex", :platform_uuid_guard, "-", 1, :must_cast,
      "task 01a2a5fc stage 2: `own_run/2` checks the run_id of `timed_job_run_start` and `timed_job_run_finish` before its query; a malformed id answers `:not_found`. Pinned by agent_jobs/tools_test.exs \"another agent can't start or finish a run\""},
     {"platform/rollup/ledger.ex", :platform_uuid_guard, "-", 1, :must_cast,
@@ -1484,10 +1486,11 @@ defmodule Platform.RepoLookupBoundaryTest do
     "platform/agent_jobs/runs.ex" => 6,
     # Task 01a2a5fc stage 2: agent, job, runtime and message ids read off a
     # loaded %Run{} or %AgentRuntime{}; `agent_job_tools.ex` also reads a run
-    # by an argument, behind the guard above.
+    # by an argument, and `report.ex` (stage 3) one by a message's metadata,
+    # both behind the guards above.
     "platform/agent_jobs/cause.ex" => 1,
     "platform/agent_jobs/dispatch.ex" => 1,
-    "platform/agent_jobs/report.ex" => 3,
+    "platform/agent_jobs/report.ex" => 4,
     "platform/federation/agent_job_tools.ex" => 2,
     # `lock_runtime/1` pins `r.id == ^runtime_pk` with `Agent.runtime_id`, the
     # :binary_id FK on a loaded `%Agent{}` (FOR UPDATE in transfer_owner/4), written

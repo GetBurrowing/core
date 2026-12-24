@@ -136,6 +136,18 @@ defmodule Platform.AgentJobs.Runs do
     |> Repo.all()
   end
 
+  @doc "The newest ended run of each of `job_ids`, by job id."
+  @spec last_ended([binary()]) :: %{binary() => Run.t()}
+  def last_ended(job_ids) do
+    from(r in Run,
+      where: r.job_id in ^job_ids and r.status in ^@ended,
+      distinct: r.job_id,
+      order_by: [asc: r.job_id, desc: r.due_at]
+    )
+    |> Repo.all()
+    |> Map.new(&{&1.job_id, &1})
+  end
+
   # ── Claiming a due time ───────────────────────────────────────────────
 
   @doc """

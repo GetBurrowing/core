@@ -13,6 +13,8 @@ A timed job is work an agent does again and again on a schedule: a review every 
 
 A timed job belongs to one agent. It has a name, instructions, a schedule with a time zone, a space for its reports, and a check that says what makes a result good. Agents set their own timed jobs; you ask an agent in a chat, for example "review the open bugs every weekday at 8:00 Paris time and report here".
 
+People who manage the agent see its jobs under **Timed jobs** on the agent's page, with the next and last run of each. There they can pause a job, turn it on again or delete it. To add or change one, ask the agent. Everybody in the space can open **View run details** on a report.
+
 ### What a run can end as
 
 - **Passed:** the agent did the check and says it passed, and Burrow found what the run was meant to produce, made by this agent during this run.

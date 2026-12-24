@@ -18,8 +18,41 @@ defmodule Platform.AgentJobs.Words do
     "missed" => "Missed"
   }
 
+  # The words of the report's details and of the agent's page.
+  @ui %{
+    view_details: "View run details",
+    due: "Due",
+    started: "Started",
+    finished: "Finished",
+    output: "Output",
+    check: "Check",
+    not_recorded: "Not recorded",
+    timed_jobs: "Timed jobs",
+    on: "On",
+    paused: "Paused",
+    next_run: "Next run",
+    last_run: "Last run",
+    pause: "Pause",
+    turn_on: "Turn on",
+    delete: "Delete",
+    delete_question: "Delete this timed job? Its reports stay in the space."
+  }
+
   @invalid_schedule ~w(unknown_time_zone bad_schedule)
   @problem_lines 3
+
+  @doc "A word or sentence of the details or of the agent's page, by key."
+  @spec ui(atom()) :: String.t()
+  def ui(key), do: Map.fetch!(@ui, key)
+
+  @doc "The agent's page without a timed job."
+  @spec no_jobs(String.t()) :: String.t()
+  def no_jobs(name),
+    do: "No timed jobs. Ask #{name} in a chat to do something on a schedule."
+
+  @doc "The outcomes that have a label."
+  @spec labelled?(term()) :: boolean()
+  def labelled?(status), do: is_map_key(@labels, status)
 
   @doc "The outcome in one word."
   @spec label(String.t()) :: String.t()
@@ -28,7 +61,7 @@ defmodule Platform.AgentJobs.Words do
   @doc "`Due 24 Dec, 02:00 UTC · Run did not start`"
   @spec due_line(Run.t(), Job.t(), String.t()) :: String.t()
   def due_line(run, job, name),
-    do: "Due #{date_time(run.due_at, job)} · #{sentence(run, job, name)}"
+    do: "#{@ui.due} #{date_time(run.due_at, job)} · #{sentence(run, job, name)}"
 
   @doc "What happened."
   @spec sentence(Run.t(), Job.t(), String.t()) :: String.t()
@@ -93,21 +126,47 @@ defmodule Platform.AgentJobs.Words do
       else: "#{n} earlier runs were #{also}missed."
   end
 
-  defp stops(%Run{core_check: %{"paused_job" => "five_failures"}}, _name),
+  defp stops(%Run{core_check: %{"paused_job" => "five_failures"}}, name),
+    do: stopped("five_failures", name)
+
+  defp stops(%Run{status: "missed", cause: cause}, name), do: stopped(cause, name)
+  defp stops(_run, _name), do: nil
+
+  @doc """
+  Why a job doesn't run, by the cause of its last run or its `paused_reason`.
+  Nil for a pause that somebody asked for.
+  """
+  @spec stopped(String.t() | nil, String.t()) :: String.t() | nil
+  def stopped("five_failures", _name),
     do: "This job is paused after 5 runs in a row without a passed result."
 
-  defp stops(%Run{status: "missed", cause: "agent_paused"}, name),
-    do: "This job waits until #{name} is active again."
+  def stopped("agent_paused", name), do: "This job waits until #{name} is active again."
 
-  defp stops(%Run{status: "missed", cause: "space_unavailable"}, name),
+  def stopped("space_unavailable", name),
     do: "This job is paused because #{name} can no longer post in its space."
 
-  defp stops(%Run{status: "missed", cause: cause}, name) when cause in @invalid_schedule,
+  def stopped(cause, name) when cause in @invalid_schedule,
     do:
       "This job is paused because its schedule or time zone is no longer valid. " <>
         "Ask #{name} to set it up again."
 
-  defp stops(_run, _name), do: nil
+  def stopped(_cause, _name), do: nil
+
+  @doc """
+  Why `Platform.AgentJobs.turn_on/3` refused, for a person. Nil when the job is
+  gone or no longer theirs to change.
+  """
+  @spec not_turned_on(atom(), String.t()) :: String.t() | nil
+  def not_turned_on(:too_many_runs, name),
+    do:
+      "This job can't be turned on: #{name} would have more than 96 runs a day. " <>
+        "Pause another timed job first."
+
+  def not_turned_on(code, name) when code in [:space_not_found, :space_archived, :not_in_space],
+    do: stopped("space_unavailable", name)
+
+  def not_turned_on(:not_found, _name), do: nil
+  def not_turned_on(_schedule, name), do: stopped("bad_schedule", name)
 
   @doc """
   What the check said when it did not pass: the agent's own notes when it said

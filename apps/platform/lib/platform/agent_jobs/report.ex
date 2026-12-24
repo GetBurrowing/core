@@ -80,6 +80,29 @@ defmodule Platform.AgentJobs.Report do
     end
   end
 
+  @doc """
+  What the report `message` is about: the run, its job and the agent's name.
+  Nil when the run is gone, and for a message that is not the run's own
+  report, whatever its metadata says.
+  """
+  @spec read(map()) :: {Run.t(), Job.t(), String.t()} | nil
+  def read(%{id: id, metadata: %{"kind" => @kind, "run_id" => run_id}}) do
+    if Platform.UUID.valid?(id) and Platform.UUID.valid?(run_id) do
+      Repo.one(
+        from(r in Run,
+          join: j in Job,
+          on: j.id == r.job_id,
+          join: a in Agent,
+          on: a.id == r.agent_id,
+          where: r.id == ^run_id and r.report_message_id == ^id,
+          select: {r, j, a.name}
+        )
+      )
+    end
+  end
+
+  def read(_message), do: nil
+
   defp space_for(run, agent) do
     space = run.space_id && Chat.get_space(run.space_id)
     if live?(space), do: space, else: owner_dm(agent)
@@ -129,29 +152,33 @@ defmodule Platform.AgentJobs.Report do
 
   defp summary(_run), do: nil
 
-  # Only what the agent and core could both see.
-  defp output(%Run{artifacts: artifacts}) when is_list(artifacts) do
-    case for(%{"problem" => nil} = artifact <- artifacts, do: link(artifact)) do
-      [] -> nil
-      links -> "Output: " <> Enum.join(links, ", ")
+  defp output(run) do
+    case links(run) do
+      [] ->
+        nil
+
+      links ->
+        "#{Words.ui(:output)}: " <>
+          Enum.map_join(links, ", ", fn {name, url} ->
+            "[#{String.replace(name, ["[", "]", "\n"], " ")}](#{url})"
+          end)
     end
   end
 
-  defp output(_run), do: nil
-
-  defp link(%{"name" => name} = artifact) do
-    "[#{String.replace(name, ["[", "]", "\n"], " ")}](#{url(artifact)})"
+  @doc "Name and address of what the run made: what the agent and core both saw."
+  @spec links(Run.t()) :: [{String.t(), String.t()}]
+  def links(%Run{artifacts: artifacts}) do
+    for %{"problem" => nil, "name" => name} = artifact <- artifacts || [],
+        do: {name, url(artifact)}
   end
 
-  @doc "Where an artifact opens."
-  @spec url(map()) :: String.t()
-  def url(%{"kind" => "canvas", "id" => id}), do: "/canvases/#{id}"
-  def url(%{"kind" => "file", "id" => id}), do: "/chat/attachments/#{id}"
+  defp url(%{"kind" => "canvas", "id" => id}), do: "/canvases/#{id}"
+  defp url(%{"kind" => "file", "id" => id}), do: "/chat/attachments/#{id}"
 
   defp check(run, name) do
     case Words.check_lines(run, name) do
       [] -> nil
-      lines -> "Check: " <> Enum.join(lines, "\n")
+      lines -> "#{Words.ui(:check)}: " <> Enum.join(lines, "\n")
     end
   end
 end
