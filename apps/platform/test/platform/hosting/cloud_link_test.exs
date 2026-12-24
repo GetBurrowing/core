@@ -383,6 +383,39 @@ defmodule Platform.Hosting.CloudLinkTest do
     end
 
     # T10. Mutant: a shorter default -> red.
+    # Mutant: no limit, or a failed poll not counted -> red.
+    test "a recheck polls at most once in 30 seconds, whatever came of the last poll" do
+      test = self()
+
+      cloud!(fn conn ->
+        send(test, :polled)
+        Plug.Conn.send_resp(conn, 500, "")
+      end)
+
+      pid = start_link!(CloudLink)
+      assert_receive :polled
+
+      ago = fn ms ->
+        :sys.replace_state(pid, &%{&1 | polled_at: System.monotonic_time(:millisecond) - ms})
+      end
+
+      assert CloudLink.recheck() == :ok
+      ago.(28_000)
+      CloudLink.recheck()
+      _ = :sys.get_state(pid)
+      refute_received :polled
+
+      ago.(30_000)
+      for _ <- 1..3, do: CloudLink.recheck()
+      _ = :sys.get_state(pid)
+      assert_received :polled
+      refute_received :polled
+    end
+
+    test "a recheck without a link asks nobody" do
+      assert CloudLink.recheck() == :ok
+    end
+
     test "the poll's own interval stays five minutes" do
       selling!(fn -> link(false, nil) end)
       pid = start_supervised!({CloudLink, name: nil})
