@@ -60,7 +60,7 @@ defmodule PlatformWeb.UsageLive.Credits do
 
       %{
         status: :ok,
-        suspended?: Copy.suspended?(balance),
+        balance: balance,
         figure: figure,
         caption: caption,
         at: DateTime.utc_now(),
@@ -102,9 +102,11 @@ defmodule PlatformWeb.UsageLive.Credits do
   attr :buying, :map, default: nil, doc: "the :buying assign of PlatformWeb.CreditsBuying"
 
   def page(assigns) do
-    # The balance read just now, or the last check: either is enough.
+    usage = Map.get(assigns.credits, :balance, :unavailable)
+    refused? = match?(%{refused?: true}, assigns.buying)
+
     suspended? =
-      Map.get(assigns.credits, :suspended?, false) or match?(%{suspended?: true}, assigns.buying)
+      Copy.invoice_unpaid?(usage, refused?, match?(%{suspended?: true}, assigns.buying))
 
     assigns =
       assigns
@@ -154,7 +156,7 @@ defmodule PlatformWeb.UsageLive.Credits do
         </div>
         <CreditsCard.card
           buying={@buying}
-          suspended?={@suspended?}
+          invoice_unpaid?={@suspended?}
           focus="usage-heading"
           class="sm:max-w-xs"
         />

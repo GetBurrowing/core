@@ -83,7 +83,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
           at: DateTime.utc_now(),
           limit_open?: false,
           limit_error: nil,
-          suspended?: suspended? or Copy.suspended?(balance),
+          suspended?: suspended?,
           refusal: refusal
         }
 
@@ -186,8 +186,8 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
 
   def panel(assigns) do
     balance = assigns.panel.balance
-    suspended? = Map.get(assigns.panel, :suspended?, false)
-    stop = Copy.panel_stop(balance || :unavailable, Map.get(assigns.panel, :refusal), suspended?)
+    last_check? = Map.get(assigns.panel, :suspended?, false)
+    stop = Copy.panel_stop(balance || :unavailable, Map.get(assigns.panel, :refusal), last_check?)
 
     assigns =
       assigns
@@ -195,7 +195,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
       |> assign(:mode, balance && Copy.mode(balance))
       |> assign(:stopped, stop && elem(stop, 0))
       |> assign(:stop_action, stop && elem(stop, 1))
-      |> assign(:suspended?, suspended?)
+      |> assign(:suspended?, match?({_line, :pay_invoice}, stop))
       # One action per stop: a dictation cap is the owner's to raise, so the
       # agent limit's Raise limit does not sit under it.
       |> assign(:owner_stop?, match?(%{limit: "dictation"}, Map.get(assigns.panel, :refusal)))
@@ -223,7 +223,13 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             Retry
           </button>
         </p>
-        <CreditsCard.card buying={@buying} focus="agent-usage-heading" class="mt-3" />
+        <.stop_line :if={@suspended?} text={@stopped} action={@stop_action} class="mt-3" />
+        <CreditsCard.card
+          buying={@buying}
+          invoice_unpaid?={@suspended?}
+          focus="agent-usage-heading"
+          class="mt-3"
+        />
       <% else %>
         <div :if={@mode == :postpaid} data-role="agent-usage-figure">
           <p class="mt-2 text-3xl font-semibold tabular-nums text-base-content">
@@ -247,7 +253,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
         </div>
         <CreditsCard.card
           buying={@buying}
-          suspended?={@suspended?}
+          invoice_unpaid?={@suspended?}
           focus="agent-usage-heading"
           class="mt-3"
         />

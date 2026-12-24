@@ -233,6 +233,7 @@ defmodule Platform.Hosting.GatewayRoute do
   # What a page shows of the state: a change of anything else tells nobody.
   defp shown(state) do
     {state["agent_credits"], present?(state["gateway_token"]), state["ai_usage_suspended"],
+     match?(%{"code" => "ai_usage_suspended"}, state["refusal"]),
      Map.take(state["credit_purchase"] || %{}, ["id", "state"])}
   end
 
@@ -250,7 +251,7 @@ defmodule Platform.Hosting.GatewayRoute do
               told_purchase(link_value(link, :credit_purchase), state["credit_purchase"]),
             "support_contact" => told_contact(link_value(link, :support_contact))
         }
-        |> forget_empty(state["credit_purchase"])
+        |> forget_settled(state["credit_purchase"])
 
       cond do
         not agent? ->
@@ -301,11 +302,21 @@ defmodule Platform.Hosting.GatewayRoute do
 
   defp told_purchase(_none, _held), do: nil
 
-  # Credits just bought end a refusal for having none. A gateway success would
-  # clear it too, but nothing may be asked of the gateway while it stands.
   @empty_refusals ["out_of_credits", "insufficient_credits_for_estimate"]
 
-  defp forget_empty(
+  # News that ends a standing refusal. A gateway success would clear it too, but
+  # nothing may be asked of the gateway while it stands. If the news was wrong the
+  # next call records the refusal again.
+  #
+  # An answer that says "not suspended" ends one over an unpaid invoice.
+  defp forget_settled(
+         %{"ai_usage_suspended" => false, "refusal" => %{"code" => "ai_usage_suspended"}} = state,
+         _held
+       ),
+       do: %{state | "refusal" => nil}
+
+  # Credits just bought end one for having none.
+  defp forget_settled(
          %{
            "credit_purchase" => %{"id" => id, "state" => "credited"},
            "refusal" => %{"code" => code}
@@ -318,7 +329,7 @@ defmodule Platform.Hosting.GatewayRoute do
       else: %{state | "refusal" => nil}
   end
 
-  defp forget_empty(state, _held), do: state
+  defp forget_settled(state, _held), do: state
 
   # It becomes a link people press: these two kinds and nothing else.
   defp told_contact("mailto:" <> rest = contact) when rest != "", do: contact

@@ -93,10 +93,21 @@ defmodule PlatformWeb.AgentUsageCopy do
 
   def at_ceiling?(_), do: false
 
-  @doc "True when this balance answer says the install is stopped over an unpaid invoice."
-  @spec suspended?(map() | :unavailable) :: boolean()
-  def suspended?(%{"ai_usage_suspended" => true}), do: true
-  def suspended?(_usage), do: false
+  @doc """
+  Whether the install is stopped over an unpaid invoice, from everything a page
+  knows: `last_check?`, what Burrow Cloud last told; the balance `usage`, read just
+  now; and `refused?`, whether a call was refused over it. The first two each say
+  so alone. A refusal is older than the balance, so a balance that says "not
+  suspended" overrides it; without one it counts.
+  """
+  @spec invoice_unpaid?(map() | :unavailable, boolean(), boolean()) :: boolean()
+  def invoice_unpaid?(usage, refused?, last_check?) do
+    last_check? or
+      case usage do
+        %{"ai_usage_suspended" => suspended?} when is_boolean(suspended?) -> suspended?
+        _ -> refused?
+      end
+  end
 
   @doc """
   True when usage has stopped for the whole install: postpaid at or past the
@@ -175,16 +186,23 @@ defmodule PlatformWeb.AgentUsageCopy do
   """
   @spec panel_stop(map() | :unavailable, map() | nil, boolean()) ::
           {String.t(), atom() | nil} | nil
-  def panel_stop(usage, refusal, suspended?)
+  def panel_stop(usage, refusal, suspended?) do
+    refused? = match?(%{code: :ai_usage_suspended}, refusal)
 
-  def panel_stop(_usage, refusal, suspended?)
-      when suspended? == true or
-             (is_map(refusal) and :erlang.map_get(:code, refusal) == :ai_usage_suspended) do
-    {"Agent usage is off for this install because an invoice is unpaid. " <>
-       "Agents and transcription are stopped.", :pay_invoice}
+    cond do
+      invoice_unpaid?(usage, refused?, suspended?) ->
+        {"Agent usage is off for this install because an invoice is unpaid. " <>
+           "Agents and transcription are stopped.", :pay_invoice}
+
+      refused? ->
+        stop_line(usage, nil)
+
+      true ->
+        stop_line(usage, refusal)
+    end
   end
 
-  def panel_stop(usage, %{code: :out_of_credits} = refusal, _s) do
+  defp stop_line(usage, %{code: :out_of_credits} = refusal) do
     cond do
       credits_left?(usage) ->
         nil
@@ -198,19 +216,19 @@ defmodule PlatformWeb.AgentUsageCopy do
     end
   end
 
-  def panel_stop(_usage, %{code: :insufficient_credits_for_estimate}, _s),
+  defp stop_line(_usage, %{code: :insufficient_credits_for_estimate}),
     do:
       {"Not enough Burrow credits to continue. " <>
          "Agents and transcription are stopped until credits are added.", :add_credits}
 
   # not in canvas, proposed: the postpaid dictation cap, owner-raised only.
-  def panel_stop(usage, %{code: :monthly_cap_reached, limit: "dictation"} = r, _s) do
+  defp stop_line(usage, %{code: :monthly_cap_reached, limit: "dictation"} = r) do
     {"Monthly transcription limit#{limit_amount(r)} reached. Transcription is stopped until " <>
        "#{reset_date(usage_map(usage))}. Ask the install's owner to raise it on the " <>
        "install-status page; the link is in the email they got when the install was set up.", nil}
   end
 
-  def panel_stop(usage, %{code: :monthly_cap_reached, limit: "auto_reload"} = r, _s) do
+  defp stop_line(usage, %{code: :monthly_cap_reached, limit: "auto_reload"} = r) do
     base =
       "Auto-reload has reached your monthly limit#{limit_amount(r)}. " <>
         "Agents and transcription are stopped until #{reset_date(usage_map(usage))}"
@@ -222,13 +240,13 @@ defmodule PlatformWeb.AgentUsageCopy do
 
   # The agent limit: the gateway's `raised_by` decides (the owner past the
   # ceiling), else the balance's own ceiling figures.
-  def panel_stop(usage, %{code: :monthly_cap_reached} = r, _s) do
+  defp stop_line(usage, %{code: :monthly_cap_reached} = r) do
     usage = usage_map(usage)
     owner? = Map.get(r, :raised_by) == "owner" or at_ceiling?(usage)
     {cap_line(usage, owner?), if(owner?, do: nil, else: :raise_limit)}
   end
 
-  def panel_stop(usage, _refusal, _s) do
+  defp stop_line(usage, _refusal) do
     case stopped(usage) do
       nil -> nil
       :out_of_credits = reason -> {stopped_line(reason, usage, :admin), :add_credits}
