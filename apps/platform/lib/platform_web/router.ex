@@ -507,6 +507,15 @@ defmodule PlatformWeb.Router do
     get("/calendar/feed/:token", CalendarFeedController, :show, log: false)
   end
 
+  # Back from Burrow Cloud's purchase page (task 01a29583 stage 4). No sign-in:
+  # the apps open the purchase in the system browser, where the person is
+  # usually signed out. The page says nothing about this install.
+  scope "/", PlatformWeb do
+    pipe_through(:browser)
+
+    get("/hosting/credits/returned", HostingCreditsController, :returned, log: false)
+  end
+
   # HOST-AGNOSTIC (deliberate — task 019fcf22 stage 3), and the most
   # dangerous entry on the list:
   #
@@ -1014,6 +1023,9 @@ defmodule PlatformWeb.Router do
     # Root redirects to /chat
     get("/", PageController, :home)
     get("/access-denied", AccessDeniedController, :show)
+    # Task 01a29583 stage 4: out to Burrow Cloud's purchase page. `log: false`,
+    # as everything around a purchase link.
+    get("/hosting/credits/buy", HostingCreditsController, :buy, log: false)
     get("/admin/pipeline", LegacyPipelineController, :show)
 
     get("/artifacts/preview", ArtifactPreviewController, :show)

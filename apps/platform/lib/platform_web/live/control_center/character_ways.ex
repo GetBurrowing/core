@@ -305,6 +305,7 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
         role="status"
       >
         {@blocked}
+        <MeteredPicker.add_credits picker={@picker} />
       </p>
     </div>
     """

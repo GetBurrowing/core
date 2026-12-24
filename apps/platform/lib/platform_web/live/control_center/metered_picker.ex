@@ -41,15 +41,19 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
   alias Platform.Hosting.AgentUsage
   alias PlatformWeb.AgentUsageCopy, as: Copy
 
-  @doc "The state while models load (before `load/1` answers)."
-  @spec loading(boolean()) :: map()
-  def loading(admin?) do
+  @doc """
+  The state while models load (before `load/2` answers). `offer_credits?`:
+  `Platform.Hosting.CreditPurchases.offer_buy?/2` for who is looking.
+  """
+  @spec loading(boolean(), boolean()) :: map()
+  def loading(admin?, offer_credits? \\ false) do
     %{
       status: :loading,
       models: [],
       selected: nil,
       usage: :unavailable,
       admin?: admin?,
+      offer_credits?: offer_credits?,
       name: "",
       name_error: nil,
       default: nil,
@@ -59,9 +63,9 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
   end
 
   @doc "Read the offer and this month's usage, server-side. For `start_async`."
-  @spec load(boolean()) :: map()
-  def load(admin?) do
-    base = loading(admin?)
+  @spec load(boolean(), boolean()) :: map()
+  def load(admin?, offer_credits? \\ false) do
+    base = loading(admin?, offer_credits?)
 
     usage =
       case AgentUsage.balance() do
@@ -109,6 +113,22 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
       nil -> nil
       reason -> Copy.stopped_line(reason, usage, if(admin?, do: :admin, else: :member))
     end
+  end
+
+  attr :picker, :map, required: true
+
+  @doc "The way out of the out-of-credits line, for whoever it may be offered to."
+  def add_credits(assigns) do
+    ~H"""
+    <a
+      :if={@picker.offer_credits? && Copy.stopped(@picker.usage) == :out_of_credits}
+      href="/admin#agent-usage"
+      data-role="picker-add-credits"
+      class="link inline-flex min-h-11 items-center font-medium"
+    >
+      {Copy.action_label(:add_credits)}
+    </a>
+    """
   end
 
   # The stopped line's one action for an admin: Raise limit below the
@@ -415,6 +435,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
           >
             Raise limit
           </a>
+          <.add_credits picker={@picker} />
         </span>
       </p>
       <p :if={!@stopped? && @blocked} id="metered-blocked" class="sr-only">{@blocked}</p>

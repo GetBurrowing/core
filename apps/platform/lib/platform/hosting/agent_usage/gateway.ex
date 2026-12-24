@@ -19,7 +19,9 @@ defmodule Platform.Hosting.AgentUsage.Gateway do
           required(:agent_credits) => boolean(),
           required(:ai_usage_suspended) => boolean(),
           required(:token_held) => boolean(),
-          optional(:billing_mode) => String.t() | nil
+          optional(:billing_mode) => String.t() | nil,
+          optional(:credit_purchase) => map() | nil,
+          optional(:support_contact) => String.t() | nil
         }
 
   @doc "Whether this install is linked to Burrow Cloud (both link env names set)."
@@ -85,7 +87,9 @@ defmodule Platform.Hosting.AgentUsage.Gateway.Live do
       :agent_credits,
       :ai_usage_suspended,
       :token_held,
-      :billing_mode
+      :billing_mode,
+      :credit_purchase,
+      :support_contact
     ])
   end
 

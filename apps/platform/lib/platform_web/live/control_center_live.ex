@@ -19,6 +19,7 @@ defmodule PlatformWeb.ControlCenterLive do
   alias Platform.Agents.NativeLogin
   alias Platform.Federation
   alias Platform.Federation.RuntimePresence
+  alias Platform.Hosting.CreditPurchases
   alias Platform.Repo
 
   alias PlatformWeb.ControlCenter.AgentAvatarUpload
@@ -1153,7 +1154,9 @@ defmodule PlatformWeb.ControlCenterLive do
             {:noreply, socket}
 
           way == "metered" ->
-            admin? = Platform.Tenancy.root_admin?(%{id: socket.assigns.current_user_id})
+            user_id = socket.assigns.current_user_id
+            admin? = Platform.Tenancy.root_admin?(%{id: user_id})
+            credits? = CreditPurchases.offer_buy?(user_id, socket.assigns[:store_app])
 
             {:noreply,
              socket
@@ -1162,9 +1165,9 @@ defmodule PlatformWeb.ControlCenterLive do
                | phase: :pick_model,
                  way: way,
                  refusal: nil,
-                 picker: MeteredPicker.loading(admin?)
+                 picker: MeteredPicker.loading(admin?, credits?)
              })
-             |> start_async(:character_models, fn -> MeteredPicker.load(admin?) end)}
+             |> start_async(:character_models, fn -> MeteredPicker.load(admin?, credits?) end)}
 
           true ->
             connect_character(socket, agent, way, CharacterWays.to_way(way, nil))
@@ -1428,6 +1431,7 @@ defmodule PlatformWeb.ControlCenterLive do
         module={CharacterBuilder}
         id="character-builder"
         current_user_id={@current_user_id}
+        store_app={@store_app}
         agents={@agents}
         step={@builder.step}
         cls={@builder.cls}

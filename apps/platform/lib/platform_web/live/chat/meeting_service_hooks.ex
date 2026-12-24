@@ -35,6 +35,7 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
   import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView, only: [attach_hook: 4, detach_hook: 3, push_event: 3, connected?: 1]
 
+  alias Platform.Hosting.CreditPurchases
   alias Platform.Meetings
   alias Platform.Meetings.PubSub, as: MeetingsPubSub
   alias Platform.Meetings.Room
@@ -207,10 +208,13 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
   defp refresh(socket) do
     socket = assign(socket, :meeting_service_recording?, recording?(socket))
 
+    role = viewer_role(socket)
+
     room =
       ServiceNotice.notices(socket.assigns[:meeting_service],
         recording: socket.assigns[:meeting_service_recording?],
-        role: viewer_role(socket)
+        role: role,
+        offer_credits: role == :admin and offer_credits?(socket)
       )
 
     all =
@@ -224,6 +228,11 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
       :meeting_service_notices,
       ServiceNotice.visible(all, socket.assigns[:meeting_service_dismissed])
     )
+  end
+
+  defp offer_credits?(socket) do
+    user = socket.assigns[:current_user_record] || socket.assigns[:current_user]
+    CreditPurchases.offer_buy?(user, socket.assigns[:store_app])
   end
 
   @doc """

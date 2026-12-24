@@ -274,7 +274,9 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
   The notices a room's `Platform.Meetings.ServiceState` reads as, most
   severe first. `opts`: `recording: true` picks the recording wording of
   the transcription-down line; `role:` (`:admin`, `:member` or `:guest`,
-  default `:guest`, the most reticent) picks a refusal's wording.
+  default `:guest`, the most reticent) picks a refusal's wording;
+  `offer_credits: true` keeps its "Add credits"
+  (`Platform.Hosting.CreditPurchases.offer_buy?/2`), which is dropped otherwise.
   """
   @spec notices(map() | nil, keyword()) :: [notice()]
   def notices(state, opts \\ [])
@@ -291,8 +293,14 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.uniq_by(& &1.id)
+    |> Enum.map(&buying(&1, Keyword.get(opts, :offer_credits, false)))
     |> order()
   end
+
+  defp buying(%{action: "Add credits"} = notice, false),
+    do: %{notice | action: nil, action_value: nil, href: nil}
+
+  defp buying(notice, _offered?), do: notice
 
   # A usage gateway refusal: stopped, with the reason by role.
   defp transcription_notice(%{tier: :down, reason: reason} = t, rec, role)

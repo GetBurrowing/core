@@ -34,12 +34,13 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
       invoice), through `PlatformWeb.AgentUsageCopy.panel_stop/3`; a
       suspended install keeps its figures (Burrow Cloud keeps them readable)
       and hides Raise limit;
-    * a purchase fix (Add credits, Update card, Pay invoice) reads as its
-      contact line, since nothing can charge a card yet;
+    * Update card and Pay invoice read as their contact line;
     * a HOSTED install with agent credits off shows two lines (not in
       canvas, proposed): transcription runs on each person's device, and
       Burrow credits turn on server transcription. A self-hosted install shows
       nothing;
+    * buying credits, or adding more whatever the balance, and what became of a
+      payment (`PlatformWeb.Components.CreditsCard`, task 01a29583 stage 4);
     * Raise limit and Save limit are outline buttons: orange is spent once,
       on Create agent (canvas 01a22e27 rev 9).
   """
@@ -51,6 +52,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
   alias Platform.Hosting.{AgentGuard, AgentUsage, UsageNotices}
   alias Platform.Repo
   alias PlatformWeb.AgentUsageCopy, as: Copy
+  alias PlatformWeb.Components.CreditsCard
 
   @doc """
   The panel's state: `nil` when metered usage is off (no panel), else
@@ -148,9 +150,11 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
   end
 
   attr :panel, :map, required: true
+  attr :buying, :map, default: nil, doc: "the :buying assign of PlatformWeb.CreditsBuying"
 
   def panel(%{panel: %{status: :credits_off}} = assigns) do
-    assigns = assign(assigns, :lines, Copy.credits_off_lines())
+    offered? = match?(%{offer?: true}, assigns.buying)
+    assigns = assign(assigns, :lines, Copy.credits_off_lines(offered?))
 
     ~H"""
     <section
@@ -159,7 +163,13 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
       data-state="credits-off"
       class="rounded-box border border-edge bg-base-200 p-4"
     >
-      <h3 class="text-base font-semibold text-base-content">Agent usage</h3>
+      <h3
+        id="agent-usage-heading"
+        tabindex="-1"
+        class="text-base font-semibold text-base-content"
+      >
+        Agent usage
+      </h3>
       <p
         :for={line <- @lines}
         class="mt-2 text-sm text-base-content"
@@ -167,6 +177,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
       >
         {line}
       </p>
+      <CreditsCard.card buying={@buying} heading? focus="agent-usage-heading" class="mt-4" />
     </section>
     """
   end
@@ -188,6 +199,8 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
       |> assign(:owner_stop?, match?(%{limit: "dictation"}, Map.get(assigns.panel, :refusal)))
       |> assign(:strap, Copy.strap(balance || :unavailable))
       |> assign(:at_ceiling?, Copy.at_ceiling?(balance || :unavailable))
+      # An unpaid invoice is settled first: nothing to buy meanwhile.
+      |> assign(:buying, buying(assigns.buying, suspended?))
 
     ~H"""
     <section
@@ -195,7 +208,13 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
       data-role="agent-usage-panel"
       class="rounded-box border border-edge bg-base-200 p-4"
     >
-      <h3 class="text-base font-semibold text-base-content">Agent usage</h3>
+      <h3
+        id="agent-usage-heading"
+        tabindex="-1"
+        class="text-base font-semibold text-base-content"
+      >
+        Agent usage
+      </h3>
 
       <%= if @panel.status == :unavailable or (@mode == :postpaid and is_nil(Copy.spent(@balance))) do %>
         <p class="mt-2 text-sm text-base-content" data-role="agent-usage-unavailable">
@@ -204,6 +223,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             Retry
           </button>
         </p>
+        <CreditsCard.card buying={@buying} focus="agent-usage-heading" class="mt-3" />
       <% else %>
         <div :if={@mode == :postpaid} data-role="agent-usage-figure">
           <p class="mt-2 text-3xl font-semibold tabular-nums text-base-content">
@@ -225,6 +245,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
           </p>
           <p class="text-sm text-base-content">Agents and transcription stop when credits run out.</p>
         </div>
+        <CreditsCard.card buying={@buying} focus="agent-usage-heading" class="mt-3" />
 
         <p
           :if={@stopped}
@@ -309,14 +330,6 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
           </form>
         </div>
 
-        <p
-          :if={(@mode == :prepaid or @stop_action == :add_credits) and !@suspended?}
-          class="mt-3 text-sm text-secondary"
-          data-role="agent-usage-contact"
-        >
-          {Copy.add_credits_line()}
-        </p>
-
         <div :if={@panel.by_agent != []} class="mt-4" data-role="agent-usage-by-agent">
           <h4 class="text-sm font-semibold text-base-content">This month by agent</h4>
           <ul class="mt-1 space-y-1">
@@ -355,6 +368,9 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
     </section>
     """
   end
+
+  defp buying(%{} = buying, true), do: %{buying | offer?: false}
+  defp buying(buying, _suspended?), do: buying
 
   defp calls(1), do: "1 call"
   defp calls(n), do: "#{UsageNotices.thousands(n)} calls"

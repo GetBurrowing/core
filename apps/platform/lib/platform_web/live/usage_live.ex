@@ -5,6 +5,7 @@ defmodule PlatformWeb.UsageLive do
   alias Platform.Agents.Agent
   alias Platform.Hosting.UsageMode
   alias Platform.Repo
+  alias PlatformWeb.CreditsBuying
   alias PlatformWeb.UsageLive.Credits
 
   import Ecto.Query
@@ -12,11 +13,11 @@ defmodule PlatformWeb.UsageLive do
   @default_range "14"
 
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(params, _session, socket) do
     socket = assign(socket, page_title: "Usage", mode: UsageMode.mode())
 
     case socket.assigns.mode do
-      :credits -> {:ok, mount_credits(socket)}
+      :credits -> {:ok, socket |> mount_credits() |> CreditsBuying.init(params, "/control/usage")}
       :api_key -> {:ok, mount_api_key(socket)}
     end
   end
@@ -83,11 +84,29 @@ defmodule PlatformWeb.UsageLive do
   end
 
   @impl true
-  def handle_async(:credits, {:ok, credits}, socket),
-    do: {:noreply, assign(socket, :credits, credits)}
+  def handle_async(:credits, {:ok, credits}, socket), do: {:noreply, put_credits(socket, credits)}
 
   def handle_async(:credits, {:exit, _reason}, socket),
-    do: {:noreply, assign(socket, :credits, Credits.unavailable())}
+    do: {:noreply, put_credits(socket, Credits.unavailable())}
+
+  # Credits or a payment moved on: read the figures again. The old ones stay
+  # until the new ones are here, and for good if the read fails.
+  @impl true
+  def handle_info(:hosting_entitlement, %{assigns: %{credits: %{status: :ok}}} = socket) do
+    user = socket.assigns[:current_user_record]
+    {:noreply, start_async(socket, :credits, fn -> Credits.load(user) end)}
+  end
+
+  def handle_info(:hosting_entitlement, %{assigns: %{credits: %{status: status}}} = socket)
+      when status in [:loading, :unavailable],
+      do: {:noreply, load_credits(socket)}
+
+  def handle_info(_message, socket), do: {:noreply, socket}
+
+  defp put_credits(%{assigns: %{credits: %{status: :ok}}} = socket, %{status: :unavailable}),
+    do: socket
+
+  defp put_credits(socket, credits), do: assign(socket, :credits, credits)
 
   defp load_data(socket) do
     filters = build_filters(socket.assigns)
@@ -212,7 +231,8 @@ defmodule PlatformWeb.UsageLive do
   end
 
   @impl true
-  def render(%{mode: :credits} = assigns), do: ~H"<Credits.page credits={@credits} />"
+  def render(%{mode: :credits} = assigns),
+    do: ~H"<Credits.page credits={@credits} buying={@buying} />"
 
   def render(assigns) do
     ~H"""

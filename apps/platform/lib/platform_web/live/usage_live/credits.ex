@@ -22,7 +22,7 @@ defmodule PlatformWeb.UsageLive.Credits do
   alias Platform.Hosting.{AgentUsage, UsageNotices}
   alias Platform.Tenancy
   alias PlatformWeb.AgentUsageCopy, as: Copy
-  alias PlatformWeb.Components.AgentUsagePanel
+  alias PlatformWeb.Components.{AgentUsagePanel, CreditsCard}
 
   @doc "What `user` sees before anything is read: `loading/0` for an install admin."
   @spec start(map() | nil) :: map()
@@ -98,6 +98,7 @@ defmodule PlatformWeb.UsageLive.Credits do
   defp by_kind(_usage), do: :error
 
   attr :credits, :map, required: true
+  attr :buying, :map, default: nil, doc: "the :buying assign of PlatformWeb.CreditsBuying"
 
   def page(assigns) do
     ~H"""
@@ -106,7 +107,7 @@ defmodule PlatformWeb.UsageLive.Credits do
       data-status={@credits.status}
       class="flex h-full flex-col space-y-6 overflow-y-auto p-4 text-base-content clears-tab-bar md:p-6"
     >
-      <h1 class="text-xl font-bold">Usage</h1>
+      <h1 id="usage-heading" tabindex="-1" class="text-xl font-bold">Usage</h1>
 
       <p :if={@credits.status == :member} class="text-sm">Ask an admin about credits.</p>
 
@@ -125,8 +126,12 @@ defmodule PlatformWeb.UsageLive.Credits do
         </button>
       </p>
 
-      <%= if @credits.status == :ok do %>
-        <div>
+      <%!-- Beside the balance; under it on a phone. --%>
+      <div
+        :if={@credits.status != :member}
+        class="flex max-w-2xl flex-col gap-4 sm:flex-row sm:items-start sm:justify-between"
+      >
+        <div :if={@credits.status == :ok}>
           <p data-role="credits-figure" class="text-4xl font-semibold tabular-nums">
             {@credits.figure}
           </p>
@@ -137,7 +142,10 @@ defmodule PlatformWeb.UsageLive.Credits do
             Updated <.local_time id="credits-updated" timestamp={@credits.at} />
           </p>
         </div>
+        <CreditsCard.card buying={@buying} focus="usage-heading" class="sm:max-w-xs" />
+      </div>
 
+      <%= if @credits.status == :ok do %>
         <p :if={@credits.nothing?} data-role="credits-nothing" class="text-sm">
           No credits used this month.
         </p>

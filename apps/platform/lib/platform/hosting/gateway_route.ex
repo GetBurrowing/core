@@ -35,6 +35,11 @@ defmodule Platform.Hosting.GatewayRoute do
   applied), so the relay's request path never waits on Burrow Cloud and
   never reads the vault per request.
 
+  The row also keeps what Burrow Cloud last said of the install's latest credit
+  purchase and where its people reach support (task 01a29583 stage 4), so a
+  payment that is settling still shows after a restart. `subscribe/0` tells a
+  page when any of it changed.
+
   The token never leaves this module except to the relay's outbound
   `authorization` header; logs and acknowledgements carry
   `fingerprint/1`, a sha256 prefix.
@@ -79,7 +84,19 @@ defmodule Platform.Hosting.GatewayRoute do
     "gateway_base_url" => nil,
     "gateway_token" => nil,
     "applied_at" => nil,
-    "refusal" => nil
+    "refusal" => nil,
+    "credit_purchase" => nil,
+    "support_contact" => nil
+  }
+
+  @topic "hosting:entitlement"
+  @purchase_states %{
+    "open" => :open,
+    "confirming" => :confirming,
+    "unresolved" => :unresolved,
+    "credited" => :credited,
+    "failed" => :failed,
+    "closed" => :closed
   }
 
   @type route :: :none | {:gateway, String.t()} | {:customer, String.t()}
@@ -141,8 +158,9 @@ defmodule Platform.Hosting.GatewayRoute do
   @doc """
   The entitlement last applied, WITHOUT the token: `agent_credits`,
   `support_credits`, `ai_usage_suspended`, `billing_mode` (`"prepaid"`
-  unless Burrow Cloud said `"postpaid"`), `applied_at`, `token_held` and
-  `token_fingerprint`.
+  unless Burrow Cloud said `"postpaid"`), `applied_at`, `token_held`,
+  `token_fingerprint`, `credit_purchase` (`credit_purchase/0`) and
+  `support_contact` (a `mailto:` or `https:` address, or nil).
   """
   @spec entitlement() :: map()
   def entitlement do
@@ -155,9 +173,40 @@ defmodule Platform.Hosting.GatewayRoute do
       billing_mode: state["billing_mode"],
       applied_at: state["applied_at"],
       token_held: present?(state["gateway_token"]),
-      token_fingerprint: fingerprint(state["gateway_token"])
+      token_fingerprint: fingerprint(state["gateway_token"]),
+      credit_purchase: purchase(state["credit_purchase"]),
+      support_contact: state["support_contact"]
     }
   end
+
+  @doc """
+  The install's latest credit purchase as Burrow Cloud last told it:
+  `%{id, state, since}` (never an amount), or nil. `since` is when it entered
+  that state.
+  """
+  @spec credit_purchase() :: %{id: String.t(), state: atom(), since: DateTime.t()} | nil
+  def credit_purchase, do: purchase(state()["credit_purchase"])
+
+  @doc """
+  Get `:hosting_entitlement` whenever credits, the gateway token, suspension or
+  the latest purchase changed: once per change, nothing for a repeated answer.
+  """
+  @spec subscribe() :: :ok | {:error, term()}
+  def subscribe, do: Phoenix.PubSub.subscribe(Platform.PubSub, @topic)
+
+  @doc false
+  def broadcast, do: Phoenix.PubSub.broadcast(Platform.PubSub, @topic, :hosting_entitlement)
+
+  defp purchase(%{"id" => id, "state" => word, "since" => since}) do
+    with {:ok, state} <- Map.fetch(@purchase_states, word),
+         {:ok, since, _} <- DateTime.from_iso8601(since) do
+      %{id: id, state: state, since: since}
+    else
+      _ -> nil
+    end
+  end
+
+  defp purchase(_none), do: nil
 
   @doc """
   Apply Burrow Cloud's link answer. Returns what changed for the caller to
@@ -174,7 +223,20 @@ defmodule Platform.Hosting.GatewayRoute do
     gateway = link_value(link, :gateway) || %{}
     base_url = blank_to_nil(link_value(gateway, :base_url))
     token = blank_to_nil(link_value(gateway, :token))
+    before = shown(state())
 
+    result = apply_state(link, agent?, base_url, token)
+    if shown(state()) != before, do: broadcast()
+    result
+  end
+
+  # What a page shows of the state: a change of anything else tells nobody.
+  defp shown(state) do
+    {state["agent_credits"], present?(state["gateway_token"]), state["ai_usage_suspended"],
+     Map.take(state["credit_purchase"] || %{}, ["id", "state"])}
+  end
+
+  defp apply_state(link, agent?, base_url, token) do
     update(fn state ->
       base = %{
         state
@@ -182,7 +244,10 @@ defmodule Platform.Hosting.GatewayRoute do
           "support_credits" => link_value(link, :support_credits) == true,
           "ai_usage_suspended" => link_value(link, :ai_usage_suspended) == true,
           "billing_mode" => billing_mode(link_value(link, :billing_mode)),
-          "applied_at" => now_iso()
+          "applied_at" => now_iso(),
+          "credit_purchase" =>
+            told_purchase(link_value(link, :credit_purchase), state["credit_purchase"]),
+          "support_contact" => told_contact(link_value(link, :support_contact))
       }
 
       cond do
@@ -210,6 +275,34 @@ defmodule Platform.Hosting.GatewayRoute do
       end
     end)
   end
+
+  # `since` is counted back from the age once and kept while the purchase stays
+  # as it is, so a poll doesn't move it.
+  defp told_purchase(%{} = told, held) do
+    id = link_value(told, :id)
+    word = link_value(told, :state)
+    age = link_value(told, :age_seconds)
+
+    cond do
+      not (is_binary(id) and is_map_key(@purchase_states, word)) ->
+        nil
+
+      match?(%{"id" => ^id, "state" => ^word}, held) ->
+        held
+
+      true ->
+        age = if is_integer(age) and age >= 0, do: age, else: 0
+        since = DateTime.utc_now() |> DateTime.add(-age, :second) |> DateTime.to_iso8601()
+        %{"id" => id, "state" => word, "since" => since}
+    end
+  end
+
+  defp told_purchase(_none, _held), do: nil
+
+  # It becomes a link people press: these two kinds and nothing else.
+  defp told_contact("mailto:" <> rest = contact) when rest != "", do: contact
+  defp told_contact("https://" <> rest = contact) when rest != "", do: contact
+  defp told_contact(_other), do: nil
 
   @doc """
   Record a gateway refusal (a code from `refusal_codes/0`). `details` may

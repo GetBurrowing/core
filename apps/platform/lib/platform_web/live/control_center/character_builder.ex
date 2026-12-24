@@ -58,6 +58,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
   alias Platform.Accounts
   alias Platform.Access.Agents, as: AccessAgents
   alias Platform.Agents.{AddPolicy, Archetypes, Character, ColorPalette}
+  alias Platform.Hosting.CreditPurchases
   alias PlatformWeb.ControlCenter.{AgentAvatarUpload, CharacterWays, MeteredPicker}
 
   import PlatformWeb.AgentPortrait, only: [agent_portrait: 1]
@@ -117,6 +118,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
       socket
       |> assign(:id, assigns.id)
       |> assign(:current_user_id, assigns.current_user_id)
+      |> assign(:store_app, assigns[:store_app])
       |> assign(:can_create?, opts.may_add?)
       |> assign(:opts, opts)
       |> assign(:way, way)
@@ -417,13 +419,15 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
   defp way_id_path(_runtime_way), do: :runtime
 
   defp open_models(socket) do
-    admin? = Platform.Tenancy.root_admin?(%{id: socket.assigns.current_user_id})
+    user_id = socket.assigns.current_user_id
+    admin? = Platform.Tenancy.root_admin?(%{id: user_id})
+    credits? = CreditPurchases.offer_buy?(user_id, socket.assigns[:store_app])
 
     socket
     |> assign(:phase, :pick_model)
     |> assign(:refusal, nil)
-    |> assign(:picker, MeteredPicker.loading(admin?))
-    |> start_async(:models, fn -> MeteredPicker.load(admin?) end)
+    |> assign(:picker, MeteredPicker.loading(admin?, credits?))
+    |> start_async(:models, fn -> MeteredPicker.load(admin?, credits?) end)
   end
 
   # A refused final button: an owned way under "Admins only" gets 01a285eb's

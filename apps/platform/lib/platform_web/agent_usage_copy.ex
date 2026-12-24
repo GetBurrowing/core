@@ -134,23 +134,6 @@ defmodule PlatformWeb.AgentUsageCopy do
   @doc "The short ceiling clause used in place of Raise limit in chat and straps."
   def ceiling_ask, do: @ceiling_ask
 
-  @doc """
-  Add credits reads this. The install's owner buys credits on the
-  install-status page, so the line points there the way `ceiling_line/1`
-  does; a configured `:agent_credits_contact` is added for questions.
-  """
-  @spec add_credits_line() :: String.t()
-  def add_credits_line do
-    line =
-      "The install's owner adds credits on the install-status page; the link is in the " <>
-        "email they got when the install was set up."
-
-    case Application.get_env(:platform, :agent_credits_contact) do
-      contact when is_binary(contact) and contact != "" -> "#{line} Questions: #{contact}."
-      _ -> line
-    end
-  end
-
   # ── The picker's stopped state ─────────────────────────────────────────
 
   @doc """
@@ -253,14 +236,12 @@ defmodule PlatformWeb.AgentUsageCopy do
   defp limit_amount(_), do: ""
 
   @doc """
-  The contact line under a stop whose fix is a purchase (before purchases
-  exist nothing can charge a card). `:add_credits` is canvas 01a22e21 rev
-  11; `:pay_invoice` and `:update_card` are `not in canvas, proposed`.
+  The contact line under a stop that only the hosting provider can help with.
+  `not in canvas, proposed`.
   """
   @spec contact_line(atom()) :: String.t()
   def contact_line(:pay_invoice), do: contact("To pay the invoice")
   def contact_line(:update_card), do: contact("To update the card")
-  def contact_line(_), do: add_credits_line()
 
   defp contact(lead) do
     case Application.get_env(:platform, :agent_credits_contact) do
@@ -276,13 +257,14 @@ defmodule PlatformWeb.AgentUsageCopy do
   A hosted install with agent credits OFF (Dalton's ruling, 1 Dec:
   transcription then runs on each person's device). `not in canvas,
   proposed`. No amount, no vendor name; the contact comes from config and
-  the sentence naming it is dropped when none is set.
+  the sentence naming it is dropped when none is set, and when the reader is
+  offered to buy them right there.
   """
-  @spec credits_off_lines() :: [String.t()]
-  def credits_off_lines do
+  @spec credits_off_lines(boolean()) :: [String.t()]
+  def credits_off_lines(offered? \\ false) do
     contact =
       case Application.get_env(:platform, :agent_credits_contact) do
-        c when is_binary(c) and c != "" -> " To turn them on, contact #{c}."
+        c when is_binary(c) and c != "" and not offered? -> " To turn them on, contact #{c}."
         _ -> ""
       end
 

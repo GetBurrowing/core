@@ -17,7 +17,7 @@ defmodule PlatformWeb.AdminLive do
   alias PlatformWeb.Components.AgentUsagePanel
 
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(params, _session, socket) do
     # Task 01a113ea stage 3: the sign-in users tile exists only while the
     # page does (`Platform.SignInAdmin.Config.enabled?/0`); with the switch
     # off, `/admin` names neither the route nor pocket-id.
@@ -53,6 +53,8 @@ defmodule PlatformWeb.AdminLive do
      # agent credits off gets the device-only lines; a suspended one keeps
      # its figures.
      |> assign(:agent_usage, AgentUsagePanel.load())
+     # Task 01a29583 stage 4: buying or adding credits in that panel.
+     |> PlatformWeb.CreditsBuying.init(params, "/admin#agent-usage")
      # Task 01a29583 stage 2: the usage card names what its page counts.
      |> assign(:usage_card, usage_card(Platform.Hosting.UsageMode.mode()))
      # Task 01a10315 stage 5 / 01a19505: "Connect your AI" until the Burrow
@@ -165,8 +167,31 @@ defmodule PlatformWeb.AdminLive do
   defp limit_error(:forbidden), do: "Only an admin can change the limit."
   defp limit_error(_), do: "The limit couldn't be changed right now."
 
-  # Burrow redesign 24 stage 4: the index subscribes to nothing, but a stray
-  # message (a shell broadcast, a late reply) must not crash the page.
+  # Credits were switched on, or a payment moved on (task 01a29583 stage 4): the
+  # panel's figures are read again beside the page. The old ones stay until the
+  # new ones are here, and for good if the read fails; so does an open limit form.
   @impl true
+  def handle_async(:agent_usage, {:ok, panel}, socket) do
+    case {socket.assigns.agent_usage, panel} do
+      {%{status: :ok}, %{status: :unavailable}} ->
+        {:noreply, socket}
+
+      {%{limit_open?: open?, limit_error: error}, %{status: :ok}} ->
+        {:noreply,
+         assign(socket, :agent_usage, %{panel | limit_open?: open?, limit_error: error})}
+
+      _ ->
+        {:noreply, assign(socket, :agent_usage, panel)}
+    end
+  end
+
+  def handle_async(:agent_usage, {:exit, _reason}, socket), do: {:noreply, socket}
+
+  # Burrow redesign 24 stage 4: a stray message (a shell broadcast, a late reply)
+  # must not crash the page.
+  @impl true
+  def handle_info(:hosting_entitlement, socket),
+    do: {:noreply, start_async(socket, :agent_usage, fn -> AgentUsagePanel.load() end)}
+
   def handle_info(_msg, socket), do: {:noreply, socket}
 end
