@@ -187,10 +187,17 @@ defmodule Platform.AgentJobs do
   end
 
   @doc "Deletes a job and its runs. Reports already posted stay."
-  @spec delete(actor(), binary()) :: :ok | refusal()
-  def delete(actor, job_id) do
+  @spec delete(actor(), binary(), keyword()) :: :ok | refusal()
+  def delete(actor, job_id, opts \\ []) do
+    now = now(opts)
+
     change_job(actor, job_id, fn _agent, job ->
+      going =
+        Repo.one(from(r in Run, where: r.job_id == ^job.id and r.status == "running", limit: 1))
+
       Repo.delete_all(from(j in Job, where: j.id == ^job.id))
+      # The runs that waited for it need not wait any longer.
+      if going, do: Runs.free_waiting(going, now)
       :ok
     end)
   end

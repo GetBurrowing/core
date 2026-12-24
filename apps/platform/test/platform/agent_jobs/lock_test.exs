@@ -122,6 +122,49 @@ defmodule Platform.AgentJobs.LockTest do
     assert ended.report_state == "due"
   end
 
+  test "a run whose window ends while the agent's other run is ending waits, and is not missed",
+       ids do
+    other = UUIDv7.generate()
+
+    unboxed(fn ->
+      Repo.insert!(%Job{
+        id: other,
+        agent_id: ids.agent,
+        space_id: ids.space,
+        name: "Daily",
+        instructions: "Work",
+        schedule: "0 2 * * *",
+        time_zone: "Etc/UTC",
+        check_text: "Check",
+        next_due_at: at(600)
+      })
+    end)
+
+    going = run!(ids, 0, status: "running", started_at: at(0), finish_by: at(60))
+    waits = run!(ids, 0, job_id: other, status: "due", start_by: at(30))
+    test = self()
+
+    finishing =
+      unboxed_task(fn ->
+        Repo.transaction(fn ->
+          {:ok, _} = Runs.finish(going.id, "passed", %{}, at(30))
+          send(test, :ended)
+          receive do: (:commit -> :ok)
+        end)
+      end)
+
+    assert_receive :ended, 5_000
+    expiring = unboxed_task(fn -> Runs.expire(at(30)) end)
+    assert Task.yield(expiring, 700) == nil, "it did not wait for the run that is ending"
+
+    send(finishing.pid, :commit)
+    Task.await(finishing, 5_000)
+    assert Task.await(expiring, 5_000) == []
+    now = unboxed(fn -> Repo.get!(Run, waits.id) end)
+    assert now.status == "due"
+    assert now.start_by == at(60)
+  end
+
   test "two nodes that post one report at the same moment leave one message", ids do
     for minutes <- 1..5 do
       run =

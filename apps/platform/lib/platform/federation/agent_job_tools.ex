@@ -83,7 +83,7 @@ defmodule Platform.Federation.AgentJobTools do
         start_within_min: %{
           type: "integer",
           description:
-            "How many minutes after the due time a run may still start (5 to 720, default 30). After that it is missed."
+            "How many minutes after the due time a run may still start (5 to 720, default 30). After that it is missed. While another of your timed jobs runs, it waits longer: up to 6 hours, or until its own next due time."
         },
         finish_within_min: %{
           type: "integer",
