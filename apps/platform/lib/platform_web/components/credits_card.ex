@@ -47,16 +47,16 @@ defmodule PlatformWeb.Components.CreditsCard do
     default: nil,
     doc: "why agents can't use credits now; the button answers it"
 
-  attr :suspended?, :boolean,
+  attr :invoice_unpaid?, :boolean,
     default: false,
-    doc: "a balance read just now says an invoice is unpaid; `buying` knows the last check only"
+    doc: "`PlatformWeb.AgentUsageCopy.invoice_unpaid?/3`, wherever credits are on"
 
   slot :inner_block, doc: "what follows the payment, in the same card"
 
   def card(%{buying: nil} = assigns), do: ~H""
 
   def card(assigns) do
-    buying = %{assigns.buying | offer?: assigns.buying.offer? and not assigns.suspended?}
+    buying = %{assigns.buying | offer?: assigns.buying.offer? and not assigns.invoice_unpaid?}
     state = state(buying)
 
     assigns =

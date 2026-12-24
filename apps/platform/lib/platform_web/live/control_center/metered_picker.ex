@@ -122,7 +122,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
     ~H"""
     <a
       :if={
-        @picker.offer_credits? && !Copy.suspended?(@picker.usage) &&
+        @picker.offer_credits? && !Copy.invoice_unpaid?(@picker.usage, false, false) &&
           Copy.stopped(@picker.usage) == :out_of_credits
       }
       href="/admin#agent-usage"

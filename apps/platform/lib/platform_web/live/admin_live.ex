@@ -155,10 +155,13 @@ defmodule PlatformWeb.AdminLive do
     end
   end
 
-  # The last check may be minutes old, and the invoice paid since. The page
+  # The last check may be minutes old, and the invoice paid since; so may a call
+  # that was refused over it, which nothing but news or a success ends. The page
   # doesn't wait: news comes as `:hosting_entitlement`, a failure as nothing.
   defp recheck_invoice(socket) do
-    if connected?(socket) and match?(%{suspended?: true}, socket.assigns.buying),
+    buying = socket.assigns.buying
+
+    if connected?(socket) and buying != nil and (buying.suspended? or buying.refused?),
       do: Platform.Hosting.CloudLink.recheck()
 
     socket

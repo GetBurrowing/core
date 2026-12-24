@@ -57,15 +57,11 @@ defmodule PlatformWeb.Components.ConnectCredits do
         refusal -> refusal
       end
 
-    case Copy.panel_stop(picker.usage, refusal, suspended?(buying, picker)) do
+    case Copy.panel_stop(picker.usage, refusal, buying.suspended?) do
       {line, nil} -> {line, raise_limit(picker.usage)}
       stop -> stop
     end
   end
-
-  # The balance read just now, or the last check: either is enough.
-  defp suspended?(buying, picker),
-    do: buying.suspended? or Copy.suspended?(picker && picker.usage)
 
   # The panel has Raise limit in its own place, so its line names no action.
   defp raise_limit(usage) do
@@ -91,7 +87,7 @@ defmodule PlatformWeb.Components.ConnectCredits do
       assigns
       |> assign(:step, step)
       |> assign(:stopped, stopped_line(step))
-      |> assign(:suspended?, suspended?(assigns.buying, assigns.picker))
+      |> assign(:invoice_unpaid?, match?({:stopped, _line, :pay_invoice}, step))
       |> assign(:add?, match?({:stopped, _line, :add_credits}, step))
       |> assign(:model, model_name(assigns.agent, assigns.picker))
       |> assign(:connecting?, assigns.connecting == :connecting)
@@ -102,7 +98,7 @@ defmodule PlatformWeb.Components.ConnectCredits do
       heading="h2"
       add?={@add?}
       stopped={@stopped}
-      suspended?={@suspended?}
+      invoice_unpaid?={@invoice_unpaid?}
       focus="credits-card-heading"
       class="rounded-box border border-edge bg-base-100 p-4"
     >

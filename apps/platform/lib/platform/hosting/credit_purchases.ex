@@ -19,9 +19,10 @@ defmodule Platform.Hosting.CreditPurchases do
   connected, because only then is it known where the page runs. This decides what
   is shown, not what is allowed.
 
-  It knows of the invoice what the last check said. Where a balance was just
-  read, that answer counts as well (`PlatformWeb.AgentUsageCopy.suspended?/1`):
-  either one hides the button.
+  It knows of the invoice what the last check said and whether a call was refused
+  over it. A page that has just read a balance knows more
+  (`PlatformWeb.AgentUsageCopy.invoice_unpaid?/3`); for it `offer_unless_refused?/2`
+  leaves the refusal out.
 
   ## How far it has come
 
@@ -49,6 +50,7 @@ defmodule Platform.Hosting.CreditPurchases do
           state: state(),
           credits_on?: boolean(),
           suspended?: boolean(),
+          refused?: boolean(),
           support_contact: String.t() | nil,
           changes_in_ms: non_neg_integer() | nil
         }
@@ -68,7 +70,14 @@ defmodule Platform.Hosting.CreditPurchases do
   """
   @spec offer_buy?(term(), boolean() | nil) :: boolean()
   def offer_buy?(user, store_app),
+    do: offer_unless_refused?(user, store_app) and not refused?()
+
+  @doc "`offer_buy?/2` for a page that weighs a refusal over the invoice itself."
+  @spec offer_unless_refused?(term(), boolean() | nil) :: boolean()
+  def offer_unless_refused?(user, store_app),
     do: place?(store_app) and not view().suspended? and may_buy?(user)
+
+  defp refused?, do: match?(%{code: :ai_usage_suspended}, Gateway.impl().last_refusal())
 
   defp place?(false), do: true
 
@@ -90,6 +99,7 @@ defmodule Platform.Hosting.CreditPurchases do
       state: state,
       credits_on?: entitlement.agent_credits == true,
       suspended?: entitlement[:ai_usage_suspended] == true,
+      refused?: refused?(),
       support_contact: entitlement[:support_contact],
       changes_in_ms: changes_in_ms
     }

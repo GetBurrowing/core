@@ -341,6 +341,34 @@ defmodule PlatformWeb.MeetingSttRelayTest do
     assert %DateTime{} = t.recovered_at
   end
 
+  # Task 01a29583. Mutant: the refusal outlives the answer -> red.
+  test "refused over an unpaid invoice, then paid: transcription goes to the gateway again",
+       %{conn: conn} do
+    ready = fn -> Platform.Meetings.Readiness.pieces().transcription_primary end
+    gateway_on!()
+    before = ready.()
+
+    upstream!(refuse(402, "ai_usage_suspended"))
+    capture_log(fn -> assert relay(build_conn()).status == 402 end)
+    assert [_refused] = calls()
+    assert GatewayRoute.last_refusal().code == :ai_usage_suspended
+
+    {:ok, {:stored, _}} =
+      GatewayRoute.apply_link(%{
+        "agent_credits" => true,
+        "ai_usage_suspended" => false,
+        "gateway" => %{"base_url" => @gateway, "token" => nil}
+      })
+
+    assert GatewayRoute.last_refusal() == nil
+    assert ready.() == before
+
+    upstream!(fn conn -> Req.Test.json(conn, %{text: "back"}) end)
+    assert relay(conn).status == 200
+    assert [{:upstream, url, _, _, _}] = calls()
+    assert url == @gateway <> "/audio/transcriptions"
+  end
+
   test "a cap refusal carries limit, raised_by and the cap to the rooms", %{conn: conn} do
     room = %Room{id: Ecto.UUID.generate()}
     _ = ServiceState.open(room)

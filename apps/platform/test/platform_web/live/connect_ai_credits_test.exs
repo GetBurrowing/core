@@ -276,6 +276,8 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
            "auto-reload couldn't charge your card.", "To update the card"},
           {%{ai_usage_suspended: true}, @prepaid, "because an invoice is unpaid.",
            "To pay the invoice"},
+          {Map.put(refused.(:ai_usage_suspended, %{}), :credit_purchase, purchase(:failed)), @prepaid,
+           "because an invoice is unpaid.", "To pay the invoice"},
           # The balance says so before the last check does.
           {%{credit_purchase: purchase(:failed)}, Map.put(empty, "ai_usage_suspended", true),
            "because an invoice is unpaid.", "To pay the invoice"}
@@ -437,7 +439,7 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
     news!(%{refusal: nil})
     render_async(view)
     assert list?(view)
-    GatewayStub.set(%{GatewayStub.state() | refusal: %{code: :ai_usage_suspended, notice: nil}})
+    GatewayStub.set(%{GatewayStub.state() | refusal: %{code: :monthly_cap_reached, notice: nil}})
     view |> element("#connect-credits-form") |> render_change(%{"model" => "fake-gpt"})
     assert list?(view)
   end

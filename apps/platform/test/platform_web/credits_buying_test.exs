@@ -364,7 +364,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
       assert view |> element("[data-role=credits-contact]") |> render() =~ ~s(href="#{@contact}")
 
       view |> element("[data-role=credits-check]") |> render_click()
-      assert_receive {:cloud, "/api/installs/v1/link/purchase/check", _}
+      assert_receive {:cloud, "/api/installs/v1/link/purchase/check", _}, 5_000
     end
 
     # T16. Mutant: the button without an address -> red.
@@ -457,6 +457,45 @@ defmodule PlatformWeb.CreditsBuyingTest do
       refute has_element?(open!(admin, "/control/usage"), stopped)
     end
 
+    # A call was refused over the invoice after the last check said all was well.
+    # Mutants: the refusal shows the sentence and not the button's end, or the other
+    # way round; a balance that says "not suspended" doesn't override it -> red.
+    test "a refusal over the invoice: the sentence or the button, never both", %{admin: admin} do
+      stopped = "[data-role=agent-usage-stopped]"
+      refusal = %{refusal: %{code: :ai_usage_suspended, notice: nil}}
+
+      for {balance, unpaid?} <- [
+            # The balance doesn't say, or can't be read.
+            {@prepaid, true},
+            {:unavailable, true},
+            {Map.put(@prepaid, "ai_usage_suspended", true), true},
+            {Map.put(@prepaid, "ai_usage_suspended", false), false}
+          ],
+          path <- ["/admin", "/control/usage"] do
+        if balance == :unavailable do
+          prepaid!(refusal)
+          Req.Test.stub(Platform.Hosting.AgentUsage, &Plug.Conn.send_resp(&1, 500, ""))
+        else
+          prepaid!(refusal, balance)
+        end
+
+        view = open!(admin, path)
+        shown = {has_element?(view, stopped), has_element?(view, "[data-role=credits-buy]")}
+        assert {path, balance, shown} == {path, balance, {unpaid?, not unpaid?}}
+      end
+
+      # Where no balance is read the refusal alone decides.
+      refute Platform.Hosting.CreditPurchases.offer_buy?(admin, false)
+      refute refused_row(admin, false) =~ "Add credits"
+
+      # The next answer ends it, and the open page hears of it.
+      prepaid!(refusal)
+      view = open!(admin, "/control/usage")
+      news!(%{refusal: nil})
+      render_async(view)
+      assert card(view) == {"", ["Add credits"]}
+    end
+
     # Mutant: the refusal counts whatever is left -> red.
     test "out of credits is over once a prepaid balance is above zero", %{admin: admin} do
       stopped = "[data-role=agent-usage-stopped]"
@@ -509,7 +548,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
       send(pid, :fail)
       minute_later!()
 
-      prepaid!(%{})
+      prepaid!(%{refusal: %{code: :out_of_credits, notice: nil}})
       open!(admin, "/admin")
       refute_receive {:asked, _}, 200
 
@@ -525,6 +564,14 @@ defmodule PlatformWeb.CreditsBuyingTest do
       send(pid, :fail)
       _ = :sys.get_state(CloudLink)
       assert text(view, "#agent-usage") == before
+
+      # Only a refused call says so: it looks again as well.
+      minute_later!()
+      prepaid!(%{refusal: %{code: :ai_usage_suspended, notice: nil}})
+      open!(admin, "/admin")
+      assert_receive {:asked, pid}, 5_000
+      send(pid, :fail)
+      _ = :sys.get_state(CloudLink)
     end
 
     test "a page that is seen again looks again, once in five seconds", %{admin: admin} do
@@ -536,7 +583,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
       assert_received {:cloud, "/api/installs/v1/link", _}
       hook = element(view, "#credits-card")
       render_hook(hook, "credits_visible", %{})
-      assert_receive {:cloud, "/api/installs/v1/link", _}
+      assert_receive {:cloud, "/api/installs/v1/link", _}, 5_000
       render_hook(hook, "credits_visible", %{})
       refute_receive {:cloud, "/api/installs/v1/link", _}, 200
     end

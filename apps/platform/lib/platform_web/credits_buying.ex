@@ -98,7 +98,10 @@ defmodule PlatformWeb.CreditsBuying do
       do: Process.send_after(self(), :credits_waited, view.changes_in_ms + 50)
 
     offer? =
-      CreditPurchases.offer_buy?(socket.assigns.current_user_record, socket.assigns[:store_app])
+      CreditPurchases.offer_unless_refused?(
+        socket.assigns.current_user_record,
+        socket.assigns[:store_app]
+      )
 
     assign(socket, :buying, socket.assigns.buying |> Map.merge(view) |> Map.put(:offer?, offer?))
   end
