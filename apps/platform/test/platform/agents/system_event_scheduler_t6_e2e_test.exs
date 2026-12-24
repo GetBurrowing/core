@@ -792,7 +792,10 @@ defmodule Platform.Agents.SystemEventSchedulerT6E2ETest do
     # +1 `plugin_call` in the messaging bundle (task 01a249a1 stage 2), the
     # one generic entry for plugin-declared tools; it adds no historian
     # scheduler endpoint or T6 trigger.
-    @t6_baseline_tool_count 168
+    # +5 `timed_job_*` in the space bundle (task 01a2a5fc stage 2), an agent's
+    # own scheduled work; they add no historian scheduler endpoint or T6
+    # trigger.
+    @t6_baseline_tool_count 173
 
     defp t6_root, do: Mix.Project.project_file() |> Path.dirname()
 
