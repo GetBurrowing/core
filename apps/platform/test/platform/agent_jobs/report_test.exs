@@ -206,7 +206,7 @@ defmodule Platform.AgentJobs.ReportTest do
       for _ <- 1..3, do: miss!(t, job)
 
       assert ["Due 27 Mar, 02:00 CET", "Due 28 Mar, 03:00 CEST", "Due 29 Mar, 02:00 CEST"] ==
-               for(m <- messages(), do: m.content |> String.split(["\n", " · "]) |> Enum.at(2))
+               for(m <- messages(), do: m.content |> String.split(["\n", " · "]) |> Enum.at(3))
     end
 
     test "a restart doesn't post a run that is held back", ctx do
@@ -291,6 +291,7 @@ defmodule Platform.AgentJobs.ReportTest do
           {"paused", "Ada was paused."},
           {"paused by the spending guard", "Ada was paused."},
           {"refused model call", "Ada's AI model was not available."},
+          {"model call without an answer", "The AI service didn't answer."},
           {"nothing core can see", "Not known."}
         ] do
       test "#{name}: #{sentence}", ctx do
@@ -302,7 +303,7 @@ defmodule Platform.AgentJobs.ReportTest do
 
         assert lines(ended) == [
                  "Missed · Nightly review",
-                 "Due 12 Jan, 02:00 UTC · Run did not start",
+                 "Ada · Due 12 Jan, 02:00 UTC · Run did not start",
                  "Reason: " <> unquote(sentence)
                ]
       end
@@ -326,7 +327,8 @@ defmodule Platform.AgentJobs.ReportTest do
     defp cause!("paused by the spending guard", _ctx),
       do: Repo.update_all(Agent, set: [metadata: %{"usage" => %{"paused_at" => "2027-01-12"}}])
 
-    defp cause!("refused model call", ctx), do: Runs.model_refused(ctx.agent.id)
+    defp cause!("refused model call", ctx), do: calls!(ctx, [{:refused, 0}])
+    defp cause!("model call without an answer", ctx), do: calls!(ctx, [{:no_answer, 0}])
     defp cause!("nothing core can see", _ctx), do: :ok
 
     test "Burrow was not running.", ctx do
@@ -343,12 +345,96 @@ defmodule Platform.AgentJobs.ReportTest do
       assert "Reason: The run before it was still going." in lines(second)
     end
 
-    test "a refused model call doesn't mark a run that then passes", ctx do
+    # Model calls that ended this many minutes after the due time.
+    defp calls!(ctx, calls) do
+      for {ended, minutes} <- calls,
+          do: assert(Runs.model_call(ctx.agent.id, ended, at(minutes, ctx.due)) == :ok)
+    end
+
+    defp cause_after!(ctx, calls) do
       {:ok, run} = Runs.claim(ctx.job.id, ctx.due)
-      Runs.model_refused(ctx.agent.id)
-      {:ok, _} = Runs.start(run.id, ctx.due)
-      {:ok, passed} = Runs.finish(run.id, "passed", %{}, at(1, ctx.due))
-      assert passed.core_check == nil
+      calls!(ctx, calls)
+      assert [%Run{status: "missed", cause: cause}] = Runs.expire(run.start_by)
+      cause
+    end
+
+    for {calls, cause} <- [
+          # The last call counts.
+          {[no_answer: 1, answered: 2], "not_known"},
+          {[refused: 1, answered: 2], "not_known"},
+          {[answered: 1, no_answer: 2], "model_no_answer"},
+          {[no_answer: 1, answered: 2, no_answer: 3], "model_no_answer"},
+          # A refusal says more than no answer, whichever came first.
+          {[refused: 1, no_answer: 2], "model_unavailable"},
+          {[no_answer: 1, refused: 2], "model_unavailable"},
+          # Not in the start window any more.
+          {[no_answer: 30], "not_known"},
+          {[refused: 30], "not_known"},
+          {[no_answer: 29], "model_no_answer"}
+        ] do
+      test "model calls #{inspect(calls)}: #{cause}", ctx do
+        online!(ctx)
+        assert cause_after!(ctx, unquote(calls)) == unquote(cause)
+      end
+    end
+
+    test "a call before the due time explains nothing", ctx do
+      online!(ctx)
+      calls!(ctx, no_answer: -1, refused: -1)
+      assert cause_after!(ctx, []) == "not_known"
+    end
+
+    test "what core knows better stays: the agent was offline", ctx do
+      assert cause_after!(ctx, no_answer: 1) == "agent_offline"
+    end
+
+    test "another agent's calls say nothing about this one's run", ctx do
+      online!(ctx)
+      {:ok, run} = Runs.claim(ctx.job.id, ctx.due)
+      calls!(%{ctx | agent: agent!()}, no_answer: 1)
+      assert Repo.reload!(run).core_check == nil
+    end
+
+    test "a started run: only calls from its start to its finish time count", ctx do
+      online!(ctx)
+
+      for {calls, sentence} <- [
+            {[no_answer: 15], "The AI service didn't answer."},
+            {[refused: 15], "Ada's AI model was not available."},
+            {[no_answer: 15, answered: 16], "Not known."},
+            # From the start window, before it started at 10.
+            {[no_answer: 9], "Not known."},
+            # It had until 70.
+            {[no_answer: 70], "Not known."},
+            {[no_answer: 69], "The AI service didn't answer."}
+          ] do
+        due = Repo.reload!(ctx.job).next_due_at
+        ctx = %{ctx | due: due}
+        {:ok, run} = Runs.claim(ctx.job.id, due)
+        {before, later} = Enum.split_with(calls, fn {_, minutes} -> minutes < 10 end)
+        calls!(ctx, before)
+        {:ok, run} = Runs.start(run.id, at(10, due))
+        calls!(ctx, later)
+        assert [%Run{status: "failed", cause: "no_result"} = ended] = Runs.expire(run.finish_by)
+        assert Words.reason(ended, "Ada") == "Reason: " <> sentence, inspect(calls)
+        {:ok, _} = AgentJobs.turn_on(ctx.me, ctx.job.id, now: at(0, ended.finished_at))
+      end
+    end
+
+    test "a run that delivered is passed, whatever a call in between came to", ctx do
+      for ended <- [:no_answer, :refused] do
+        due = Repo.reload!(ctx.job).next_due_at
+        {:ok, run} = Runs.claim(ctx.job.id, due)
+        calls!(%{ctx | due: due}, [{ended, 0}])
+        {:ok, _} = Runs.start(run.id, due)
+        calls!(%{ctx | due: due}, [{ended, 1}])
+        {:ok, passed} = Runs.finish(run.id, "passed", %{summary: "Done"}, at(2, due))
+        assert %Run{status: "passed", cause: nil, core_check: nil} = passed
+        assert Words.reason(passed, "Ada") == nil
+        # And afterwards nothing is noted on it.
+        calls!(%{ctx | due: due}, [{ended, 3}])
+        assert Repo.reload!(passed).core_check == nil
+      end
     end
   end
 
@@ -366,7 +452,7 @@ defmodule Platform.AgentJobs.ReportTest do
 
       assert lines(run) == [
                "Passed · Nightly review",
-               "Due 12 Jan, 02:00 UTC · Finished at 02:14",
+               "Ada · Due 12 Jan, 02:00 UTC · Finished at 02:14",
                "Three findings.",
                "Output: [Find ings ](/canvases/#{canvas}), [a.txt](/chat/attachments/#{file})"
              ]
@@ -381,11 +467,11 @@ defmodule Platform.AgentJobs.ReportTest do
 
       assert lines(ended!(ctx, "failed", check)) == [
                "Failed · Nightly review",
-               "Due 12 Jan, 02:00 UTC · The check did not pass",
+               "Ada · Due 12 Jan, 02:00 UTC · The check did not pass",
                "Check: Two links are dead."
              ]
 
-      assert "Due 13 Jan, 02:00 UTC · Ada could not finish the work" in lines(
+      assert "Ada · Due 13 Jan, 02:00 UTC · Ada could not finish the work" in lines(
                ended!(ctx, "failed", %{cause: "agent_failed"})
              )
 
@@ -396,16 +482,43 @@ defmodule Platform.AgentJobs.ReportTest do
 
       assert lines(ended) == [
                "Failed · Nightly review",
-               "Due 14 Jan, 02:00 UTC · Run started but did not finish by 03:00",
+               "Ada · Due 14 Jan, 02:00 UTC · Run started but did not finish by 03:00",
                "Reason: Ada was offline."
              ]
     end
 
-    test "empty", ctx do
-      assert lines(ended!(ctx, "empty", %{})) == [
+    test "empty: why, before anything the agent wrote", ctx do
+      attrs = %{summary: "The file is ready.", artifacts: [empty("file")]}
+
+      assert lines(ended!(ctx, "empty", attrs)) == [
                "Empty · Nightly review",
-               "Due 12 Jan, 02:00 UTC · Run finished without a result"
+               "Ada · Due 12 Jan, 02:00 UTC · Run finished without a result",
+               "Reason: The file is empty.",
+               "The file is ready."
              ]
+    end
+
+    test "each way to be empty has its reason", _ctx do
+      for {kinds, sentence} <- [
+            {[], "There was no text, file or canvas."},
+            {["file"], "The file is empty."},
+            {["canvas"], "The canvas is empty."},
+            {["file", "file"], "The files are empty."},
+            {["canvas", "canvas"], "The canvases are empty."},
+            {["canvas", "file"], "The file and the canvas are empty."},
+            {["canvas", "file", "file"], "The files and the canvas are empty."}
+          ] do
+        run = %Run{status: "empty", artifacts: Enum.map(kinds, &empty/1)}
+        assert Words.reason(run, "Ada") == "Reason: " <> sentence
+      end
+
+      assert Words.reason(%Run{status: "empty", artifacts: nil}, "Ada") ==
+               "Reason: There was no text, file or canvas."
+    end
+
+    defp empty(kind) do
+      id = Platform.Types.UUIDv7.generate()
+      %{"kind" => kind, "id" => id, "name" => "out", "problem" => "empty"}
     end
 
     test "started late, and earlier runs also missed", ctx do
@@ -450,7 +563,7 @@ defmodule Platform.AgentJobs.ReportTest do
 
       assert lines(run) == [
                "Missed · Nightly review",
-               "Due 12 Jan, 02:00 UTC · Run did not start",
+               "Ada · Due 12 Jan, 02:00 UTC · Run did not start",
                "This job is paused because its schedule or time zone is no longer valid. Ask Ada to set it up again."
              ]
     end

@@ -132,7 +132,10 @@ describe("the conventions carry the timed jobs section", () => {
       expect(whole).toContain(text ?? FALLBACK);
       expect(whole.endsWith(`\n\n${TIMED_WORK}`)).toBe(true);
     }
-    for (const word of ["call the `timed_job_save` tool", "Don't use `crontab`"]) expect(SAID).toContain(word);
+    expect(SAID).toContain("call the `timed_job_save` tool");
+    expect(SAID).toContain(
+      "Don't use `crontab`, a sleep loop or a session timer for it: they can be lost in a restart or an update, and nobody is told when a run is missed.",
+    );
   });
 
   const SAID = TIMED_WORK.replace(/\s+/g, " ");

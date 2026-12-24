@@ -310,23 +310,52 @@ defmodule Platform.AgentJobs.Runs do
   end
 
   @doc """
-  Notes on the open runs of `agent_id` that a model call was refused, so that
-  a run it leads nowhere can say so (`Platform.AgentJobs.Cause`). One row
-  change per run, however often the call is tried. Never raises: a refusal
-  must be answered whether or not this is noted.
+  Notes on the open runs of `agent_id` how a model call of the agent ended, so
+  that a run it leads nowhere can say so (`Platform.AgentJobs.Cause`):
+
+    * `:refused`: the gateway or core refused it, for example for want of
+      credits;
+    * `:no_answer`: the AI service failed, broke off or could not be reached;
+    * `:answered`: it worked, which takes back what was noted before.
+
+  The last call counts, except that a refusal stays when a later call gets no
+  answer: it says more. Only calls in a run's own time are noted. That is its
+  start window while it is `due`, and from its start (`start/2` clears the
+  note) to `finish_by`. A row changes only when the note does, however many
+  calls there are. Never raises: a call must be answered whether or not this is
+  noted.
   """
-  @spec model_refused(binary()) :: :ok
-  def model_refused(agent_id) do
+  @spec model_call(binary(), :refused | :no_answer | :answered, DateTime.t()) :: :ok
+  def model_call(agent_id, ended, %DateTime{} = now) do
     from(r in Run,
-      where: r.agent_id == ^agent_id and r.status in ^@open and is_nil(r.core_check)
+      where:
+        r.agent_id == ^agent_id and
+          ((r.status == "due" and r.start_by > ^now) or
+             (r.status == "running" and r.finish_by > ^now))
     )
-    |> Repo.update_all(set: [core_check: %{"model_refused" => true}])
+    |> note(ended)
 
     :ok
   rescue
     error ->
-      Logger.warning("[AgentJobs] model_refused #{agent_id}: " <> Exception.message(error))
+      Logger.warning("[AgentJobs] model_call #{agent_id}: " <> Exception.message(error))
       :ok
+  end
+
+  defp note(open, :answered) do
+    from(r in open, where: not is_nil(r.core_check)) |> Repo.update_all(set: [core_check: nil])
+  end
+
+  defp note(open, :no_answer) do
+    from(r in open, where: is_nil(r.core_check))
+    |> Repo.update_all(set: [core_check: %{"model" => "no_answer"}])
+  end
+
+  defp note(open, :refused) do
+    from(r in open,
+      where: is_nil(r.core_check) or fragment("?->>'model'", r.core_check) == "no_answer"
+    )
+    |> Repo.update_all(set: [core_check: %{"model" => "refused"}])
   end
 
   @doc "Moves the open run of a job to `space_id`, when the job moves there."
@@ -385,6 +414,7 @@ defmodule Platform.AgentJobs.Runs do
             status: "running",
             started_at: now,
             finish_by: finish_by,
+            core_check: nil,
             updated_at: now
           )
       end
