@@ -197,9 +197,7 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       agent = Repo.get_by!(Agent, name: n)
       assert agents() == before + 1
       assert agent.runtime_type == "built_in"
-      # The builder's message starts the agent before the page moves on, which can
-      # take longer than the default 100 ms.
-      assert_patch(view, ~p"/control/#{agent.slug}", 2_000)
+      assert_patch(view, ~p"/control/#{agent.slug}")
 
       # B-unconnected on its detail: the strip and Connect.
       assert has_element?(view, "#character-unconnected-strip", n)
