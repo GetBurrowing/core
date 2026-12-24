@@ -162,8 +162,9 @@ defmodule Platform.AgentJobs.Words do
       "This job can't be turned on: #{name} would have more than 96 runs a day. " <>
         "Pause another timed job first."
 
-  def not_turned_on(code, name) when code in [:space_not_found, :space_archived, :not_in_space],
-    do: stopped("space_unavailable", name)
+  def not_turned_on(code, name)
+      when code in [:space_not_found, :space_kind, :space_archived, :not_in_space],
+      do: stopped("space_unavailable", name)
 
   def not_turned_on(:not_found, _name), do: nil
   def not_turned_on(_schedule, name), do: stopped("bad_schedule", name)

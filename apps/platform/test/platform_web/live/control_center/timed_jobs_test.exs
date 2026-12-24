@@ -181,6 +181,12 @@ defmodule PlatformWeb.ControlCenter.TimedJobsTest do
     assert section(view) =~
              "This job can't be turned on: Ada would have more than 96 runs a day. Pause another timed job first."
 
+    # Every refusal about the space, not one about the schedule.
+    for code <- ~w(space_not_found space_kind space_archived not_in_space)a do
+      assert Platform.AgentJobs.Words.not_turned_on(code, "Ada") ==
+               "This job is paused because Ada can no longer post in its space."
+    end
+
     Repo.delete!(Chat.get_agent_participant(ctx.space.id, ctx.agent.id))
     press(view, first, "turn_on")
     assert section(view) =~ "This job is paused because Ada can no longer post in its space."
