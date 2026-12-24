@@ -54,6 +54,26 @@ function next(input: any[]): unknown {
   return write ? run(`echo made > ${write[1]}`) : say("pong");
 }
 
+/** The same script for Claude Code: "WRITE <file>" has it write that file with its own tool. */
+function claudeSays(body: any): Response {
+  const parts = [body.messages.filter((m: any) => m.role === "user").at(-1).content].flat();
+  const done = parts.some((p: any) => p.type === "tool_result");
+  const write = /WRITE (\S+)/.exec(parts.map((p: any) => p.text ?? (typeof p === "string" ? p : "")).join(" "));
+  const [block, delta, stop] =
+    !done && write && body.tools?.length > 0
+      ? [{ type: "tool_use", id: "t1", name: "Write", input: {} }, { type: "input_json_delta", partial_json: JSON.stringify({ file_path: write[1], content: "made\n" }) }, "tool_use"]
+      : [{ type: "text", text: "" }, { type: "text_delta", text: JSON.stringify(parts).slice(0, 400) }, "end_turn"];
+  const events = [
+    { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } },
+    { type: "content_block_start", index: 0, content_block: block },
+    { type: "content_block_delta", index: 0, delta },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: stop }, usage: { output_tokens: 1 } },
+    { type: "message_stop" },
+  ];
+  return new Response(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+}
+
 Bun.serve({
   port: 4000,
   hostname: "127.0.0.1",
@@ -61,6 +81,7 @@ Bun.serve({
   async fetch(req: Request, server: { upgrade(r: Request): boolean }) {
     const url = new URL(req.url);
     if (url.pathname.endsWith("/websocket")) return server.upgrade(req) ? undefined : new Response("no", { status: 400 });
+    if (req.method === "POST" && url.pathname === "/v1/messages") return claudeSays((await req.json()) as any);
     if (req.method !== "POST" || url.pathname !== `${RELAY}/responses`) return new Response("{}", { status: 404 });
     let body = new Uint8Array(await req.arrayBuffer());
     if (req.headers.get("content-encoding") === "zstd") body = new Uint8Array(Bun.zstdDecompressSync(body));
@@ -129,6 +150,16 @@ await asAgent("cp kept.toml .codex/config.toml");
 
 const plain = await asAgent("bwrap --ro-bind / / --dev /dev true");
 console.log(`note bwrap --dev as the agent: exit ${plain.code}, ${plain.err.trim() || "nothing"}`);
+
+// Claude Code refuses this option for root: so whose process is an agent's?
+const owner = Bun.spawnSync(["sh", "-c", `ps -o user:32= -p "$(systemctl show -p MainPID --value burrow-agent@${AGENT}.service)"`]).stdout.toString().trim();
+check("the agent runs as its own user, not as root", owner === USER, owner);
+const claude = (name: string, options = "") =>
+  asAgent(`ANTHROPIC_BASE_URL=${CORE} ANTHROPIC_API_KEY=sk-ant-made-up CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 claude -p ${options} 'WRITE ${WORK}/${name}' </dev/null`);
+const asks = await claude("claude.asks");
+check("a nested claude -p without its option writes nothing and exits 0", file("claude.asks") === null && asks.code === 0, `exit ${asks.code}`);
+const writes = await claude("claude.txt", "--dangerously-skip-permissions");
+check("a nested claude -p with --dangerously-skip-permissions writes its file", file("claude.txt") === "made\n", writes.err || `exit ${writes.code}`);
 
 const wrote = await asAgent("crontab -", "0 2 * * * true\n");
 check("crontab warns and writes", wrote.code === 0 && wrote.err.startsWith("This schedule is deleted when Burrow updates this computer"), wrote.err);
