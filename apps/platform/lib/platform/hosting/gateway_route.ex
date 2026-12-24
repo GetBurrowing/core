@@ -238,24 +238,26 @@ defmodule Platform.Hosting.GatewayRoute do
 
   defp apply_state(link, agent?, base_url, token) do
     update(fn state ->
-      base = %{
-        state
-        | "agent_credits" => agent?,
-          "support_credits" => link_value(link, :support_credits) == true,
-          "ai_usage_suspended" => link_value(link, :ai_usage_suspended) == true,
-          "billing_mode" => billing_mode(link_value(link, :billing_mode)),
-          "applied_at" => now_iso(),
-          "credit_purchase" =>
-            told_purchase(link_value(link, :credit_purchase), state["credit_purchase"]),
-          "support_contact" => told_contact(link_value(link, :support_contact))
-      }
+      base =
+        %{
+          state
+          | "agent_credits" => agent?,
+            "support_credits" => link_value(link, :support_credits) == true,
+            "ai_usage_suspended" => link_value(link, :ai_usage_suspended) == true,
+            "billing_mode" => billing_mode(link_value(link, :billing_mode)),
+            "applied_at" => now_iso(),
+            "credit_purchase" =>
+              told_purchase(link_value(link, :credit_purchase), state["credit_purchase"]),
+            "support_contact" => told_contact(link_value(link, :support_contact))
+        }
+        |> forget_empty(state["credit_purchase"])
 
       cond do
         not agent? ->
           {%{base | "gateway_token" => nil, "gateway_base_url" => nil, "refusal" => nil}, :off}
 
         token != nil ->
-          refusal = if token == state["gateway_token"], do: state["refusal"], else: nil
+          refusal = if token == state["gateway_token"], do: base["refusal"], else: nil
 
           next = %{
             base
@@ -298,6 +300,25 @@ defmodule Platform.Hosting.GatewayRoute do
   end
 
   defp told_purchase(_none, _held), do: nil
+
+  # Credits just bought end a refusal for having none. A gateway success would
+  # clear it too, but nothing may be asked of the gateway while it stands.
+  @empty_refusals ["out_of_credits", "insufficient_credits_for_estimate"]
+
+  defp forget_empty(
+         %{
+           "credit_purchase" => %{"id" => id, "state" => "credited"},
+           "refusal" => %{"code" => code}
+         } = state,
+         held
+       )
+       when code in @empty_refusals do
+    if match?(%{"id" => ^id, "state" => "credited"}, held),
+      do: state,
+      else: %{state | "refusal" => nil}
+  end
+
+  defp forget_empty(state, _held), do: state
 
   # It becomes a link people press: these two kinds and nothing else.
   defp told_contact("mailto:" <> rest = contact) when rest != "", do: contact
