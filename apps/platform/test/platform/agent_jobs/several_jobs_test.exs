@@ -207,6 +207,34 @@ defmodule Platform.AgentJobs.SeveralJobsTest do
     end
   end
 
+  describe "a report says that the run started late" do
+    test "when it waited for another job, not when it started on time", ctx do
+      jobs!(ctx, 2)
+      live(idle(), ticker!(), 0..90, fn _ -> 40 end)
+
+      assert [on_time, waited] = reports(ctx)
+      refute on_time =~ "Started late"
+      assert waited =~ "\nStarted late, at 02:40.\n"
+    end
+
+    test "also when it started while the other one still ran, after its own window", ctx do
+      %{waits: waits} = one_runs!(ctx)
+      assert {:ok, %Run{late: true}} = Runs.start(waits.id, at(31))
+    end
+
+    test "also when the other one ended before the window did", ctx do
+      %{going: going, waits: waits} = one_runs!(ctx)
+      {:ok, _} = Runs.finish(going.id, "passed", %{}, at(20))
+      assert {:ok, %Run{late: true}} = Runs.start(waits.id, at(20))
+    end
+
+    test "not when the other one ended within a moment", ctx do
+      %{going: going, waits: waits} = one_runs!(ctx)
+      {:ok, _} = Runs.finish(going.id, "passed", %{}, at(1))
+      assert {:ok, %Run{late: false}} = Runs.start(waits.id, at(1))
+    end
+  end
+
   describe "the time a run may start until is in its row" do
     test "while another job runs: 6 hours after the due time", ctx do
       %{waits: waits} = one_runs!(ctx)
