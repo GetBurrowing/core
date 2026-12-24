@@ -34,10 +34,10 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
 
   import PlatformWeb.AvatarComponents, only: [agent_avatar: 1]
 
-  alias Platform.Agents.{Agent, Burrow, NativeAgents}
+  alias Platform.Agents.{Agent, NativeAgents}
   alias Platform.Chat.ReplyFailure
   alias Platform.Repo
-  alias PlatformWeb.AgentUsageCopy
+  alias PlatformWeb.{AgentSignInPath, AgentUsageCopy}
 
   @usage_causes Enum.map(ReplyFailure.usage_causes(), &Atom.to_string/1)
 
@@ -131,7 +131,7 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
     [line1, line2] =
       if declined?,
         do: [ReplyFailure.chat_declined_line(name), nil],
-        else: lines(assigns.msg.content, name, cause)
+        else: lines(assigns.msg.content, agent, name, cause)
 
     assigns =
       assigns
@@ -197,12 +197,13 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
   to `/setup/connect-ai`, the one screen that signs an agent in with a Claude
   Pro or Max plan (task 01a1b365); Agent Resources only takes an API key, so
   sending the owner there read as "the Anthropic login never comes up"
-  (legacypie, 2026-11-11). Every other cause, and every other agent, goes to
-  the agent on Agent Resources.
+  (legacypie, 2026-11-11). Any other Codex agent's goes to its ChatGPT sign-in
+  page (`PlatformWeb.AgentSignInPath`). Every other cause, and every other
+  agent, goes to the agent on Agent Resources.
   """
   @spec action_path(String.t() | nil, Agent.t() | nil) :: String.t() | nil
   def action_path("needs_login", %Agent{} = agent) do
-    if Burrow.burrow?(agent), do: ~p"/setup/connect-ai", else: ~p"/control/#{agent.slug}"
+    AgentSignInPath.sign_in_path(agent)
   end
 
   def action_path(_cause, %Agent{} = agent), do: ~p"/control/#{agent.slug}"
@@ -253,18 +254,24 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
 
   # The posted text is the record of what was true when it was posted; fall
   # back to the canvas copy when the body is not the two-line shape.
-  defp lines(content, name, cause) when is_binary(content) do
+  defp lines(content, agent, name, cause) when is_binary(content) do
     case String.split(content, "\n", parts: 2) do
       [one, two] -> [one, two]
-      _ -> canvas_lines(name, cause)
+      _ -> canvas_lines(agent, name, cause)
     end
   end
 
-  defp lines(_content, name, cause), do: canvas_lines(name, cause)
+  defp lines(_content, agent, name, cause), do: canvas_lines(agent, name, cause)
 
-  defp canvas_lines(name, cause) do
+  defp canvas_lines(agent, name, cause) do
     cause_atom = Enum.find(ReplyFailure.causes(), :unknown, &(Atom.to_string(&1) == cause))
-    [ReplyFailure.headline(name), ReplyFailure.cause_line(cause_atom, name)]
+
+    line2 =
+      if agent,
+        do: ReplyFailure.agent_cause_line(cause_atom, agent),
+        else: ReplyFailure.cause_line(cause_atom, name)
+
+    [ReplyFailure.headline(name), line2]
   end
 
   # `agent_id` is read from message metadata, which any message can carry, so

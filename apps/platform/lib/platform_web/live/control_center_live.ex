@@ -460,6 +460,8 @@ defmodule PlatformWeb.ControlCenterLive do
       buttons: NativeStatus.header_buttons(view, connected?, restarting?),
       # Login (stage 6): is an API key saved, and which step to show.
       key_set?: key_set?,
+      # Who pays: the question the start environment is built by (task 01a29eec).
+      credits?: NativeLogin.metered?(entry.agent),
       login_mode: login_mode,
       login_step: NativeLogin.step(entry.observed, key_set?, login_mode)
     }
@@ -1797,6 +1799,7 @@ defmodule PlatformWeb.ControlCenterLive do
                 key_set?={@native_header.key_set?}
                 step={@native_header.login_step}
                 mode={@native_header.login_mode}
+                harness={@native_header.harness}
                 connect_ai?={Burrow.burrow?(@selected_agent)}
               />
 
@@ -1815,6 +1818,7 @@ defmodule PlatformWeb.ControlCenterLive do
                 agent={@selected_agent}
                 can_manage?={@native_header.can_manage?}
                 key_set?={@native_header.key_set?}
+                credits?={@native_header.credits?}
                 step={@native_header.login_step}
                 mode={@native_header.login_mode}
                 connect_ai?={Burrow.burrow?(@selected_agent)}
@@ -1957,7 +1961,7 @@ defmodule PlatformWeb.ControlCenterLive do
         {:noreply, assign(socket, :character_connect, federated(agent, runtime, token))}
 
       {:ok, %{agent: agent}} when way_id == "install" ->
-        _ = AgentHost.start_agent(agent)
+        _ = start_connected(agent)
 
         {:noreply,
          socket
@@ -1965,7 +1969,7 @@ defmodule PlatformWeb.ControlCenterLive do
          |> push_navigate(to: ~p"/control/#{agent.slug}/claude-login")}
 
       {:ok, %{agent: agent}} ->
-        _ = AgentHost.start_agent(agent)
+        _ = start_connected(agent)
 
         {:noreply,
          socket
@@ -1980,6 +1984,17 @@ defmodule PlatformWeb.ControlCenterLive do
 
       {:error, reason} ->
         {:noreply, refuse(socket, "Couldn't connect #{agent.name} (#{inspect(reason)}).")}
+    end
+  end
+
+  # `AgentHost.start_agent/1` sends nothing to an agent the host reports as
+  # anything but stopped, and "Choose another way" is offered on one that did
+  # not start. Its process has the old way's environment, so replace it (task
+  # 01a29eec).
+  defp start_connected(agent) do
+    case AgentHost.status(agent) do
+      %{state: state} when state != :stopped -> AgentHost.restart_agent(agent)
+      _stopped_or_unknown -> AgentHost.start_agent(agent)
     end
   end
 
