@@ -85,7 +85,8 @@
 #        scripts/credits-refusal-lines-e2e.sh --case 10 --ref c006e6d94
 #  11. REAL Claude Code and cut-off answers, at core's real limits. First a second
 #      person who writes in the middle of the turn, twice; then four cut answers,
-#      three and a good one, a reply first, file writes, and a compaction. Prints the
+#      three and a good one, a reply first, five file writes and a good answer, eight
+#      (core ends that turn after the sixth, case 13), and a compaction. Prints the
 #      longest pause after a cut answer. About 15 min:
 #        scripts/credits-refusal-lines-e2e.sh --case 11
 #  12. Turns that core ENDS ITSELF (task 01a29e24): after 6 cut answers in a row, or

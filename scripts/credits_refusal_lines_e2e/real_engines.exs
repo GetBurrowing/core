@@ -519,14 +519,44 @@ defmodule Rig.Real do
       note_pauses(agent, Enum.take(calls, -4))
     end)
 
-    with_agent("Gus", :claude, "eight cut file writes, then a good answer", fn agent ->
-      Rig.Cloud.script(agent.id, List.duplicate({:cut_off, :write}, 8) ++ [:real_answer])
+    with_agent("Gus", :claude, "five cut file writes, then a good answer", fn agent ->
+      # After a sixth core ends the turn (case 13).
+      Rig.Cloud.script(agent.id, List.duplicate({:cut_off, :write}, 5) ++ [:real_answer])
       {space, message, _watch, since} = ask(pat, agent)
       wait(120, fn -> mine(space, agent, message) != [] end)
       Process.sleep(60_000)
       calls = timeline(agent, since, %{message.id => "Pat"}, [space])
-      check("it went on after each of the eight", length(calls) >= 9, length(calls))
+      check("it went on after each of the five", length(calls) >= 6, length(calls))
       check("Pat has the model's answer and no line", {told(space), mine(space, agent, message)} == {[], ["On it."]}, texts(space))
+    end)
+
+    # The limit of case 13: such a turn would have recovered, and ends all the same.
+    with_agent("Ida", :claude, "eight cut file writes, then a good answer: core ends it after the sixth; then another message", fn agent ->
+      {:ok, state} = Agent.start_link(fn -> %{made: 0, second?: false} end)
+
+      script(agent, fn _ids, _call ->
+        state = Agent.get_and_update(state, &{&1, %{&1 | made: &1.made + 1}})
+        if state.second? or state.made >= 8, do: :real_answer, else: {:cut_off, :write}
+      end)
+
+      {space, message, watch, since} = ask(pat, agent)
+      wait(120, fn -> lines(space) != [] or mine(space, agent, message) != [] end)
+      Process.sleep(60_000)
+      calls = agent |> timeline(since, %{message.id => "Pat"}, [space]) |> turn_calls()
+      check("it ends after the sixth: #{length(calls)} calls", six?(agent, calls), length(calls))
+      check("core ended it once", length(ended_by_core(agent, since)) == 1, ended_by_core(agent, since))
+      check("Pat has exactly one line, and no answer", {told(space), mine(space, agent, message)} == {[{message.id, ran_out(agent.name)}], []}, texts(space))
+      not_busy(space, watch)
+
+      say()
+      say("  the next message:")
+      since = now()
+      Agent.update(state, &%{&1 | second?: true})
+      {:ok, _, second} = Platform.Chat.post_to_agent_dm(pat.id, agent.id, "Another question from Pat")
+      wait(60, fn -> mine(space, agent, second) != [] end)
+      Process.sleep(10_000)
+      timeline(agent, since, %{message.id => "Pat, first", second.id => "Pat, second"}, [space])
+      check("it is answered, and has no line", {Enum.count(told(space)), mine(space, agent, second)} == {1, ["On it."]}, texts(space))
     end)
 
     # The script waits for this line, and changes a setting for agents started from now on.
@@ -819,6 +849,11 @@ defmodule Rig.Real do
       if call.main? and call.about.kind != :suggestion, do: fun.(ids, call), else: {:say, "Thanks"}
     end)
   end
+
+  # Exactly 6 calls. A seventh only when it began before core was done with the sixth.
+  defp six?(_agent, calls) when length(calls) == 6, do: true
+  defp six?(agent, [_, _, _, _, _, sixth, seventh]), do: seventh.at <= over(agent, sixth)
+  defp six?(_agent, _calls), do: false
 
   defp turn_calls(calls), do: Enum.filter(calls, &(&1.about.kind == :turn))
 

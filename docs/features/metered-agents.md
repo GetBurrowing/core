@@ -267,6 +267,8 @@ ended. At 12 in a row any request is, with a 503 that Claude Code does not retry
 
 **Known limits.**
 
+* A turn that would have recovered after more than five cut answers in a row now ends
+  with the line.
 * A long job is never stopped for its length, but it is at 20 cut answers.
 * An agent that works for itself gets no new message, so its counts run on from one
   turn into the next until an hour has passed without a call. A turn can then end

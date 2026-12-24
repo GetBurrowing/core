@@ -1362,7 +1362,8 @@ defmodule Rig do
                  fn _ -> [thinking, thinking, thinking, {:after, slow, :answer}] end, nil, ["On it."], 4},
                 {"a reply already posted, then four cut answers", :claude, fn _ -> [:reply, thinking] end, nil, ["On it."], 5},
                 # Slow enough for the guard to stay out of it.
-                {"half a file write, again and again", :claude, fn _ -> [{:after, 1_500, {:cut_off, :write}}] end, :watchdog, [], :many},
+                # Core ends that one itself (task 01a29e24; case 12): 6 and the ended one.
+                {"half a file write, again and again", :claude, fn _ -> [{:after, 1_500, {:cut_off, :write}}] end, :ended, [], 7},
                 {"a cut answer, then a refusal by the guard", :claude, fn row -> [{:trip, row, thinking}] end, :paused, [], 2},
                 {"cut answers on the Codex route", :codex, fn _ -> [thinking] end, nil, [Rig.Engine.bridge()], 6}
               ],
@@ -1403,6 +1404,13 @@ defmodule Rig do
 
     Process.sleep(Watchdog.busy_max_ms() + 2 * Watchdog.window_ms() + 3_000)
     Enum.each(chats, &judge_cut/1)
+
+    for %{line: :ended, agent: agent, space: space, message: message} <- chats do
+      waited = System.os_time(:millisecond) - ms(message.inserted_at)
+      say("  #{agent.name}, #{secs(waited)} after the question:")
+      check("6 gateway calls", made(agent, message) == 6, made(agent, message))
+      check("past its limit, the watchdog watches nothing here any more and has added nothing", waited > Watchdog.busy_max_ms() + Watchdog.window_ms() and watched([agent]) == [] and length(lines(space)) == 1, {waited, watched([agent]), told(space)})
+    end
 
     say()
     say("-- two people waiting on the same turn: Bea (claude)")
