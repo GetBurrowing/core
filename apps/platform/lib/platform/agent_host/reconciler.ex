@@ -689,8 +689,6 @@ defmodule Platform.AgentHost.Reconciler do
     end
   end
 
-  defp send_start(host, entry, event, extra \\ %{})
-
   defp send_start(host, %{agent: agent, runtime: %AgentRuntime{} = runtime}, event, extra) do
     case Federation.generate_runtime_token(runtime) do
       {:ok, updated, raw_token} ->
