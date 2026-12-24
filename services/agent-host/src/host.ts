@@ -45,6 +45,9 @@
  * decides the reply, and an `ok` restarts the agent's unit so `burrow claude`
  * starts logged in.
  *
+ * A running Codex agent's observation carries `login_kind` (codex_login.ts):
+ * relay | chatgpt | api_key | unknown. A core that does not know it ignores it.
+ *
  * An agent whose key a check found `rejected` reads `needs_login` (detail
  * `auth_error`) until its next start, which is the only thing that can give
  * it a new key. A subscription-login Claude Code agent whose PANE a check
@@ -544,5 +547,5 @@ export interface PaneDeps {
 }
 
 function key(o: Observation): string {
-  return JSON.stringify([o.state, o.detail, o.login ?? null, o.files_applied ?? null, o.files_drifted ?? null]);
+  return JSON.stringify([o.state, o.detail, o.login ?? null, o.files_applied ?? null, o.files_drifted ?? null, o.login_kind ?? null]);
 }

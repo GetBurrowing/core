@@ -147,12 +147,14 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   @doc "The line under a way."
   def way_line("install", name), do: "Sign in with Claude next. #{name} uses your subscription."
 
-  def way_line("metered", name),
-    do: "Pick a model next. #{name} uses this install's agent credits."
+  def way_line("metered", name), do: "Pick a model next. " <> credits_line(name)
 
   def way_line("federate", name),
     do:
       "For an agent already running on your computer or server. It takes #{name}'s name and face."
+
+  @doc "Who pays for an agent on credits; the agent's page says it too."
+  def credits_line(name), do: "#{name} uses this install's agent credits."
 
   @doc "The final button's label for the selected way (nil: Save for later)."
   def button_label("install", _name), do: "Next: sign in"

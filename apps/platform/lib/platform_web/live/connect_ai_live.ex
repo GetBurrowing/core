@@ -229,8 +229,12 @@ defmodule PlatformWeb.ConnectAiLive do
 
   # On the starter allowance nothing is selected: a pre-checked radio would
   # swallow the owner's click on it (no change event), and nothing may start.
+  # The same on agent credits (task 01a29eec): a selection calls
+  # `Burrow.ensure/2`, which leaves them, and opening the page is no choice.
   defp initial_selection(agent, order, offered?) do
-    if Starter.active?(agent), do: nil, else: selection_for_harness(agent, order, offered?)
+    if Starter.active?(agent) or NativeLogin.metered?(agent),
+      do: nil,
+      else: selection_for_harness(agent, order, offered?)
   end
 
   defp selection_for_harness(agent, order, offered?) do
@@ -714,7 +718,11 @@ defmodule PlatformWeb.ConnectAiLive do
   defp refresh(socket) do
     agent = socket.assigns.agent
     observed = agent && AgentHost.status(agent)
-    running? = match?(%{state: :running}, observed)
+
+    # On ChatGPT, a running Codex may still have its old login from agent credits.
+    running? =
+      match?(%{state: :running}, observed) and
+        (socket.assigns.selected != :codex or codex_connection(observed) != :signing_in)
 
     socket
     |> assign(:observed, observed)
@@ -725,6 +733,22 @@ defmodule PlatformWeb.ConnectAiLive do
     |> assign(:failure, failure(agent, observed))
     |> maybe_getting_started(agent, running?)
   end
+
+  @doc false
+  # What a screen says about a Codex agent's login, from its observed entry
+  # (`Platform.AgentHost.State`) or nil (task 01a2a006):
+  #
+  #   * `:chatgpt`: it runs, and the host has seen a ChatGPT login;
+  #   * `:running`: it runs on another login, or the host is too old to say which.
+  #     Codex offers no sign-in while it has a login, so asking for one is a dead end;
+  #   * `:signing_in`: anything else, also running on its old agent credits login.
+  #
+  # Public: every page that signs a Codex agent in asks this one function.
+  @spec codex_connection(map() | nil) :: :chatgpt | :running | :signing_in
+  def codex_connection(%{state: :running, login_kind: :chatgpt}), do: :chatgpt
+  def codex_connection(%{state: :running, login_kind: :relay}), do: :signing_in
+  def codex_connection(%{state: :running}), do: :running
+  def codex_connection(_observed), do: :signing_in
 
   defp failure(nil, _observed), do: if(AgentHost.connected?(), do: nil, else: :host_offline)
 
@@ -824,7 +848,7 @@ defmodule PlatformWeb.ConnectAiLive do
             </span>
           </p>
           <p
-            :if={@selected == :codex}
+            :if={@selected == :codex and codex_connection(@observed) == :chatgpt}
             id="connect-ai-codex-connected"
             class="flex items-center gap-2 text-base"
           >
@@ -901,63 +925,9 @@ defmodule PlatformWeb.ConnectAiLive do
           <.failure_block :if={@failure} failure={@failure} agent_name={@agent_name} />
 
           <section :if={@selected == :codex} id="provider-panel-codex" class="space-y-4">
-            <ol
-              id="connect-ai-codex-card"
-              class="divide-y divide-edge overflow-hidden rounded-box border border-edge bg-base-100"
-            >
-              <li id="connect-ai-codex-step-1" class="flex">
-                <.step_rail n={1} />
-                <div class="min-w-0 flex-1 space-y-2 p-4">
-                  <p class="text-base font-medium text-base-content">Sign in to ChatGPT.</p>
-                  <a
-                    id="connect-ai-codex-open"
-                    href={device_href(@login)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="btn btn-primary min-h-11"
-                  >
-                    Open ChatGPT sign-in
-                  </a>
-                  <p class="text-sm text-subtle">Opens in a new tab.</p>
-                </div>
-              </li>
-              <li id="connect-ai-codex-step-2" class="flex">
-                <.step_rail n={2} />
-                <div class="min-w-0 flex-1 space-y-2 p-4">
-                  <p class="text-base font-medium text-base-content">Enter this code there:</p>
-                  <div
-                    id="connect-ai-code-callout"
-                    class="flex items-center gap-2 rounded-box border border-info/40 bg-info/10 p-4 text-base-content"
-                  >
-                    <%= if code = device_code(@login) do %>
-                      <span
-                        id="connect-ai-code"
-                        class="min-w-0 flex-1 font-mono text-sm tracking-widest"
-                      >
-                        {code}
-                      </span>
-                      <button
-                        type="button"
-                        id="connect-ai-code-copy"
-                        phx-hook="CopyToClipboard"
-                        data-clipboard-text={code}
-                        class="btn btn-ghost btn-sm min-h-11 shrink-0"
-                      >
-                        Copy
-                      </button>
-                    <% else %>
-                      <span id="connect-ai-code-pending" class="flex-1 text-sm text-base-content">
-                        Getting a fresh code...
-                      </span>
-                    <% end %>
-                  </div>
-                  <p class="text-sm text-subtle">
-                    A code lasts 15 minutes. A new one appears here by itself if it runs out.
-                  </p>
-                  <.status_line :if={is_nil(@failure)} running?={@running?} agent_name={@agent_name} />
-                </div>
-              </li>
-            </ol>
+            <.codex_card login={@login}>
+              <.status_line :if={is_nil(@failure)} running?={@running?} agent_name={@agent_name} />
+            </.codex_card>
           </section>
 
           <section :if={@selected == :api_key} id="provider-panel-api_key" class="space-y-3">
@@ -1234,6 +1204,76 @@ defmodule PlatformWeb.ConnectAiLive do
         {@n}
       </span>
     </div>
+    """
+  end
+
+  attr(:login, :any, required: true)
+  slot(:inner_block)
+
+  # Public (`@doc false`) so `PlatformWeb.AgentChatgptLoginLive` renders the
+  # same two steps for any other Codex agent (task 01a29f4c). `login` is a
+  # `NativeLogin.login_view/1` device login, or anything else while there is no
+  # code yet; the slot is the status under the code.
+  @doc false
+  def codex_card(assigns) do
+    ~H"""
+    <ol
+      id="connect-ai-codex-card"
+      class="divide-y divide-edge overflow-hidden rounded-box border border-edge bg-base-100"
+    >
+      <li id="connect-ai-codex-step-1" class="flex">
+        <.step_rail n={1} />
+        <div class="min-w-0 flex-1 space-y-2 p-4">
+          <p class="text-base font-medium text-base-content">Sign in to ChatGPT.</p>
+          <a
+            id="connect-ai-codex-open"
+            href={device_href(@login)}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-primary min-h-11"
+          >
+            Open ChatGPT sign-in
+          </a>
+          <p class="text-sm text-subtle">Opens in a new tab.</p>
+        </div>
+      </li>
+      <li id="connect-ai-codex-step-2" class="flex">
+        <.step_rail n={2} />
+        <div class="min-w-0 flex-1 space-y-2 p-4">
+          <p class="text-base font-medium text-base-content">Enter this code there:</p>
+          <div
+            id="connect-ai-code-callout"
+            class="flex flex-wrap items-center gap-2 rounded-box border border-info/40 bg-info/10 p-4 text-base-content"
+          >
+            <%= if code = device_code(@login) do %>
+              <span
+                id="connect-ai-code"
+                class="grow select-all whitespace-nowrap font-mono text-xl tracking-widest sm:text-2xl"
+              >
+                {code}
+              </span>
+              <button
+                type="button"
+                id="connect-ai-code-copy"
+                phx-hook="CopyToClipboard"
+                data-clipboard-text={code}
+                class="btn btn-ghost btn-sm min-h-11 shrink-0"
+              >
+                Copy
+              </button>
+            <% else %>
+              <span id="connect-ai-code-pending" class="flex-1 text-sm text-base-content">
+                Getting a fresh code...
+              </span>
+            <% end %>
+          </div>
+          <p class="text-sm text-subtle">
+            A code lasts 15 minutes. A new one appears here by itself if it runs out.
+          </p>
+          {render_slot(@inner_block)}
+        </div>
+      </li>
+    </ol>
     """
   end
 

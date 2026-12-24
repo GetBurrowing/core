@@ -1,0 +1,11 @@
+{
+  "codex_version": "0.162.0",
+  "about": "stderr and exit code of `codex login status`, measured 2026-12-22 in a throwaway container with made-up logins; the key parts are placeholders. stdout was empty each time.",
+  "relay": { "exitCode": 0, "stderr": "Logged in using an API key - brk_FAKE***E0000\n" },
+  "own_key": { "exitCode": 0, "stderr": "Logged in using an API key - sk-FAKE-***E0000\n" },
+  "short_key": { "exitCode": 0, "stderr": "Logged in using an API key - ***\n" },
+  "chatgpt": { "exitCode": 0, "stderr": "Logged in using ChatGPT\n" },
+  "none": { "exitCode": 1, "stderr": "Not logged in\n" },
+  "broken_config": { "exitCode": 1, "stderr": "Error loading configuration: config.toml:1:6: unclosed array, expected `]`\n" },
+  "path_warning": "WARNING: proceeding, even though we could not create PATH aliases: Refusing to create helper binaries under temporary dir\n"
+}

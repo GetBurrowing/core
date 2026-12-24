@@ -125,6 +125,25 @@ defmodule PlatformWeb.Components.ReplyFailureRowTest do
     assert LazyHTML.attribute(action, "href") == ["/control/#{burrow.slug}"]
   end
 
+  # Task 01a29f4c. A notice whose stored text is not the two lines falls back
+  # to the copy, which has to name the right sign-in too.
+  test "T10 a Codex agent's row names ChatGPT and leads to its sign-in page", %{owner: owner} do
+    {:ok, cody, _rt} = NativeAgents.create(owner.id, %{name: "Cody", harness: "codex"})
+    msg = %{notice(cody, "needs_login") | content: "one line"}
+
+    doc = msg |> row_html(owner) |> LazyHTML.from_fragment()
+    assert LazyHTML.text(doc) =~ "Cody isn't signed in to ChatGPT."
+    refute LazyHTML.text(doc) =~ "Claude"
+    [action] = doc |> LazyHTML.query(~s([data-role="reply-failure-action"])) |> Enum.to_list()
+    assert String.trim(LazyHTML.text(action)) == "Log in"
+    assert LazyHTML.attribute(action, "href") == ["/control/#{cody.slug}/chatgpt-login"]
+
+    # Whoever can't manage it reads the line, without the way in.
+    doc = msg |> row_html(user!("other", "member")) |> LazyHTML.from_fragment()
+    assert LazyHTML.text(doc) =~ "Cody isn't signed in to ChatGPT."
+    assert doc |> LazyHTML.query(~s([data-role="reply-failure-action"])) |> Enum.empty?()
+  end
+
   # The reported bug: people pressed Restart on an agent that was only busy,
   # and the restart killed its work in progress. Restart is offered only
   # while the runtime is down; a connected runtime gets "Open <Name>".
