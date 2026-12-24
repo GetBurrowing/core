@@ -1,0 +1,183 @@
+defmodule Platform.AgentJobs.Words do
+  @moduledoc """
+  Every sentence people read about a timed job's run (task 01a2a5fc). The
+  wording is agreed; the report in the space, the run details and the agent's
+  page take it from here.
+
+  Times are in the job's zone and dates always name it. A zone that is no
+  longer known is shown as UTC, so that a report about exactly that can still
+  be written.
+  """
+
+  alias Platform.AgentJobs.{Job, Run}
+
+  @labels %{
+    "passed" => "Passed",
+    "failed" => "Failed",
+    "empty" => "Empty",
+    "missed" => "Missed"
+  }
+
+  @invalid_schedule ~w(unknown_time_zone bad_schedule)
+  @problem_lines 3
+
+  @doc "The outcome in one word."
+  @spec label(String.t()) :: String.t()
+  def label(status), do: Map.fetch!(@labels, status)
+
+  @doc "`Due 24 Dec, 02:00 UTC · Run did not start`"
+  @spec due_line(Run.t(), Job.t(), String.t()) :: String.t()
+  def due_line(run, job, name),
+    do: "Due #{date_time(run.due_at, job)} · #{sentence(run, job, name)}"
+
+  @doc "What happened."
+  @spec sentence(Run.t(), Job.t(), String.t()) :: String.t()
+  def sentence(%Run{status: "passed"} = run, job, _name),
+    do: "Finished at #{time(run.finished_at, job)}"
+
+  def sentence(%Run{status: "empty"}, _job, _name), do: "Run finished without a result"
+  def sentence(%Run{status: "missed"}, _job, _name), do: "Run did not start"
+
+  def sentence(%Run{status: "failed", cause: "no_result"} = run, job, _name),
+    do: "Run started but did not finish by #{time(run.finish_by, job)}"
+
+  def sentence(%Run{status: "failed", cause: "agent_failed"}, _job, name),
+    do: "#{name} could not finish the work"
+
+  def sentence(%Run{status: "failed"}, _job, _name), do: "The check did not pass"
+
+  @doc """
+  `Reason: …`, or nil. A run that pauses its job for good, and one whose
+  sentence already says why, have none.
+  """
+  @spec reason(Run.t(), String.t()) :: String.t() | nil
+  def reason(%Run{status: "missed", cause: cause}, _name)
+      when cause in ["space_unavailable" | @invalid_schedule],
+      do: nil
+
+  def reason(%Run{status: "missed", cause: cause}, name), do: "Reason: #{why(cause, name)}"
+
+  def reason(%Run{status: "failed", cause: "no_result"} = run, name),
+    do: "Reason: #{why(run.core_check["reason"], name)}"
+
+  def reason(_run, _name), do: nil
+
+  defp why("agent_offline", name), do: "#{name} was offline."
+  defp why("agent_signed_out", name), do: "#{name} was not signed in."
+  defp why("agent_stopped", name), do: "#{name} was stopped."
+  defp why("agent_paused", name), do: "#{name} was paused."
+  defp why("agent_was_paused", name), do: "#{name} was paused."
+  defp why("model_unavailable", name), do: "#{name}'s AI model was not available."
+  defp why("core_down", _name), do: "Burrow was not running."
+  defp why("previous_run_going", _name), do: "The run before it was still going."
+  defp why(_cause, _name), do: "Not known."
+
+  @doc "The lines that apply on top: started late, earlier misses, a pause."
+  @spec extra_lines(Run.t(), Job.t(), String.t()) :: [String.t()]
+  def extra_lines(run, job, name) do
+    Enum.reject([late(run, job), earlier(run), stops(run, name)], &is_nil/1)
+  end
+
+  defp late(%Run{late: true, started_at: %DateTime{} = at}, job),
+    do: "Started late, at #{time(at, job)}."
+
+  defp late(_run, _job), do: nil
+
+  defp earlier(%Run{missed_before: 0}), do: nil
+
+  defp earlier(%Run{missed_before: n, status: status}) do
+    also = if status == "missed", do: "also ", else: ""
+
+    if n == 1,
+      do: "1 earlier run was #{also}missed.",
+      else: "#{n} earlier runs were #{also}missed."
+  end
+
+  defp stops(%Run{core_check: %{"paused_job" => "five_failures"}}, _name),
+    do: "This job is paused after 5 runs in a row without a passed result."
+
+  defp stops(%Run{status: "missed", cause: "agent_paused"}, name),
+    do: "This job waits until #{name} is active again."
+
+  defp stops(%Run{status: "missed", cause: "space_unavailable"}, name),
+    do: "This job is paused because #{name} can no longer post in its space."
+
+  defp stops(%Run{status: "missed", cause: cause}, name) when cause in @invalid_schedule,
+    do:
+      "This job is paused because its schedule or time zone is no longer valid. " <>
+        "Ask #{name} to set it up again."
+
+  defp stops(_run, _name), do: nil
+
+  @doc """
+  What the check said when it did not pass: the agent's own notes when it said
+  no, then what core found, one line per problem and at most three.
+  """
+  @spec check_lines(Run.t(), String.t()) :: [String.t()]
+  def check_lines(%Run{status: "failed", cause: "check"} = run, name) do
+    agent = run.agent_check || %{}
+
+    said =
+      case agent do
+        %{"passed" => false, "notes" => notes} when is_binary(notes) -> [notes]
+        %{"passed" => true, "notes" => nil} -> ["#{name} did not say what was checked."]
+        _ -> []
+      end
+
+    found = Enum.map((run.core_check || %{})["problems"] || [], &problem(&1, name))
+    Enum.take(said ++ found, @problem_lines)
+  end
+
+  def check_lines(_run, _name), do: []
+
+  defp problem(%{"problem" => "before_start", "name" => thing}, _name),
+    do: "#{thing} was made before this run."
+
+  defp problem(%{"problem" => "not_by_agent", "name" => thing}, name),
+    do: "#{thing} was not made by #{name}."
+
+  defp problem(%{"problem" => "not_found", "name" => thing}, _name),
+    do: "#{thing} was not found."
+
+  defp problem(%{"problem" => "empty", "name" => thing}, _name), do: "#{thing} is empty."
+
+  defp problem(%{"problem" => "too_few", "kind" => kind} = problem, _name) do
+    %{"expected" => expected, "found" => found} = problem
+
+    made =
+      case found do
+        0 -> if expected == 1, do: "none was made", else: "none were made"
+        1 -> "only 1 was made"
+        n -> "only #{n} were made"
+      end
+
+    "Expected #{expected} #{things(kind, expected)}, but #{made}."
+  end
+
+  defp things("canvas", 1), do: "canvas"
+  defp things("canvas", _n), do: "canvases"
+  defp things("file", 1), do: "file"
+  defp things("file", _n), do: "files"
+
+  @doc "`24 Dec, 02:00 CET`, in the job's zone."
+  @spec date_time(DateTime.t(), Job.t()) :: String.t()
+  def date_time(at, job) do
+    local = local(at, job)
+    "#{Calendar.strftime(local, "%-d %b, %H:%M")} #{zone(local)}"
+  end
+
+  defp time(at, job), do: at |> local(job) |> Calendar.strftime("%H:%M")
+
+  defp local(at, job) do
+    case DateTime.shift_zone(at, job.time_zone) do
+      {:ok, local} -> local
+      _ -> DateTime.shift_zone!(at, "Etc/UTC")
+    end
+  end
+
+  # Some zones have no letters, only "-03".
+  defp zone(%DateTime{zone_abbr: <<sign, _::binary>> = abbr}) when sign in ~c"+-",
+    do: "UTC" <> abbr
+
+  defp zone(%DateTime{zone_abbr: abbr}), do: abbr
+end

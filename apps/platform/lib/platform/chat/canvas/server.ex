@@ -175,6 +175,20 @@ defmodule Platform.Chat.Canvas.Server do
   end
 
   @doc """
+  Waits until every accepted patch of a canvas is stored (a patch is answered
+  before its write). Nothing to wait for when no server is running.
+  """
+  @spec await_persisted(binary()) :: :ok | {:error, :persistence_pending}
+  def await_persisted(canvas_id) when is_binary(canvas_id) do
+    case whereis(canvas_id) do
+      nil -> :ok
+      pid -> GenServer.call(pid, :await_persisted, 15_000)
+    end
+  catch
+    :exit, _reason -> {:error, :persistence_pending}
+  end
+
+  @doc """
   Broadcast a kind-emitted event (form submit, checklist toggle, action click)
   on the canvas PubSub topic. Events are signals — they do NOT mutate the
   document by themselves. Subscribers (agents, LiveView hooks, task system)
@@ -344,6 +358,16 @@ defmodule Platform.Chat.Canvas.Server do
   # defaults to "unknown".
   def handle_call({:apply_patches, operations, base_revision}, from, %State{} = state) do
     handle_call({:apply_patches, operations, base_revision, %{}}, from, state)
+  end
+
+  def handle_call(:await_persisted, _from, %State{} = state) do
+    case await_writes(state.pending_writes) do
+      {:ok, _} ->
+        {:reply, :ok, %{state | pending_writes: %{}}}
+
+      {:timeout, left} ->
+        {:reply, {:error, :persistence_pending}, %{state | pending_writes: left}}
+    end
   end
 
   def handle_call(:describe, _from, %State{} = state) do

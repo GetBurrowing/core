@@ -7,7 +7,8 @@ defmodule Platform.AgentJobs.Job do
 
     * `status`: `on` or `paused`. A paused job has no `next_due_at`.
     * `paused_reason`: `requested` (the agent or a person paused it),
-      `five_failures`, `unknown_time_zone` or `bad_schedule`.
+      `five_failures`, `space_unavailable`, `unknown_time_zone` or
+      `bad_schedule`.
     * `paused_at`: the last pause. It stays when the job is turned on again,
       because failures from before it no longer count towards the next pause.
     * `held_since`: the agent itself is paused or archived since this due

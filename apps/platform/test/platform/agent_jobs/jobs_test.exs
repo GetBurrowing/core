@@ -73,10 +73,15 @@ defmodule Platform.AgentJobs.JobsTest do
   end
 
   describe "the space" do
-    test "a channel or a DM the agent is in", ctx do
+    test "a channel, a DM or a group chat the agent is in", ctx do
       {:ok, dm} = Chat.find_or_create_dm(ctx.owner.id, "agent", ctx.agent.id)
       assert {:ok, %Job{}} = create(ctx, %{})
       assert {:ok, %Job{}} = create(ctx, %{space_id: dm.id})
+
+      {:ok, group} = Chat.create_space(%{kind: "group"})
+      assert code(create(ctx, %{space_id: group.id})) == :not_in_space
+      join!(group, ctx.agent)
+      assert {:ok, %Job{}} = create(ctx, %{space_id: group.id})
     end
 
     test "a channel the agent is not in is refused", ctx do
@@ -243,10 +248,21 @@ defmodule Platform.AgentJobs.JobsTest do
     end
   end
 
+  test "a job that moves to another space takes its open run along", ctx do
+    job = job!(ctx, %{}, @now)
+    {:ok, run} = Runs.claim(job.id, job.next_due_at)
+    other = channel!()
+    join!(other, ctx.agent)
+
+    assert {:ok, %Job{}} = AgentJobs.update(ctx.me, job.id, %{space_id: other.id})
+    assert Repo.reload!(run).space_id == other.id
+  end
+
   describe "the job belongs to the agent" do
     test "a changed runtime keeps the job and its next time", ctx do
       job = job!(ctx, %{}, @now)
 
+      Repo.update_all(Platform.Agents.Agent, set: [runtime_id: nil])
       Repo.delete!(ctx.runtime)
       Platform.RuntimeProfileFixtures.runtime!(ctx.owner.id, ["space"], %{agent_id: ctx.agent.id})
 

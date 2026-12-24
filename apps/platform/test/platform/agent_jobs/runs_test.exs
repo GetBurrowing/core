@@ -172,7 +172,7 @@ defmodule Platform.AgentJobs.RunsTest do
 
       assert Ticker.tick(t, now: at(29, job.next_due_at)).expired == []
 
-      assert [%Run{status: "missed", cause: "not_known", started_at: nil}] =
+      assert [%Run{status: "missed", cause: "agent_offline", started_at: nil}] =
                Ticker.tick(t, now: run.start_by).expired
 
       assert Runs.start(run.id, run.start_by) == {:error, :ended}
@@ -239,7 +239,8 @@ defmodule Platform.AgentJobs.RunsTest do
         late = at(24 * 60, run.due_at)
 
         assert Runs.start(run.id, run.due_at) == {:error, :ended}
-        assert Runs.sent(run.id, run.due_at) == {:error, :not_due}
+        refute Runs.sent(run, run.due_at)
+        refute Runs.sent(%{run | status: "due"}, run.due_at)
 
         for status <- ~w(passed failed empty),
             do: assert(Runs.finish(run.id, status, %{}, run.due_at) == {:error, :ended})
@@ -321,13 +322,23 @@ defmodule Platform.AgentJobs.RunsTest do
   end
 
   describe "a saved row that no longer makes sense" do
-    test "a zone that stopped being known pauses the job, never UTC", ctx do
-      job = job!(ctx, %{}, @now)
-      Repo.update_all(Job, set: [time_zone: "Mars/Olympus"])
+    test "a zone that is no longer known gives one report and a paused job", ctx do
+      for {set, cause} <- [
+            {[time_zone: "Mars/Olympus"], "unknown_time_zone"},
+            {[schedule: "nightly"], "bad_schedule"}
+          ] do
+        job = job!(ctx, %{}, @now)
+        Repo.update_all(from(j in Job, where: j.id == ^job.id), set: set)
+        t = ticker(String.to_atom("agent_jobs_#{cause}"))
 
-      assert Ticker.tick(ticker(), now: job.next_due_at).claimed == []
-      assert %Job{status: "paused", paused_reason: "unknown_time_zone"} = job(job)
-      assert runs(job) == []
+        Ticker.tick(t, now: job.next_due_at)
+        Ticker.tick(t, now: at(24 * 60, job.next_due_at))
+
+        assert [%Run{status: "missed", cause: ^cause, due_at: due}] = reports()
+        assert due == job.next_due_at
+        assert %Job{status: "paused", paused_reason: ^cause} = job(job)
+        assert length(runs(job)) == 1
+      end
     end
   end
 
@@ -376,6 +387,78 @@ defmodule Platform.AgentJobs.RunsTest do
 
       assert ended_run!(job, "failed").missed_before == 0
       assert ended_run!(job, "empty").missed_before == 0
+    end
+
+    test "a second outage after a passed run reports at once", ctx do
+      job = job!(ctx, %{schedule: "0 * * * *"}, @now)
+      t = ticker()
+
+      miss = fn ->
+        due = job(job).next_due_at
+        Ticker.tick(t, now: due)
+        Ticker.tick(t, now: at(30, due))
+      end
+
+      miss.()
+      miss.()
+      assert [%Run{status: "missed"}] = reports()
+
+      for status <- ~w(passed failed empty) do
+        ended = ended_run!(job, status)
+        Ticker.tick(t, now: at(2, ended.due_at))
+        assert [%Run{status: ^status}] = reports()
+
+        miss.()
+        miss.()
+        assert [%Run{status: "missed", missed_before: 0}] = reports()
+      end
+    end
+
+    test "a job that always runs over its interval raises one alert in 20 hours", ctx do
+      job = job!(ctx, %{schedule: "0 * * * *", finish_within_min: 90}, @now)
+      t = ticker()
+
+      # Each run takes 70 minutes, so every second due time finds one going.
+      for _ <- 1..10 do
+        due = job(job).next_due_at
+        [%Run{status: "due"} = run] = Ticker.tick(t, now: due).claimed
+        {:ok, _} = Runs.start(run.id, due)
+        assert [%Run{cause: "previous_run_going"}] = Ticker.tick(t, now: at(60, due)).claimed
+        {:ok, _} = Runs.finish(run.id, "passed", %{}, at(70, due))
+        Ticker.tick(t, now: at(71, due))
+      end
+
+      reports = reports()
+      assert Enum.count(reports, &(&1.status == "missed")) == 1
+      assert Enum.count(reports, &(&1.status == "passed")) == 10
+      # The first one was reported itself, each later one by the run it waited for.
+      assert reports |> Enum.map(& &1.missed_before) |> Enum.sum() == 9
+    end
+
+    test "a pause is reported at once although a missed run was reported an hour ago, and it carries the held count",
+         ctx do
+      job = job!(ctx, %{schedule: "0 * * * *"}, @now)
+      t = ticker()
+
+      for _ <- 1..3 do
+        due = job(job).next_due_at
+        Ticker.tick(t, now: due)
+        Ticker.tick(t, now: at(30, due))
+      end
+
+      assert [%Run{missed_before: 0}] = reports()
+      {:ok, run} = Runs.claim(job.id, job(job).next_due_at)
+      assert {:ok, _} = Runs.give_up(run.id, "space_unavailable", run.due_at)
+      assert %Job{status: "paused", paused_reason: "space_unavailable"} = job(job)
+
+      Ticker.tick(t, now: at(1, run.due_at))
+      assert [%Run{cause: "space_unavailable", missed_before: 2}] = reports()
+
+      # The same for an agent that is paused.
+      {:ok, _} = AgentJobs.turn_on(ctx.me, job.id, now: run.due_at)
+      Repo.update_all(from(a in AgentRow, where: a.id == ^ctx.agent.id), set: [status: "paused"])
+      Ticker.tick(t, now: job(job).next_due_at)
+      assert [%Run{cause: "agent_paused", missed_before: 0}] = reports()
     end
 
     test "a daily job reports each missed run, across a clock change too", ctx do
@@ -439,9 +522,9 @@ defmodule Platform.AgentJobs.RunsTest do
       Ticker.tick(ticker(), now: waiting.start_by)
 
       assert Enum.map(runs(job), &{&1.status, &1.cause, &1.report_state}) == [
-               {"missed", "not_known", "posted"},
-               {"missed", "not_known", "dropped"},
-               {"missed", "not_known", "dropped"},
+               {"missed", "agent_offline", "posted"},
+               {"missed", "agent_offline", "dropped"},
+               {"missed", "agent_offline", "dropped"},
                {"missed", "job_paused", "dropped"}
              ]
 
@@ -470,8 +553,10 @@ defmodule Platform.AgentJobs.RunsTest do
       assert_received {:wake, _}
       assert_received {:wake, _}
 
-      assert Runs.sent(run.id, job.next_due_at) == :ok
-      assert Runs.sent(run.id, at(1, job.next_due_at)) == :ok
+      assert Runs.sent(run, job.next_due_at)
+      # Another node with the same view of the run.
+      refute Runs.sent(run, job.next_due_at)
+      assert Runs.sent(Repo.reload!(run), at(1, job.next_due_at))
       assert %Run{send_count: 2, sent_at: sent_at} = Repo.reload!(run)
       assert sent_at == at(1, job.next_due_at)
 
@@ -507,7 +592,69 @@ defmodule Platform.AgentJobs.RunsTest do
       for _ <- 1..2, do: assert_received({:tried, _})
       for _ <- 1..2, do: assert_received({:tried_report, _})
       # Not posted, so the next tick has them again.
-      assert length(Runs.unreported(10)) == 2
+      assert length(Runs.unreported(nil, 10)) == 2
+    end
+
+    test "one healthy run behind a full batch of blocked ones gets its turn, waking and reporting",
+         ctx do
+      job = job!(ctx, %{}, @now)
+
+      blocked = fn status, extra ->
+        rows =
+          for i <- 1..100 do
+            Map.merge(
+              %{
+                id: Platform.Types.UUIDv7.generate(),
+                job_id: job.id,
+                agent_id: ctx.agent.id,
+                job_name: "blocked",
+                due_at: at(-i),
+                start_by: at(60),
+                status: status,
+                inserted_at: @now,
+                updated_at: @now
+              },
+              extra
+            )
+          end
+
+        Repo.insert_all(Run, rows)
+      end
+
+      blocked.("due", %{})
+      healthy = job!(ctx, %{}, @now)
+      {:ok, run} = Runs.claim(healthy.id, healthy.next_due_at)
+      Repo.update_all(from(r in Run, where: r.id == ^run.id), set: [start_by: at(60)])
+      test = self()
+
+      t =
+        ticker(:agent_jobs_blocked,
+          dispatcher: fn run, _ ->
+            if run.job_name == "blocked", do: raise("away"), else: send(test, {:wake, run.id})
+          end,
+          reporter: fn run, _ ->
+            if run.job_name == "blocked", do: raise("no space"), else: send(test, {:report, run})
+          end
+        )
+
+      ExUnit.CaptureLog.capture_log(fn -> Ticker.tick(t, now: at(1)) end)
+      assert_received {:wake, id} when id == run.id
+
+      Repo.update_all(from(r in Run, where: r.job_name == "blocked"),
+        set: [status: "passed", finished_at: @now, report_state: "due", report_message_id: run.id]
+      )
+
+      {:ok, _} = Runs.start(run.id, at(2))
+      {:ok, _} = Runs.finish(run.id, "passed", %{}, at(3))
+      ExUnit.CaptureLog.capture_log(fn -> Ticker.tick(t, now: at(4)) end)
+      assert [%Run{id: id}] = reports()
+      assert id == run.id
+    end
+
+    test "jobs that can't be claimed don't hold up the ones behind them", ctx do
+      job = job!(ctx, %{}, @now)
+      assert Runs.due_job_ids(job.next_due_at, 1) == [job.id]
+      assert Runs.due_job_ids(job.next_due_at, 1, [job.id]) == []
     end
 
     test "takes at most 100 jobs per pass, the longest waiting first" do

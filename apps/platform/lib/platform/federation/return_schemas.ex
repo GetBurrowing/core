@@ -35,7 +35,9 @@ defmodule Platform.Federation.ReturnSchemas do
 
   @tools ~w(task_list task_get plan_get stage_list validation_list execution_lease_list
             runtime_event_list federation_status space_get_messages principal_search
-            intent_ack meeting_say meeting_scribe_complete meeting_triage_file burrow_run_describe)
+            intent_ack meeting_say meeting_scribe_complete meeting_triage_file burrow_run_describe
+            timed_job_save timed_job_list timed_job_delete timed_job_run_start
+            timed_job_run_finish)
 
   @doc "Names of the tools that carry a `returns_schema`."
   @spec tools() :: [String.t()]
@@ -206,6 +208,57 @@ defmodule Platform.Federation.ReturnSchemas do
     )
   end
 
+  # Task 01a2a5fc stage 2.
+  def for_tool("timed_job_save"), do: closed(timed_job())
+
+  def for_tool("timed_job_list") do
+    run =
+      closed(%{
+        "run_id" => uuid(),
+        "status" => enum(~w(due running passed failed empty missed)),
+        "due_at" => datetime(),
+        "started_at" => nullable(datetime()),
+        "finished_at" => nullable(datetime()),
+        "cause" => nullable(string()),
+        "summary" => nullable(string("the first 300 characters"))
+      })
+
+    envelope(
+      %{
+        "jobs" => array(closed(Map.put(timed_job(), "runs", array(run)))),
+        "total" => int(),
+        "has_more" => bool()
+      },
+      "The calling agent's own timed jobs by name, each with its last 10 runs, newest first."
+    )
+  end
+
+  def for_tool("timed_job_delete"),
+    do: closed(%{"job_id" => uuid(), "deleted" => bool()})
+
+  def for_tool("timed_job_run_start") do
+    closed(%{
+      "run_id" => uuid(),
+      "job_id" => uuid(),
+      "name" => string(),
+      "instructions" => string(),
+      "check" => string(),
+      "expects" => timed_job_expects(),
+      "space_id" => nullable(uuid()),
+      "due_at" => datetime(),
+      "finish_by" => datetime()
+    })
+  end
+
+  def for_tool("timed_job_run_finish") do
+    closed(%{
+      "run_id" => uuid(),
+      "status" => enum(~w(passed failed empty)),
+      "sentence" => string("what the report says happened"),
+      "problems" => array(string())
+    })
+  end
+
   def for_tool(_), do: nil
 
   @doc """
@@ -228,6 +281,28 @@ defmodule Platform.Federation.ReturnSchemas do
   end
 
   # ── Row shapes ──────────────────────────────────────────────────────────
+
+  defp timed_job do
+    %{
+      "job_id" => uuid(),
+      "name" => string(),
+      "instructions" => string(),
+      "schedule" => string("five cron fields"),
+      "time_zone" => string("IANA name"),
+      "space_id" => nullable(uuid()),
+      "check" => string(),
+      "expects" => timed_job_expects(),
+      "start_within_min" => int(),
+      "finish_within_min" => int(),
+      "on" => bool(),
+      "paused_reason" => nullable(string()),
+      "next_due_at" => nullable(datetime()),
+      "next_due_local" => nullable(string("the same moment in the job's time zone"))
+    }
+  end
+
+  defp timed_job_expects,
+    do: closed(%{"kind" => enum(~w(report canvas file)), "min" => int()})
 
   defp task(detail) do
     base = %{

@@ -116,6 +116,10 @@ defmodule Platform.RepoLookupBoundaryTest do
      "task 01a2a5fc stage 1: `get/2` checks a timed job's id and `agent_for/2` an agent's id (both can come from a tool argument or a LiveView param) with Platform.UUID.valid?/1 before their `Repo.one`; a malformed id answers `:not_found`. Pinned by agent_jobs/jobs_test.exs \"a runtime's own Scope is not a person's, and no actor is nobody\""},
     {"platform/agent_jobs/runs.ex", :platform_uuid_guard, "-", 1, :must_cast,
      "task 01a2a5fc stage 1: `with_run/2` checks the run id of `start/2` and `finish/4` (a tool argument from stage 2 on) before any query; a malformed id answers `{:error, :not_found}`"},
+    {"platform/agent_jobs/artifacts.ex", :platform_uuid_guard, "-", 3, :must_cast,
+     "task 01a2a5fc stage 2: the artifact ids an agent names in `timed_job_run_finish` are checked with Platform.UUID.valid?/1 before each lookup (a project file, a canvas, an attachment); a malformed id is an artifact that was not found. Pinned by agent_jobs/check_test.exs \"one that isn't there, or that the agent may not read, was not found\""},
+    {"platform/federation/agent_job_tools.ex", :platform_uuid_guard, "-", 1, :must_cast,
+     "task 01a2a5fc stage 2: `own_run/2` checks the run_id of `timed_job_run_start` and `timed_job_run_finish` before its query; a malformed id answers `:not_found`. Pinned by agent_jobs/tools_test.exs \"another agent can't start or finish a run\""},
     {"platform/rollup/ledger.ex", :platform_uuid_guard, "-", 1, :must_cast,
      "task 01a23287 stage 3: `export/1` casts a batch id (an operator argument, and a download route param from stage 5 on) with Platform.UUID.cast/1 before `Repo.get(SentBatch)`; a malformed id is `{:error, :not_found}`"},
     {"platform/rollup/ledger.ex", :get, "SentBatch", 1, :must_cast,
@@ -1475,8 +1479,16 @@ defmodule Platform.RepoLookupBoundaryTest do
     "platform/agent_jobs.ex" => 4,
     # Task 01a2a5fc stage 1: a sum with no id lookup; a job locked and re-read
     # by an id a query selected; a run's job id and the run itself, both behind
-    # the guard above.
-    "platform/agent_jobs/runs.ex" => 5,
+    # the guard above. Stage 2 adds the latest report of a job whose id
+    # comes from a row.
+    "platform/agent_jobs/runs.ex" => 6,
+    # Task 01a2a5fc stage 2: agent, job, runtime and message ids read off a
+    # loaded %Run{} or %AgentRuntime{}; `agent_job_tools.ex` also reads a run
+    # by an argument, behind the guard above.
+    "platform/agent_jobs/cause.ex" => 1,
+    "platform/agent_jobs/dispatch.ex" => 1,
+    "platform/agent_jobs/report.ex" => 3,
+    "platform/federation/agent_job_tools.ex" => 2,
     # `lock_runtime/1` pins `r.id == ^runtime_pk` with `Agent.runtime_id`, the
     # :binary_id FK on a loaded `%Agent{}` (FOR UPDATE in transfer_owner/4), written
     # by the runtime insert; never a boundary value.

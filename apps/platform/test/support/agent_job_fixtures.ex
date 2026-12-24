@@ -12,6 +12,12 @@ defmodule Platform.AgentJobFixtures do
     owner = person!("member")
     agent = agent!(attrs)
     runtime = Platform.RuntimeProfileFixtures.runtime!(owner.id, ["space"], %{agent_id: agent.id})
+
+    agent =
+      agent
+      |> Ecto.Changeset.change(runtime_type: "external", runtime_id: runtime.id)
+      |> Repo.update!()
+
     space = channel!()
     join!(space, agent)
     %{agent: agent, owner: owner, scope: Scope.for_user(owner), runtime: runtime, space: space}
@@ -52,6 +58,22 @@ defmodule Platform.AgentJobFixtures do
       Map.new(attrs)
     )
   end
+
+  @doc "The agent's runtime is connected, until the test ends."
+  def online!(%{runtime: runtime}) do
+    :ok = Platform.Federation.RuntimePresence.track(runtime.runtime_id)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Platform.Federation.RuntimePresence.untrack(runtime.runtime_id)
+    end)
+  end
+
+  def offline!(%{runtime: runtime}),
+    do: Platform.Federation.RuntimePresence.untrack(runtime.runtime_id)
+
+  @doc "What a tool call of the agent's runtime carries."
+  def tool_context(%{agent: agent, runtime: runtime}),
+    do: %{agent_id: agent.id, runtime_id: runtime.runtime_id}
 
   def job!(%{agent: agent, space: space}, attrs, now) do
     {:ok, job} =

@@ -137,6 +137,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   require Logger
 
+  alias Platform.AgentJobs
   alias Platform.Chat.ReplyFailure
   alias Platform.Hosting.{AgentGuard, AgentUsage, UsageNotices}
   alias Platform.Hosting.AgentUsage.{Gateway, RelayKey}
@@ -399,6 +400,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
     scope = refusal_scope(conn)
     details = fn -> Map.merge(notice_details(code), extra) end
     told = ReplyFailure.notify_refused(agent.id, cause, details, scope)
+    AgentJobs.Runs.model_refused(agent.id)
 
     Logger.info(
       "[agent_llm_relay] refused #{code} agent=#{agent.id} carried=#{carried_count(scope)} " <>
@@ -422,6 +424,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
         {:error, _reason, conn} -> put_private(conn, @carried, [])
       end
 
+    AgentJobs.Runs.model_refused(agent.id)
     code = code || :gateway_provider_unavailable
     Logger.info("[agent_llm_relay] waiting agent=#{agent.id} code=#{code}")
 

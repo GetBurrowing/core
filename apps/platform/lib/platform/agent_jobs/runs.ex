@@ -22,21 +22,28 @@ defmodule Platform.AgentJobs.Runs do
 
   A `due` run past `start_by` is `missed`. A `running` run past `finish_by`
   is `failed` (`no_result`). The deadline is what notices a run that produced
-  nothing; a process exit or the end of a turn says nothing about it.
+  nothing; a process exit or the end of a turn says nothing about it. Why is
+  read at that moment (`Platform.AgentJobs.Cause`): it is the `cause` of a
+  missed run, and `core_check["reason"]` of a run without a result.
 
   ## Which run has a report
 
   Every run is recorded, but a job that misses every run raises one alert,
   not one per run:
 
-    * a missed run less than 20 hours after the job's last missed report is
-      `held`: recorded, its report waits;
-    * the next run that ends passed, failed or empty, or the first missed run
-      at least 20 hours after that report, has a report again. It takes over
-      every held run (`carried`, with its message id) and `missed_before`
-      says how many. 20 hours and not 24, so that a daily job reports every
-      missed run, also on a 23-hour day;
-    * pausing the job drops what is held.
+    * a missed run is `held` (recorded, its report waits) when the job's
+      LATEST report is itself about a missed run and less than 20 hours old.
+      Once a run has ended any other way, the next missed one reports at once;
+    * a run missed because the one before it was still going is held within 20
+      hours of ANY report about a missed run: the agent is working, and the
+      report of the run in progress comes anyway;
+    * the next run that has a report takes over every held run (`carried`,
+      with its message id) and `missed_before` says how many. 20 hours and not
+      24, so that a daily job reports every missed run, also on a 23-hour day;
+    * a missed run that pauses the job, or makes it wait, is never held:
+      `agent_paused`, `space_unavailable`, `unknown_time_zone`,
+      `bad_schedule`. It takes the held runs with it before the pause;
+    * when somebody pauses the job, what is held is dropped.
 
   The state is written by the same update that ends the run, with the job row
   locked. The reporter posts ended runs whose report is `due`, so a mark
@@ -49,15 +56,17 @@ defmodule Platform.AgentJobs.Runs do
   offline must not switch a job off. Runs from before the last pause don't
   count.
 
-  Causes written here: `core_down`, `previous_run_going`, `agent_paused`,
-  `no_result`, `job_paused`, and `not_known` for a run nobody started, unless
-  the caller of `expire/2` knows better.
+  Two more pauses record the due time that came up as a missed run, which
+  tells the space: the agent can no longer post there (`give_up/3`), and a
+  schedule or time zone that is no longer valid.
   """
 
   import Ecto.Query
 
+  require Logger
+
   alias Platform.Agents.Agent
-  alias Platform.AgentJobs.{Job, Run, Schedule}
+  alias Platform.AgentJobs.{Cause, Job, Run, Schedule}
   alias Platform.Repo
   alias Platform.Types.UUIDv7
 
@@ -70,14 +79,19 @@ defmodule Platform.AgentJobs.Runs do
   @late_after_s 90
   @report_again_after_s 20 * 60 * 60
   @failures_to_pause 5
+  @page 100
+  @never_held ~w(agent_paused space_unavailable unknown_time_zone bad_schedule)
 
   # ── What a tick reads ─────────────────────────────────────────────────
 
-  @doc "Ids of the jobs whose next due time has come, longest waiting first."
-  @spec due_job_ids(DateTime.t(), pos_integer()) :: [binary()]
-  def due_job_ids(%DateTime{} = now, limit) do
+  @doc """
+  Ids of the jobs whose next due time has come, longest waiting first.
+  `except`: jobs that failed a moment ago and must not hold up the others.
+  """
+  @spec due_job_ids(DateTime.t(), pos_integer(), [binary()]) :: [binary()]
+  def due_job_ids(%DateTime{} = now, limit, except \\ []) do
     from(j in Job,
-      where: j.status == "on" and j.next_due_at <= ^now,
+      where: j.status == "on" and j.next_due_at <= ^now and j.id not in ^except,
       order_by: [asc: j.next_due_at, asc: j.id],
       limit: ^limit,
       select: j.id
@@ -85,27 +99,35 @@ defmodule Platform.AgentJobs.Runs do
     |> Repo.all()
   end
 
-  @doc "Runs nobody has started yet, whose start window is open."
-  @spec waiting(DateTime.t(), pos_integer()) :: [Run.t()]
-  def waiting(%DateTime{} = now, limit) do
+  @doc """
+  Runs nobody has started yet, whose start window is open, of jobs that are
+  on. By id, at most `limit` after `after_id`: many of them can wait for an
+  agent that is away, so a caller pages on instead of taking the first ones
+  again.
+  """
+  @spec waiting(DateTime.t(), binary() | nil, pos_integer()) :: [Run.t()]
+  def waiting(%DateTime{} = now, after_id, limit) do
     from(r in Run,
-      where: r.status == "due" and r.start_by > ^now,
-      order_by: [asc: r.due_at, asc: r.id],
-      limit: ^limit
+      join: j in Job,
+      on: j.id == r.job_id and j.status == "on",
+      where: r.status == "due" and r.start_by > ^now
     )
-    |> Repo.all()
+    |> page(after_id, limit)
   end
 
-  @doc "Ended runs whose own report is still to be posted. A held run is not one."
-  @spec unreported(pos_integer()) :: [Run.t()]
-  def unreported(limit) do
-    from(r in Run,
-      where: r.report_state == "due",
-      order_by: [asc: r.finished_at, asc: r.id],
-      limit: ^limit
-    )
-    |> Repo.all()
-  end
+  @doc """
+  Ended runs whose own report is still to be posted, paged like `waiting/3`.
+  A held run is not one.
+  """
+  @spec unreported(binary() | nil, pos_integer()) :: [Run.t()]
+  def unreported(after_id, limit),
+    do: page(from(r in Run, where: r.report_state == "due"), after_id, limit)
+
+  defp page(query, nil, limit),
+    do: Repo.all(from(r in query, order_by: [asc: r.id], limit: ^limit))
+
+  defp page(query, after_id, limit),
+    do: page(from(r in query, where: r.id > ^after_id), nil, limit)
 
   @doc "The newest runs of a job."
   @spec list(binary(), pos_integer()) :: [Run.t()]
@@ -121,7 +143,7 @@ defmodule Platform.AgentJobs.Runs do
   Returns the run it wrote for the newest due time, or `:none` when there was
   nothing to do or another caller was first.
   """
-  @spec claim(binary(), DateTime.t()) :: {:ok, Run.t()} | :none | {:paused, String.t()}
+  @spec claim(binary(), DateTime.t()) :: {:ok, Run.t()} | :none
   def claim(job_id, %DateTime{} = now) do
     in_transaction(fn ->
       with %Job{} = job <- due_job(lock_job(job_id), now),
@@ -170,9 +192,16 @@ defmodule Platform.AgentJobs.Runs do
       prune(job.id)
       result
     else
-      {:error, :unknown_time_zone} -> pause_for(job, "unknown_time_zone", now)
-      {:error, _reason} -> pause_for(job, "bad_schedule", now)
+      {:error, :unknown_time_zone} -> invalid(job, "unknown_time_zone", now)
+      {:error, _reason} -> invalid(job, "bad_schedule", now)
     end
+  end
+
+  # The due time that came up is the last one this job can name.
+  defp invalid(job, cause, now) do
+    result = insert(job, job.next_due_at, "missed", cause, now)
+    pause(job, cause, now)
+    result
   end
 
   defp insert_newest(job, due_at, now) do
@@ -211,7 +240,7 @@ defmodule Platform.AgentJobs.Runs do
   end
 
   defp insert(job, due_at, status, cause, now) do
-    report = if status in @ended, do: report(job, status, now), else: %{}
+    report = if status in @ended, do: report(job, status, cause, now), else: %{}
     row = job |> row(due_at, status, cause, now) |> Map.merge(report)
 
     case Repo.insert_all(Run, [row],
@@ -253,15 +282,66 @@ defmodule Platform.AgentJobs.Runs do
 
   # ── A run's way to its end ────────────────────────────────────────────
 
-  @doc "Notes that the agent was told about a run that is still `due`."
-  @spec sent(binary(), DateTime.t()) :: :ok | {:error, :not_due}
-  def sent(run_id, %DateTime{} = now) do
-    from(r in Run, where: r.id == ^run_id and r.status == "due")
-    |> Repo.update_all(set: [sent_at: now, updated_at: now], inc: [send_count: 1])
-    |> case do
-      {1, _} -> :ok
-      _ -> {:error, :not_due}
-    end
+  @doc """
+  Takes the next send of a run that is still `due`: true for the one caller
+  whose `run` holds the current `send_count`.
+  """
+  @spec sent(Run.t(), DateTime.t()) :: boolean()
+  def sent(%Run{} = run, %DateTime{} = now) do
+    {n, _} =
+      from(r in Run,
+        where: r.id == ^run.id and r.status == "due" and r.send_count == ^run.send_count
+      )
+      |> Repo.update_all(set: [sent_at: now, updated_at: now], inc: [send_count: 1])
+
+    n == 1
+  end
+
+  @doc """
+  Notes on the open runs of `agent_id` that a model call was refused, so that
+  a run it leads nowhere can say so (`Platform.AgentJobs.Cause`). One row
+  change per run, however often the call is tried. Never raises: a refusal
+  must be answered whether or not this is noted.
+  """
+  @spec model_refused(binary()) :: :ok
+  def model_refused(agent_id) do
+    from(r in Run,
+      where: r.agent_id == ^agent_id and r.status in ^@open and is_nil(r.core_check)
+    )
+    |> Repo.update_all(set: [core_check: %{"model_refused" => true}])
+
+    :ok
+  rescue
+    error ->
+      Logger.warning("[AgentJobs] model_refused #{agent_id}: " <> Exception.message(error))
+      :ok
+  end
+
+  @doc "Moves the open run of a job to `space_id`, when the job moves there."
+  @spec move_open(binary(), binary()) :: :ok
+  def move_open(job_id, space_id) do
+    from(r in Run, where: r.job_id == ^job_id and r.status in ^@open)
+    |> Repo.update_all(set: [space_id: space_id])
+
+    :ok
+  end
+
+  @doc """
+  The agent can't work in the space any more (`space_unavailable`): a run that
+  is still `due` ends as missed, which is always reported, and the job pauses.
+  """
+  @spec give_up(binary(), String.t(), DateTime.t()) :: {:ok, Run.t()} | {:error, atom()}
+  def give_up(run_id, cause, %DateTime{} = now) when cause in @never_held do
+    with_run(run_id, fn job, run ->
+      with "due" <- run.status,
+           "on" <- job.status,
+           {:ok, ended} <- end_run(job, run, "missed", [cause: cause], now) do
+        pause(job, cause, now)
+        {:ok, ended}
+      else
+        _ -> {:error, :ended}
+      end
+    end)
   end
 
   @doc """
@@ -319,32 +399,54 @@ defmodule Platform.AgentJobs.Runs do
           {:error, :too_late}
 
         true ->
-          attrs = Map.take(attrs, [:cause, :summary, :artifacts, :agent_check, :core_check])
+          attrs =
+            Map.merge(
+              %{cause: nil, core_check: nil},
+              Map.take(attrs, [:cause, :summary, :artifacts, :agent_check, :core_check])
+            )
+
           end_run(job, run, status, Map.to_list(attrs), now)
       end
     end)
   end
 
   @doc """
-  Ends every run past its deadline and returns them. Option `:cause`: a
-  function from a run nobody started to why it was missed.
+  Ends every run past its deadline and returns them. One that can't be ended
+  is logged and doesn't stop the others.
   """
-  @spec expire(DateTime.t(), keyword()) :: [Run.t()]
-  def expire(%DateTime{} = now, opts \\ []) do
-    from(r in overdue(now), order_by: [asc: r.due_at, asc: r.id], limit: 500, select: r.id)
-    |> Repo.all()
-    |> Enum.flat_map(fn run_id ->
-      case with_run(run_id, &expire_run(&1, &2, now, opts)) do
-        {:ok, run} -> [run]
-        _ -> []
-      end
-    end)
+  @spec expire(DateTime.t()) :: [Run.t()]
+  def expire(%DateTime{} = now), do: expire(now, nil)
+
+  defp expire(now, after_id) do
+    case page(overdue(now), after_id, @page) do
+      [] ->
+        []
+
+      runs ->
+        ended =
+          Enum.flat_map(runs, fn run ->
+            case expire_one(run.id, now) do
+              {:ok, ended} -> [ended]
+              _ -> []
+            end
+          end)
+
+        ended ++ expire(now, List.last(runs).id)
+    end
+  end
+
+  defp expire_one(run_id, now) do
+    with_run(run_id, &expire_run(&1, &2, now))
+  rescue
+    error ->
+      Logger.warning("[AgentJobs] ending run #{run_id}: " <> Exception.message(error))
+      :error
   end
 
   defp close_overdue(job, now) do
     from(r in overdue(now), where: r.job_id == ^job.id, order_by: [asc: r.due_at])
     |> Repo.all()
-    |> Enum.each(&expire_run(read_job(job.id), &1, now, []))
+    |> Enum.each(&expire_run(read_job(job.id), &1, now))
   end
 
   defp overdue(now) do
@@ -355,32 +457,33 @@ defmodule Platform.AgentJobs.Runs do
     )
   end
 
-  defp expire_run(job, %Run{status: "due"} = run, now, opts) do
-    cause = Keyword.get(opts, :cause, fn _run -> "not_known" end)
-
+  defp expire_run(job, %Run{status: "due"} = run, now) do
     cond do
       DateTime.compare(now, run.start_by) == :lt -> {:error, :not_overdue}
       job.status == "paused" -> end_run(job, run, "missed", [cause: "job_paused"], now)
-      true -> end_run(job, run, "missed", [cause: cause.(run)], now)
+      true -> end_run(job, run, "missed", [cause: Cause.of(run), core_check: nil], now)
     end
   end
 
-  defp expire_run(job, %Run{status: "running"} = run, now, _opts) do
-    if DateTime.compare(now, run.finish_by) == :lt,
-      do: {:error, :not_overdue},
-      else: end_run(job, run, "failed", [cause: "no_result"], now)
+  defp expire_run(job, %Run{status: "running"} = run, now) do
+    if DateTime.compare(now, run.finish_by) == :lt do
+      {:error, :not_overdue}
+    else
+      core_check = %{"passed" => false, "reason" => Cause.of(run)}
+      end_run(job, run, "failed", [cause: "no_result", core_check: core_check], now)
+    end
   end
 
-  defp expire_run(_job, _run, _now, _opts), do: {:error, :ended}
+  defp expire_run(_job, _run, _now), do: {:error, :ended}
 
   # The one way a stored run ends. The job row is locked.
   defp end_run(job, run, status, attrs, now) do
-    report = report(job, status, now)
+    report = report(job, status, attrs[:cause], now)
     set = attrs ++ Map.to_list(report) ++ [status: status, finished_at: now, updated_at: now]
 
     with {:ok, ended} <- change(run, run.status, set) do
       carry_held(ended)
-      pause_after_failures(job, ended, now)
+      ended = pause_after_failures(job, ended, now)
       prune(job.id)
       {:ok, ended}
     end
@@ -397,10 +500,10 @@ defmodule Platform.AgentJobs.Runs do
 
   # ── Reports ───────────────────────────────────────────────────────────
 
-  defp report(%Job{status: "paused"}, "missed", _now), do: %{report_state: "dropped"}
+  defp report(%Job{status: "paused"}, "missed", _cause, _now), do: %{report_state: "dropped"}
 
-  defp report(job, status, now) do
-    if status == "missed" and missed_reported_recently?(job.id, now) do
+  defp report(job, status, cause, now) do
+    if status == "missed" and cause not in @never_held and held_back?(job.id, cause, now) do
       %{report_state: "held"}
     else
       %{
@@ -411,15 +514,24 @@ defmodule Platform.AgentJobs.Runs do
     end
   end
 
-  defp missed_reported_recently?(job_id, now) do
-    since = DateTime.add(now, -@report_again_after_s, :second)
+  defp held_back?(job_id, cause, now) do
+    reports =
+      from(r in Run,
+        where: r.job_id == ^job_id and r.report_state in ["due", "posted"],
+        order_by: [desc: r.finished_at, desc: r.due_at],
+        limit: 1,
+        select: {r.status, r.finished_at}
+      )
 
-    from(r in Run,
-      where:
-        r.job_id == ^job_id and r.status == "missed" and r.report_state in ["due", "posted"] and
-          r.finished_at > ^since
-    )
-    |> Repo.exists?()
+    reports =
+      if cause == "previous_run_going",
+        do: from(r in reports, where: r.status == "missed"),
+        else: reports
+
+    case Repo.one(reports) do
+      {"missed", at} -> DateTime.diff(now, at) < @report_again_after_s
+      _ -> false
+    end
   end
 
   defp held(job_id), do: from(r in Run, where: r.job_id == ^job_id and r.report_state == "held")
@@ -493,12 +605,8 @@ defmodule Platform.AgentJobs.Runs do
     :ok
   end
 
-  defp pause_for(job, reason, now) do
-    pause(job, reason, now)
-    {:paused, reason}
-  end
-
-  defp pause_after_failures(%Job{status: "on"} = job, %Run{status: status}, now)
+  # The run that pauses its job says so, for as long as it is kept.
+  defp pause_after_failures(%Job{status: "on"} = job, %Run{status: status} = run, now)
        when status in ["failed", "empty"] do
     started = from(r in Run, where: r.job_id == ^job.id and not is_nil(r.started_at))
 
@@ -514,12 +622,17 @@ defmodule Platform.AgentJobs.Runs do
       )
       |> Repo.all()
 
-    if length(last) == @failures_to_pause and Enum.all?(last, &(&1 in ["failed", "empty"])),
-      do: pause(job, "five_failures", now),
-      else: :ok
+    if length(last) == @failures_to_pause and Enum.all?(last, &(&1 in ["failed", "empty"])) do
+      pause(job, "five_failures", now)
+      core_check = Map.put(run.core_check || %{}, "paused_job", "five_failures")
+      {:ok, run} = change(run, status, core_check: core_check)
+      run
+    else
+      run
+    end
   end
 
-  defp pause_after_failures(_job, _run, _now), do: :ok
+  defp pause_after_failures(_job, run, _now), do: run
 
   # ── Shared ────────────────────────────────────────────────────────────
 

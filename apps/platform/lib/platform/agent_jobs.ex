@@ -10,6 +10,10 @@ defmodule Platform.AgentJobs do
     * `Platform.AgentJobs.Schedule`: when a job is due.
     * `Platform.AgentJobs.Runs`: one row per due time, and its way to an end.
     * `Platform.AgentJobs.Ticker`: looks every 30 seconds.
+    * `Platform.AgentJobs.Dispatch`: wakes the agent for a due run.
+    * `Platform.AgentJobs.Check`: whether a run passed.
+    * `Platform.AgentJobs.Report`: posts one report per run.
+    * `Platform.Federation.AgentJobTools`: the agent's tools.
 
   A job belongs to the AGENT, not to its runtime. Another harness, machine or
   login leaves it as it is. Deleting the agent deletes its jobs and their
@@ -28,6 +32,16 @@ defmodule Platform.AgentJobs do
   a job; 96 runs in any 24 hours over all jobs of an agent that are on,
   counted from their real times over the next 7 days. Every refusal is
   `{:error, {code, sentence}}` and the sentence names the limit.
+
+  ## What a job can cost
+
+  There is no spending rule here. `Platform.Hosting.AgentGuard` pauses an
+  agent above 5 credits in 10 minutes or 60 model calls in a minute, and only
+  an admin resumes it; the monthly limit at the gateway is the outer bound.
+  A job can't run every minute, and one that keeps failing pauses after five
+  started runs, so it costs at most five runs. Without these two limits a job
+  could wake its agent 1,440 times a day with only the guard to hold it: up to
+  720 credits a day for an agent that stays just under it.
   """
 
   import Ecto.Query
@@ -127,6 +141,7 @@ defmodule Platform.AgentJobs do
                else: {:ok, job.next_due_at}
              ) do
         next = if job.status == "on", do: next
+        if changed?.(:space_id), do: Runs.move_open(job.id, wanted.space_id)
 
         changeset
         |> Ecto.Changeset.put_change(:next_due_at, next)
@@ -205,6 +220,10 @@ defmodule Platform.AgentJobs do
 
   # ── Space ─────────────────────────────────────────────────────────────
 
+  @doc "Whether `agent` can still work and write in `space_id`."
+  @spec space_open?(Agent.t(), binary() | nil) :: boolean()
+  def space_open?(%Agent{} = agent, space_id), do: space_ok(agent, space_id) == :ok
+
   defp space_ok(agent, space_id) do
     space = if space_id, do: Chat.get_space(space_id)
 
@@ -212,8 +231,10 @@ defmodule Platform.AgentJobs do
       not match?(%Space{}, space) or not reachable?(agent, space) ->
         {:error, {:space_not_found, "The agent can't reach that space."}}
 
-      space.kind not in ["channel", "dm"] ->
-        {:error, {:space_kind, "A timed job reports in a channel or a DM, not in this space."}}
+      space.kind not in ["channel", "dm", "group"] ->
+        {:error,
+         {:space_kind,
+          "A timed job reports in a channel, a group chat or a DM, not in this space."}}
 
       space.archived_at != nil or space.deletion_scheduled_at != nil ->
         {:error, {:space_archived, "That space is archived."}}
@@ -226,8 +247,8 @@ defmodule Platform.AgentJobs do
     end
   end
 
-  # A DM has no org; who is in it is what decides there.
-  defp reachable?(_agent, %Space{kind: "dm", org_id: nil}), do: true
+  # A DM or a group chat has no org; who is in it is what decides there.
+  defp reachable?(_agent, %Space{kind: kind, org_id: nil}) when kind in ["dm", "group"], do: true
   defp reachable?(agent, space), do: Chat.agent_org_admissible?(agent.org_id, space.org_id)
 
   defp writer?(agent, space) do

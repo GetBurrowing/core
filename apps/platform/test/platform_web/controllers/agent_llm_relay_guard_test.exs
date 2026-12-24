@@ -440,6 +440,36 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
     end
   end
 
+  test "a refused call, by the gateway or by core, is noted on the agent's open timed job run", %{
+    owner: owner
+  } do
+    for route <- routes(owner) do
+      ctx = %{agent: route.agent, space: Platform.AgentJobFixtures.channel!()}
+      Platform.AgentJobFixtures.join!(ctx.space, ctx.agent)
+      job = Platform.AgentJobFixtures.job!(ctx, %{}, DateTime.utc_now())
+      {:ok, run} = Platform.AgentJobs.Runs.claim(job.id, job.next_due_at)
+      noted = fn -> Repo.reload!(run).core_check end
+      forget = fn -> Repo.update_all(Platform.AgentJobs.Run, set: [core_check: nil]) end
+
+      gateway_works()
+      assert call(route).status == 200
+      assert noted.() == nil
+
+      gateway_answers(error(402, "out_of_credits"))
+      call(route)
+      assert noted.() == %{"model_refused" => true}
+
+      # The 402 was the first of the five.
+      assert gateway_calls() == 2
+      guard!(max_failed: 5)
+      fail_calls(route, 4, error(500, "internal"))
+      forget.()
+      assert_waiting_answer(route, call(route))
+      assert noted.() == %{"model_refused" => true}
+      guard!()
+    end
+  end
+
   test "a waiting agent: each person reads one line, and no gateway call is made", %{
     owner: owner
   } do
