@@ -55,8 +55,8 @@ defmodule Platform.Meetings.ServiceStateConnectionTest do
   end
 
   # Somebody else has the one connection; `ask` makes the process wait for it; then
-  # the connection is gone.
-  defp lose_connection!(owner, pid, ask) do
+  # the connection is gone. `meanwhile` runs before the process learns of it.
+  defp lose_connection!(owner, pid, ask, meanwhile \\ fn -> :ok end) do
     test = self()
 
     spawn(fn ->
@@ -79,7 +79,10 @@ defmodule Platform.Meetings.ServiceStateConnectionTest do
         5_000
       )
 
+      :erlang.suspend_process(pid)
       Sandbox.stop_owner(owner)
+      meanwhile.()
+      :erlang.resume_process(pid)
       _ = :sys.get_state(ServiceState)
     end)
   end
@@ -100,6 +103,25 @@ defmodule Platform.Meetings.ServiceStateConnectionTest do
     GatewayRoute.broadcast()
     _ = :sys.get_state(pid)
     assert ServiceState.get(room.id).transcription.tier == :normal
+  end
+
+  # Mutants: the refusal and the route in two reads; the refusal alone -> red.
+  test "a lost read isn't the end of a refusal, though the next read works", %{
+    room: room,
+    pid: pid
+  } do
+    owner = connect!()
+    refused!(room)
+
+    lose_connection!(owner, pid, fn -> send(pid, :hosting_entitlement) end, fn ->
+      _owner = connect!()
+      link!()
+      GatewayRoute.record_refusal(:out_of_credits, %{})
+      GatewayRoute.reset_cache()
+    end)
+
+    assert Process.whereis(ServiceState) == pid
+    assert ServiceState.get(room.id).transcription.reason == :out_of_credits
   end
 
   defp ask("a piece that came through", _other, _pid), do: ServiceState.stt_recovered()
