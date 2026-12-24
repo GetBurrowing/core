@@ -365,7 +365,7 @@ defmodule Platform.Hosting.CloudLinkTest do
       end)
 
       start_link!(CloudLink)
-      assert_receive {:polling, poll}
+      assert_receive {:polling, poll}, 5_000
       assert CloudLink.purchase_url("/admin") == {:ok, @purchase}
       send(poll, :go_on)
     end

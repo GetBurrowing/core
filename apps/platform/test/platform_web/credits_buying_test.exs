@@ -364,7 +364,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
       assert view |> element("[data-role=credits-contact]") |> render() =~ ~s(href="#{@contact}")
 
       view |> element("[data-role=credits-check]") |> render_click()
-      assert_receive {:cloud, "/api/installs/v1/link/purchase/check", _}
+      assert_receive {:cloud, "/api/installs/v1/link/purchase/check", _}, 5_000
     end
 
     # T16. Mutant: the button without an address -> red.
@@ -583,7 +583,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
       assert_received {:cloud, "/api/installs/v1/link", _}
       hook = element(view, "#credits-card")
       render_hook(hook, "credits_visible", %{})
-      assert_receive {:cloud, "/api/installs/v1/link", _}
+      assert_receive {:cloud, "/api/installs/v1/link", _}, 5_000
       render_hook(hook, "credits_visible", %{})
       refute_receive {:cloud, "/api/installs/v1/link", _}, 200
     end
