@@ -18,6 +18,7 @@ defmodule Platform.CodeMode.RuntimeFullOccupancyTest do
   alias Platform.CodeMode.Limits
   alias Platform.CodeMode.Permits
   alias Platform.CodeMode.Runtime
+  alias Platform.CodeModeFixtures
 
   @wall_ms 1_000
   # Runtime's @timeout_grace_ms.
@@ -29,21 +30,22 @@ defmodule Platform.CodeMode.RuntimeFullOccupancyTest do
   # is finite so that a red run gives the workers back within seconds.
   @fuel_per_ms 100_000_000
   # How long a guest that was not interrupted may take to burn that fuel.
-  @drain_ms 60_000
+  @drain_ms 45_000
 
   setup do
     {:ok, _} = Runtime.compiled()
-    assert await_free_gate(@drain_ms), "guests from an earlier test hold #{inspect_gate()}"
+    CodeModeFixtures.await_free_permits!()
 
     previous = Application.get_env(:platform, Permits)
     workers = Permits.native_workers()
     restart_gate(Keyword.put(previous || [], :size, workers))
 
     on_exit(fn ->
-      free? = await_free_gate(@drain_ms)
-      held = inspect_gate()
-      restart_gate(previous)
-      assert free?, "guests still held permits #{@drain_ms} ms after the test: #{held}"
+      try do
+        CodeModeFixtures.await_free_permits!()
+      after
+        restart_gate(previous)
+      end
     end)
 
     %{workers: workers}
@@ -124,14 +126,5 @@ defmodule Platform.CodeMode.RuntimeFullOccupancyTest do
     {:ok, _pid} = Supervisor.restart_child(Platform.Supervisor, Permits)
   end
 
-  defp await_free_gate(ms) do
-    cond do
-      match?(%{held: 0, waiting: 0}, Permits.status()) -> true
-      ms <= 0 -> false
-      true -> Process.sleep(20) && await_free_gate(ms - 20)
-    end
-  end
-
-  defp inspect_gate, do: inspect(Permits.status())
   defp now, do: System.monotonic_time(:millisecond)
 end
