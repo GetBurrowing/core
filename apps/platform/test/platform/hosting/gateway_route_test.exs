@@ -297,7 +297,7 @@ defmodule Platform.Hosting.GatewayRouteTest do
       refute_received :hosting_entitlement
     end
 
-    # Task 01a29583 stage 5. Mutant: the refusal stays -> red.
+    # Mutant: the refusal stays -> red.
     test "credits just bought end a refusal for having none, and only that" do
       told(purchase("confirming"))
 
