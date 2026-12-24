@@ -199,8 +199,6 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
       |> assign(:owner_stop?, match?(%{limit: "dictation"}, Map.get(assigns.panel, :refusal)))
       |> assign(:strap, Copy.strap(balance || :unavailable))
       |> assign(:at_ceiling?, Copy.at_ceiling?(balance || :unavailable))
-      # An unpaid invoice is settled first: nothing to buy meanwhile.
-      |> assign(:buying, buying(assigns.buying, suspended?))
 
     ~H"""
     <section
@@ -368,9 +366,6 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
     </section>
     """
   end
-
-  defp buying(%{} = buying, true), do: %{buying | offer?: false}
-  defp buying(buying, _suspended?), do: buying
 
   defp calls(1), do: "1 call"
   defp calls(n), do: "#{UsageNotices.thousands(n)} calls"

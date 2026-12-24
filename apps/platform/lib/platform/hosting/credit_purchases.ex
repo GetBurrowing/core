@@ -13,10 +13,10 @@ defmodule Platform.Hosting.CreditPurchases do
   ## Where it is offered
 
   `offer_buy?/2` is the ONE question every buy or add link asks, on every
-  surface. It is false in the iPhone and Android apps, whose stores have rules
-  about buying, unless `config :platform, :credits_buy_in_phone_apps` is true,
-  and until the page has connected, because only then is it known where the page
-  runs. This decides what is shown, not what is allowed.
+  surface. It is false while the install is stopped over an unpaid invoice; in
+  the iPhone and Android apps, whose stores have rules about buying, unless
+  `config :platform, :credits_buy_in_phone_apps` is true; and until the page has
+  connected, because only then is it known where the page runs. This decides what is shown, not what is allowed.
 
   ## How far it has come
 
@@ -43,6 +43,7 @@ defmodule Platform.Hosting.CreditPurchases do
   @type view :: %{
           state: state(),
           credits_on?: boolean(),
+          suspended?: boolean(),
           support_contact: String.t() | nil,
           changes_in_ms: non_neg_integer() | nil
         }
@@ -57,16 +58,19 @@ defmodule Platform.Hosting.CreditPurchases do
   @doc """
   Whether to show `user` a link to buy or add credits. `store_app` is true in the
   iPhone and Android apps, false in a browser and the Mac app, nil until the
-  page has connected.
+  page has connected. Never while the install is stopped over an unpaid invoice,
+  which is settled first.
   """
   @spec offer_buy?(term(), boolean() | nil) :: boolean()
-  def offer_buy?(user, false), do: may_buy?(user)
+  def offer_buy?(user, store_app),
+    do: place?(store_app) and not view().suspended? and may_buy?(user)
 
-  def offer_buy?(user, true),
-    do:
-      Application.get_env(:platform, :credits_buy_in_phone_apps, false) == true and may_buy?(user)
+  defp place?(false), do: true
 
-  def offer_buy?(_user, _unknown), do: false
+  defp place?(true),
+    do: Application.get_env(:platform, :credits_buy_in_phone_apps, false) == true
+
+  defp place?(_unknown), do: false
 
   @doc """
   The latest purchase as a card shows it. `changes_in_ms`: when `:waiting`
@@ -80,6 +84,7 @@ defmodule Platform.Hosting.CreditPurchases do
     %{
       state: state,
       credits_on?: entitlement.agent_credits == true,
+      suspended?: entitlement[:ai_usage_suspended] == true,
       support_contact: entitlement[:support_contact],
       changes_in_ms: changes_in_ms
     }
