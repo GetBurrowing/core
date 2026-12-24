@@ -276,7 +276,12 @@ defmodule Platform.Meetings.ServiceState do
   back."), and its gap closes.
   """
   @spec stt_recovered() :: :ok | {:error, :unavailable}
-  def stt_recovered, do: call(:stt_recovered)
+  def stt_recovered do
+    if refused_rooms() == [], do: :ok, else: call(:stt_recovered)
+  rescue
+    # No table: the process isn't running.
+    ArgumentError -> {:error, :unavailable}
+  end
 
   @doc """
   The install's server transcription route went away while rooms were live
@@ -496,7 +501,7 @@ defmodule Platform.Meetings.ServiceState do
   end
 
   def handle_call(:stt_recovered, _from, state) do
-    refusal_over(DateTime.utc_now())
+    refusal_over(refused_rooms(), DateTime.utc_now())
     {:reply, :ok, state}
   rescue
     error ->
@@ -573,14 +578,24 @@ defmodule Platform.Meetings.ServiceState do
   # Another node may have written that. Without a stopped room nothing is read; a
   # room opened from now on is seeded from a fresh `Readiness`. A route that is gone
   # is `stt_route_gone/0`'s.
+  #
+  # A room stopped by the monthly transcription limit waits for the next piece that
+  # comes through: the record holds one refusal, and one of an agent may have taken
+  # its place and ended.
   def handle_info(:hosting_entitlement, state) do
     Readiness.Cache.clear()
 
-    if refused_rooms() != [] do
+    rooms =
+      Enum.reject(
+        refused_rooms(),
+        &match?({_id, %{transcription: %{refusal: %{limit: "dictation"}}}}, &1)
+      )
+
+    if rooms != [] do
       GatewayRoute.reset_cache()
 
       if GatewayRoute.last_refusal() == nil and match?({:gateway, _}, GatewayRoute.current()),
-        do: refusal_over(nil)
+        do: refusal_over(rooms, nil)
     end
 
     {:noreply, state}
@@ -600,12 +615,12 @@ defmodule Platform.Meetings.ServiceState do
         do: row
   end
 
-  # Every room stopped by a refusal goes back to normal and its gap closes.
+  # These rooms, stopped by a refusal, go back to normal and their gaps close.
   # `recovered_at` set says "Transcription is back.".
-  defp refusal_over(recovered_at) do
+  defp refusal_over(rooms, recovered_at) do
     now = DateTime.utc_now()
 
-    for {room_id, current} <- refused_rooms() do
+    for {room_id, current} <- rooms do
       case Meetings.get_room(room_id) do
         %Room{} = room -> close_gap(room, current.gap, now, nil)
         nil -> :ok
