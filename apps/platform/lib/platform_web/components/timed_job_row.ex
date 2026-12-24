@@ -6,8 +6,9 @@ defmodule PlatformWeb.Components.TimedJobRow do
 
   A system row, not a chat bubble (design canvas
   01a2a5fd-6448-7000-b299-3d058d3f1c8f): an outcome rail on the left, the
-  outcome as an icon AND a word, the job's name, when it was due and what
-  happened. The details open in the row for everybody who can read the space.
+  outcome as an icon AND a word, the job's name, whose job it is, when it was
+  due and what happened. The details open in the row for everybody who can read
+  the space.
 
   It is rendered from the run row. When that is gone (the agent was deleted,
   or the run is older than the ones core keeps), it is rendered from the
@@ -63,7 +64,7 @@ defmodule PlatformWeb.Components.TimedJobRow do
 
       <div class="mt-1 space-y-1 wrap-anywhere">
         <p :if={@view.due} data-role="timed-job-due">
-          {Words.ui(:due)} <span class="font-mono">{@view.due}</span> · {@view.sentence}
+          {@view.agent} · {Words.ui(:due)} <span class="font-mono">{@view.due}</span> · {@view.sentence}
         </p>
         <p :for={line <- @view.lines}>{line}</p>
         <p :if={@view.summary} data-role="timed-job-summary" class="whitespace-pre-line" phx-no-format>{@view.summary}</p>
@@ -137,6 +138,7 @@ defmodule PlatformWeb.Components.TimedJobRow do
     %{
       status: run.status,
       title: run.job_name,
+      agent: name,
       due: Words.date_time(run.due_at, job),
       sentence: Words.sentence(run, job, name),
       lines:
@@ -174,6 +176,7 @@ defmodule PlatformWeb.Components.TimedJobRow do
     %{
       status: status,
       title: String.replace_prefix(first, "#{Words.label(status)} · ", ""),
+      agent: nil,
       due: nil,
       sentence: nil,
       lines: Enum.map(rest, &without_links/1),

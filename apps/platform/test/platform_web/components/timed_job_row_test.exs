@@ -69,7 +69,7 @@ defmodule PlatformWeb.Components.TimedJobRowTest do
         html = row(msg)
         assert part(html, "timed-job-outcome") == word
         assert part(html, "timed-job-title") == "Nightly review"
-        assert part(html, "timed-job-due") =~ ~r/^Due \d+ Jan, 02:00 UTC · #{sentence}$/
+        assert part(html, "timed-job-due") =~ ~r/^Ada · Due \d+ Jan, 02:00 UTC · #{sentence}$/
         assert html =~ "border-l-#{colour}"
 
         assert [icon] =
@@ -99,6 +99,25 @@ defmodule PlatformWeb.Components.TimedJobRowTest do
     refute html =~ "Passed"
     assert part(html, "timed-job-outcome") == "Failed"
     assert text(html) =~ "Check report.pdf was not found."
+  end
+
+  test "an empty run says why before what the agent wrote", ctx do
+    artifact = %{
+      "kind" => "file",
+      "id" => Platform.Types.UUIDv7.generate(),
+      "name" => "report.txt",
+      "problem" => "empty"
+    }
+
+    msg = ended!(ctx, "empty", %{summary: "The file is ready.", artifacts: [artifact]})
+
+    # From the run, and from the message once the run is gone.
+    for render <- [fn -> row(msg) end, fn -> Repo.delete!(ctx.agent) && row(msg) end] do
+      text = render.() |> String.replace("><", "> <") |> text()
+
+      assert text =~
+               "Run finished without a result Reason: The file is empty. The file is ready."
+    end
   end
 
   test "missing values say Not recorded", ctx do
@@ -165,7 +184,7 @@ defmodule PlatformWeb.Components.TimedJobRowTest do
     {:ok, run} = Runs.claim(ctx.job.id, due(ctx))
     html = run |> posted!() |> row()
 
-    assert part(html, "timed-job-due") == "Due 12 Jan, 02:00 UTC · Run did not start"
+    assert part(html, "timed-job-due") == "Ada · Due 12 Jan, 02:00 UTC · Run did not start"
 
     assert html =~
              "This job is paused because its schedule or time zone is no longer valid. Ask Ada to set it up again."
@@ -180,9 +199,9 @@ defmodule PlatformWeb.Components.TimedJobRowTest do
     rows = for _ <- 1..3, do: ctx |> ended!("passed", %{summary: "x"}) |> row()
 
     assert Enum.map(rows, &part(&1, "timed-job-due")) == [
-             "Due 27 Mar, 02:00 CET · Finished at 02:14",
-             "Due 28 Mar, 03:00 CEST · Finished at 03:14",
-             "Due 29 Mar, 02:00 CEST · Finished at 02:14"
+             "Ada · Due 27 Mar, 02:00 CET · Finished at 02:14",
+             "Ada · Due 28 Mar, 03:00 CEST · Finished at 03:14",
+             "Ada · Due 29 Mar, 02:00 CEST · Finished at 02:14"
            ]
 
     assert Enum.at(rows, 2) |> find("details") |> LazyHTML.text() |> squish() =~
@@ -205,7 +224,7 @@ defmodule PlatformWeb.Components.TimedJobRowTest do
     assert part(html, "timed-job-title") == "Nightly review"
 
     for line <- [
-          "Due 12 Jan, 02:00 UTC · Finished at 02:14",
+          "Ada · Due 12 Jan, 02:00 UTC · Finished at 02:14",
           "Three findings.",
           "Output: Findings"
         ],

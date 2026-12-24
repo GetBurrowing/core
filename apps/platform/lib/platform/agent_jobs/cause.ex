@@ -7,8 +7,10 @@ defmodule Platform.AgentJobs.Cause do
       spending guard;
     * `agent_signed_out`, `agent_stopped`: what the agent host reports;
     * `agent_offline`: no connection to the agent's runtime;
-    * `model_unavailable`: core refused a model call of this agent while the
-      run was open (`Platform.AgentJobs.Runs.model_refused/1`);
+    * `model_unavailable`, `model_no_answer`: how the agent's last model call
+      in the run's own time ended (`Platform.AgentJobs.Runs.model_call/3`):
+      refused, for example for want of credits, or without an answer from the
+      AI service;
     * `not_known`: everything else. The usage limit of an owner's own
       subscription is one of these: core can't see it.
   """
@@ -50,7 +52,8 @@ defmodule Platform.AgentJobs.Cause do
       match?(%{state: state} when state in [:stopped, :crashed], host) -> "agent_stopped"
       told_to_stop?(runtime) -> "agent_stopped"
       not online?(runtime) -> "agent_offline"
-      match?(%{"model_refused" => true}, run.core_check) -> "model_unavailable"
+      match?(%{"model" => "refused"}, run.core_check) -> "model_unavailable"
+      match?(%{"model" => "no_answer"}, run.core_check) -> "model_no_answer"
       true -> "not_known"
     end
   end

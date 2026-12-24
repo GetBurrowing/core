@@ -400,7 +400,9 @@ defmodule PlatformWeb.AgentLlmRelayController do
     scope = refusal_scope(conn)
     details = fn -> Map.merge(notice_details(code), extra) end
     told = ReplyFailure.notify_refused(agent.id, cause, details, scope)
-    AgentJobs.Runs.model_refused(agent.id)
+    # An outage the gateway names, or an agent that waits after one, is no
+    # refusal on anybody's part.
+    note(agent, if(code == :gateway_provider_unavailable, do: :no_answer, else: :refused))
 
     Logger.info(
       "[agent_llm_relay] refused #{code} agent=#{agent.id} carried=#{carried_count(scope)} " <>
@@ -424,7 +426,6 @@ defmodule PlatformWeb.AgentLlmRelayController do
         {:error, _reason, conn} -> put_private(conn, @carried, [])
       end
 
-    AgentJobs.Runs.model_refused(agent.id)
     code = code || :gateway_provider_unavailable
     Logger.info("[agent_llm_relay] waiting agent=#{agent.id} code=#{code}")
 
@@ -534,7 +535,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
       raw_size: 0,
       start: %{},
       delta: %{},
-      responses: nil
+      responses: nil,
+      ended: false
     }
 
     into = fn {:data, data}, {req, resp} ->
@@ -548,6 +550,9 @@ defmodule PlatformWeb.AgentLlmRelayController do
         # `tap_line/2` has counted an SSE answer that cost something already.
         if sse?(resp), do: AgentGuard.failed(call), else: AgentGuard.counted(call)
         conn = finish_ok(state, resp)
+
+        answered? = state.ended or not sse?(resp)
+        note_end(agent, kind, if(answered?, do: :answered, else: :no_answer))
         _ = Gateway.impl().clear_refusal()
         if kind in [:messages, :responses], do: settle(agent, kind, state)
         UsageNotices.maybe_check()
@@ -564,6 +569,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
       # reported usage, `tap_line/2` has counted it already.
       {:error, _exception} ->
         AgentGuard.failed(call)
+        note_end(agent, kind, :no_answer)
         Logger.warning("[agent_llm_relay] gateway unreachable agent=#{agent.id}")
         unreachable(conn, kind)
     end
@@ -678,11 +684,12 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
       {:ok, %{"type" => "message_stop"}} ->
         AgentGuard.counted(state.call)
-        state
+        %{state | ended: true}
 
       # OpenAI Responses: usage only on the terminal event.
       {:ok, %{"type" => type} = event} when type in ["response.completed", "response.incomplete"] ->
         AgentGuard.counted(state.call)
+        state = %{state | ended: true}
 
         case event do
           %{"response" => %{"usage" => %{} = usage}} -> %{state | responses: usage}
@@ -755,6 +762,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
       dialect = if kind == :responses, do: :openai, else: :anthropic
       refuse(conn, agent, code, dialect, refusal_provider(body))
     else
+      if resp.status >= 500 or provider_error?(body), do: note_end(agent, kind, :no_answer)
       Logger.warning("[agent_llm_relay] gateway status=#{resp.status} agent=#{agent.id}")
 
       # Responses errors pass through for Codex as they are. The provider's
@@ -772,6 +780,17 @@ defmodule PlatformWeb.AgentLlmRelayController do
           )
     end
   end
+
+  # The provider's own failure, which the gateway passes on with any status.
+  defp provider_error?(body),
+    do: match?({:ok, %{"error" => %{"code" => "provider_error"}}}, Jason.decode(body))
+
+  # Counting tokens is not a model call: it says nothing about the model.
+  defp note_end(_agent, :count_tokens, _ended), do: :ok
+  defp note_end(agent, _kind, ended), do: note(agent, ended)
+
+  # For the agent's timed job runs: why one of them came to nothing.
+  defp note(agent, ended), do: AgentJobs.Runs.model_call(agent.id, ended, DateTime.utc_now())
 
   defp anthropic_error?(body) do
     match?({:ok, %{"type" => "error", "error" => %{"type" => _}}}, Jason.decode(body))

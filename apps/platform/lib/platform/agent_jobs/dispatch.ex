@@ -24,6 +24,14 @@ defmodule Platform.AgentJobs.Dispatch do
   sends once it is back, until `start_by`. At most three times: the first
   time, after the runtime reconnected since the last send, and once at half of
   the start window.
+
+  ## The run id comes first
+
+  A runtime drops a wake as a copy when it equals one of the last second or
+  two, and it compares only the first 50 characters of the prompt. Two jobs of
+  one agent due in the same minute differ in nothing else, so the whole run id
+  has to be in those 50 characters: put no text before it. The start of the id
+  is not enough, because ids made close together begin the same.
   """
 
   import Ecto.Query, only: [from: 2]
@@ -108,7 +116,7 @@ defmodule Platform.AgentJobs.Dispatch do
   @spec prompt(binary()) :: String.t()
   def prompt(run_id) do
     """
-    A timed job of yours is due. Its run_id is #{run_id}.
+    run_id #{run_id}: a timed job of yours is due.
 
     1. Call timed_job_run_start with this run_id first. It returns what to do, how the result is checked, and when you must be finished. If it refuses, stop: the run is over.
     2. Do the work in this turn and check the result.
