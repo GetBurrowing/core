@@ -746,6 +746,38 @@ defmodule Rig.Real do
       end)
     end
 
+    with_agent("Rae", :claude, "Robin joins Pat's turn, then a compaction whose summary keeps only Robin's tag", fn agent ->
+      {:ok, seen} = Agent.start_link(fn -> %{both: 0, second: nil} end)
+      full_cut = {:after, 2_000, {:cut_off, :write, 190_000}}
+
+      script(agent, fn ids, call ->
+        Agent.get_and_update(seen, fn seen ->
+          cond do
+            call.about.kind == :compaction -> {:summary, seen}
+            seen.second in ids -> {if(seen.both == 2, do: full_cut, else: cut), %{seen | both: seen.both + 1}}
+            true -> {cut, seen}
+          end
+        end)
+      end)
+
+      {space_p, first, watch_p, since} = ask(pat, agent)
+      {:ok, space_r} = Platform.Chat.find_or_create_dm(robin.id, "agent", agent.id)
+      watch_r = Rig.Watch.start(space_r)
+      wait(60, fn -> Enum.count(Rig.Cloud.log(agent.id), &(first.id in &1.ids)) >= 2 end)
+      {_, second} = dm(robin, agent, "Question from Robin")
+      Agent.update(seen, &%{&1 | second: second.id})
+      wait(120, fn -> lines(space_r) != [] end)
+      # Past the 45 s after which a waiting person reads that the agent is busy.
+      Process.sleep(60_000)
+      calls = timeline(agent, since, %{first.id => "Pat", second.id => "Robin"}, [space_p, space_r])
+      check("after the compaction only Robin's tag is left", Enum.any?(turn_calls(calls), &(&1.ids == [second.id])), Enum.map(calls, & &1.ids))
+      check("core ended it once", length(ended_by_core(agent, since)) == 1, ended_by_core(agent, since))
+      check("exactly one line under Pat's message", told(space_p) == [{first.id, ran_out(agent.name)}], told(space_p))
+      check("exactly one line under Robin's", told(space_r) == [{second.id, ran_out(agent.name)}], told(space_r))
+      not_busy(space_p, watch_p)
+      not_busy(space_r, watch_r)
+    end)
+
     with_agent("Fay", :claude, "a sub-agent whose file writes are all cut", fn agent ->
       {:ok, started} = Agent.start_link(fn -> false end)
 

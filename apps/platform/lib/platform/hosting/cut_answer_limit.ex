@@ -24,12 +24,17 @@ defmodule Platform.Hosting.CutAnswerLimit do
 
   One row per THREAD: the agent, and `x-claude-code-agent-id` for a sub-agent
   (else `:main`). It holds both counts, whether the last bad answer was cut or
-  broken, and the message ids the thread's requests carry.
+  broken, and the message ids the thread's requests carried.
 
-  A request that carries an id the last ones did not is a new message: both
-  counts start again. Fewer ids, or none, change nothing: compaction can drop the
-  tag in the middle of a turn. `check/4` hands out the ROW's ids for that reason,
-  so the person is told all the same.
+  A request that carries an id the row does not hold is a new message: both
+  counts start again. Fewer ids, or none, change nothing: compaction can drop a
+  tag in the middle of a turn, also the older of two.
+
+  Ids are only ever ADDED, by a new message too, and go with the row. `check/4`
+  hands out the ROW's ids, so everyone the turn is for is told. Some may belong to
+  turns that are long over. That is harmless: `Platform.Chat.ReplyFailure` tells
+  only people whose message still waits for an answer. A row keeps the newest
+  50, because an agent that is always busy never loses its row.
 
   An answer, by `ended/2`:
 
@@ -86,12 +91,12 @@ defmodule Platform.Hosting.CutAnswerLimit do
   @defaults [max: 6, max_total: 20]
   @prune_every_ms 60_000
   @keep_ms 60 * 60 * 1000
+  @max_ids 50
 
   # {key, row, total, last bad answer, message ids, touched}
   @row 2
   @total 3
   @last 4
-  @ids 5
   @touched 6
 
   @typedoc "One conversation of an agent: its own, or a sub-agent's."
@@ -104,7 +109,7 @@ defmodule Platform.Hosting.CutAnswerLimit do
   def config, do: Keyword.merge(@defaults, Application.get_env(:platform, __MODULE__, []))
 
   @doc """
-  May this request go to the gateway? `message_ids` are those it carries,
+  May this request go to the gateway? `message_ids` are those it carries, oldest first,
   `last_message` is `last_message/1` of its messages.
 
     * `:ok`: yes;
@@ -118,20 +123,22 @@ defmodule Platform.Hosting.CutAnswerLimit do
           :ok | {:end_turn, counts()} | {:stop, counts()}
   def check(agent_id, thread, message_ids, last_message) do
     key = {agent_id, thread}
+    # A long conversation can carry more than a row keeps. Without this cut the
+    # oldest would look new in every request, and the counts never get anywhere.
+    carried = Enum.take(message_ids, -@max_ids)
 
     case :ets.lookup(@table, key) do
       [{^key, row, total, last, ids, _touched}] ->
-        if message_ids -- ids == [] do
-          note_request(key, message_ids)
-          kept = if message_ids == [], do: ids, else: message_ids
-          counts = %{ids: if(thread == :main, do: kept, else: []), row: row, total: total}
+        if carried -- ids == [] do
+          :ets.update_element(@table, key, {@touched, now()})
+          counts = %{ids: if(thread == :main, do: ids, else: []), row: row, total: total}
           verdict(key, last, counts, last_message)
         else
-          start(key, message_ids)
+          start(key, Enum.take((ids -- carried) ++ carried, -@max_ids))
         end
 
       [] ->
-        start(key, message_ids)
+        start(key, carried)
     end
   rescue
     # No table: its owner restarts.
@@ -176,11 +183,6 @@ defmodule Platform.Hosting.CutAnswerLimit do
     :ets.insert(@table, {key, 0, 0, nil, message_ids, now()})
     :ok
   end
-
-  defp note_request(key, []), do: :ets.update_element(@table, key, {@touched, now()})
-
-  defp note_request(key, message_ids),
-    do: :ets.update_element(@table, key, [{@ids, message_ids}, {@touched, now()}])
 
   defp verdict(key, :cut, counts, last_message) do
     config = config()

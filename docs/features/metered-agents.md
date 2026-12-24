@@ -235,7 +235,9 @@ message can cause on the Claude route (`Platform.Hosting.CutAnswerLimit`):
 
 Then the engine's next request gets a short, normal answer from core itself. It
 ends the turn, reaches no gateway and is free, also for the guard. Everyone the turn
-was for reads the line above, once, whichever of the two rules comes first. The
+was for reads the line above, once, whichever of the two rules comes first, also when
+a compaction dropped the tag of their message in between. Core remembers the newest
+50 messages for this, and tells only people whose message still has no answer. The
 text of core's answer is for the agent alone: it stays in its conversation as its
 own last words ("Long content goes in several smaller parts, one call each.") and
 never appears in chat.

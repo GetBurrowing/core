@@ -111,8 +111,8 @@ defmodule Platform.Hosting.CutAnswerLimitTest do
     answers(agent, [], "U")
     answers(agent, ["b", "c"], "UUUUU")
     answers(agent, [], "U")
-    # The last ids that a request carried.
-    assert {:end_turn, %{ids: ["b", "c"], row: 6, total: 6}} = ask(agent, [])
+    # Every id that a request of the row carried.
+    assert {:end_turn, %{ids: ["a", "b", "c"], row: 6, total: 6}} = ask(agent, [])
 
     # A first message after own work is new, too.
     answers(agent, [], "UUUUU")
@@ -120,11 +120,45 @@ defmodule Platform.Hosting.CutAnswerLimitTest do
     assert {:end_turn, %{ids: ["d"]}} = ask(agent, ["d"])
   end
 
+  test "a request with fewer ids takes none away: the end names both", %{agent: agent} do
+    answers(agent, ["a", "b"], "UUU")
+    answers(agent, ["b"], "UUU")
+    assert {:end_turn, %{ids: ["a", "b"], row: 6}} = ask(agent, ["b"])
+  end
+
+  test "a new id without the older one starts the counts again, and the end names both", %{
+    agent: agent
+  } do
+    answers(agent, ["a"], "UUUUU")
+    answers(agent, ["b"], "UUUUUU")
+    assert {:end_turn, %{ids: ["a", "b"], row: 6, total: 6}} = ask(agent, ["b"])
+  end
+
+  test "a row keeps the newest 50 ids", %{agent: agent} do
+    ids = for n <- 1..60, do: "m#{n}"
+    for id <- ids, do: answers(agent, [id], "U")
+    # The oldest one left is no new message.
+    answers(agent, ["m11"], "UUUUU")
+    assert {:end_turn, %{ids: kept, row: 6}} = ask(agent, [])
+    assert kept == Enum.drop(ids, 10)
+  end
+
+  test "a conversation that carries more than 50 ids is ended too", %{agent: agent} do
+    ids = for n <- 1..60, do: "m#{n}"
+    answers(agent, ["older"], "U")
+    answers(agent, ids, "UUUUUU")
+    assert {:end_turn, %{ids: kept, row: 6, total: 6}} = ask(agent, ids)
+    assert kept == Enum.drop(ids, 10)
+  end
+
   test "an ended turn leaves nothing behind", %{agent: agent} do
     for _ <- 1..2 do
       answers(agent, ["a"], "UUUUUU")
       assert {:end_turn, %{total: 6}} = ask(agent, ["a"])
     end
+
+    answers(agent, ["b"], "UUUUUU")
+    assert {:end_turn, %{ids: ["b"]}} = ask(agent, ["b"])
   end
 
   test "a sub-agent has its own row and nobody to tell", %{agent: agent} do

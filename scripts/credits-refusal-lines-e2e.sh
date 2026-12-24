@@ -102,8 +102,8 @@
 #        scripts/credits-refusal-lines-e2e.sh --case 12 --ref dc9a9b2df
 #  13. REAL Claude Code and turns that core ends, at core's real limits: file writes
 #      and the two messages after them; a second person in the middle; a compaction in
-#      the row, with a good and with a cut summary, and one that begins the next turn; a
-#      sub-agent; both rules meeting; the 20 for one message. Prints every request and
+#      the row, with a good and with a cut summary, one that begins the next turn, and
+#      one that keeps only the second person's tag; a sub-agent; both rules meeting; the 20 for one message. Prints every request and
 #      how each turn ended. About 25 min:
 #        scripts/credits-refusal-lines-e2e.sh --case 13
 #

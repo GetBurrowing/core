@@ -1663,6 +1663,45 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     assert told(space) == [message.id]
   end
 
+  test "two people, and a compaction that keeps only the newer tag: a line under each", %{
+    owner: owner
+  } do
+    only_the_limit!()
+
+    # The second message comes before the compaction, or is first seen after it.
+    for before <- [:both, :first_only] do
+      route = claude(owner)
+      {first_space, first} = waiting_message!(route.agent, :mention)
+      {second_space, second} = waiting_message!(route.agent, :mention)
+      carried = if before == :both, do: [first, second], else: [first]
+      answers(route, carried, "UUU")
+      answers(route, carried, "G", last: :text)
+      answers(route, [second], if(before == :both, do: "UUU", else: "UUUUUU"))
+      assert told(first_space) == []
+      assert_ended(loop_call(route, [second]))
+      assert {told(first_space), told(second_space)} == {[first.id], [second.id]}
+      assert [%{content: @cut_line}] = notices(first_space)
+      assert [%{content: @cut_line}] = notices(second_space)
+    end
+  end
+
+  test "an answered message whose id is still remembered gets no line", %{owner: owner} do
+    route = claude(owner)
+    only_the_limit!()
+    {answered_space, answered} = waiting_message!(route.agent, :mention)
+    answers(route, [answered], "UU")
+    post!(answered_space, seat!(answered_space, route.agent), "Here it is.")
+    answers(route, [answered], "G")
+
+    {space, message} = waiting_message!(route.agent, :mention)
+    answers(route, [message], "UUUUUU")
+    key = {route.agent.id, :main}
+    assert [row] = :ets.lookup(Platform.Hosting.CutAnswerLimit, key)
+    assert elem(row, 4) == [answered.id, message.id]
+    assert_ended(loop_call(route, [message]))
+    assert {told(answered_space), told(space)} == {[], [message.id]}
+  end
+
   test "a compaction is let through at 6, also as the first request of the next message", %{
     owner: owner
   } do
