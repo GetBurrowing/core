@@ -378,9 +378,25 @@ defmodule PlatformWeb.CreditsBuyingTest do
       assert card(view) == {"", ["Add credits"]}
     end
 
-    test "an unpaid invoice comes first: no button", %{admin: admin} do
+    # Mutant: offer_buy? without the suspension -> red for every place here.
+    test "an unpaid invoice comes first: no button anywhere", %{admin: admin} do
       prepaid!(%{ai_usage_suspended: true})
-      assert card(open!(admin, "/admin")) == {"", []}
+      assert {"/admin", card(open!(admin, "/admin"))} == {"/admin", {"", []}}
+      refute refused_row(admin, false) =~ "Add credits"
+      # What the model pickers and the meeting notice ask.
+      refute Platform.Hosting.CreditPurchases.offer_buy?(admin, false)
+      refute Platform.Hosting.CreditPurchases.offer_buy?(admin.id, false)
+    end
+
+    test "an unpaid invoice comes first on the usage page too", %{admin: admin} do
+      prepaid!(%{ai_usage_suspended: true})
+      assert card(open!(admin, "/control/usage")) == {"", []}
+
+      # Paid: the button comes back without a reload.
+      prepaid!(%{ai_usage_suspended: true})
+      view = open!(admin, "/control/usage")
+      news!(%{ai_usage_suspended: false})
+      assert card(view) == {"", ["Add credits"]}
     end
 
     test "a page that is seen again looks again, once in five seconds", %{admin: admin} do
