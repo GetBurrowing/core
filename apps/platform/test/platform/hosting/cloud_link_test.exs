@@ -383,34 +383,87 @@ defmodule Platform.Hosting.CloudLinkTest do
     end
 
     # T10. Mutant: a shorter default -> red.
-    # Mutant: no limit, or a failed poll not counted -> red.
-    test "a recheck polls at most once in 30 seconds, whatever came of the last poll" do
+    # The link process with a cloud that answers `suspended?`, its last poll `ms` ago.
+    defp suspended_link!(suspended? \\ true) do
       test = self()
 
       cloud!(fn conn ->
         send(test, :polled)
-        Plug.Conn.send_resp(conn, 500, "")
+        Req.Test.json(conn, %{link(true, @token) | ai_usage_suspended: suspended?})
       end)
 
       pid = start_link!(CloudLink)
       _ = :sys.get_state(pid)
       assert_received :polled
+      pid
+    end
 
-      ago = fn ms ->
-        :sys.replace_state(pid, &%{&1 | polled_at: System.monotonic_time(:millisecond) - ms})
-      end
+    defp polled_ago!(pid, ms) do
+      :sys.replace_state(pid, &%{&1 | polled_at: System.monotonic_time(:millisecond) - ms})
+    end
 
+    defp page!, do: spawn(fn -> receive do: (:close -> :ok) end)
+
+    # Mutants: no limit, a failed poll not counted, no later poll, one for each
+    # page, or one after another -> red.
+    test "a recheck polls at once after 30 seconds, else once when they are over" do
+      pid = suspended_link!()
+      polled_ago!(pid, 30_000)
       assert CloudLink.recheck() == :ok
-      ago.(28_000)
-      CloudLink.recheck()
-      _ = :sys.get_state(pid)
-      refute_received :polled
-
-      ago.(30_000)
-      for _ <- 1..3, do: CloudLink.recheck()
       _ = :sys.get_state(pid)
       assert_received :polled
+
+      # Three pages, one of them twice: one poll, and not before its time.
+      cloud!(fn conn ->
+        send(Process.whereis(:recheck_test), :polled)
+        Plug.Conn.send_resp(conn, 500, "")
+      end)
+
+      Process.register(self(), :recheck_test)
+      polled_ago!(pid, 29_600)
+      pages = [self(), self(), page!(), page!()]
+      Enum.each(pages, &CloudLink.recheck/1)
+      _ = :sys.get_state(pid)
       refute_received :polled
+      assert_receive :polled, 5_000
+      # It failed, and still asks for no other.
+      _ = :sys.get_state(pid)
+      refute_receive :polled, 600
+      assert :sys.get_state(pid).recheck == nil
+    end
+
+    # Mutants: the closed page still counts; the state isn't looked at again; the
+    # regular poll doesn't take its place -> red.
+    test "a waiting recheck is dropped when its page closed, or nothing says unpaid" do
+      pid = suspended_link!()
+      waiting? = fn -> :sys.get_state(pid).recheck != nil end
+
+      # The page is closed.
+      page = page!()
+      polled_ago!(pid, 29_600)
+      CloudLink.recheck(page)
+      assert waiting?.()
+      ref = Process.monitor(page)
+      send(page, :close)
+      assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+      refute waiting?.()
+      refute_receive :polled, 600
+
+      # Another poll came first.
+      polled_ago!(pid, 29_600)
+      CloudLink.recheck()
+      assert waiting?.()
+      CloudLink.refresh()
+      assert_received :polled
+      refute waiting?.()
+      refute_receive :polled, 600
+
+      # Paid meanwhile, as another node may have written.
+      polled_ago!(pid, 29_600)
+      CloudLink.recheck()
+      GatewayRoute.apply_link(link(true, @token))
+      refute_receive :polled, 600
+      refute waiting?.()
     end
 
     test "a recheck without a link asks nobody" do

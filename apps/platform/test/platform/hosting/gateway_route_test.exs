@@ -351,6 +351,23 @@ defmodule Platform.Hosting.GatewayRouteTest do
       end
     end
 
+    # Mutant: only Burrow Cloud's answers tell -> red.
+    test "a refusal, another one in its place and its end are told, a repeated one isn't" do
+      true |> link() |> GatewayRoute.apply_link()
+      GatewayRoute.subscribe()
+
+      for change <- [
+            fn -> GatewayRoute.record_refusal(:ai_usage_suspended, %{}) end,
+            fn -> GatewayRoute.record_refusal(:out_of_credits, %{}) end,
+            fn -> GatewayRoute.clear_refusal() end
+          ] do
+        change.()
+        assert_received :hosting_entitlement
+        change.()
+        refute_received :hosting_entitlement
+      end
+    end
+
     # T16. Mutant: any address kept -> red.
     test "only a mail or https address is kept as the way to support" do
       for {told, kept} <- [
