@@ -103,8 +103,9 @@ and tells everyone who waits.
   charges nothing.
 * **Not more than 260 s at the gateway, for any model.** Codex and Claude Code end a
   silent stream by themselves after 300 s and send the call again (measured). So core
-  gives up after 280 s whatever the gateway says. With more than 260 s there, core would hang up first, and the
-  reserved credits would be freed later. Core does not enforce this at the gateway.
+  gives up after 280 s whatever the gateway says. With more than 260 s there, core
+  would hang up first, and the reserved credits would be freed later. Core does not
+  enforce this at the gateway.
 * **The wait.** After such a call the agent waits the same 3 minutes as above, as soon
   as one more try could not end within 5 minutes of the first one's start: after one
   call of 240 or 260 s, after two of 120 s. The next try, and the first call for every
@@ -120,13 +121,13 @@ and tells everyone who waits.
 
 **Measured** on 24 December 2026 with `scripts/agent-guard-outage-e2e.sh`, Codex 0.162.0
 and Claude Code 2.1.354, at the real limits, with a gateway that says nothing about its
-own limit. Three people write at once, the first again 10 s later. Before and after this task,
-from the first message to the lines under all four messages:
+own limit. Three people write at once, the first again 10 s later. Before and after
+this task, from the first message to the lines under all four messages:
 
 | The gateway | Engine | Before | After |
 | --- | --- | --- | --- |
 | takes the call and sends nothing | Codex | one line after 30 min, the others none after 33 min | 274 to 277 s |
-| the same | Claude Code | not measured | 262 to 263 s |
+| the same | Claude Code | not measured | 262 to 264 s |
 | sends comments for ever | Codex | not measured | 274 to 276 s |
 | says "accepted", then nothing | Codex | not measured | 276 to 280 s |
 | never lets a connection be made | Codex | 5 min 34 s, and 10 min 52 s for a second message | 309 to 321 s |
@@ -144,8 +145,8 @@ Known limits:
 
 * An answer that began and then pauses: after 300 s without a byte both engines end the
   stream and send the call again, Codex streamed, Claude Code not. Core does not see
-  that, and reads the first answer to its end, so both may be charged. When no answer
-  comes at all, the no-reply watchdog tells everyone who waits after 30 minutes.
+  that, and reads the first answer to its end, so both may be charged. If no
+  answer ever comes, the no-reply watchdog tells everyone who waits after 30 minutes.
 * A restart of core forgets the wait, and with two nodes each has its own.
 * One call without an answer makes the agent refuse for 3 minutes, also in
   conversations where the service might have answered.
