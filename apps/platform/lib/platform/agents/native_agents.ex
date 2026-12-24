@@ -50,8 +50,18 @@ defmodule Platform.Agents.NativeAgents do
 
   require Logger
 
-  alias Platform.Agents.{Agent, AgentRuntime, Manners, MemoryContext, WorkspaceFile}
+  alias Platform.Agents.{
+    Agent,
+    AgentRuntime,
+    CarriedInstructions,
+    Manners,
+    MemoryContext,
+    NativeLogin,
+    WorkspaceFile
+  }
+
   alias Platform.Federation
+  alias Platform.Hosting.AgentUsage.RelayKey
   alias Platform.Repo
   alias Platform.Tenancy
 
@@ -123,6 +133,9 @@ defmodule Platform.Agents.NativeAgents do
   instructions file (`character_section/1`). Inlined, not `@import`ed:
   Codex's `AGENTS.md` has no imports, and one rule for every harness keeps
   what the agent is told the same.
+
+  What an owner adds to the instructions file later moves along when the agent
+  gets another harness (`set_harness/2`).
 
   ## Metered usage (task 01a22e24 stage 3)
 
@@ -252,6 +265,9 @@ defmodule Platform.Agents.NativeAgents do
   stored IDENTITY and SOUL inlined. `attrs` takes `harness` (default
   `"claude_code"`) or `usage: :metered` with `model`, as `create/3`.
 
+  No `usage` means the owner's own login: provisioning has already taken the
+  agent off agent credits (`leave_credits/1`), whatever it ran on before.
+
   Returns `{:ok, agent, runtime}` or `{:error, reason}`; nothing persists
   on an error.
   """
@@ -278,7 +294,7 @@ defmodule Platform.Agents.NativeAgents do
                  agent,
                  runtime_attrs
                ),
-             {:ok, agent} <- put_usage(agent, usage),
+             {:ok, agent} <- if(usage, do: put_usage(agent, usage), else: {:ok, agent}),
              :ok <- seed_runtime_files(agent, harness, stored_character_files(agent)),
              {:ok, agent} <- mint_relay_key(agent, usage),
              {:ok, _event} <- record_created(agent, runtime, actor_id, "character") do
@@ -310,8 +326,6 @@ defmodule Platform.Agents.NativeAgents do
        else: :ok
   end
 
-  defp put_usage(agent, nil), do: {:ok, agent}
-
   defp put_usage(agent, usage) do
     agent
     |> Agent.changeset(%{metadata: Map.put(agent.metadata || %{}, "usage", usage)})
@@ -319,11 +333,76 @@ defmodule Platform.Agents.NativeAgents do
   end
 
   @doc """
+  Take `agent` off agent credits (task 01a29eec): drop the whole
+  `metadata["usage"]` map and revoke its relay key, in one transaction. From
+  the commit on, the next start runs on the owner's own login and the relay
+  refuses the key the agent held.
+
+  How an agent runs and who pays for it are one choice, so whatever replaces
+  how an existing agent runs calls this first, and choosing credits writes the
+  setting again. `Platform.Federation.provision_agent_runtime/3` does so for
+  every way to connect an agent. An own key (`NativeLogin.put_api_key/3`), a
+  Claude plan sign-in (`AgentHost.claude_login_submit/4`), another harness
+  (`set_harness/2`), an own endpoint (`set_endpoint/2`) and a choice on Connect
+  your AI (`Burrow.ensure/2`) do too.
+
+  In a transaction that also writes the agent's runtime, write the runtime
+  first: deleting an agent locks the two in that order.
+
+  Works from the locked row, never from the struct passed in; use the agent it
+  returns, because the old struct still carries the setting. Never asks whether
+  credits are available: leaving them must also work while they are off,
+  suspended, or the install is unlinked.
+
+  `:left` when the row was on credits, `:not_on_credits` when it was not (a
+  leftover without a mode is removed all the same). On `{:error, reason}`
+  nothing changed.
+  """
+  @spec leave_credits(Agent.t()) ::
+          {:ok, :left | :not_on_credits, Agent.t()} | {:error, term()}
+  def leave_credits(%Agent{} = agent) do
+    Repo.transaction(fn ->
+      with %Agent{} = row <- lock_row(agent) || {:error, :not_found},
+           {:ok, agent} <- drop_usage(row),
+           :ok <- RelayKey.revoke(agent) do
+        {if(NativeLogin.metered?(row), do: :left, else: :not_on_credits), agent}
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+    |> case do
+      {:ok, {left, agent}} -> {:ok, left, agent}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # `change/2`, not `Agent.changeset/2`: a field that no longer validates must
+  # not keep an agent on credits.
+  defp drop_usage(%Agent{metadata: %{"usage" => _} = metadata} = agent) do
+    agent
+    |> Ecto.Changeset.change(metadata: Map.delete(metadata, "usage"))
+    |> Repo.update()
+  end
+
+  defp drop_usage(agent), do: {:ok, agent}
+
+  @doc """
+  `agent`'s row as it is now, locked until the caller's transaction ends, or
+  nil when it is gone. Everything that writes `metadata["usage"]` onto an
+  existing agent reads it through this, so a struct loaded before the agent
+  left credits cannot write the setting back.
+  """
+  @spec lock_row(Agent.t()) :: Agent.t() | nil
+  def lock_row(%Agent{id: id}),
+    do: Repo.one(from(a in Agent, where: a.id == ^id, lock: "FOR UPDATE"))
+
+  @doc """
   Re-inline a character agent's IDENTITY and SOUL into the instructions
   file of the harness it runs (task 01a285ef stage 2): `Character.update/3`
   calls it after rewriting `SOUL.md`/`IDENTITY.md`, so the agent is told
   what its owner last saved. Only the "Who you are" section is replaced;
-  anything above it (the harness template and any edits to it) is kept.
+  anything above it (the harness template and any edits to it) is kept, and so
+  is the section `set_harness/2` carried the owner's text into, below it.
   `files` maps `"IDENTITY.md"` and `"SOUL.md"` to their new text. A no-op
   for an agent this install does not run.
   """
@@ -337,13 +416,19 @@ defmodule Platform.Agents.NativeAgents do
           _ -> seed_instructions(agent.name, harness, nil)
         end
 
+      # The section of the owner's text comes last and stays as it is.
+      {current_head, carried} = CarriedInstructions.split(current)
+
       head =
-        case String.split(current, @character_heading, parts: 2) do
+        case String.split(current_head, @character_heading, parts: 2) do
           [head, _old] -> head
           [whole] -> String.trim_trailing(whole) <> "\n\n"
         end
 
-      content = head <> character_section(files)
+      content =
+        if carried,
+          do: String.trim_trailing(head <> character_section(files)) <> "\n\n" <> carried,
+          else: head <> character_section(files)
 
       if content == current do
         :ok
@@ -364,7 +449,7 @@ defmodule Platform.Agents.NativeAgents do
   defp mint_relay_key(agent, nil), do: {:ok, agent}
 
   defp mint_relay_key(agent, _usage) do
-    case Platform.Hosting.AgentUsage.RelayKey.mint(agent) do
+    case RelayKey.mint(agent) do
       {:ok, _key, agent} -> {:ok, agent}
       {:error, reason} -> {:error, reason}
     end
@@ -461,7 +546,21 @@ defmodule Platform.Agents.NativeAgents do
   Switch a native agent's harness (one of `AgentRuntime.valid_harnesses/0`), seeding the
   new harness's instructions and settings files. A no-op when it already runs
   `harness`. The caller stops the agent first and starts it after (task
-  01a10315 stage 5; `Platform.Agents.Burrow.ensure/2`).
+  01a10315 stage 5; `Platform.Agents.Burrow.ensure/2`). A real switch takes the
+  agent off credits (`leave_credits/1`): the setting names a model of the old
+  harness.
+
+  ## What the owner wrote moves along (task 01a29f4c)
+
+  Whatever the stored instructions file of the old harness holds beyond Burrow's
+  own text goes into the new one, under "Your owner's instructions"
+  (`Platform.Agents.CarriedInstructions` has the rules). A file `@import`ed on a
+  line of its own is copied in for a harness without imports, from this agent's
+  stored files only; editing the original later does not change the copy.
+
+  The old file stays in the store. The new harness's file is overwritten, also
+  one from an earlier time on that harness: the text in use is the old harness's.
+  What the agent changed on its disk without saving it is not seen here.
   """
   @spec set_harness(Agent.t(), String.t()) ::
           {:ok, AgentRuntime.t()} | {:error, :not_managed | term()}
@@ -475,9 +574,14 @@ defmodule Platform.Agents.NativeAgents do
 
       %AgentRuntime{} = runtime ->
         Repo.transaction(fn ->
+          character = stored_character_files(agent)
+
           with {:ok, updated} <-
                  runtime |> AgentRuntime.changeset(%{harness: harness}) |> Repo.update(),
-               :ok <- seed_runtime_files(agent, harness, stored_character_files(agent)) do
+               {:ok, instructions} <-
+                 carried_instructions(agent, runtime.harness, harness, character),
+               :ok <- write_runtime_files(agent, harness, instructions),
+               {:ok, _left, _agent} <- leave_credits(agent) do
             updated
           else
             {:error, reason} -> Repo.rollback(reason)
@@ -494,7 +598,8 @@ defmodule Platform.Agents.NativeAgents do
   `metadata["endpoint"]` (`AgentRuntime.endpoint/1`; the changeset validates
   it). Never the key: that goes to the Vault
   (`Platform.Agents.NativeLogin.put_endpoint_key/3`). The next start carries
-  it (task 01a2337d stage 4).
+  it (task 01a2337d stage 4). An own endpoint takes the agent off credits, in
+  the same transaction (`leave_credits/1`).
   """
   @spec set_endpoint(Agent.t(), %{String.t() => String.t()}) ::
           {:ok, AgentRuntime.t()}
@@ -509,9 +614,15 @@ defmodule Platform.Agents.NativeAgents do
         metadata =
           Map.put(metadata || %{}, "endpoint", %{"base_url" => base_url, "model" => model})
 
-        runtime
-        |> AgentRuntime.changeset(%{metadata: metadata})
-        |> Repo.update()
+        Repo.transaction(fn ->
+          with {:ok, updated} <-
+                 runtime |> AgentRuntime.changeset(%{metadata: metadata}) |> Repo.update(),
+               {:ok, _left, _agent} <- leave_credits(agent) do
+            updated
+          else
+            {:error, reason} -> Repo.rollback(reason)
+          end
+        end)
 
       %AgentRuntime{} ->
         {:error, :unsupported_harness}
@@ -1161,10 +1272,48 @@ defmodule Platform.Agents.NativeAgents do
     do: {:error, {:unsupported_harness, harness}}
 
   defp seed_runtime_files(%Agent{name: name} = agent, harness, character_files) do
+    write_runtime_files(agent, harness, seed_instructions(name, harness, character_files))
+  end
+
+  defp write_runtime_files(agent, harness, instructions) do
     write_seeds(agent, [
-      {instructions_key(harness), seed_instructions(name, harness, character_files)},
+      {instructions_key(harness), instructions},
       {settings_key(harness), settings_seed(harness)}
     ])
+  end
+
+  # `harness`'s instructions file for an agent that leaves `from`: the seed, and
+  # what the owner wrote into the file of `from`.
+  defp carried_instructions(%Agent{name: name} = agent, from, harness, character) do
+    files = Map.new(list_files(agent), &{&1.file_key, &1.content})
+    source_key = instructions_key(from)
+    seed = seed_instructions(name, harness, character)
+
+    text =
+      case files[source_key] do
+        nil ->
+          seed
+
+        old ->
+          CarriedInstructions.carry(%{
+            old: old,
+            seed: seed,
+            harness: harness,
+            character: character && character_section(character),
+            files: files,
+            source_key: source_key,
+            target_key: instructions_key(harness)
+          })
+      end
+
+    if harness == "codex" and byte_size(text) > CarriedInstructions.codex_limit() do
+      Logger.warning(
+        "[NativeAgents] agent=#{agent.id} instructions file is #{byte_size(text)} bytes; " <>
+          "Codex reads the first #{CarriedInstructions.codex_limit()}"
+      )
+    end
+
+    {:ok, text}
   end
 
   defp write_seeds(%Agent{id: id}, seeds) do

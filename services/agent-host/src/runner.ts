@@ -45,7 +45,10 @@
  *    the key on stdin to `codex login --with-api-key`, `openai_base_url` and
  *    `model` written into $CODEX_HOME/config.toml (codex_login.ts
  *    ensureRelayLogin), and NO device login. A key Codex refuses is exit 1.
- * 1. Otherwise, while `codex login status` is non-zero, Codex's own device login
+ * 1a. Otherwise, whatever credits left behind goes first (codex_login.ts
+ *    leaveRelay). When that is refused, the status file says why and the
+ *    runner exits 1.
+ * 1. Then, while `codex login status` is non-zero, Codex's own device login
  *    (codex_login.ts): the status file carries its URL and one-time code for
  *    the owner to enter on auth.openai.com, and a fresh login starts when one
  *    expires, at most once a minute.
@@ -74,6 +77,9 @@ import {
   codexHomeFor,
   ensureCodexLogin,
   ensureRelayLogin,
+  leaveRelay,
+  ownLoginKind,
+  CREDITS_LOGIN_LEFT,
   relayFromEnv,
   writeStatusFile,
   type CodexRelay,
@@ -171,12 +177,17 @@ export async function runCodexAgent(
     })().catch(() => {});
   }
   try {
+    const left = relay === null ? await leaveRelay(agentId, login, opts) : null;
+    if (left !== null) {
+      login.writeStatus({ state: CREDITS_LOGIN_LEFT, reason: left });
+      return 1;
+    }
     if (relay !== null) {
       const result = await ensureRelayLogin(agentId, login, opts, relay, writeConfig);
       if (result === "stopping") return 0;
       if (result === "failed") return 1;
     } else if (!(await ensureCodexLogin(agentId, login, opts))) return 0;
-    login.writeStatus({ state: "ready" });
+    login.writeStatus({ state: "ready", login_kind: relay !== null ? "relay" : await ownLoginKind(login, opts) });
     const exitCode = await runBridge(CODEX_BRIDGE);
     if (io.stopping()) return 0;
     io.log(`burrow codex --no-session exited ${exitCode} without a stop; exiting so systemd can restart it`);
@@ -246,6 +257,12 @@ if (import.meta.main) {
         proc.stdin.write(stdin);
         await proc.stdin.end();
         return await proc.exited;
+      },
+      // Its stderr can hold part of a key: codex_login.ts loginKind reads it, nothing else.
+      async loginStatus(argv, env) {
+        const proc = Bun.spawn(argv, { env, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
+        const [stderr, exitCode] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+        return { exitCode, stderr };
       },
       writeStatus: (status) => writeStatusFile(statusFile(agentId), status),
       now: () => Date.now(),

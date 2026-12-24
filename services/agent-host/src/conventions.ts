@@ -17,6 +17,16 @@
  * relative to the work dir (files.ts), and `~` is refused. No import line is
  * involved, so nothing the owner deletes can unload it.
  *
+ * CODEX (task 01a29f4c). Codex never reads `~/.claude/CLAUDE.md`. It reads the
+ * `AGENTS.md` in its CODEX_HOME, which is `<work dir>/.codex` here
+ * (codex_login.ts), and then the work dir's own `AGENTS.md`, the owner's.
+ * Measured with codex-cli 0.162.0: the first is not subject to the 32 KiB at
+ * which Codex cuts the second, `~/.codex/AGENTS.md` is not read, and a
+ * conversation resumed after a restart gets the new text. So a Codex agent's
+ * conventions go to {@link CODEX_CONVENTIONS}. That path is INSIDE the work dir,
+ * where an owner can keep a file, so {@link writeCodexConventions} replaces only
+ * a file the host wrote itself.
+ *
  * ONE COPY OF THE PROSE. The text is burrow-cli's own `BURROW_CONVENTIONS`, read
  * from the pinned install (install-tools.sh puts burrow-cli's sources under
  * /usr/local/share/burrow/cli), not a second copy kept here. The image build
@@ -25,6 +35,7 @@
  * agent silent, and the host says so in its log.
  */
 import { join } from "node:path";
+import { codexHomeFor } from "./codex_login.ts";
 import type { Runner } from "./exec.ts";
 import type { AgentUser } from "./users.ts";
 
@@ -34,14 +45,30 @@ export const BURROW_CLI_LIB = "/usr/local/share/burrow/cli";
 /** The agent's user-level memory file, relative to its home. */
 export const USER_MEMORY = ".claude/CLAUDE.md";
 
-export const HEADER = [
+/** The Codex agent's conventions, as a file key: relative to its work dir. */
+export const CODEX_CONVENTIONS = ".codex/AGENTS.md";
+
+/**
+ * How every file of the host's begins. {@link writeCodexConventions} knows its
+ * own file by these lines: with other words, the files agents have today would
+ * be taken for their owners' and never be replaced again.
+ */
+export const OURS = [
   "# Burrow conventions",
   "",
   "Written by Burrow's agent host every time this agent starts; edits here do not last.",
-  "Your owner's instructions for you are in ~/work/CLAUDE.md, managed from Agent",
-  "Resources. These conventions apply whatever that file says.",
-  "",
 ].join("\n");
+
+const header = (ownersFile: string): string =>
+  [
+    OURS,
+    `Your owner's instructions for you are in ~/work/${ownersFile}, managed from Agent`,
+    "Resources. These conventions apply whatever that file says.",
+    "",
+  ].join("\n");
+
+export const HEADER = header("CLAUDE.md");
+export const CODEX_HEADER = header("AGENTS.md");
 
 /**
  * Used only when burrow-cli's text cannot be loaded. The one convention without
@@ -70,10 +97,19 @@ export async function loadBurrowConventions(lib: string = BURROW_CLI_LIB): Promi
   }
 }
 
+function render(head: string, conventions: string | null): string {
+  const body = conventions ?? FALLBACK;
+  return `${head}\n${body.endsWith("\n") ? body : `${body}\n`}`;
+}
+
 /** The user memory file's content. Pure. */
 export function renderUserMemory(conventions: string | null): string {
-  const body = conventions ?? FALLBACK;
-  return `${HEADER}\n${body.endsWith("\n") ? body : `${body}\n`}`;
+  return render(HEADER, conventions);
+}
+
+/** {@link CODEX_CONVENTIONS}' content. Pure. */
+export function renderCodexConventions(conventions: string | null): string {
+  return render(CODEX_HEADER, conventions);
 }
 
 /** The absolute path of `user`'s user memory file. */
@@ -92,6 +128,45 @@ export async function writeUserMemory(runner: Runner, user: AgentUser, content: 
   const path = userMemoryPath(user);
   const r = await runner.run(["runuser", "-u", user.name, "--", "/bin/sh", "-c", script, "sh", path], { stdin: content });
   if (r.exitCode !== 0) throw new Error(`writing ${path} as ${user.name} failed: ${r.stderr.trim()}`);
+}
+
+/**
+ * Arguments: the Codex home, {@link OURS}. Content on stdin. Prints "override"
+ * when an AGENTS.override.md is there, and "kept" when AGENTS.md is not a file
+ * of the host's (a symlink never is) and was left alone.
+ *
+ * The runner makes a missing Codex home 0700 (codex_login.ts), but this comes
+ * first, and Codex's login is kept in there: so the same mode.
+ */
+const CODEX_WRITE = [
+  "set -eu; umask 022",
+  'home="$1"; ours="$2"; file="$home/AGENTS.md"',
+  '[ -e "$home" ] || [ -L "$home" ] || mkdir -m 0700 -- "$home"',
+  'if [ -e "$home/AGENTS.override.md" ] || [ -L "$home/AGENTS.override.md" ]; then echo override; fi',
+  'if [ -e "$file" ] || [ -L "$file" ]; then',
+  '  if [ -L "$file" ] || [ ! -f "$file" ] || [ "$(head -n 3 -- "$file")" != "$ours" ]; then echo kept; exit 0; fi',
+  "fi",
+  'tmp="$(mktemp -- "$home/.AGENTS.md.XXXXXX")"',
+  "trap 'rm -f -- \"$tmp\"' EXIT",
+  'cat > "$tmp"; chmod 0644 "$tmp"; mv -fT -- "$tmp" "$file"',
+  "trap - EXIT",
+].join("\n");
+
+/**
+ * Write {@link CODEX_CONVENTIONS} AS THE AGENT, unless the file there is not
+ * the host's. An AGENTS.override.md is never touched; Codex reads it INSTEAD of
+ * the file written here.
+ */
+export async function writeCodexConventions(
+  runner: Runner,
+  user: AgentUser,
+  content: string,
+): Promise<{ kept: boolean; overridden: boolean }> {
+  const home = codexHomeFor(user.work);
+  const r = await runner.run(["runuser", "-u", user.name, "--", "/bin/sh", "-c", CODEX_WRITE, "sh", home, OURS], { stdin: content });
+  if (r.exitCode !== 0) throw new Error(`writing ${home}/AGENTS.md as ${user.name} failed: ${r.stderr.trim()}`);
+  const said = r.stdout.split("\n");
+  return { kept: said.includes("kept"), overridden: said.includes("override") };
 }
 
 /**

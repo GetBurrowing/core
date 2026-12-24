@@ -14,9 +14,9 @@
  *   4. the unit drop-in;
  *   5. AS THAT UID: the agent's own files (CLAUDE.md, .claude/settings.json,
  *      ...) into its work dir, and a root-owned record of their versions;
- *   6. AS THAT UID: Burrow's conventions as the agent's USER memory,
- *      `~/.claude/CLAUDE.md` (conventions.ts), which the owner's files cannot
- *      replace;
+ *   6. AS THAT UID: Burrow's conventions (conventions.ts), where the agent's
+ *      harness reads them beside the owner's file: `~/.claude/CLAUDE.md` for
+ *      Claude Code, `<work dir>/.codex/AGENTS.md` for Codex;
  *   7. `systemctl restart burrow-agent@<id>`.
  *
  * Files in an agent's home are written by a child running as the agent
@@ -58,8 +58,15 @@ import {
   type AgentFile,
   type FilesShas,
 } from "./files.ts";
-import { loadBurrowConventions, renderUserMemory, writeUserMemory } from "./conventions.ts";
-import { DEVICE_CODE } from "./codex_login.ts";
+import {
+  CODEX_CONVENTIONS,
+  loadBurrowConventions,
+  renderCodexConventions,
+  renderUserMemory,
+  writeCodexConventions,
+  writeUserMemory,
+} from "./conventions.ts";
+import { CREDITS_LOGIN_LEFT, DEVICE_CODE, LEAVE_REFUSALS, LOGIN_KINDS, type LoginKind } from "./codex_login.ts";
 import { readAgentEnv } from "./auth.ts";
 import { scrubEndpointText } from "./pane.ts";
 
@@ -85,6 +92,11 @@ export interface Observation {
    * only in the shapes {@link deviceLogin} accepts.
    */
   login?: { step: string; url?: string; code?: string };
+  /**
+   * Only for a running Codex agent: which login it has (codex_login.ts), so
+   * that core calls it a ChatGPT login only when it is one (core task 01a2a006).
+   */
+  login_kind?: LoginKind;
 }
 
 export interface StartCommand {
@@ -494,8 +506,8 @@ export async function startAgent(deps: AgentsDeps, cmd: StartCommand): Promise<v
     recordApplied(cmd.agent_id, keptApplied);
     recordShas(cmd.agent_id, keptShas);
   }
-  // Claude Code's user memory; the sandboxed engine never sees the real home.
-  if (cmd.harness !== SANDBOXED_HARNESS) await writeConventions(deps, user, cmd.agent_id);
+  // The sandboxed engine never sees the real home.
+  if (cmd.harness !== SANDBOXED_HARNESS) await writeConventions(deps, user, cmd);
   // restart, not start: a start command for a running agent carries a new
   // token, which only a fresh process picks up.
   const r = await deps.runner.run(["systemctl", "restart", unitName(cmd.agent_id)]);
@@ -503,16 +515,30 @@ export async function startAgent(deps: AgentsDeps, cmd: StartCommand): Promise<v
 }
 
 /**
- * Step 6: the conventions as user memory, on every start, whatever the owner's
- * files are (conventions.ts). claude_code is the only harness this host runs
- * (SUPPORTED_HARNESSES), and it reads `~/.claude/CLAUDE.md`.
+ * Step 6: the conventions, on every start, whatever the owner's files are
+ * (conventions.ts), in the file the agent's harness reads and only there. They
+ * are the host's, not one of the agent's files: never in `files_applied` or
+ * `files_drifted`.
  */
-export async function writeConventions(deps: AgentsDeps, user: AgentUser, agentId: string): Promise<void> {
+export async function writeConventions(
+  deps: AgentsDeps,
+  user: AgentUser,
+  cmd: Pick<StartCommand, "agent_id" | "harness" | "files">,
+): Promise<void> {
+  const agentId = cmd.agent_id;
+  const codex = cmd.harness === "codex";
+  if (codex && cmd.files?.some((f) => f.key === CODEX_CONVENTIONS)) {
+    deps.log(`agent ${agentId}: ${CODEX_CONVENTIONS} is one of its own files; Burrow's conventions were not written`);
+    return;
+  }
   const text = await (deps.conventions ?? loadBurrowConventions)();
   if (text === null) {
     deps.log(`agent ${agentId}: suite-cli's conventions could not be loaded; wrote the reply rule only`);
   }
-  await writeUserMemory(deps.runner, user, renderUserMemory(text));
+  if (!codex) return await writeUserMemory(deps.runner, user, renderUserMemory(text));
+  const { kept, overridden } = await writeCodexConventions(deps.runner, user, renderCodexConventions(text));
+  if (kept) deps.log(`agent ${agentId}: ${CODEX_CONVENTIONS} is not the host's; left as it is, Burrow's conventions were not written`);
+  if (overridden) deps.log(`agent ${agentId}: .codex/AGENTS.override.md is there; Codex reads it instead of Burrow's conventions`);
 }
 
 export async function stopAgent(deps: AgentsDeps, agentId: string): Promise<void> {
@@ -554,6 +580,7 @@ export interface PaneStatus {
   dialog?: string;
   title?: string;
   reason?: string;
+  login_kind?: unknown;
 }
 
 function readStatus(agentId: string): PaneStatus | null {
@@ -584,6 +611,8 @@ export function loginScreenStatus(status: PaneStatus | null): boolean {
 /**
  * The observed state, from the unit and suite-cli's status file:
  *
+ *   unit failed or restarting, status      crashed ("credits_login_left: <reason>", codex_login.ts leaveRelay)
+ *     credits_login_left
  *   unit failed                            crashed (it kept exiting without a stop)
  *   unit inactive                          stopped
  *   unit activating / auto-restart         starting
@@ -604,6 +633,10 @@ export function observe(
   filesApplied: Record<string, number> | null = null,
 ): Observation {
   const base = { agent_id: agentId, detail: null, files_applied: filesApplied };
+  const refusal = status?.state === CREDITS_LOGIN_LEFT ? LEAVE_REFUSALS.find((r) => r === status.reason) : undefined;
+  if (refusal !== undefined && (unit.active === "failed" || unit.active === "activating")) {
+    return { ...base, state: "crashed", detail: `${CREDITS_LOGIN_LEFT}: ${refusal}` };
+  }
   if (unit.active === "failed") return { ...base, state: "crashed", detail: "the agent kept exiting" };
   if (unit.active === "inactive" || unit.active === "unknown") return { ...base, state: "stopped" };
   if (unit.active !== "active") return { ...base, state: "starting", detail: unit.sub || null };
@@ -615,7 +648,10 @@ export function observe(
     // copied, so it never leaves this host (core task 01a17b10).
     return { ...base, state: "needs_login", detail: step, login: { step } };
   }
-  if (status?.state === "ready") return { ...base, state: "running" };
+  if (status?.state === "ready") {
+    const kind = LOGIN_KINDS.find((k) => k === status.login_kind);
+    return { ...base, state: "running", ...(kind === undefined ? {} : { login_kind: kind }) };
+  }
   if (status?.state === "stuck") {
     const what = typeof status.reason === "string" && status.reason !== "" ? status.reason : "Claude's input box did not appear";
     return { ...base, state: "crashed", detail: `stuck: ${what}`.slice(0, 300) };

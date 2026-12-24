@@ -513,11 +513,7 @@ defmodule Platform.AgentHost do
 
       case result do
         {:ok, %{"result" => "ok", "account" => account, "plan" => plan}} ->
-          # The host restarts the unit so it starts logged in; a logout left
-          # the agent desired `stopped` (`claude_logout/3`), so the desire is
-          # set back to running here, or the reconciler would stop it again.
-          _ = start_agent(agent)
-          {:ok, %{account: account, plan: plan}}
+          with :ok <- run_signed_in(agent), do: {:ok, %{account: account, plan: plan}}
 
         {:ok, %{"result" => r}} when r in ["bad_code", "no_subscription", "no_session"] ->
           {:error, String.to_existing_atom(r)}
@@ -530,6 +526,30 @@ defmodule Platform.AgentHost do
       end
     end
     |> log_login_failure(:claude_login_submit, agent)
+  end
+
+  # A working sign-in is choosing the own login, so an agent on credits leaves
+  # them (task 01a29eec). The host has already restarted it, but with the
+  # environment file of its last start, which still names the relay: only a
+  # restart from here replaces that, `start_agent/1` sends nothing to a running
+  # agent.
+  #
+  # Any other agent is running signed in as it is. A logout left it desired
+  # `stopped` (`claude_logout/3`), so the desire is set back to running, or the
+  # reconciler would stop it again.
+  defp run_signed_in(agent) do
+    case NativeAgents.leave_credits(agent) do
+      {:ok, :left, agent} ->
+        _ = restart_agent(agent)
+        :ok
+
+      {:ok, :not_on_credits, agent} ->
+        _ = start_agent(agent)
+        :ok
+
+      {:error, _reason} ->
+        {:error, :failed}
+    end
   end
 
   @doc """

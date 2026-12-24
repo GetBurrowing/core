@@ -132,6 +132,78 @@ Do not make the line go away by allowing user namespaces for bwrap. That opens
 them to every local user, and the host does it only while an
 `openai_compatible` agent is enabled (below).
 
+## A Codex agent that leaves Burrow credits (core task 01a2a006)
+
+On credits, the runner logs Codex in with the agent's relay key and writes
+`openai_base_url` and `model` into its `config.toml` (`src/codex_login.ts`).
+At every start WITHOUT a relay key, `leaveRelay` takes both away again before
+Codex's own sign-in: it logs Codex out, sets burrow-cli's thread map aside,
+removes the two lines, and removes its note `burrow-relay.json`, in that order.
+A start that was cut short is finished by the next one.
+
+- **Every conversation starts without its earlier context.** A Codex thread keeps
+  the model of its last turn, whatever `config.toml` says, so the old threads
+  would go on asking the owner's own login for the credits model. Codex starts a
+  new thread in each space. The messages stay in Burrow, Codex's thread files
+  stay on disk, and the old map is `.burrow-codex/threads.left-credits-<ms>.json`.
+- **Only what Burrow put there.** The login: an API key starting `brk_`. The base
+  URL: the path `/api/agents/llm/openai/v1`, on any host. The model: the one in
+  the note. An agent that left credits before there was a note loses the `model`
+  line only when it is line 2, right below Burrow's base URL on line 1; a value
+  somebody changed by hand on exactly that line cannot be told apart. Everything
+  else in the file stays byte for byte. A `brk_` key beside another base URL is
+  left alone and logged.
+- **When it cannot be done** the agent does not start: a sign-in would be sent to
+  the relay. It reads `crashed`, detail `credits_login_left: <reason>`, a fixed
+  word. The way out is docs/runbooks/codex-leaving-credits.md.
+- **Going back to credits** replaces the owner's login, `model` and
+  `openai_base_url`, as it always did. The next change to ChatGPT asks for a new
+  sign-in.
+- `login_kind` (`relay`, `chatgpt`, `api_key`, `unknown`) goes to core with
+  `running`. An older core ignores it.
+
+**How a change here reaches agents.** systemd runs `src/runner.ts` from disk at
+every start of an agent, so `runner.ts` and `codex_login.ts` work from the next
+start after the host has the new files, and choosing another login is a start.
+`agents.ts` and `host.ts` belong to the daemon, which restarts in the update run
+that installs the files; that restarts no agent. On full_machine, running agents
+restart once in the update's night window. On contained, a new image restarts
+all of them.
+
+`test/live/codex_leave_credits.sh` checks both directions, twice, with the real
+Codex and burrow-cli.
+
+## Burrow's conventions (core task 01a29f4c)
+
+On every start the host writes burrow-cli's conventions where the agent's harness
+reads them beside the owner's own file, as the agent (`src/conventions.ts`):
+
+| Harness | Conventions | The owner's file |
+| --- | --- | --- |
+| `claude_code` | `~/.claude/CLAUDE.md` | `~/work/CLAUDE.md` |
+| `codex` | `~/work/.codex/AGENTS.md` | `~/work/AGENTS.md` |
+| `openai_compatible` | none | `~/work/AGENTS.md` |
+
+`~/work/.codex` is a Codex agent's `CODEX_HOME`; Codex does not read
+`~/.codex/AGENTS.md`. Measured with codex-cli 0.162.0: it cuts `~/work/AGENTS.md`
+at 32 KiB and not this file, and a conversation resumed after a restart gets the
+new text. The text adds about 1,300 tokens to a conversation.
+
+- **A file of the owner's at that path stays.** It is theirs when core sends the key
+  `.codex/AGENTS.md`, when it is a link, or when it does not begin with the host's
+  three lines. The agent then has no conventions beyond burrow-cli's developer
+  instructions, which carry the reply rule, and the log says so.
+- **`AGENTS.override.md`** beside it is never touched. Codex reads it instead, and
+  the log says so.
+- The file is the host's: never in `files_applied` or `files_drifted`.
+
+**How a change here reaches agents.** `agents.ts` runs in the daemon, which restarts
+in the update run that installs the files; that restarts no agent. An agent has the
+new text from its next start. On full_machine, running agents restart once in the
+update's night window. On contained, a new image restarts all of them.
+
+`test/live/codex_conventions.sh` reads what the real Codex sends to the model.
+
 ## The sandboxed harness: `openai_compatible` (core task 01a2337d)
 
 An `openai_compatible` agent runs the pi coding agent (pinned in
