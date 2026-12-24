@@ -49,7 +49,7 @@ defmodule PlatformWeb.Components.IconRailTest do
       assert :changelog in Enum.map(more_sheet_rows(nil, true), & &1.key)
     end
 
-    test "returns 13 destinations for a non-Acme user (Admin + Prompts filtered out)" do
+    test "returns 12 destinations for a non-Acme user (Admin + Prompts filtered out)" do
       # Count bumped from 7 → 8 when ADR-0042 stage 5 added the Files
       # destination (working cluster, root_only?: false), 8 → 9 when
       # task 019fe6ba added Experiments, 9 → 10 when task 019fea0d added
@@ -58,10 +58,11 @@ defmodule PlatformWeb.Components.IconRailTest do
       # task 01a1557a-7a71 stage 4 retired Activity, and 9 -> 10 when task
       # 01a1557a-807f stage 2 added the More-sheet-only Changelog, and 10 -> 11
       # when task 01a1557a-b5f9 stage 3 added the More-sheet-only Canvases,
-      # and 11 -> 12 when task 01a1557a-eab7 stage 2 added Voice.
+      # and 11 -> 12 when task 01a1557a-eab7 stage 2 added Voice, and 13 -> 12
+      # when task 01a2522a stage 1 removed Canvases again.
       # Any future destination addition should bump the matching guard below.
       list = destinations(root_user: false)
-      assert length(list) == 13
+      assert length(list) == 12
       refute Enum.any?(list, &(&1.key == :admin))
       # Prompts is also root_only?: true as of 2026-05-20 (admin-only access
       # at the route level; previously rendered for members but redirected
@@ -71,28 +72,33 @@ defmodule PlatformWeb.Components.IconRailTest do
       assert Enum.any?(list, &(&1.key == :files))
     end
 
-    test "returns all 15 destinations for an Acme user (Admin + Prompts included)" do
-      # 13 -> 14 when task 01a1557a-eab7 stage 2 added Voice.
+    test "returns all 14 destinations for an Acme user (Admin + Prompts included)" do
+      # 13 -> 14 when task 01a1557a-eab7 stage 2 added Voice; 15 -> 14 when
+      # task 01a2522a stage 1 removed Canvases.
       list = destinations(root_user: true)
-      assert length(list) == 15
+      assert length(list) == 14
       assert Enum.any?(list, &(&1.key == :admin))
       assert Enum.any?(list, &(&1.key == :prompts))
       assert Enum.any?(list, &(&1.key == :files))
     end
 
-    test "Canvases is a More-sheet-only destination: sheet cluster, the filtered browser" do
-      dest = destinations(root_user: false) |> Enum.find(&(&1.key == :canvases))
+    test "Canvases is not a destination (task 01a2522a stage 1)" do
+      for root_user <- [false, true] do
+        list = destinations(root_user: root_user)
+        refute Enum.any?(list, &(&1.key == :canvases))
+        refute Enum.any?(list, &(&1.label == "Canvases"))
+        refute Enum.any?(list, &(&1.path == "/files?tab=browse&type=canvas"))
+      end
 
-      assert %{cluster: :sheet, path: "/files?tab=browse&type=canvas", label: "Canvases"} = dest
-      refute dest.root_only?
-      # Games still has no destination (rung 21).
+      refute :canvases in more_sheet_order()
+      # Games has no destination while no game_stream kind is registered.
       refute Enum.any?(destinations(root_user: true), &(&1.key == :games))
     end
 
-    test "the matcher: Canvases only on its exact URL, Files on every other /files URL" do
+    test "the matcher: Files on every /files URL, the canvases filter included" do
       list = destinations(root_user: true)
 
-      assert active_destination_key(list, "/files?tab=browse&type=canvas") == :canvases
+      assert active_destination_key(list, "/files?tab=browse&type=canvas") == :files
       assert active_destination_key(list, "/files?tab=browse") == :files
       assert active_destination_key(list, "/files") == :files
       assert active_destination_key(list, "/files/abc") == :files

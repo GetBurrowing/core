@@ -58,6 +58,44 @@ defmodule PlatformWeb.MoreLiveTest do
     end
   end
 
+  # Task 01a2522a stage 1: the Canvases entry is gone from every navigation
+  # list. The canvases themselves stay reachable through the Files browser's
+  # Canvases filter (files_browser_test.exs).
+  test "no navigation list has a Canvases row" do
+    # The source of the lists: the order every list is built from, and the
+    # destinations it draws on.
+    refute :canvases in PlatformWeb.Components.IconRail.more_sheet_order()
+
+    for role <- ["admin", "member"] do
+      {:ok, view, _html} = live(authed(user!(role)), "/more")
+      html = render(view)
+
+      lists = [
+        {"desktop sidebar", "#sidebar"},
+        {"phone More sheet", "#more-sheet"},
+        {"/more page", "#more-page"}
+      ]
+
+      for {name, root} <- lists do
+        rows = query(html, root <> " [data-destination]")
+        row_keys = LazyHTML.attribute(rows, "data-destination")
+
+        # Positive control: the list rendered, and Files is one of its rows.
+        assert "files" in row_keys, "#{role}: the #{name} rendered no Files row"
+
+        refute "canvases" in row_keys, "#{role}: the #{name} has a Canvases row"
+
+        labels = Enum.map(rows, &(&1 |> LazyHTML.text() |> String.trim()))
+        refute "Canvases" in labels, "#{role}: the #{name} has a row labelled Canvases"
+
+        hrefs = LazyHTML.attribute(rows, "href")
+
+        refute Enum.any?(hrefs, &(&1 =~ "type=canvas")),
+               "#{role}: a row of the #{name} opens the canvases filter"
+      end
+    end
+  end
+
   test "the admin sees more rows than the member, and the page follows the scope" do
     {:ok, admin_view, _} = live(authed(user!("admin")), "/more")
     {:ok, member_view, _} = live(authed(user!("member")), "/more")

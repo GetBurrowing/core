@@ -363,9 +363,9 @@ defmodule PlatformWeb.Components.IconRail do
   # The More sheet's module rows, in order (task 01a1557a-807f stage 2;
   # coverage row 5, master-mobile.html v3 :727-736). ONE list: a key the
   # actor may not see, or one switched off, is skipped and leaves no gap.
-  # Canvases opens the Files browser filtered to canvases (rung 16); Games
-  # opens it filtered to games (rung 21), and only while the game_stream
-  # kind is registered.
+  # Games opens the Files browser filtered to games (rung 21), and only
+  # while the game_stream kind is registered. There is no Canvases row:
+  # the Files browser's own Canvases filter is the way to that list.
   # Voice and Tasks lead it since they left the bar (task 01a18d9f stage 5);
   # Inbox and Calendar left it for the bar.
   @more_sheet_order [
@@ -373,7 +373,6 @@ defmodule PlatformWeb.Components.IconRail do
     :tasks,
     :email,
     :files,
-    :canvases,
     :games,
     :skills,
     :context,
@@ -702,12 +701,14 @@ defmodule PlatformWeb.Components.IconRail do
   def nav_path("/meetings?" <> _), do: "/calendar"
   def nav_path(path), do: path
 
-  # A destination whose path carries a query (More > Canvases,
-  # `/files?tab=browse&type=canvas`) matches only that exact URL; FilesLive
+  # A destination whose path carries a query (More > Games,
+  # `/files?tab=browse&type=game`) matches only that exact URL; FilesLive
   # passes it through as `:current_path` in one canonical form. Every other
   # destination is compared against the path with any query dropped, at a
-  # segment boundary, so `/files?tab=browse&type=canvas` still matches Files
-  # and the longer Canvases path wins.
+  # segment boundary, so `/files?tab=browse&type=game` still matches Files
+  # and the longer Games path wins. The Files browser filtered to canvases
+  # (`/files?tab=browse&type=canvas`) has no row of its own, so Files is
+  # current there.
   defp path_matches?(path, current_path) do
     if String.contains?(path, "?") do
       current_path == path
@@ -875,21 +876,11 @@ defmodule PlatformWeb.Components.IconRail do
         root_only?: false
       },
       %{
-        # More > Canvases (rung 16, task 01a1557a-b5f9 stage 3): the Files
-        # browser at All, filtered to canvases. The More sheet (and the
-        # desktop sidebar's More group) lists it after Files.
-        # Its path carries a query, which `path_matches?/2` compares whole.
-        key: :canvases,
-        label: "Canvases",
-        path: "/files?tab=browse&type=canvas",
-        hero_icon: "hero-rectangle-group",
-        cluster: :sheet,
-        root_only?: false
-      },
-      %{
         # More > Games (rung 21, task 01a1557a-efdd stage 1): the Files
-        # browser at All, filtered to games, listed after Canvases. Present only while an extension registers
-        # the game_stream kind; core never names that extension.
+        # browser at All, filtered to games, listed after Files. Present
+        # only while an extension registers the game_stream kind; core never
+        # names that extension. Its path carries a query, which
+        # `path_matches?/2` compares whole.
         key: :games,
         label: "Games",
         path: "/files?tab=browse&type=game",

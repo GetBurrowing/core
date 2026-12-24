@@ -12,11 +12,10 @@ defmodule PlatformWeb.Components.MoreSheet do
   sheet, task 01a18d9f stage 5), then every extension row the actor may see
   (Social), then Email, Files, Skills, Org memory, Agents, Experiments,
   Changelog. Inbox and Calendar are tabs in the bar, not rows here.
-  Canvases opens the Files browser filtered to canvases
-  (`/files?tab=browse&type=canvas`, rung 16). Games, after Canvases, opens
-  the Files browser filtered to games (`/files?tab=browse&type=game`, rung
-  21), and is present only while the game_stream kind is registered. A
-  module the actor
+  Games, after Files, opens the Files browser filtered to games
+  (`/files?tab=browse&type=game`, rung 21), and is present only while the
+  game_stream kind is registered. There is no Canvases row: the Files
+  browser's Canvases filter lists them. A module the actor
   may not open, or one switched off (Email with Mail off), is absent and
   leaves no gap. Every row is one component, built-in or extension:
   a whole-width link that closes the sheet and navigates in one tap.

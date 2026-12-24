@@ -243,13 +243,16 @@ defmodule PlatformWeb.Components.SidebarTest do
                ["agents"]
     end
 
-    test "Canvases is current on its filtered browser URL, Files elsewhere under /files" do
+    test "Files is current on every /files URL, the canvases filter included" do
+      # Task 01a2522a stage 1: there is no Canvases row any more.
       d = render_sidebar(%{current_path: "/files?tab=browse&type=canvas"}) |> doc()
+
+      assert d |> q(~s(.sidebar-row[data-destination="canvases"])) |> Enum.count() == 0
 
       assert d
              |> q(~s(.sidebar-row[aria-current="page"]))
              |> LazyHTML.attribute("data-destination") ==
-               ["canvases"]
+               ["files"]
 
       d = render_sidebar(%{current_path: "/files/abc"}) |> doc()
 

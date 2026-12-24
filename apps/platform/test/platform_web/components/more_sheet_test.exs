@@ -150,7 +150,7 @@ defmodule PlatformWeb.Components.MoreSheetTest do
       html = render_more_sheet(%{root_user: true})
 
       assert row_keys(html) ==
-               ~w(voice tasks fixture email files canvases skills context agents experiments changelog)
+               ~w(voice tasks fixture email files skills context agents experiments changelog)
 
       footer = html |> doc() |> LazyHTML.query(".sheet-actions [data-destination=settings]")
       assert Enum.count(footer) == 1
@@ -161,14 +161,13 @@ defmodule PlatformWeb.Components.MoreSheetTest do
              |> Enum.any?()
     end
 
-    test "the order list holds Canvases (a row, after Files) and Games (a row only with games)" do
+    test "the order list holds Games after Files (a row only with games) and no Canvases" do
       assert IconRail.more_sheet_order() ==
                [
                  :voice,
                  :tasks,
                  :email,
                  :files,
-                 :canvases,
                  :games,
                  :skills,
                  :context,
@@ -180,20 +179,20 @@ defmodule PlatformWeb.Components.MoreSheetTest do
                ]
 
       keys = row_keys(render_more_sheet(%{root_user: true}))
-      # Rung 16 stage 3: Canvases renders, directly after Files.
-      assert Enum.take(Enum.drop_while(keys, &(&1 != "files")), 2) == ["files", "canvases"]
+      # Task 01a2522a stage 1: no Canvases row.
+      refute "canvases" in keys
       # Rung 21: no game_stream kind registered, so no Games row and no gap.
       refute "games" in keys
-      assert Enum.take(Enum.drop_while(keys, &(&1 != "canvases")), 2) == ["canvases", "skills"]
+      assert Enum.take(Enum.drop_while(keys, &(&1 != "files")), 2) == ["files", "skills"]
     end
 
-    test "with games enabled, Games sits after Canvases and before Skills, linking the browser" do
+    test "with games enabled, Games sits after Files and before Skills, linking the browser" do
       Platform.FixtureExtension.register([__MODULE__.GamesExtension])
       assert Platform.Files.Browser.games_enabled?()
 
       html = render_more_sheet(%{root_user: false})
       keys = row_keys(html)
-      assert Enum.take(Enum.drop_while(keys, &(&1 != "canvases")), 3) == ~w(canvases games skills)
+      assert Enum.take(Enum.drop_while(keys, &(&1 != "files")), 3) == ~w(files games skills)
 
       [row] =
         html
@@ -207,7 +206,7 @@ defmodule PlatformWeb.Components.MoreSheetTest do
       refute row |> LazyHTML.attribute("phx-click") |> Enum.any?(& &1)
     end
 
-    test "Games is current on the All-games view, and Canvases is not" do
+    test "Games is current on the All-games view, Files on the All-canvases view" do
       Platform.FixtureExtension.register([__MODULE__.GamesExtension])
 
       html = render_more_sheet(%{root_user: true, current_path: "/files?tab=browse&type=game"})
@@ -218,23 +217,10 @@ defmodule PlatformWeb.Components.MoreSheetTest do
 
       assert current |> LazyHTML.query(".hero-check") |> Enum.count() == 1
 
-      # Positive control: on the All-canvases view Canvases is current instead.
+      # Positive control: the All-canvases view has no row of its own
+      # (task 01a2522a stage 1), so Files is current there.
       html = render_more_sheet(%{root_user: true, current_path: "/files?tab=browse&type=canvas"})
-      assert current_keys(html) == ["canvases"]
-    end
-
-    test "Canvases links the browser filtered to canvases, with no phx-click" do
-      html = render_more_sheet(%{root_user: false})
-
-      [row] =
-        html
-        |> doc()
-        |> LazyHTML.query(~s(.more-sheet-list [data-destination="canvases"]))
-        |> Enum.to_list()
-
-      assert LazyHTML.attribute(row, "href") == ["/files?tab=browse&type=canvas"]
-      assert LazyHTML.attribute(row, "data-phx-link") == ["redirect"]
-      refute row |> LazyHTML.attribute("phx-click") |> Enum.any?(& &1)
+      assert current_keys(html) == ["files"]
     end
 
     test "Mail off: no Email row and no gap" do
@@ -376,9 +362,9 @@ defmodule PlatformWeb.Components.MoreSheetTest do
       cases = [
         {"/files", "files"},
         {"/files/abc", "files"},
-        # Rung 16 stage 3: FilesLive passes the All-canvases view through in
-        # one canonical form; every other /files URL keeps Files current.
-        {"/files?tab=browse&type=canvas", "canvases"},
+        # Task 01a2522a stage 1: the All-canvases view has no row of its
+        # own, so Files is current on it as on every other /files URL.
+        {"/files?tab=browse&type=canvas", "files"},
         {"/files?tab=browse", "files"},
         {"/files?tab=browse&type=doc", "files"},
         {"/control/experiments", "experiments"},
