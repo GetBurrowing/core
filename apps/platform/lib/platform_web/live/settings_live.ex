@@ -135,6 +135,7 @@ defmodule PlatformWeb.SettingsLive do
   alias PlatformWeb.Components.NotificationState
   alias PlatformWeb.MeetingLive.CalendarWindow
   alias PlatformWeb.ModuleGate
+  alias PlatformWeb.SettingsLive.FeedbackSend
   alias PlatformWeb.SettingsLive.MeetingRing
   alias PlatformWeb.SettingsLive.Support
 
@@ -1102,25 +1103,10 @@ defmodule PlatformWeb.SettingsLive do
             </select>
           </div>
 
-          <p
-            :if={@feedback_error}
-            data-role="feedback-error"
-            role="alert"
-            class="flex items-start gap-2 text-[13px] text-base-content"
-          >
-            <span class="hero-exclamation-circle size-4 mt-0.5 shrink-0" aria-hidden="true"></span>
-            <span>{@feedback_error}</span>
-          </p>
-
-          <button
-            type="submit"
-            data-role="feedback-submit"
+          <FeedbackSend.footer
+            error={@feedback_error}
             disabled={blank?(@feedback_form[:text].value)}
-            phx-disable-with="Sending…"
-            class="btn btn-primary min-h-11 w-full rounded-[var(--radius-field)] focus-visible-ring"
-          >
-            Send
-          </button>
+          />
         </.form>
       </.sheet>
 

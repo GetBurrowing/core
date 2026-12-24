@@ -1590,6 +1590,26 @@ defmodule PlatformWeb.SettingsLiveTest do
       assert has_element?(view2, "#settings-feedback-sheet[data-open=true]")
     end
 
+    # Task 01a2a93b: feedback becomes a public issue, so the form says so
+    # before the person sends it.
+    test "the form says above its send button that the text is posted publicly" do
+      enable_feedback!()
+      {:ok, view, _} = live(authed(member!()), "/settings?sheet=feedback")
+
+      assert has_element?(
+               view,
+               "#settings-feedback-form p#feedback-public-notice",
+               "This is posted publicly on GitHub. Please leave out private details."
+             )
+
+      # Directly above the button, and read out with it.
+      assert has_element?(
+               view,
+               "#feedback-public-notice + button[data-role=feedback-submit][aria-describedby=feedback-public-notice]",
+               "Send"
+             )
+    end
+
     test "a blank submit is refused with no call" do
       enable_feedback!()
       {:ok, view, _} = live(authed(member!()), "/settings")

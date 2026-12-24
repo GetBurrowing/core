@@ -144,6 +144,21 @@ defmodule Platform.ExternalUserFixtures do
     create_user!(Map.update(overrides, :preferences, prefs, &Map.merge(prefs, &1)))
   end
 
+  @doc """
+  `create_user!/1` for a person whose only consent is the one given to the
+  earlier wording of the AI disclosure (task 01a2a93b): the old key is set,
+  `Platform.Chat.AiDisclosure.preference_key/0` is not. The old key is
+  written out here because the application no longer reads it.
+  """
+  def old_consent_user!(overrides \\ %{}) do
+    prefs = %{
+      "first_run_goal" => "existing",
+      "ai_disclosure_acknowledged_at" => "2026-01-01T00:00:00Z"
+    }
+
+    create_user!(Map.update(overrides, :preferences, prefs, &Map.merge(prefs, &1)))
+  end
+
   @doc "A plain (non-external) org membership."
   def plain_member!(user, org, role \\ "member") do
     %OrgMembership{}

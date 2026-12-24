@@ -82,6 +82,18 @@ defmodule PlatformWeb.ChatLive.AiDisclosureUITest do
     }
   end
 
+  # A bearer for the app API, as the share sheet and Siri hold one.
+  defp app_token!(user) do
+    verifier = :crypto.strong_rand_bytes(32) |> Base.url_encode64(padding: false)
+    challenge = :crypto.hash(:sha256, verifier) |> Base.url_encode64(padding: false)
+    {:ok, code} = Platform.Mobile.issue_exchange_code(user, challenge)
+
+    {:ok, %{token: token}} =
+      Platform.Mobile.exchange_code(code, verifier, %{app_install_id: "install-1"})
+
+    token
+  end
+
   defp send_text(view, text),
     do: view |> form("#compose-form", compose: %{text: text}) |> render_submit()
 
@@ -99,7 +111,10 @@ defmodule PlatformWeb.ChatLive.AiDisclosureUITest do
     assert copy =~
              "Agents on this server may send what you write to them to AI providers chosen by the server&#39;s operator."
 
-    assert copy =~ "The app&#39;s publisher receives none of it."
+    assert copy =~
+             "If the maker of this app hosts this server, or if its agents use Burrow credits, what you write passes through the maker&#39;s systems."
+
+    refute copy =~ "receives none of it"
     assert copy =~ "You can use the app without agents."
 
     assert texts(space) == []
@@ -151,6 +166,66 @@ defmodule PlatformWeb.ChatLive.AiDisclosureUITest do
 
     refute has_element?(view, "#ai-disclosure-sheet")
     assert texts(space) == ["straight through"]
+  end
+
+  # Task 01a2a93b: Continue was pressed under a sentence that was not true
+  # on every server, so everyone is asked once more.
+  test "a person with only the old consent sees the notice once, and not again",
+       %{conn: conn, agent_space: space} do
+    viewer = Platform.ExternalUserFixtures.old_consent_user!()
+    join!(space, "user", viewer.id, viewer.name)
+    conn = init_test_session(conn, current_user_id: viewer.id)
+
+    {:ok, view, _} = live(conn, "/chat/#{space.slug}")
+    send_text(view, "hello agent")
+    assert has_element?(view, "#ai-disclosure-sheet")
+    assert texts(space) == []
+
+    view |> element(~s([data-role="ai-disclosure-continue"])) |> render_click()
+    send_text(view, "hello agent")
+    assert texts(space) == ["hello agent"]
+
+    {:ok, again, _} = live(conn, "/chat/#{space.slug}")
+    send_text(again, "hello again")
+    refute has_element?(again, "#ai-disclosure-sheet")
+    assert texts(space) == ["hello agent", "hello again"]
+  end
+
+  test "the share sheet's route is refused with only the old consent and goes through after Continue in the chat",
+       %{conn: conn, agent_space: space} do
+    viewer = Platform.ExternalUserFixtures.old_consent_user!()
+    join!(space, "user", viewer.id, viewer.name)
+    token = app_token!(viewer)
+
+    share = fn path, params ->
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> post("/api/app/spaces/#{space.id}/#{path}", params)
+    end
+
+    item = %{"text" => "a shared link"}
+
+    large = %{
+      "filename" => "a.bin",
+      "content_type" => "application/octet-stream",
+      "byte_size" => 10
+    }
+
+    # The code the iPhone app turns into "Open Burrow to continue. ...".
+    refused = %{"error" => "ai_disclosure_required"}
+    assert json_response(share.("messages", item), 403) == refused
+    assert json_response(share.("uploads", large), 403) == refused
+    assert texts(space) == []
+
+    {:ok, view, _} =
+      conn |> init_test_session(current_user_id: viewer.id) |> live("/chat/#{space.slug}")
+
+    send_text(view, "hello agent")
+    view |> element(~s([data-role="ai-disclosure-continue"])) |> render_click()
+
+    assert %{"message" => %{"id" => _}} = json_response(share.("messages", item), 201)
+    assert json_response(share.("uploads", large), 201)
+    assert "a shared link" in texts(space)
   end
 
   test "consent given on another device after mount is honoured",

@@ -282,7 +282,7 @@ defmodule PlatformWeb.VoiceLiveListeningTest do
       email: "voice_listening_#{n}@example.com",
       oidc_sub: "oidc-voice-listening-#{n}",
       # Past the AI disclosure (task 01a1934d): this file is not about it.
-      preferences: %{"ai_disclosure_acknowledged_at" => "2026-01-01T00:00:00Z"}
+      preferences: %{Platform.Chat.AiDisclosure.preference_key() => "2026-01-01T00:00:00Z"}
     })
   end
 
