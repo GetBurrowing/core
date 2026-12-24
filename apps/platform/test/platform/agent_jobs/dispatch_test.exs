@@ -59,6 +59,92 @@ defmodule Platform.AgentJobs.DispatchTest do
     assert payload.signal.trigger_kind == "cron"
   end
 
+  describe "a runtime doesn't take one run's wake for a copy of another's" do
+    # The two runtimes drop a wake whose identity equals one of the last second
+    # or two. Their field lists, copied:
+    #
+    #   * burrow-cli 0.33.0 (a7fa94d0), src/codex/bridge.ts, `onAttention`,
+    #     2 seconds. `field` reads `signal`, then `signal.metadata`;
+    #   * burrow-channel-claude-code 0.5.1 (6ea49cd), src/suite-client.ts,
+    #     `attentionIdentity`, the same second (`Date.now() >> 10`). The space is
+    #     the top-level one, which these signals leave out.
+    defp identities(payload) do
+      %{"signal" => signal} = payload |> Jason.encode!() |> Jason.decode!()
+      metadata = signal["metadata"]
+      field = &(signal[&1] || metadata[&1])
+
+      codex =
+        for(key <- ~w(space_id message_id responsibility_key task_id stage_id), do: field.(key)) ++
+          [String.slice(field.("prompt"), 0, 50)]
+
+      claude =
+        for(key <- ~w(space_id message_id responsibility_key), do: signal[key]) ++
+          for(key <- ~w(task_id plan_id stage_id), do: metadata[key]) ++
+          [String.slice(signal["prompt"], 0, 50)]
+
+      %{codex: codex, claude: claude}
+    end
+
+    defp received do
+      assert_receive %{event: "attention", payload: payload}
+      payload
+    end
+
+    test "the prompt has the whole run id in its first 50 characters" do
+      # Made in the same millisecond, and as alike as two ids can be.
+      ids = ["01a2a5fc-89e7-7000-8721-512a1b0ac673", "01a2a5fc-89e7-7000-8721-512a1b0ac674"]
+      starts = for id <- ids, do: id |> Dispatch.prompt() |> String.slice(0, 50)
+      for {start, id} <- Enum.zip(starts, ids), do: assert(start =~ id)
+      assert starts == Enum.uniq(starts)
+    end
+
+    test "five jobs due in the same minute: five wakes, and each run starts", ctx do
+      online!(ctx)
+      jobs = for n <- 2..5, do: job!(ctx, %{name: "Job number #{n}"}, @now)
+
+      runs =
+        for job <- jobs do
+          {:ok, run} = Runs.claim(job.id, ctx.due)
+          run
+        end
+
+      runs = [ctx.run | runs]
+      for run <- runs, do: assert(Dispatch.wake(run, ctx.due) == :sent)
+      seen = for _ <- runs, do: identities(received())
+
+      for client <- [:codex, :claude] do
+        assert seen |> Enum.map(& &1[client]) |> Enum.uniq() |> length() == 5
+      end
+
+      # The agent takes them one after the other: 5 minutes of work each. The
+      # time to finish begins with each run's own start.
+      for {run, n} <- Enum.with_index(runs) do
+        now = at(5 * n, ctx.due)
+        assert Runs.expire(now) == []
+        assert {:ok, %Run{status: "running", finish_by: by}} = Runs.start(run.id, now)
+        assert by == at(60, now)
+        assert {:ok, %Run{status: "passed"}} = Runs.finish(run.id, "passed", %{}, at(5, now))
+      end
+    end
+
+    test "a second send of one run looks the same, but comes minutes later", ctx do
+      online!(ctx)
+      # The shortest start window there is.
+      {:ok, _} = AgentJobs.update({:agent, ctx.agent.id}, ctx.job.id, %{start_within_min: 5})
+      assert {:error, _} =
+               AgentJobs.update({:agent, ctx.agent.id}, ctx.job.id, %{start_within_min: 4})
+
+      Repo.update_all(Run, set: [start_by: at(5, ctx.due)])
+      after_s = &Dispatch.wake(Repo.reload!(ctx.run), DateTime.add(ctx.due, &1))
+
+      assert after_s.(0) == :sent
+      first = received()
+      assert after_s.(149) == :waiting
+      assert after_s.(150) == :sent
+      assert identities(received()) == identities(first)
+    end
+  end
+
   test "space_id is only in metadata", ctx do
     online!(ctx)
     wake(ctx, 0)

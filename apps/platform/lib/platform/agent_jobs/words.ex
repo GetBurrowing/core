@@ -58,10 +58,10 @@ defmodule Platform.AgentJobs.Words do
   @spec label(String.t()) :: String.t()
   def label(status), do: Map.fetch!(@labels, status)
 
-  @doc "`Due 24 Dec, 02:00 UTC · Run did not start`"
+  @doc "`Ada · Due 24 Dec, 02:00 UTC · Run did not start`"
   @spec due_line(Run.t(), Job.t(), String.t()) :: String.t()
   def due_line(run, job, name),
-    do: "#{@ui.due} #{date_time(run.due_at, job)} · #{sentence(run, job, name)}"
+    do: "#{name} · #{@ui.due} #{date_time(run.due_at, job)} · #{sentence(run, job, name)}"
 
   @doc "What happened."
   @spec sentence(Run.t(), Job.t(), String.t()) :: String.t()
@@ -81,7 +81,8 @@ defmodule Platform.AgentJobs.Words do
 
   @doc """
   `Reason: …`, or nil. A run that pauses its job for good, and one whose
-  sentence already says why, have none.
+  sentence already says why, have none. It stands before everything the agent
+  wrote.
   """
   @spec reason(Run.t(), String.t()) :: String.t() | nil
   def reason(%Run{status: "missed", cause: cause}, _name)
@@ -93,7 +94,26 @@ defmodule Platform.AgentJobs.Words do
   def reason(%Run{status: "failed", cause: "no_result"} = run, name),
     do: "Reason: #{why(run.core_check["reason"], name)}"
 
+  def reason(%Run{status: "empty", artifacts: artifacts}, _name),
+    do: "Reason: #{nothing_in(artifacts || [])}"
+
   def reason(_run, _name), do: nil
+
+  # A run is empty in two ways: it named nothing and wrote nothing, or
+  # everything it named is empty (`Platform.AgentJobs.Check`).
+  defp nothing_in([]), do: "There was no text, file or canvas."
+
+  defp nothing_in(artifacts) do
+    kinds = Enum.frequencies_by(artifacts, & &1["kind"])
+
+    things =
+      for {kind, n} when n != nil <- [{"file", kinds["file"]}, {"canvas", kinds["canvas"]}],
+          do: "the " <> things(kind, n)
+
+    are = if length(artifacts) == 1, do: "is", else: "are"
+    "the " <> rest = Enum.join(things, " and ")
+    "The #{rest} #{are} empty."
+  end
 
   defp why("agent_offline", name), do: "#{name} was offline."
   defp why("agent_signed_out", name), do: "#{name} was not signed in."
@@ -101,6 +121,7 @@ defmodule Platform.AgentJobs.Words do
   defp why("agent_paused", name), do: "#{name} was paused."
   defp why("agent_was_paused", name), do: "#{name} was paused."
   defp why("model_unavailable", name), do: "#{name}'s AI model was not available."
+  defp why("model_no_answer", _name), do: "The AI service didn't answer."
   defp why("core_down", _name), do: "Burrow was not running."
   defp why("previous_run_going", _name), do: "The run before it was still going."
   defp why(_cause, _name), do: "Not known."
