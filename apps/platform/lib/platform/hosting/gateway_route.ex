@@ -125,9 +125,9 @@ defmodule Platform.Hosting.GatewayRoute do
   own endpoint (a local server the owner declared).
   """
   @spec resolve() :: :none | {:gateway | :customer, String.t(), String.t() | nil}
-  def resolve do
-    state = state()
+  def resolve, do: resolve(state())
 
+  defp resolve(state) do
     cond do
       state["agent_credits"] == true and present?(state["gateway_token"]) and
           present?(state["gateway_base_url"]) ->
@@ -140,6 +140,17 @@ defmodule Platform.Hosting.GatewayRoute do
       true ->
         :none
     end
+  end
+
+  @doc """
+  Whether the install has its gateway route and nothing stands refused there. Both
+  come from ONE read, so an unreadable database is never taken for the end of a
+  refusal.
+  """
+  @spec unrefused?() :: boolean()
+  def unrefused? do
+    state = state()
+    match?({:gateway, _, _}, resolve(state)) and state["refusal"] == nil
   end
 
   @doc """
@@ -511,6 +522,11 @@ defmodule Platform.Hosting.GatewayRoute do
       # The database is unreachable: answer from nothing held, cache nothing,
       # so the next read retries.
       Logger.warning("[hosting] gateway_route load_failed #{inspect(error.__struct__)}")
+      @empty
+  catch
+    # The connection went away while this waited for one: an exit, no exception.
+    :exit, {_reason, {DBConnection.Holder, :checkout, _args}} ->
+      Logger.warning("[hosting] gateway_route load_failed no_connection")
       @empty
   end
 

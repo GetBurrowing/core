@@ -47,6 +47,11 @@ defmodule Platform.Meetings.ServiceState do
 
   require Logger
 
+  # What a database call exits with when its connection goes away while it waits for
+  # one: no exception, so `rescue` alone lets it through. This process holds every
+  # open room's state and must outlive it. Any other exit goes on.
+  defmacrop database_exit, do: quote(do: {_reason, {DBConnection.Holder, :checkout, _args}})
+
   alias Platform.Hosting.GatewayRoute
   alias Platform.Meetings
   alias Platform.Meetings.PubSub, as: MeetingsPubSub
@@ -507,6 +512,10 @@ defmodule Platform.Meetings.ServiceState do
     error ->
       Logger.warning("[ServiceState] recovery failed: #{Exception.message(error)}")
       {:reply, :ok, state}
+  catch
+    :exit, database_exit() ->
+      Logger.warning("[ServiceState] recovery failed: no database connection")
+      {:reply, :ok, state}
   end
 
   def handle_call(:stt_route_gone, _from, state) do
@@ -537,6 +546,10 @@ defmodule Platform.Meetings.ServiceState do
   rescue
     error ->
       Logger.warning("[ServiceState] route-gone failed: #{Exception.message(error)}")
+      {:reply, :ok, state}
+  catch
+    :exit, database_exit() ->
+      Logger.warning("[ServiceState] route-gone failed: no database connection")
       {:reply, :ok, state}
   end
 
@@ -572,6 +585,10 @@ defmodule Platform.Meetings.ServiceState do
     error ->
       Logger.warning("[ServiceState] presence check failed: #{Exception.message(error)}")
       {:noreply, state}
+  catch
+    :exit, database_exit() ->
+      Logger.warning("[ServiceState] presence check failed: no database connection")
+      {:noreply, state}
   end
 
   # The refusal that stopped the rooms may be over (`GatewayRoute.subscribe/0`).
@@ -594,14 +611,17 @@ defmodule Platform.Meetings.ServiceState do
     if rooms != [] do
       GatewayRoute.reset_cache()
 
-      if GatewayRoute.last_refusal() == nil and match?({:gateway, _}, GatewayRoute.current()),
-        do: refusal_over(rooms, nil)
+      if GatewayRoute.unrefused?(), do: refusal_over(rooms, nil)
     end
 
     {:noreply, state}
   rescue
     error ->
       Logger.warning("[ServiceState] refusal check failed: #{Exception.message(error)}")
+      {:noreply, state}
+  catch
+    :exit, database_exit() ->
+      Logger.warning("[ServiceState] refusal check failed: no database connection")
       {:noreply, state}
   end
 
@@ -720,6 +740,10 @@ defmodule Platform.Meetings.ServiceState do
       )
 
       :error
+  catch
+    :exit, database_exit() ->
+      Logger.warning("[ServiceState] gap write failed room=#{room.id}: no database connection")
+      :error
   end
 
   defp ensure_opened(room_id) do
@@ -817,6 +841,8 @@ defmodule Platform.Meetings.ServiceState do
     refusal_details(GatewayRoute.last_refusal() || %{})
   rescue
     _ -> refusal_details(%{})
+  catch
+    :exit, database_exit() -> refusal_details(%{})
   end
 
   # Whether a room moves to the device tier when the server route goes away.
@@ -836,6 +862,8 @@ defmodule Platform.Meetings.ServiceState do
     Readiness.summary().pieces
   rescue
     _ -> %{}
+  catch
+    :exit, database_exit() -> %{}
   end
 
   defp initial(now) do
