@@ -131,6 +131,7 @@ defmodule Platform.AgentJobs.DispatchTest do
       online!(ctx)
       # The shortest start window there is.
       {:ok, _} = AgentJobs.update({:agent, ctx.agent.id}, ctx.job.id, %{start_within_min: 5})
+
       assert {:error, _} =
                AgentJobs.update({:agent, ctx.agent.id}, ctx.job.id, %{start_within_min: 4})
 

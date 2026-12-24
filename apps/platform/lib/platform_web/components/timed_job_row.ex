@@ -64,7 +64,8 @@ defmodule PlatformWeb.Components.TimedJobRow do
 
       <div class="mt-1 space-y-1 wrap-anywhere">
         <p :if={@view.due} data-role="timed-job-due">
-          {@view.agent} · {Words.ui(:due)} <span class="font-mono">{@view.due}</span> · {@view.sentence}
+          {@view.agent} · {Words.ui(:due)} <span class="font-mono">{@view.due}</span>
+          · {@view.sentence}
         </p>
         <p :for={line <- @view.lines}>{line}</p>
         <p :if={@view.summary} data-role="timed-job-summary" class="whitespace-pre-line" phx-no-format>{@view.summary}</p>
