@@ -30,6 +30,8 @@ defmodule Platform.AgentJobs.LockTest do
         Repo.delete_all(from(a in AgentRow, where: a.id == ^ids.agent))
         Repo.delete_all(from(m in Message, where: m.space_id == ^ids.space))
         Repo.delete_all(from(s in Space, where: s.id == ^ids.space))
+        # A posted message is audited, and other tests count the audit.
+        Repo.delete_all(from(e in Platform.Audit.Event, where: e.resource_id == ^ids.space))
       end)
     end)
 
