@@ -1270,7 +1270,7 @@ defmodule Cases do
 
     for minute <- 1..31, not all_told?.(), now() < since + @watchdog_ms do
       wait(60, all_told?)
-      if rem(minute, 5) == 0, do: say("  #{minute} min [load #{load()}]")
+      if rem(minute, 5) == 0, do: say("  #{secs(now() - since)} [load #{load()}]")
     end
 
     over = now()
@@ -1325,7 +1325,8 @@ defmodule Cases do
     calls = asked(agent, since)
 
     requests =
-      for row <- Rig.Relay.rows(agent.id), row.over >= since do
+      # The host asks for the model list to test the agent's key.
+      for row <- Rig.Relay.rows(agent.id), row.over >= since, row.path != "models" do
         call = Enum.find(calls, &(&1.at >= row.at and &1.at <= row.over and (row.carried == [] or &1.ids == row.carried)))
         ids = if call, do: call.ids, else: row.carried
         who = for {_, m, name} <- asked, m.id in ids, do: name
