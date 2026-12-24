@@ -322,6 +322,35 @@ defmodule Platform.Hosting.GatewayRouteTest do
       assert GatewayRoute.last_refusal().code == :out_of_credits
     end
 
+    # Mutants: it stays, any answer ends it, or nobody hears of it -> red.
+    test "an answer that says not suspended ends a refusal over the invoice, and only that" do
+      answers = fn suspended? ->
+        true |> link() |> Map.put("ai_usage_suspended", suspended?) |> GatewayRoute.apply_link()
+      end
+
+      answers.(true)
+      GatewayRoute.record_refusal(:ai_usage_suspended, %{})
+      answers.(true)
+      assert GatewayRoute.last_refusal().code == :ai_usage_suspended
+      answers.(false)
+      assert GatewayRoute.last_refusal() == nil
+
+      # One that comes after the answer stands until the next one, which tells.
+      GatewayRoute.record_refusal(:ai_usage_suspended, %{})
+      GatewayRoute.reset_cache()
+      assert GatewayRoute.last_refusal().code == :ai_usage_suspended
+      GatewayRoute.subscribe()
+      answers.(false)
+      assert GatewayRoute.last_refusal() == nil
+      assert_received :hosting_entitlement
+
+      for code <- [:out_of_credits, :monthly_cap_reached, :price_not_configured] do
+        GatewayRoute.record_refusal(code, %{})
+        answers.(false)
+        assert GatewayRoute.last_refusal().code == code
+      end
+    end
+
     # T16. Mutant: any address kept -> red.
     test "only a mail or https address is kept as the way to support" do
       for {told, kept} <- [
