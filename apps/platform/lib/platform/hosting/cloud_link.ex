@@ -115,18 +115,35 @@ defmodule Platform.Hosting.CloudLink do
   defp poll(state) do
     case fetch(state) do
       {:ok, link} ->
-        {reply, state} = apply_gateway(state, link)
-        # The rollup rides the same answer (task 01a23287 stage 3) and is
-        # applied AFTER the gateway, in its own step: whatever it does, the
-        # gateway's outcome above is the reply.
-        # The sender rides it too (task 01a284fb stage 3), last and
-        # isolated the same way.
-        {reply, state |> apply_rollup(link) |> apply_system_mail(link)}
+        apply_answer(state, link)
 
       {:error, code} ->
         log(code)
         {{:error, code}, state}
     end
+  end
+
+  # An answer that can't be stored, because the database is away, is dropped: the next
+  # regular poll asks again. Ending here would restart this process, which polls at
+  # once and ends again, until the application's supervisor gives up. Waiting for a
+  # connection that is lost is an exit, which `rescue` doesn't see.
+  defp apply_answer(state, link) do
+    {reply, applied} = apply_gateway(state, link)
+    # The rollup rides the same answer (task 01a23287 stage 3) and is
+    # applied AFTER the gateway, in its own step: whatever it does, the
+    # gateway's outcome above is the reply.
+    # The sender rides it too (task 01a284fb stage 3), last and
+    # isolated the same way.
+    {reply, applied |> apply_rollup(link) |> apply_system_mail(link)}
+  rescue
+    _error in [DBConnection.ConnectionError, Postgrex.Error] -> not_stored(state)
+  catch
+    :exit, {_reason, {DBConnection.Holder, :checkout, _args}} -> not_stored(state)
+  end
+
+  defp not_stored(state) do
+    log("not_stored")
+    {{:error, :not_stored}, state}
   end
 
   defp apply_gateway(state, link) do
