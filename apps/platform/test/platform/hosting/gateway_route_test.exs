@@ -297,6 +297,31 @@ defmodule Platform.Hosting.GatewayRouteTest do
       refute_received :hosting_entitlement
     end
 
+    # Mutant: the refusal stays -> red.
+    test "credits just bought end a refusal for having none, and only that" do
+      told(purchase("confirming"))
+
+      for {code, details, left} <- [
+            {:out_of_credits, %{}, nil},
+            {:insufficient_credits_for_estimate, %{}, nil},
+            {:monthly_cap_reached, %{mode: "postpaid"}, :monthly_cap_reached}
+          ] do
+        id = "p-#{code}"
+        told(purchase("confirming", 0, id))
+        GatewayRoute.record_refusal(code, details)
+        told(purchase("confirming", 9, id))
+        assert GatewayRoute.last_refusal().code == code
+        told(purchase("credited", 0, id))
+        assert {code, GatewayRoute.last_refusal()[:code]} == {code, left}
+      end
+
+      # Used up again later: the same credited purchase doesn't hide it.
+      told(purchase("credited", 0, "p3"))
+      GatewayRoute.record_refusal(:out_of_credits, %{})
+      told(purchase("credited", 60, "p3"))
+      assert GatewayRoute.last_refusal().code == :out_of_credits
+    end
+
     # T16. Mutant: any address kept -> red.
     test "only a mail or https address is kept as the way to support" do
       for {told, kept} <- [
