@@ -178,6 +178,29 @@ defmodule PlatformWeb.ConnectAiLeaveCreditsTest do
       assert pushed_starts(agent) == []
     end
 
+    test "and so is one that was stuck when its host was updated; its page asks to sign in",
+         %{conn: conn, admin: admin} do
+      {agent, _key} = credits_burrow!(admin)
+      {:ok, :left, _} = NativeAgents.leave_credits(agent)
+
+      # The older host says only that it runs.
+      report!(agent, "running")
+      view = page(conn)
+      assert shown(view) =~ "Burrow is connected."
+      assert pushed_starts(agent) == []
+
+      # The updated host's daemon joins and has worked out the login.
+      host = host_reconnects!()
+      inventory!(host, [running(agent, @late)])
+      html = shown(view)
+      refute html =~ "is connected"
+      assert html =~ "Sign in to ChatGPT."
+      assert pushed_starts(agent) == [{"agent.restart", %{}}]
+
+      report!(agent, "needs_login", @code)
+      assert code?(view)
+    end
+
     test "but never one on credits, on another login, meant to be stopped, or of an older host",
          %{admin: admin} do
       {on_credits, _key} = running_credits_agent!(admin, "fake-gpt")
