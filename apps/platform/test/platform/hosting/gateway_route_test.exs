@@ -125,7 +125,7 @@ defmodule Platform.Hosting.GatewayRouteTest do
     GatewayRoute.reset_cache()
     assert %{code: :monthly_cap_reached} = GatewayRoute.last_refusal()
 
-    :ok = GatewayRoute.clear_refusal()
+    :ok = GatewayRoute.clear_refusal(:agent)
     assert GatewayRoute.last_refusal() == nil
 
     :ok = GatewayRoute.record_refusal(:out_of_credits)
@@ -183,7 +183,7 @@ defmodule Platform.Hosting.GatewayRouteTest do
         assert code in Map.values(GatewayRoute.refusal_codes())
         :ok = GatewayRoute.record_refusal(code)
         assert %{code: ^code} = GatewayRoute.last_refusal()
-        :ok = GatewayRoute.clear_refusal()
+        :ok = GatewayRoute.clear_refusal(:agent)
       end
     end
 
@@ -235,6 +235,155 @@ defmodule Platform.Hosting.GatewayRouteTest do
       :ok = GatewayRoute.record_refusal(:reload_card_declined)
       assert GatewayRoute.last_refusal() == nil
       assert GatewayRoute.current() == {:gateway, @gateway}
+    end
+  end
+
+  describe "the latest credit purchase and support (task 01a29583 stage 4)" do
+    defp told(purchase, contact \\ nil) do
+      true
+      |> link()
+      |> Map.merge(%{"credit_purchase" => purchase, "support_contact" => contact})
+      |> GatewayRoute.apply_link()
+    end
+
+    defp purchase(state, age \\ 5, id \\ "p1"),
+      do: %{"id" => id, "state" => state, "age_seconds" => age, "amount" => 1}
+
+    test "kept across a restart, with the moment it entered its state" do
+      told(purchase("confirming", 20))
+      GatewayRoute.reset_cache()
+
+      assert %{id: "p1", state: :confirming, since: since} = GatewayRoute.credit_purchase()
+      assert DateTime.diff(DateTime.utc_now(), since) in 20..22
+
+      # The same state again, whatever its age now: the same moment.
+      told(purchase("confirming", 0))
+      assert GatewayRoute.credit_purchase().since == since
+
+      told(purchase("credited", 0))
+      assert GatewayRoute.credit_purchase().since != since
+
+      told(nil)
+      assert GatewayRoute.credit_purchase() == nil
+    end
+
+    test "a state nobody here knows is no purchase" do
+      told(purchase("a_state_from_the_future"))
+      assert GatewayRoute.credit_purchase() == nil
+    end
+
+    # T9. Mutant: broadcast on every answer -> red.
+    test "one message per change, none for a repeated answer" do
+      :ok = GatewayRoute.subscribe()
+
+      told(purchase("open"))
+      assert_received :hosting_entitlement
+      told(purchase("open", 60))
+      told(purchase("open", 120), "mailto:help@example.test")
+      refute_received :hosting_entitlement
+
+      told(purchase("confirming"))
+      assert_received :hosting_entitlement
+      told(purchase("confirming", 5, "p2"))
+      assert_received :hosting_entitlement
+      refute_received :hosting_entitlement
+
+      GatewayRoute.apply_link(%{link(true) | "ai_usage_suspended" => true})
+      assert_received :hosting_entitlement
+      refute_received :hosting_entitlement
+      GatewayRoute.apply_link(link(false))
+      assert_received :hosting_entitlement
+      GatewayRoute.apply_link(link(false))
+      refute_received :hosting_entitlement
+    end
+
+    # Mutant: the refusal stays -> red.
+    test "credits just bought end a refusal for having none, and only that" do
+      told(purchase("confirming"))
+
+      for {code, details, left} <- [
+            {:out_of_credits, %{}, nil},
+            {:insufficient_credits_for_estimate, %{}, nil},
+            {:monthly_cap_reached, %{mode: "postpaid"}, :monthly_cap_reached}
+          ] do
+        id = "p-#{code}"
+        told(purchase("confirming", 0, id))
+        GatewayRoute.record_refusal(code, details)
+        told(purchase("confirming", 9, id))
+        assert GatewayRoute.last_refusal().code == code
+        told(purchase("credited", 0, id))
+        assert {code, GatewayRoute.last_refusal()[:code]} == {code, left}
+      end
+
+      # Used up again later: the same credited purchase doesn't hide it.
+      told(purchase("credited", 0, "p3"))
+      GatewayRoute.record_refusal(:out_of_credits, %{})
+      told(purchase("credited", 60, "p3"))
+      assert GatewayRoute.last_refusal().code == :out_of_credits
+    end
+
+    # Mutants: it stays, any answer ends it, or nobody hears of it -> red.
+    test "an answer that says not suspended ends a refusal over the invoice, and only that" do
+      answers = fn suspended? ->
+        true |> link() |> Map.put("ai_usage_suspended", suspended?) |> GatewayRoute.apply_link()
+      end
+
+      answers.(true)
+      GatewayRoute.record_refusal(:ai_usage_suspended, %{})
+      answers.(true)
+      assert GatewayRoute.last_refusal().code == :ai_usage_suspended
+      answers.(false)
+      assert GatewayRoute.last_refusal() == nil
+
+      # One that comes after the answer stands until the next one, which tells.
+      GatewayRoute.record_refusal(:ai_usage_suspended, %{})
+      GatewayRoute.reset_cache()
+      assert GatewayRoute.last_refusal().code == :ai_usage_suspended
+      GatewayRoute.subscribe()
+      answers.(false)
+      assert GatewayRoute.last_refusal() == nil
+      assert_received :hosting_entitlement
+
+      for code <- [:out_of_credits, :monthly_cap_reached, :price_not_configured] do
+        GatewayRoute.record_refusal(code, %{})
+        answers.(false)
+        assert GatewayRoute.last_refusal().code == code
+      end
+    end
+
+    # Mutant: only Burrow Cloud's answers tell -> red.
+    test "a refusal, another one in its place and its end are told, a repeated one isn't" do
+      true |> link() |> GatewayRoute.apply_link()
+      GatewayRoute.subscribe()
+
+      for change <- [
+            fn -> GatewayRoute.record_refusal(:ai_usage_suspended, %{}) end,
+            fn -> GatewayRoute.record_refusal(:out_of_credits, %{}) end,
+            fn -> GatewayRoute.clear_refusal(:agent) end
+          ] do
+        change.()
+        assert_received :hosting_entitlement
+        change.()
+        refute_received :hosting_entitlement
+      end
+    end
+
+    # T16. Mutant: any address kept -> red.
+    test "only a mail or https address is kept as the way to support" do
+      for {told, kept} <- [
+            {"mailto:help@example.test", "mailto:help@example.test"},
+            {"https://help.example.test/a", "https://help.example.test/a"},
+            {"javascript:alert(1)", nil},
+            {"http://help.example.test", nil},
+            {" https://help.example.test", nil},
+            {"help@example.test", nil},
+            {"mailto:", nil},
+            {7, nil},
+            {nil, nil}
+          ] do
+        told(nil, told)
+        assert {told, GatewayRoute.entitlement().support_contact} == {told, kept}
+      end
     end
   end
 end

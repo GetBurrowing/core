@@ -131,6 +131,13 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     # nothing to leak.
     "lib/platform/memory.ex",
 
+    # `Platform.Hosting.CloudLink.refresh_async/0` and
+    # `refresh_after_purchase/1` (task 01a29583 stage 4) ask Burrow Cloud and
+    # the link's own process, which does the writing. The spawned body reads the
+    # stored state only after a poll that worked, and that process runs in no
+    # test that doesn't start it (`cloud_link_test.exs`, `async: false`).
+    "lib/platform/hosting/cloud_link.ex",
+
     # `Platform.Chat.add_message_attention/4` hands routing to an unlinked
     # `Platform.TaskSupervisor` worker. Every post-commit step, worker
     # included, runs inside `attention_side_effect/4`, whose generic

@@ -1,7 +1,8 @@
 defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
   @moduledoc """
   The New agent dialog's Model picker for metered agent usage (task
-  01a22e24 stage 4; canvas 01a22e27 rev 9, billing copy 01a22e21 rev 11).
+  01a22e24 stage 4; canvas 01a22e27 rev 9). Prices and the limit sentence
+  left it with task 01a29583; its model list is `ModelListLiveTest`'s.
 
   The Burrow Cloud link is `Platform.Hosting.AgentUsage.GatewayStub`; the
   gateway's `/models` and `/balance` are `Req.Test` stubs
@@ -12,10 +13,8 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
 
     * render the picker when `metered_available?` is false -> "self-host
       renders no trace of metered usage" goes red;
-    * show the limit amount to a member -> "members never see an amount"
-      goes red;
-    * render a cached usage figure on fetch failure -> "usage unavailable
-      shows no figure" goes red.
+    * bring the limit sentence back -> "no amount and no limit sentence, for
+      either role" goes red.
   """
   use PlatformWeb.ConnCase, async: false
 
@@ -127,7 +126,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
   end
 
   describe "the picker" do
-    test "lists the gateway's models with price hints, default selected", %{
+    test "lists the gateway's models by name, default selected", %{
       conn: conn,
       admin: admin
     } do
@@ -139,58 +138,45 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
 
       assert has_element?(
                view,
-               ~s{fieldset[role=radiogroup][aria-labelledby=metered-model-label]}
+               ~s{#metered-model[role=radiogroup][aria-labelledby=metered-model-label]}
              )
 
       refute html =~ "Harness"
       assert has_element?(view, ~s{input[name="native[model]"][value="fake-claude"][checked]})
       assert has_element?(view, ~s{input[name="native[model]"][value="fake-claude-big"]})
       assert html =~ "Fake Claude"
-      assert html =~ "Everyday chat"
-      # 1250 micros = $0.001; the accessible name carries the hint too.
-      assert html =~ "about $0.001 a short reply"
-      assert has_element?(view, ~s{input[aria-label="Fake Claude, about $0.001 a short reply"]})
-      assert html =~ "Long conversations and tool use cost more per reply."
-      assert html =~ "How prices work"
-      assert html =~ "Input: $3.75"
+      assert has_element?(view, ~s{input[aria-label="Fake Claude"]})
+      refute html =~ "Everyday chat"
       assert html =~ "Use your own model subscription instead"
       assert has_element?(view, "[data-role=create-agent]:not([aria-disabled])", "Create agent")
     end
 
-    test "admins see the limit sentence with amounts and Raise limit below the ceiling",
-         %{conn: conn, admin: admin} do
-      link!(%{}, @postpaid)
-      html = conn |> open_native(admin) |> form_html()
+    test "no amount and no limit sentence, for either role", %{
+      conn: conn,
+      admin: admin,
+      member: member
+    } do
+      for balance <- [
+            @postpaid,
+            Map.put(@postpaid, "ceiling_millicredits", 50_000),
+            %{"mode" => "prepaid", "balance_millicredits" => 18_200}
+          ],
+          user <- [admin, member] do
+        link!(%{}, balance)
+        html = conn |> open_native(user) |> form_html()
 
-      assert html =~
-               "$12.40 used this month. Agents stop at your $50 monthly limit. " <>
-                 "A reply that&#39;s already running still finishes, so the month can end slightly over $50."
+        # Control: this is the ready picker.
+        assert html =~ "Fake Claude Big"
 
-      assert html =~ "Raise limit"
-      refute html =~ "ceiling set by the install"
+        for word <- ["$", "monthly limit", "this month", "Raise limit", "ceiling", "credits"],
+            do: refute(html =~ word, word)
+      end
     end
 
-    test "at the ceiling the ceiling line replaces Raise limit", %{conn: conn, admin: admin} do
-      link!(%{}, Map.put(@postpaid, "ceiling_millicredits", 50_000))
-      html = conn |> open_native(admin) |> form_html()
-
-      refute html =~ "Raise limit"
-      assert html =~ "Your limit is at the $50 ceiling set by the install&#39;s owner."
-    end
-
-    test "members never see an amount", %{conn: conn, member: member} do
-      link!(%{}, @postpaid)
-      view = open_native(conn, member)
-      html = view |> element("[data-role=limit-sentence]") |> render()
-
-      assert html =~ "Agents stop replying when this install reaches its monthly limit."
-      refute html =~ "$"
-      refute html =~ ~r/\d/
-      refute form_html(view) =~ "Raise limit"
-      refute form_html(view) =~ "$50"
-    end
-
-    test "usage unavailable shows no figure", %{conn: conn, admin: admin} do
+    test "usage unavailable: the picker works and says nothing about usage", %{
+      conn: conn,
+      admin: admin
+    } do
       link!(%{}, @postpaid)
 
       # /models answers, /balance fails.
@@ -202,12 +188,10 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
       end)
 
       AgentUsage.reset_cache()
-      html = conn |> open_native(admin) |> form_html()
+      view = open_native(conn, admin)
 
-      assert html =~ "This month&#39;s usage is unavailable right now."
-      refute html =~ "$12.40"
-      refute html =~ "$50"
-      refute html =~ "used this month"
+      assert has_element?(view, "[data-role=create-agent]:not([aria-disabled])")
+      refute form_html(view) =~ "unavailable"
     end
 
     test "limit reached: the stopped line, Create aria-disabled with it as the description",
@@ -308,31 +292,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
     end
   end
 
-  describe "stage 5: spend from the ledger, the ceiling split when stopped" do
-    # Mutant: derive spend from floor(used_pct) -> "$4.77" goes red ($4.50).
-    test "the spend figure is spent_millicredits, never used_pct math", %{
-      conn: conn,
-      admin: admin
-    } do
-      link!(%{}, %{@postpaid | "spent_millicredits" => 4_770, "used_pct" => 9})
-      html = conn |> open_native(admin) |> form_html()
-
-      assert html =~ "$4.77 used this month."
-      refute html =~ "$4.50"
-    end
-
-    test "without spent_millicredits the sentence has no spend figure", %{
-      conn: conn,
-      admin: admin
-    } do
-      link!(%{}, Map.delete(@postpaid, "spent_millicredits"))
-      html = conn |> open_native(admin) |> element("[data-role=limit-sentence]") |> render()
-
-      assert html =~ "Agents stop at your $50 monthly limit."
-      refute html =~ "used this month"
-      refute html =~ "$12"
-    end
-
+  describe "stage 5: the ceiling split when stopped" do
     test "limit reached below the ceiling: the stopped line and Raise limit", %{
       conn: conn,
       admin: admin
@@ -377,14 +337,14 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
       refute has_element?(member_view, "[data-role=limit-reached-raise]")
     end
 
-    test "while models load no limit sentence shows (not even 'unavailable')", %{admin: admin} do
+    test "while models load the list is only its label and the loading line" do
       picker = PlatformWeb.ControlCenter.MeteredPicker.loading(true)
       html = render_component(&PlatformWeb.ControlCenter.MeteredPicker.form/1, picker: picker)
 
       assert html =~ "Loading models"
+      assert html =~ "Pick a model"
       refute html =~ "unavailable"
-      refute html =~ "data-role=\"limit-sentence\""
-      assert admin
+      refute html =~ "radiogroup"
     end
   end
 end

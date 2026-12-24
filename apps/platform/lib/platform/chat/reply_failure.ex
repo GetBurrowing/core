@@ -900,7 +900,7 @@ defmodule Platform.Chat.ReplyFailure do
     do: "#{name} can't reply: this install reached its monthly limit. Ask an admin to raise it."
 
   def cause_line(:out_of_credits, name),
-    do: "#{name} can't reply: this install has no agent credits left. Ask an admin."
+    do: "#{name} can't reply: this install has no Burrow credits left. Ask an admin."
 
   def cause_line(:price_not_configured, name),
     do: "#{name} can't reply: its model isn't available right now."

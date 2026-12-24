@@ -183,6 +183,15 @@ defmodule Platform.Regression.SpawnPrimitiveInventoryAuditTest do
       justification: "shell_exec branch: Task.async wrapping System.cmd/3 — no Repo touch."
     },
     %{
+      path: "lib/platform/hosting/agent_usage.ex",
+      primitive: :task_async,
+      justification:
+        "usage/0 (task 01a29583 stage 2): Task.async around balance/0, one GET to the usage " <>
+          "gateway beside another, awaited in the same function. It reaches Repo only through " <>
+          "the vault read of the held token, and Task.async seeds $callers from its caller, so " <>
+          "the sandbox owner resolves. Exercised by test/platform_web/live/usage_live_test.exs."
+    },
+    %{
       path: "lib/platform/code_mode/runtime.ex",
       primitive: :task_start,
       justification:

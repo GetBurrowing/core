@@ -98,6 +98,8 @@ defmodule PlatformWeb.AdminLiveTest do
       connect_ai?: false,
       meetings_line: "Meetings: all working",
       agent_usage: nil,
+      # Task 01a29583 stage 2: the usage card's title and line.
+      usage_card: {"Usage", "Credits used this month, by agent."},
       # Task 01a23287 stage 5: the Headquarters card (a rollup location only).
       rollup_child?: false,
       # Task 01a241aa stage 3: the runtime plugins notice and card.

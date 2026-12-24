@@ -32,6 +32,7 @@ import {installPluginPageReload} from "./lib/plugin_page_reload"
 import {installMeetingPresence} from "./meeting_presence"
 import {uploadManager} from "./hooks/large_upload"
 import {weekStart} from "./lib/week_start"
+import {storeApp} from "./lib/store_app"
 import {installReloadGuard} from "./lib/reload_guard"
 import {createReconnectEscalation, parseThresholds} from "./lib/reconnect_escalation"
 import {createConnectionStatusView, fingerprint} from "./lib/connection_status_view"
@@ -131,6 +132,8 @@ const liveSocket = new LiveSocket("/live", Socket, {
     // The locale's first weekday (1 Monday … 7 Sunday) for the phone
     // calendar's week strip and month (canvas 01a2111c review E).
     week_start: weekStart(navigator.language),
+    // Inside the iPhone or Android app no page offers to buy credits.
+    store_app: storeApp(),
   }),
   hooks: Hooks,
 })

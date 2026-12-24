@@ -20,7 +20,7 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
 
   alias Platform.AgentHost
   alias Platform.Agents.{Agent, NativeAgents, NativeLogin}
-  alias Platform.Hosting.AgentUsage
+  alias Platform.Hosting.{AgentUsage, CreditPurchases}
   alias Platform.Repo
   alias PlatformWeb.ControlCenter.MeteredPicker
 
@@ -269,11 +269,13 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
   """
   def open_metered_picker(socket) do
     if AgentUsage.metered_available?() do
-      admin? = Platform.Tenancy.root_admin?(%{id: socket.assigns.current_user_id})
+      user_id = socket.assigns.current_user_id
+      admin? = Platform.Tenancy.root_admin?(%{id: user_id})
+      credits? = CreditPurchases.offer_buy?(user_id, socket.assigns[:store_app])
 
       socket
-      |> assign(:metered_picker, MeteredPicker.loading(admin?))
-      |> start_async(:metered_picker, fn -> MeteredPicker.load(admin?) end)
+      |> assign(:metered_picker, MeteredPicker.loading(admin?, credits?))
+      |> start_async(:metered_picker, fn -> MeteredPicker.load(admin?, credits?) end)
     else
       assign(socket, :metered_picker, nil)
     end

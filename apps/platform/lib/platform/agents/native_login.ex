@@ -74,6 +74,7 @@ defmodule Platform.Agents.NativeLogin do
   """
 
   alias Platform.Agents.{Agent, AgentRuntime, NativeAgents}
+  alias Platform.Repo
   alias Platform.Vault
 
   @slug "anthropic-api-key"
@@ -282,6 +283,10 @@ defmodule Platform.Agents.NativeLogin do
     * `{:error, :unsupported_harness}` for a harness other than Claude Code;
     * `{:error, :invalid_api_key}` unless `api_key_shape/1` accepts it.
 
+  Saving a key is choosing the own login, so an agent on credits leaves them in
+  the same transaction (`NativeAgents.leave_credits/1`, task 01a29eec): the key
+  is saved and used, or neither. A refused key changes nothing.
+
   Returns `:ok`; the key is never returned.
   """
   @spec put_api_key(map() | binary() | nil, Agent.t(), term()) ::
@@ -294,7 +299,22 @@ defmodule Platform.Agents.NativeLogin do
          true <- NativeAgents.can_manage?(actor, agent) || {:error, :forbidden},
          true <- api_key_harness?(runtime.harness) || {:error, :unsupported_harness},
          :ok <- api_key_shape(key) do
-      store(agent, key)
+      store_and_leave_credits(agent, key)
+    end
+  end
+
+  defp store_and_leave_credits(agent, key) do
+    Repo.transaction(fn ->
+      with :ok <- store(agent, key),
+           {:ok, _left, _agent} <- NativeAgents.leave_credits(agent) do
+        :ok
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+    |> case do
+      {:ok, :ok} -> :ok
+      {:error, reason} -> {:error, reason}
     end
   end
 

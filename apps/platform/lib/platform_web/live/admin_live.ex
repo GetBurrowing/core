@@ -17,7 +17,7 @@ defmodule PlatformWeb.AdminLive do
   alias PlatformWeb.Components.AgentUsagePanel
 
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(params, _session, socket) do
     # Task 01a113ea stage 3: the sign-in users tile exists only while the
     # page does (`Platform.SignInAdmin.Config.enabled?/0`); with the switch
     # off, `/admin` names neither the route nor pocket-id.
@@ -53,6 +53,11 @@ defmodule PlatformWeb.AdminLive do
      # agent credits off gets the device-only lines; a suspended one keeps
      # its figures.
      |> assign(:agent_usage, AgentUsagePanel.load())
+     # Task 01a29583 stage 4: buying or adding credits in that panel.
+     |> PlatformWeb.CreditsBuying.init(params, "/admin#agent-usage")
+     |> recheck_invoice()
+     # Task 01a29583 stage 2: the usage card names what its page counts.
+     |> assign(:usage_card, usage_card(Platform.Hosting.UsageMode.mode()))
      # Task 01a10315 stage 5 / 01a19505: "Connect your AI" until the Burrow
      # agent is connected, for root admins (the only ones who can open it). It
      # stays while Burrow runs on the starter allowance: the owner's own plan
@@ -83,6 +88,13 @@ defmodule PlatformWeb.AdminLive do
       {0, failed} -> failed_phrase(failed) <> ". See Plugins."
       {off, failed} -> off_phrase(off) <> " and " <> failed_phrase(failed) <> ". See Plugins."
     end
+  end
+
+  # The usage page counts credits, or the calls on the install's own keys.
+  defp usage_card(:credits), do: {"Usage", "Credits used this month, by agent."}
+
+  defp usage_card(:api_key) do
+    {"Usage / Cost Metering", "Per-task and per-agent usage events, latency, and cost rollups."}
   end
 
   defp notice_count(n) when is_integer(n) and n > 0, do: n
@@ -143,6 +155,18 @@ defmodule PlatformWeb.AdminLive do
     end
   end
 
+  # The last check may be minutes old, and the invoice paid since; so may a call
+  # that was refused over it, which nothing but news or a success ends. The page
+  # doesn't wait: news comes as `:hosting_entitlement`, a failure as nothing.
+  defp recheck_invoice(socket) do
+    buying = socket.assigns.buying
+
+    if connected?(socket) and buying != nil and (buying.suspended? or buying.refused?),
+      do: Platform.Hosting.CloudLink.recheck()
+
+    socket
+  end
+
   defp update_panel(socket, fun) do
     case socket.assigns[:agent_usage] do
       %{} = panel -> assign(socket, :agent_usage, fun.(panel))
@@ -156,8 +180,31 @@ defmodule PlatformWeb.AdminLive do
   defp limit_error(:forbidden), do: "Only an admin can change the limit."
   defp limit_error(_), do: "The limit couldn't be changed right now."
 
-  # Burrow redesign 24 stage 4: the index subscribes to nothing, but a stray
-  # message (a shell broadcast, a late reply) must not crash the page.
+  # Credits were switched on, or a payment moved on (task 01a29583 stage 4): the
+  # panel's figures are read again beside the page. The old ones stay until the
+  # new ones are here, and for good if the read fails; so does an open limit form.
   @impl true
+  def handle_async(:agent_usage, {:ok, panel}, socket) do
+    case {socket.assigns.agent_usage, panel} do
+      {%{status: :ok}, %{status: :unavailable}} ->
+        {:noreply, socket}
+
+      {%{limit_open?: open?, limit_error: error}, %{status: :ok}} ->
+        {:noreply,
+         assign(socket, :agent_usage, %{panel | limit_open?: open?, limit_error: error})}
+
+      _ ->
+        {:noreply, assign(socket, :agent_usage, panel)}
+    end
+  end
+
+  def handle_async(:agent_usage, {:exit, _reason}, socket), do: {:noreply, socket}
+
+  # Burrow redesign 24 stage 4: a stray message (a shell broadcast, a late reply)
+  # must not crash the page.
+  @impl true
+  def handle_info(:hosting_entitlement, socket),
+    do: {:noreply, start_async(socket, :agent_usage, fn -> AgentUsagePanel.load() end)}
+
   def handle_info(_msg, socket), do: {:noreply, socket}
 end

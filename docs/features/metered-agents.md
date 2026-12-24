@@ -29,6 +29,41 @@ Claude Code (agent, ANTHROPIC_BASE_URL=<core>/api/agents/llm, brk_ key)
 * The relay rewrites the request's `model` to the agent's chosen model, so
   cost is pinned to what the picker showed.
 
+## Leaving credits
+
+How an agent runs and who pays for it are one choice (task 01a29eec). Replacing
+how an existing agent runs takes it off agent credits, and choosing credits
+writes the setting again. `NativeAgents.leave_credits/1` does it in one
+transaction on the locked agent row: it drops the whole `metadata["usage"]` map
+and revokes the relay key. It never asks the gateway, so it also works while
+credits are off or suspended, or the install is unlinked.
+
+These take an agent off credits:
+
+| The owner | Code |
+| --- | --- |
+| connects it on their own login, or uses "Connect an agent you run" | `Federation.provision_agent_runtime/3`, for every existing agent it gives a runtime |
+| saves an own API key, on its page or on Connect your AI | `NativeLogin.put_api_key/3` |
+| signs in with a Claude plan; the agent is restarted, because the host restarts it with the old environment | `AgentHost.claude_login_submit/4`, on the host's `ok` only |
+| sets an own endpoint | `NativeAgents.set_endpoint/2` |
+| picks another engine | `NativeAgents.set_harness/2` |
+| picks a provider on Connect your AI, the same engine included | `Burrow.ensure/2` |
+
+These do not: opening one of those pages, asking for a sign-in link, a wrong
+code, a plan without a subscription, a timeout, a logout, a refused key. Nor a
+restart, a retry, a stop and start, or an agent host that reconnects.
+
+* `NativeAgents.connect/3` writes the setting and mints a key again when credits
+  were chosen. An agent that has already connected has no such way back.
+* `NativeLogin.metered?/1` is the one question asked by the start environment,
+  by the relay's key check, and by whatever writes to the setting. A mint or a
+  guard pause that began before the switch writes nothing after it.
+* From the commit on, every new relay call with the old key gets the usual 401
+  and makes no gateway call. A call admitted before the commit finishes and is
+  charged once.
+* The "Claude login" card on the agent's page asks `NativeLogin.metered?/1` too,
+  so it says who pays from the same setting the next start uses.
+
 ## Token rule
 
 The `bgw_` token is never exposed through any Burrow surface; if an agent
@@ -139,6 +174,20 @@ what people read rest on how those retry and what they post.
 minute after relay calls (and after link polls once wired to step 2) and
 pushes each install admin one notice on the first crossing of 50% and of 90%
 in a period. Markers are rows in `agent_usage_notices`, not Vault entries.
+
+## The usage page
+
+`/control/usage` counts one thing per install, never two
+(`Platform.Hosting.UsageMode.mode/0`, task 01a29583):
+
+* `credits`: what is left, and what each agent and meeting transcription used
+  this month, from the gateway's `/balance` and `/usage`. No provider cost, and
+  nothing from `Platform.Analytics`. Members see no figure.
+* `api_key`: the calls on the install's own keys, from `Platform.Analytics`.
+
+`BURROW_USAGE_MODE` (`credits` or `api_key`) sets it. Unset, an install whose
+credits Burrow Cloud turned on shows credits, and every other install shows its
+own calls.
 
 ## Wiring to step 2
 

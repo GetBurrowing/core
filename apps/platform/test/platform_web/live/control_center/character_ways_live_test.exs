@@ -134,7 +134,7 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       assert ways(view) == ["metered", "federate"]
 
       assert text(view, "#ba-ways-metered-line") ==
-               "Pick a model next. #{n} uses this install's agent credits."
+               "Pick a model next. #{n} uses Burrow credits."
 
       assert has_element?(view, "#ba-life", "Next: pick a model")
     end
@@ -289,7 +289,9 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       view |> form("#ba-models", %{"model" => "fake-claude-big"}) |> render_submit()
       agent = Repo.get_by!(Agent, name: n)
       assert agent.metadata["usage"]["model"] == "fake-claude-big"
-      assert_patch(view, ~p"/control/#{agent.slug}")
+      # The builder's message starts the agent before the page moves on, which can
+      # take longer than the default 100 ms.
+      assert_patch(view, ~p"/control/#{agent.slug}", 2_000)
     end
 
     test "no is-alive flash on any way", %{conn: conn, admin: a} do

@@ -397,7 +397,9 @@ defmodule PlatformWeb.Components.Meetings.ServiceNoticeTest do
     end
 
     defp lead(state, role, recording \\ false) do
-      [n | _] = ServiceNotice.notices(state, role: role, recording: recording)
+      [n | _] =
+        ServiceNotice.notices(state, role: role, recording: recording, offer_credits: true)
+
       n
     end
 
@@ -409,14 +411,14 @@ defmodule PlatformWeb.Components.Meetings.ServiceNoticeTest do
     defp rows do
       [
         {:out_of_credits, %{action: "buy_agent_credits"},
-         {"Transcription stopped: this install is out of agent credits. #{@c}", "Add credits"},
-         "Transcription stopped. #{@c} Ask an admin about agent credits."},
+         {"Transcription stopped: this install is out of Burrow credits. #{@c}", "Add credits"},
+         "Transcription stopped. #{@c} Ask an admin about credits."},
         {:out_of_credits, %{notice: "reload_card_declined"},
          {"Transcription stopped: auto-reload couldn't charge your card. #{@c}", "Update card"},
-         "Transcription stopped. #{@c} Ask an admin about agent credits."},
+         "Transcription stopped. #{@c} Ask an admin about credits."},
         {:insufficient_credits_for_estimate, %{action: "buy_agent_credits"},
-         {"Transcription stopped: not enough agent credits left to continue. #{@c}",
-          "Add credits"}, "Transcription stopped. #{@c} Ask an admin about agent credits."},
+         {"Transcription stopped: not enough Burrow credits left to continue. #{@c}",
+          "Add credits"}, "Transcription stopped. #{@c} Ask an admin about credits."},
         {:monthly_cap_reached,
          %{
            limit: "agent",
@@ -424,22 +426,22 @@ defmodule PlatformWeb.Components.Meetings.ServiceNoticeTest do
            cap_millicredits: 50_000,
            mode: "postpaid"
          },
-         {"Transcription stopped: this install reached its $50 monthly limit. #{@c}",
+         {"Transcription stopped: this install reached its monthly limit of 50 credits. #{@c}",
           "Raise limit"}, "Transcription stopped. #{@c} Ask an admin about the monthly limit."},
         {:monthly_cap_reached,
          %{limit: "agent", raised_by: "owner", cap_millicredits: 50_000, mode: "postpaid"},
-         {"Transcription stopped: this install reached its $50 monthly limit. #{@c} " <>
+         {"Transcription stopped: this install reached its monthly limit of 50 credits. #{@c} " <>
             "Ask the install's owner to raise the ceiling.", nil},
          "Transcription stopped. #{@c} Ask an admin about the monthly limit."},
         {:monthly_cap_reached,
          %{limit: "auto_reload", raised_by: "owner", cap_millicredits: 25_000, mode: "prepaid"},
-         {"Transcription stopped: this install reached its $25 monthly limit. #{@c} " <>
+         {"Transcription stopped: this install reached its monthly limit of 25 credits. #{@c} " <>
             "Ask the install's owner to raise the ceiling.", nil},
          "Transcription stopped. #{@c} Ask an admin about the monthly limit."},
         # PROPOSED: the postpaid dictation cap.
         {:monthly_cap_reached,
          %{limit: "dictation", raised_by: "owner", cap_millicredits: 20_000, mode: "postpaid"},
-         {"Transcription stopped: this install reached its $20 monthly transcription limit. #{@c} " <>
+         {"Transcription stopped: this install reached its monthly transcription limit of 20 credits. #{@c} " <>
             "Ask the install's owner to raise it.", nil},
          "Transcription stopped. #{@c} Ask an admin about the monthly transcription limit."},
         {:ai_usage_suspended, %{},
@@ -491,8 +493,8 @@ defmodule PlatformWeb.Components.Meetings.ServiceNoticeTest do
       for {code, refusal, _, _} <- rows(), role <- [:member, :guest] do
         text = lead(refused(code, refusal), role).text
         refute text =~ ~r/[$\d]/, inspect({code, role})
-        refute text =~ "out of agent credits"
-        refute text =~ "not enough agent credits"
+        refute text =~ "out of Burrow credits"
+        refute text =~ "not enough Burrow credits"
         refute text =~ "invoice"
         refute text =~ "card"
         refute text =~ "reached its"
@@ -505,12 +507,21 @@ defmodule PlatformWeb.Components.Meetings.ServiceNoticeTest do
     end
 
     test "the strap renders an admin's action as a new-tab link to the panel" do
-      [n] = ServiceNotice.notices(refused(:out_of_credits, %{}), role: :admin)
+      [n] =
+        ServiceNotice.notices(refused(:out_of_credits, %{}), role: :admin, offer_credits: true)
+
       html = render_component(&ServiceNotice.strap/1, id: "s", notices: [n])
       assert html =~ ~s(href="/admin#agent-usage")
       assert html =~ ~s(target="_blank")
       assert html =~ "Add credits"
       refute html =~ ~s(phx-value-action="retry")
+
+      # Where buying isn't offered (a phone app) the line stands alone.
+      [bare] = ServiceNotice.notices(refused(:out_of_credits, %{}), role: :admin)
+      assert bare.text == n.text
+      assert {bare.action, bare.href} == {nil, nil}
+      html = render_component(&ServiceNotice.strap/1, id: "s", notices: [bare])
+      refute html =~ "Add credits"
 
       [m] = ServiceNotice.notices(refused(:out_of_credits, %{}), role: :member)
       html = render_component(&ServiceNotice.strap/1, id: "s", notices: [m])
@@ -526,10 +537,10 @@ defmodule PlatformWeb.Components.Meetings.ServiceNoticeTest do
         })
       end
 
-      assert row.(:out_of_credits) == "Meetings: transcription stopped, out of agent credits"
+      assert row.(:out_of_credits) == "Meetings: transcription stopped, out of Burrow credits"
 
       assert row.(:insufficient_credits_for_estimate) ==
-               "Meetings: transcription stopped, agent credits too low"
+               "Meetings: transcription stopped, Burrow credits too low"
 
       assert row.(:monthly_cap_reached) ==
                "Meetings: transcription stopped, monthly limit reached"
