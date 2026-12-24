@@ -487,7 +487,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
       assert %{status: :ok, refusal: %{code: :out_of_credits}} = AgentUsagePanel.load()
     end
 
-    # Mutants: always, or never -> red.
+    # Mutants: always, never, or the page waits for the answer -> red.
     test "the panel looks again when it opens, only while the last check says unpaid",
          %{admin: admin} do
       test = self()
@@ -496,10 +496,12 @@ defmodule PlatformWeb.CreditsBuyingTest do
         send(test, {:asked, self()})
 
         receive do
-          :fail -> Plug.Conn.send_resp(conn, 500, "")
+          :fail -> :ok
         after
-          5_000 -> Plug.Conn.send_resp(conn, 500, "")
+          3_000 -> send(test, :nobody_answered)
         end
+
+        Plug.Conn.send_resp(conn, 500, "")
       end)
 
       start_supervised!({CloudLink, poll_ms: 3_600_000})
@@ -517,6 +519,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
       assert_receive {:asked, pid}, 5_000
       before = text(view, "#agent-usage")
       assert before =~ "because an invoice is unpaid"
+      refute_received :nobody_answered
 
       # It fails: the page keeps what it had.
       send(pid, :fail)
