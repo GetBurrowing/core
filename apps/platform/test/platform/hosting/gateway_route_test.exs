@@ -125,7 +125,7 @@ defmodule Platform.Hosting.GatewayRouteTest do
     GatewayRoute.reset_cache()
     assert %{code: :monthly_cap_reached} = GatewayRoute.last_refusal()
 
-    :ok = GatewayRoute.clear_refusal()
+    :ok = GatewayRoute.clear_refusal(:agent)
     assert GatewayRoute.last_refusal() == nil
 
     :ok = GatewayRoute.record_refusal(:out_of_credits)
@@ -183,7 +183,7 @@ defmodule Platform.Hosting.GatewayRouteTest do
         assert code in Map.values(GatewayRoute.refusal_codes())
         :ok = GatewayRoute.record_refusal(code)
         assert %{code: ^code} = GatewayRoute.last_refusal()
-        :ok = GatewayRoute.clear_refusal()
+        :ok = GatewayRoute.clear_refusal(:agent)
       end
     end
 
@@ -359,7 +359,7 @@ defmodule Platform.Hosting.GatewayRouteTest do
       for change <- [
             fn -> GatewayRoute.record_refusal(:ai_usage_suspended, %{}) end,
             fn -> GatewayRoute.record_refusal(:out_of_credits, %{}) end,
-            fn -> GatewayRoute.clear_refusal() end
+            fn -> GatewayRoute.clear_refusal(:agent) end
           ] do
         change.()
         assert_received :hosting_entitlement
