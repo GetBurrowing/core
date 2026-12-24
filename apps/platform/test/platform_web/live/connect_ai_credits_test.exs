@@ -267,15 +267,18 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
 
     for {state, balance, line, action} <- [
           {%{}, empty, "Out of Burrow credits.", "[data-role=credits-buy]"},
-          {refused.(:out_of_credits, %{}), @prepaid, "Out of Burrow credits.",
+          {refused.(:out_of_credits, %{}), %{}, "Out of Burrow credits.",
            "[data-role=credits-buy]"},
           {refused.(:insufficient_credits_for_estimate, %{}), @prepaid,
            "Not enough Burrow credits to continue.", "[data-role=credits-buy]"},
           {%{}, cap, "Monthly limit reached.", "[data-role=connect-credits-raise-limit]"},
-          {refused.(:out_of_credits, %{notice: "reload_card_declined"}), @prepaid,
+          {refused.(:out_of_credits, %{notice: "reload_card_declined"}), empty,
            "auto-reload couldn't charge your card.", "To update the card"},
           {%{ai_usage_suspended: true}, @prepaid, "because an invoice is unpaid.",
-           "To pay the invoice"}
+           "To pay the invoice"},
+          # The balance says so before the last check does.
+          {%{credit_purchase: purchase(:failed)}, Map.put(empty, "ai_usage_suspended", true),
+           "because an invoice is unpaid.", "To pay the invoice"}
         ] do
       hosted!(state, balance)
       view = open!(admin)
@@ -416,6 +419,38 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
     view = open!(admin)
     said = text(view, @card)
     assert said =~ ~r/Your payment didn't go through\. Add credits Pick a model/
+    assert list?(view)
+  end
+
+  # Mutants: the refusal read when the card is drawn, or counted beside credits -> red.
+  test "a refusal for having no credits is over once there are some", %{admin: admin} do
+    empty = %{code: :out_of_credits, notice: nil}
+    hosted!(%{refusal: empty})
+    view = open!(admin)
+    assert list?(view)
+
+    # Refused after the balance was read: the card says so at the next reading.
+    news!(%{refusal: %{code: :insufficient_credits_for_estimate, notice: nil}})
+    render_async(view)
+    refute list?(view)
+
+    news!(%{refusal: nil})
+    render_async(view)
+    assert list?(view)
+    GatewayStub.set(%{GatewayStub.state() | refusal: %{code: :ai_usage_suspended, notice: nil}})
+    view |> element("#connect-credits-form") |> render_change(%{"model" => "fake-gpt"})
+    assert list?(view)
+  end
+
+  # Mutant: a list that can't be read again keeps the old balance -> red.
+  test "models that can't be read again don't keep an old stop", %{admin: admin} do
+    hosted!(%{}, %{"mode" => "prepaid", "balance_millicredits" => 0})
+    view = open!(admin)
+    refute list?(view)
+    hosted!(%{}, @prepaid, nil)
+    AgentUsage.reset_cache()
+    GatewayRoute.broadcast()
+    render_async(view)
     assert list?(view)
   end
 

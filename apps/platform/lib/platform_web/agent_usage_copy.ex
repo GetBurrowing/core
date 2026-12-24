@@ -93,6 +93,11 @@ defmodule PlatformWeb.AgentUsageCopy do
 
   def at_ceiling?(_), do: false
 
+  @doc "True when this balance answer says the install is stopped over an unpaid invoice."
+  @spec suspended?(map() | :unavailable) :: boolean()
+  def suspended?(%{"ai_usage_suspended" => true}), do: true
+  def suspended?(_usage), do: false
+
   @doc """
   True when usage has stopped for the whole install: postpaid at or past the
   limit, or prepaid with nothing left.
@@ -163,6 +168,10 @@ defmodule PlatformWeb.AgentUsageCopy do
   with the step-3 `<stopped phrase>`, except the dictation cap line, which
   is `not in canvas, proposed`. `gateway_provider_unavailable` and
   `price_not_configured` change nothing on the panel.
+
+  `out_of_credits` is the word of one refused call. `usage` is read after it
+  (`PlatformWeb.Components.AgentUsagePanel.load/0`), so when a prepaid balance is
+  above zero the refusal is over and says nothing any more (task 01a29583).
   """
   @spec panel_stop(map() | :unavailable, map() | nil, boolean()) ::
           {String.t(), atom() | nil} | nil
@@ -175,13 +184,19 @@ defmodule PlatformWeb.AgentUsageCopy do
        "Agents and transcription are stopped.", :pay_invoice}
   end
 
-  def panel_stop(_usage, %{code: :out_of_credits, notice: "reload_card_declined"}, _s),
-    do:
-      {"Out of Burrow credits: auto-reload couldn't charge your card. " <>
-         "Agents and transcription are stopped until the card is updated.", :update_card}
+  def panel_stop(usage, %{code: :out_of_credits} = refusal, _s) do
+    cond do
+      credits_left?(usage) ->
+        nil
 
-  def panel_stop(usage, %{code: :out_of_credits}, _s),
-    do: {stopped_line(:out_of_credits, usage, :admin), :add_credits}
+      Map.get(refusal, :notice) == "reload_card_declined" ->
+        {"Out of Burrow credits: auto-reload couldn't charge your card. " <>
+           "Agents and transcription are stopped until the card is updated.", :update_card}
+
+      true ->
+        {stopped_line(:out_of_credits, usage, :admin), :add_credits}
+    end
+  end
 
   def panel_stop(_usage, %{code: :insufficient_credits_for_estimate}, _s),
     do:
@@ -220,6 +235,11 @@ defmodule PlatformWeb.AgentUsageCopy do
       reason -> {stopped_line(reason, usage, :admin), nil}
     end
   end
+
+  defp credits_left?(%{"balance_millicredits" => left} = usage) when is_integer(left),
+    do: left > 0 and mode(usage) == :prepaid
+
+  defp credits_left?(_usage), do: false
 
   defp usage_map(%{} = usage), do: usage
   defp usage_map(_), do: %{}

@@ -297,11 +297,19 @@ defmodule PlatformWeb.ConnectAiLive do
   # until the new one is, and for good if the read fails. Credits that are on
   # without their token (`:pending`) are about to work: still loading.
   defp load_models(%{assigns: %{buying: %{credits_on?: true, offer?: offer?}}} = socket) do
-    picker = socket.assigns.picker || MeteredPicker.loading(true, offer?)
+    # Before the balance is asked for: the card takes the balance as the newer.
+    refusal = AgentUsage.last_refusal()
+
+    picker =
+      socket.assigns.picker || Map.put(MeteredPicker.loading(true, offer?), :refusal, refusal)
+
     socket = assign(socket, :picker, picker)
 
     if connected?(socket) and AgentUsage.hosting_state() != :pending,
-      do: start_async(socket, :credit_models, fn -> MeteredPicker.load(true, offer?) end),
+      do:
+        start_async(socket, :credit_models, fn ->
+          Map.put(MeteredPicker.load(true, offer?), :refusal, refusal)
+        end),
       else: socket
   end
 
@@ -683,7 +691,7 @@ defmodule PlatformWeb.ConnectAiLive do
   def handle_async(:credit_models, result, %{assigns: %{picker: picker}} = socket) do
     picker =
       case {result, picker} do
-        {{:ok, %{status: :failed}}, %{status: :ready}} -> picker
+        {{:ok, %{status: :failed} = loaded}, %{status: :ready}} -> keep_list(picker, loaded)
         {{:ok, loaded}, _} -> keep_choice(loaded, picker)
         {{:exit, _}, %{status: :ready}} -> picker
         {{:exit, _}, _} -> %{picker | status: :failed}
@@ -788,6 +796,10 @@ defmodule PlatformWeb.ConnectAiLive do
   # Stale: the card moved on (another option picked, a retry started) before
   # the host answered.
   def handle_async(_name, _result, socket), do: {:noreply, socket}
+
+  # The models couldn't be read again; what was read of the balance still counts.
+  defp keep_list(picker, %{usage: usage, refusal: refusal}),
+    do: %{picker | refusal: refusal, usage: if(is_map(usage), do: usage, else: picker.usage)}
 
   defp keep_choice(loaded, %{selected: selected, expanded: expanded}),
     do: MeteredPicker.change(%{loaded | expanded: expanded}, %{"model" => selected})

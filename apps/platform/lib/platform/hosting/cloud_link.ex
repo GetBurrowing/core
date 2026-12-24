@@ -49,6 +49,9 @@ defmodule Platform.Hosting.CloudLink do
 
   `refresh_async/0` and `refresh_after_purchase/0` poll sooner than the
   interval, under `Platform.TaskSupervisor`.
+
+  `recheck/0` is for a page that shows a stop over an unpaid invoice: one more
+  poll, unless the last one is under 30 seconds old.
   """
 
   use GenServer
@@ -62,6 +65,7 @@ defmodule Platform.Hosting.CloudLink do
 
   @default_poll_ms 300_000
   @timeout_ms 10_000
+  @recheck_ms 30_000
   @refresh_waits_ms [0, 3_000, 5_000, 7_000, 15_000]
 
   # ── Client API ────────────────────────────────────────────────────────
@@ -176,6 +180,18 @@ defmodule Platform.Hosting.CloudLink do
   end
 
   @doc """
+  Poll now unless the last poll, whatever came of it, began less than 30 seconds
+  ago. The caller waits for nothing; news arrives by `GatewayRoute.subscribe/0`.
+  The one link process keeps the time, so the limit holds for the whole install,
+  and it is reached from a node that doesn't run it.
+  """
+  @spec recheck() :: :ok
+  def recheck do
+    :abcast = GenServer.abcast(__MODULE__, :recheck)
+    :ok
+  end
+
+  @doc """
   Somebody came back from paying, or pressed Check again: poll now and again
   after 3, 8, 15 and 30 seconds, until the latest purchase is credited or
   failed. That credits are ON ends nothing: for a second purchase they were on
@@ -223,6 +239,7 @@ defmodule Platform.Hosting.CloudLink do
       |> Map.put(:acked, nil)
       |> Map.put(:rollup_acked, nil)
       |> Map.put(:system_mail_acked, nil)
+      |> Map.put(:polled_at, nil)
 
     {:ok, state}
   end
@@ -231,6 +248,16 @@ defmodule Platform.Hosting.CloudLink do
   def handle_call(:refresh, _from, state) do
     {reply, state} = poll(state)
     {:reply, reply, state}
+  end
+
+  @impl GenServer
+  def handle_cast(:recheck, state) do
+    if state.polled_at && now_ms() - state.polled_at < @recheck_ms do
+      {:noreply, state}
+    else
+      {_reply, state} = poll(state)
+      {:noreply, state}
+    end
   end
 
   @impl GenServer
@@ -244,7 +271,11 @@ defmodule Platform.Hosting.CloudLink do
 
   # ── Poll ──────────────────────────────────────────────────────────────
 
+  defp now_ms, do: System.monotonic_time(:millisecond)
+
   defp poll(state) do
+    state = %{state | polled_at: now_ms()}
+
     case fetch(state) do
       {:ok, link} ->
         {reply, state} = apply_gateway(state, link)

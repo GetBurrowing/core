@@ -14,6 +14,8 @@ defmodule PlatformWeb.CreditsBuyingTest do
   alias Platform.Hosting.AgentUsage.GatewayStub
   alias Platform.Hosting.{CloudLink, GatewayRoute}
   alias Platform.Repo
+  alias PlatformWeb.Components.AgentUsagePanel
+  alias PlatformWeb.ControlCenter.MeteredPicker
 
   @purchase "https://cloud.buying.test/credits/open/purchase-code-1a2b3c"
   @prepaid %{"mode" => "prepaid", "balance_millicredits" => 18_200, "used_pct" => 10}
@@ -68,20 +70,31 @@ defmodule PlatformWeb.CreditsBuyingTest do
     end)
   end
 
-  defp prepaid!(overrides) do
+  # `balance` may be a function, called when the balance is asked for.
+  defp prepaid!(overrides, balance \\ @prepaid) do
     link!(overrides, @prepaid)
 
     Req.Test.stub(Platform.Hosting.AgentUsage, fn conn ->
       case conn.request_path do
-        "/api/gateway/v1/balance" -> Req.Test.json(conn, @prepaid)
-        "/api/gateway/v1/usage" -> Req.Test.json(conn, @usage)
-        _ -> Plug.Conn.send_resp(conn, 404, "")
+        "/api/gateway/v1/balance" ->
+          Req.Test.json(conn, if(is_function(balance), do: balance.(), else: balance))
+
+        "/api/gateway/v1/usage" ->
+          Req.Test.json(conn, @usage)
+
+        _ ->
+          Plug.Conn.send_resp(conn, 404, "")
       end
     end)
   end
 
   defp purchase(state, seconds \\ 0, id \\ "p1"),
     do: %{id: id, state: state, since: DateTime.add(DateTime.utc_now(), -seconds, :second)}
+
+  # As if the last poll were a minute old.
+  defp minute_later! do
+    :sys.replace_state(CloudLink, &%{&1 | polled_at: &1.polled_at - 60_000})
+  end
 
   # What the next poll would bring.
   defp news!(changes) do
@@ -397,6 +410,118 @@ defmodule PlatformWeb.CreditsBuyingTest do
       view = open!(admin, "/control/usage")
       news!(%{ai_usage_suspended: false})
       assert card(view) == {"", ["Add credits"]}
+    end
+
+    # Mutant: only the last check counts -> red for both pages and the picker.
+    # Mutant: only the live answer counts -> red in "comes first" above.
+    test "a balance that says an invoice is unpaid hides the button before the next check",
+         %{admin: admin} do
+      prepaid!(%{}, Map.put(@prepaid, "ai_usage_suspended", true))
+      assert Platform.Hosting.CreditPurchases.offer_buy?(admin, false)
+      assert card(open!(admin, "/admin")) == {"", []}
+      assert card(open!(admin, "/control/usage")) == {"", []}
+
+      empty = %{"mode" => "prepaid", "balance_millicredits" => 0}
+
+      for {usage, shown?} <- [{empty, true}, {Map.put(empty, "ai_usage_suspended", true), false}] do
+        picker = %{MeteredPicker.loading(true, true) | usage: usage}
+        html = render_component(&MeteredPicker.add_credits/1, picker: picker)
+        assert {shown?, html =~ "Add credits"} == {shown?, shown?}
+      end
+    end
+
+    # Mutant: a sentence of its own, or none -> red.
+    test "the usage page explains an unpaid invoice in the panel's words", %{admin: admin} do
+      stopped = "[data-role=agent-usage-stopped]"
+      contact = "[data-role=agent-usage-stop-contact]"
+
+      for {overrides, balance} <- [
+            {%{ai_usage_suspended: true}, @prepaid},
+            {%{}, Map.put(@prepaid, "ai_usage_suspended", true)}
+          ] do
+        prepaid!(overrides, balance)
+        panel = open!(admin, "/admin")
+        page = open!(admin, "/control/usage")
+        assert text(page, stopped) =~ "because an invoice is unpaid"
+        assert text(page, stopped) == text(panel, stopped)
+        assert text(page, contact) == text(panel, contact)
+      end
+
+      # The figures can't be read: the last check still says why.
+      prepaid!(%{ai_usage_suspended: true}, %{})
+      page = open!(admin, "/control/usage")
+      assert has_element?(page, "[data-role=credits-unavailable]")
+      assert has_element?(page, stopped)
+
+      prepaid!(%{})
+      refute has_element?(open!(admin, "/control/usage"), stopped)
+    end
+
+    # Mutant: the refusal counts whatever is left -> red.
+    test "out of credits is over once a prepaid balance is above zero", %{admin: admin} do
+      stopped = "[data-role=agent-usage-stopped]"
+
+      for notice <- [nil, "reload_card_declined"],
+          {left, shown?} <- [{18_200, false}, {0, true}] do
+        prepaid!(
+          %{refusal: %{code: :out_of_credits, notice: notice}},
+          %{@prepaid | "balance_millicredits" => left}
+        )
+
+        view = open!(admin, "/admin")
+        assert {notice, left, has_element?(view, stopped)} == {notice, left, shown?}
+      end
+
+      # Not enough for the next call is something else: it can stand beside credits.
+      prepaid!(%{refusal: %{code: :insufficient_credits_for_estimate, notice: nil}})
+      assert text(open!(admin, "/admin"), stopped) =~ "Not enough Burrow credits"
+    end
+
+    # Mutant: the refusal read after the balance -> red.
+    test "the balance is the newer of the two: the refusal is read first" do
+      prepaid!(%{refusal: %{code: :out_of_credits, notice: nil}}, fn ->
+        GatewayStub.set(%{GatewayStub.state() | refusal: %{code: :monthly_cap_reached}})
+        @prepaid
+      end)
+
+      assert %{status: :ok, refusal: %{code: :out_of_credits}} = AgentUsagePanel.load()
+    end
+
+    # Mutants: always, or never -> red.
+    test "the panel looks again when it opens, only while the last check says unpaid",
+         %{admin: admin} do
+      test = self()
+
+      cloud!(fn conn ->
+        send(test, {:asked, self()})
+
+        receive do
+          :fail -> Plug.Conn.send_resp(conn, 500, "")
+        after
+          5_000 -> Plug.Conn.send_resp(conn, 500, "")
+        end
+      end)
+
+      start_supervised!({CloudLink, poll_ms: 3_600_000})
+      assert_receive {:asked, pid}
+      send(pid, :fail)
+      minute_later!()
+
+      prepaid!(%{})
+      open!(admin, "/admin")
+      refute_receive {:asked, _}, 200
+
+      # The answer is still out, and the page is here.
+      prepaid!(%{ai_usage_suspended: true})
+      view = open!(admin, "/admin")
+      assert_receive {:asked, pid}
+      before = text(view, "#agent-usage")
+      assert before =~ "because an invoice is unpaid"
+
+      # It fails: the page keeps what it had.
+      send(pid, :fail)
+      _ = :sys.get_state(CloudLink)
+      assert text(view, "#agent-usage") == before
     end
 
     test "a page that is seen again looks again, once in five seconds", %{admin: admin} do

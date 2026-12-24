@@ -188,6 +188,17 @@ defmodule PlatformWeb.AgentUsageCopyTest do
   end
 
   # Mutant: round before comparing -> 0.005 and 0.009 read "0.01".
+  # Mutant: a balance above zero ends it in postpaid mode too -> red.
+  test "only a prepaid balance above zero ends out of credits" do
+    stop = &(Copy.panel_stop(&1, %{code: :out_of_credits, notice: nil}, false) != nil)
+    prepaid = %{"mode" => "prepaid", "balance_millicredits" => 1}
+    refute stop.(prepaid)
+    assert stop.(%{prepaid | "balance_millicredits" => 0})
+    assert stop.(%{prepaid | "mode" => "postpaid"})
+    assert stop.(%{"mode" => "prepaid"})
+    assert stop.(:unavailable)
+  end
+
   test "a tiny amount never reads as nothing or as 0.01; large ones have separators" do
     for {millicredits, text} <- [
           {0, "0 credits"},

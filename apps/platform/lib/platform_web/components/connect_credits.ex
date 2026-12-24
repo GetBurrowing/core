@@ -20,7 +20,7 @@ defmodule PlatformWeb.Components.ConnectCredits do
   use Phoenix.Component
 
   alias Platform.Agents.NativeLogin
-  alias Platform.Hosting.{AgentUsage, CreditPurchases}
+  alias Platform.Hosting.CreditPurchases
   alias PlatformWeb.AgentUsageCopy, as: Copy
   alias PlatformWeb.Components.CreditsCard
   alias PlatformWeb.ControlCenter.MeteredPicker
@@ -50,18 +50,22 @@ defmodule PlatformWeb.Components.ConnectCredits do
     end
   end
 
-  defp stop(%{suspended?: suspended?}, picker) do
+  defp stop(buying, picker) do
     refusal =
-      case AgentUsage.last_refusal() do
+      case Map.get(picker, :refusal) do
         %{limit: "dictation"} -> nil
         refusal -> refusal
       end
 
-    case Copy.panel_stop(picker.usage, refusal, suspended?) do
+    case Copy.panel_stop(picker.usage, refusal, suspended?(buying, picker)) do
       {line, nil} -> {line, raise_limit(picker.usage)}
       stop -> stop
     end
   end
+
+  # The balance read just now, or the last check: either is enough.
+  defp suspended?(buying, picker),
+    do: buying.suspended? or Copy.suspended?(picker && picker.usage)
 
   # The panel has Raise limit in its own place, so its line names no action.
   defp raise_limit(usage) do
@@ -72,7 +76,7 @@ defmodule PlatformWeb.Components.ConnectCredits do
 
   attr :buying, :map, required: true
   attr :agent, :any, required: true
-  attr :picker, :map, default: nil, doc: "`MeteredPicker` state, nil while credits are off"
+  attr :picker, :map, default: nil, doc: "`MeteredPicker` state, nil while credits are off; `refusal` from before its usage was read"
   attr :connecting, :atom, default: nil, values: [nil, :connecting, :failed]
   attr :space, :any, default: nil, doc: "the Getting started space, once the agent has opened it"
 
@@ -83,6 +87,7 @@ defmodule PlatformWeb.Components.ConnectCredits do
       assigns
       |> assign(:step, step)
       |> assign(:stopped, stopped_line(step))
+      |> assign(:suspended?, suspended?(assigns.buying, assigns.picker))
       |> assign(:add?, match?({:stopped, _line, :add_credits}, step))
       |> assign(:model, model_name(assigns.agent, assigns.picker))
       |> assign(:connecting?, assigns.connecting == :connecting)
@@ -93,6 +98,7 @@ defmodule PlatformWeb.Components.ConnectCredits do
       heading="h2"
       add?={@add?}
       stopped={@stopped}
+      suspended?={@suspended?}
       focus="credits-card-heading"
       class="rounded-box border border-edge bg-base-100 p-4"
     >
