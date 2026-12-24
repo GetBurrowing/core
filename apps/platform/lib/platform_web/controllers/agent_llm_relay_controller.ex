@@ -161,7 +161,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   @messages %{
     monthly_cap_reached: "This install reached its monthly agent usage limit.",
-    out_of_credits: "This install has no agent credits left.",
+    out_of_credits: "This install has no Burrow credits left.",
     price_not_configured: "This agent's model isn't available on this install.",
     gateway_provider_unavailable: "The model service is down.",
     agent_paused: "This agent is paused for spending too fast. An admin can resume it.",
@@ -397,7 +397,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   defp refuse(conn, agent, code, dialect \\ :anthropic, extra \\ %{}) do
     {status, type, cause} = Map.fetch!(@refusals, code)
     scope = refusal_scope(conn)
-    details = fn -> Map.merge(notice_details(code), extra) end
+    details = fn -> notice_details(code) |> with_reason(agent) |> Map.merge(extra) end
     told = ReplyFailure.notify_refused(agent.id, cause, details, scope)
 
     Logger.info(
@@ -502,11 +502,18 @@ defmodule PlatformWeb.AgentLlmRelayController do
     %{
       "code" => "agent_paused",
       "max_millicredits" => cfg[:max_millicredits],
-      "window_s" => cfg[:window_s]
+      "window_s" => cfg[:window_s],
+      "max_requests_per_min" => cfg[:max_requests_per_min]
     }
   end
 
   defp notice_details(code), do: %{"code" => Atom.to_string(code)}
+
+  # Reloaded: this very call may have paused the agent.
+  defp with_reason(%{"code" => "agent_paused"} = details, agent),
+    do: Map.put(details, "reason", agent |> Platform.Repo.reload() |> AgentGuard.paused_reason())
+
+  defp with_reason(details, _agent), do: details
 
   defp pin_model(raw, agent) do
     model = get_in(agent.metadata, ["usage", "model"])

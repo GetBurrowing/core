@@ -157,19 +157,19 @@ defmodule PlatformWeb.ChatLive.MeetingRefusalStrapTest do
     s = strap(view)
 
     assert s.text ==
-             "Transcription stopped: this install reached its $50 monthly limit. Audio and video continue."
+             "Transcription stopped: this install reached its monthly limit of 50 credits. Audio and video continue."
 
     assert s.action == "Raise limit"
     assert s.href == "/admin#agent-usage"
   end
 
-  test "an empty agent pool: an admin reads out of agent credits; recovery is back",
+  test "an empty agent pool: an admin reads out of Burrow credits; recovery is back",
        %{conn: conn, path: path} do
     view = join!(admin_conn(conn), path)
     :ok = ServiceState.stt_refused(:out_of_credits, %{action: "buy_agent_credits"})
 
     assert strap(view).text ==
-             "Transcription stopped: this install is out of agent credits. Audio and video continue."
+             "Transcription stopped: this install is out of Burrow credits. Audio and video continue."
 
     assert strap(view).action == "Add credits"
 
