@@ -297,7 +297,7 @@ defmodule Platform.AgentJobs.Runs do
       job_name: job.name,
       due_at: due_at,
       start_by: start_by(job, due_at),
-      late: DateTime.diff(now, due_at) > @late_after_s,
+      late: late?(now, due_at),
       status: status,
       cause: cause,
       finished_at: if(status in @ended, do: now),
@@ -308,6 +308,9 @@ defmodule Platform.AgentJobs.Runs do
       updated_at: now
     }
   end
+
+  # A run that waited for another job is late as well, when it starts.
+  defp late?(now, due_at), do: DateTime.diff(now, due_at) > @late_after_s
 
   defp start_by(job, due_at), do: DateTime.add(due_at, job.start_within_min * 60, :second)
 
@@ -583,7 +586,7 @@ defmodule Platform.AgentJobs.Runs do
 
     if DateTime.compare(now, run.start_by) != :lt and DateTime.compare(now, latest) == :lt and
          agent_busy?(run) do
-      {:ok, run} = change(run, "due", start_by: latest, updated_at: now)
+      {:ok, run} = change(run, "due", start_by: latest, late: true, updated_at: now)
       run
     else
       run
@@ -620,7 +623,15 @@ defmodule Platform.AgentJobs.Runs do
       again = Enum.min([start_by(job, now), latest_start(job, run)], DateTime)
       # Never less than the window it had at its due time.
       until = Enum.max([again, start_by(job, run.due_at)], DateTime)
-      {:ok, _} = change(run, "due", start_by: until, sent_at: nil, send_count: 0, updated_at: now)
+
+      {:ok, _} =
+        change(run, "due",
+          start_by: until,
+          late: late?(now, run.due_at),
+          sent_at: nil,
+          send_count: 0,
+          updated_at: now
+        )
     end)
   end
 
