@@ -357,6 +357,12 @@ defmodule Platform.AgentJobs.SeveralJobsTest do
       assert [%Run{cause: "job_paused", report_state: "dropped"}] = Runs.expire(at(80))
     end
 
+    test "a job paused before its window ends: the run doesn't go on waiting", ctx do
+      %{second: second} = one_runs!(ctx)
+      {:ok, _} = AgentJobs.pause(ctx.me, second.id, now: at(20))
+      assert [%Run{cause: "job_paused", report_state: "dropped"}] = Runs.expire(at(30))
+    end
+
     test "a deleted job: its run is gone", ctx do
       %{going: going, second: second, waits: waits} = one_runs!(ctx)
       Runs.expire(at(30))

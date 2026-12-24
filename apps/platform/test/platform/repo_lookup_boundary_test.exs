@@ -1477,8 +1477,9 @@ defmodule Platform.RepoLookupBoundaryTest do
     "platform/agents/burrow/starter.ex" => 1,
     # Task 01a2a5fc stage 1: a job and an agent by id, each behind the
     # Platform.UUID.valid?/1 guard above; the same job re-read `FOR UPDATE`;
-    # the agent row locked by an id read off a row.
-    "platform/agent_jobs.ex" => 4,
+    # the agent row locked by an id read off a row. The running run of a job
+    # that is deleted, by the id of the locked job row.
+    "platform/agent_jobs.ex" => 5,
     # Task 01a2a5fc stage 1: a sum with no id lookup; a job locked and re-read
     # by an id a query selected; a run's job id and the run itself, both behind
     # the guard above. Stage 2 adds the latest report of a job whose id
@@ -1487,9 +1488,10 @@ defmodule Platform.RepoLookupBoundaryTest do
     # Task 01a2a5fc stage 2: agent, job, runtime and message ids read off a
     # loaded %Run{} or %AgentRuntime{}; `agent_job_tools.ex` also reads a run
     # by an argument, and `report.ex` (stage 3) one by a message's metadata,
-    # both behind the guards above.
+    # both behind the guards above. `dispatch.ex` reads the agent and the
+    # job's start window.
     "platform/agent_jobs/cause.ex" => 1,
-    "platform/agent_jobs/dispatch.ex" => 1,
+    "platform/agent_jobs/dispatch.ex" => 2,
     "platform/agent_jobs/report.ex" => 4,
     "platform/federation/agent_job_tools.ex" => 2,
     # `lock_runtime/1` pins `r.id == ^runtime_pk` with `Agent.runtime_id`, the
