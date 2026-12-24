@@ -112,6 +112,10 @@ defmodule Platform.RepoLookupBoundaryTest do
 
   # {relative_path, call_kind, schema_alias, call_count, classification, reason}
   @inventory [
+    {"platform/agent_jobs.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "task 01a2a5fc stage 1: `get/2` checks a timed job's id and `agent_for/2` an agent's id (both can come from a tool argument or a LiveView param) with Platform.UUID.valid?/1 before their `Repo.one`; a malformed id answers `:not_found`. Pinned by agent_jobs/jobs_test.exs \"a runtime's own Scope is not a person's, and no actor is nobody\""},
+    {"platform/agent_jobs/runs.ex", :platform_uuid_guard, "-", 1, :must_cast,
+     "task 01a2a5fc stage 1: `with_run/2` checks the run id of `start/2` and `finish/4` (a tool argument from stage 2 on) before any query; a malformed id answers `{:error, :not_found}`"},
     {"platform/rollup/ledger.ex", :platform_uuid_guard, "-", 1, :must_cast,
      "task 01a23287 stage 3: `export/1` casts a batch id (an operator argument, and a download route param from stage 5 on) with Platform.UUID.cast/1 before `Repo.get(SentBatch)`; a malformed id is `{:error, :not_found}`"},
     {"platform/rollup/ledger.ex", :get, "SentBatch", 1, :must_cast,
@@ -1465,6 +1469,14 @@ defmodule Platform.RepoLookupBoundaryTest do
     # `Starter.state/1` pins `a.id == ^id` with the id of a loaded `%Agent{}`
     # (Burrow.get/0 or NativeAgents.create/2), never a boundary value.
     "platform/agents/burrow/starter.ex" => 1,
+    # Task 01a2a5fc stage 1: a job and an agent by id, each behind the
+    # Platform.UUID.valid?/1 guard above; the same job re-read `FOR UPDATE`;
+    # the agent row locked by an id read off a row.
+    "platform/agent_jobs.ex" => 4,
+    # Task 01a2a5fc stage 1: a sum with no id lookup; a job locked and re-read
+    # by an id a query selected; a run's job id and the run itself, both behind
+    # the guard above.
+    "platform/agent_jobs/runs.ex" => 5,
     # `lock_runtime/1` pins `r.id == ^runtime_pk` with `Agent.runtime_id`, the
     # :binary_id FK on a loaded `%Agent{}` (FOR UPDATE in transfer_owner/4), written
     # by the runtime insert; never a boundary value.

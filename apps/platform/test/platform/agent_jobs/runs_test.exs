@@ -185,6 +185,7 @@ defmodule Platform.AgentJobs.RunsTest do
       assert Runs.start(run.id, run.start_by) == {:error, :too_late}
       assert {:ok, %Run{status: "running"}} = Runs.start(run.id, at(-1, run.start_by))
       assert Runs.start(run.id, at(-1, run.start_by)) == {:error, :already_started}
+      assert Runs.start("not-an-id", @now) == {:error, :not_found}
     end
 
     test "a started run without a result becomes failed at finish_by", ctx do
