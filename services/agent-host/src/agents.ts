@@ -737,13 +737,15 @@ export async function codexLoginKind(deps: Pick<AgentsDeps, "runner" | "runnerCo
     const r = await deps.runner.run(
       ["runuser", "-u", user, "--", "timeout", "20", bun, "run", resolve(import.meta.dir, "codex_login_kind.ts"), workDir(agentId)],
       // Its own few names: nothing of the daemon's environment reaches the agent's user.
-      { cwd: "/", env: { HOME: homeDir(agentId), USER: user, PATH: "/usr/local/bin:/usr/bin:/bin" } },
+      // PATH also finds runuser itself, which is in /usr/sbin.
+      { cwd: "/", env: { HOME: homeDir(agentId), USER: user, PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" } },
     );
     const kind = r.exitCode === 0 ? LOGIN_KINDS.find((k) => k === r.stdout.trim()) : undefined;
     if (kind === undefined) deps.log(`agent ${agentId}: which login codex has could not be read (exit ${r.exitCode})`);
     else workedOut.set(agentId, { status, kind });
     return kind;
-  } catch {
+  } catch (e) {
+    deps.log(`agent ${agentId}: which login codex has could not be asked (${(e as { code?: string }).code ?? "error"})`);
     return undefined;
   }
 }

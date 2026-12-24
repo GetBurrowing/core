@@ -492,6 +492,8 @@ describe("a running agent whose status file is of a runner before login_kind", (
       expect(a.calls).toHaveLength(1);
       expect(a.calls[0]!.argv.slice(0, 4)).toEqual(["runuser", "-u", `agent-${a.id.slice(-12)}`, "--"]);
       expect(Object.keys(a.calls[0]!.env).sort()).toEqual(["HOME", "PATH", "USER"]);
+      // The daemon spawns runuser with this PATH too; Debian keeps it in /usr/sbin.
+      expect(a.calls[0]!.env.PATH!.split(":")).toContain("/usr/sbin");
       utimesSync(a.status, new Date(1), new Date(1));
       await a.report();
       expect(a.calls).toHaveLength(2);
@@ -506,6 +508,11 @@ describe("a running agent whose status file is of a runner before login_kind", (
     await a.report();
     expect(a.calls).toHaveLength(2);
     expect(a.logs[0]).toBe(`agent ${a.id}: which login codex has could not be read (exit 124)`);
+
+    const gone = await asked({ text: STATUS.relay, config: OURS });
+    unlinkSync(gone.status);
+    expect(await gone.ask()).toBeUndefined();
+    expect(gone.logs).toEqual([`agent ${gone.id}: which login codex has could not be asked (ENOENT)`]);
   });
 
   test("H15 nobody else is asked: another engine, another state, a kind that is known", async () => {
