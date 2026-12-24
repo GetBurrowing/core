@@ -115,11 +115,26 @@ const core = {
   joined: null as { send(frame: string): unknown; topic: string } | null,
   replies: [] as { space_id?: unknown; content?: unknown }[],
 };
+/** Core's /mcp with one tool: no engine starts before Burrow lists the agent's tools (core task 01a29e5b). */
+async function stubMcp(req: Request): Promise<Response> {
+  const call = (await req.json().catch(() => ({}))) as { id?: unknown; method?: string; params?: { protocolVersion?: string } };
+  if (call.id === undefined) return new Response(null, { status: 202 });
+  const result =
+    call.method === "initialize"
+      ? { protocolVersion: call.params?.protocolVersion ?? "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "stub", version: "1" } }
+      : call.method === "tools/list"
+        ? { tools: [{ name: "task_list", description: "Lists tasks.", inputSchema: { type: "object", properties: {} } }] }
+        : {};
+  return Response.json({ jsonrpc: "2.0", id: call.id, result });
+}
 function stubCore(): ReturnType<typeof Bun.serve> {
   return Bun.serve({
     hostname: "127.0.0.1",
     port: CORE_PORT,
-    fetch: (req, server) => (server.upgrade(req, { data: undefined }) ? undefined : new Response("not found", { status: 404 })),
+    fetch: (req, server) => {
+      if (new URL(req.url).pathname === "/mcp") return stubMcp(req);
+      return server.upgrade(req, { data: undefined }) ? undefined : new Response("not found", { status: 404 });
+    },
     websocket: {
       message(ws, raw) {
         const [joinRef, ref, topic, event, payload] = JSON.parse(String(raw)) as [string | null, string, string, string, Record<string, unknown>];
