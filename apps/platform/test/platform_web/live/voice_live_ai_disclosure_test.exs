@@ -108,6 +108,17 @@ defmodule PlatformWeb.VoiceLiveAiDisclosureTest do
     assert assigns(view).session == nil
   end
 
+  test "with only the old consent a Voice turn is held and the notice shown", %{conn: conn} do
+    viewer = Platform.ExternalUserFixtures.old_consent_user!()
+    view = conn |> init_test_session(current_user_id: viewer.id) |> ready!()
+    before = message_count()
+
+    hook(view, "voice_native_turn", %{"text" => "hi", "client_turn_id" => "ct-old"})
+    assert_reply(view, %{ok: false, error: "ai_disclosure_required"})
+    assert has_element?(view, "[data-role=ai-disclosure-sheet]")
+    assert message_count() == before
+  end
+
   test "a person who already pressed Continue is not asked", %{
     conn: conn,
     viewer: viewer,
