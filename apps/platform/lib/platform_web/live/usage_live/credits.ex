@@ -60,6 +60,7 @@ defmodule PlatformWeb.UsageLive.Credits do
 
       %{
         status: :ok,
+        suspended?: Copy.suspended?(balance),
         figure: figure,
         caption: caption,
         at: DateTime.utc_now(),
@@ -101,6 +102,15 @@ defmodule PlatformWeb.UsageLive.Credits do
   attr :buying, :map, default: nil, doc: "the :buying assign of PlatformWeb.CreditsBuying"
 
   def page(assigns) do
+    # The balance read just now, or the last check: either is enough.
+    suspended? =
+      Map.get(assigns.credits, :suspended?, false) or match?(%{suspended?: true}, assigns.buying)
+
+    assigns =
+      assigns
+      |> assign(:suspended?, suspended?)
+      |> assign(:invoice, suspended? && Copy.panel_stop(:unavailable, nil, true))
+
     ~H"""
     <div
       id="credits-usage"
@@ -142,8 +152,20 @@ defmodule PlatformWeb.UsageLive.Credits do
             Updated <.local_time id="credits-updated" timestamp={@credits.at} />
           </p>
         </div>
-        <CreditsCard.card buying={@buying} focus="usage-heading" class="sm:max-w-xs" />
+        <CreditsCard.card
+          buying={@buying}
+          suspended?={@suspended?}
+          focus="usage-heading"
+          class="sm:max-w-xs"
+        />
       </div>
+
+      <AgentUsagePanel.stop_line
+        :if={@invoice && @credits.status != :member}
+        text={elem(@invoice, 0)}
+        action={elem(@invoice, 1)}
+        class="max-w-2xl"
+      />
 
       <%= if @credits.status == :ok do %>
         <p :if={@credits.nothing?} data-role="credits-nothing" class="text-sm">

@@ -69,6 +69,8 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
 
   defp load_usage(suspended?) do
     paused = paused_agents()
+    # Before the balance is asked for: `Copy.panel_stop/3` takes the balance as
+    # the newer of the two.
     refusal = AgentUsage.last_refusal()
 
     case AgentUsage.usage() do
@@ -81,7 +83,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
           at: DateTime.utc_now(),
           limit_open?: false,
           limit_error: nil,
-          suspended?: suspended? or balance["ai_usage_suspended"] == true,
+          suspended?: suspended? or Copy.suspended?(balance),
           refusal: refusal
         }
 
@@ -243,23 +245,14 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
           </p>
           <p class="text-sm text-base-content">Agents and transcription stop when credits run out.</p>
         </div>
-        <CreditsCard.card buying={@buying} focus="agent-usage-heading" class="mt-3" />
+        <CreditsCard.card
+          buying={@buying}
+          suspended?={@suspended?}
+          focus="agent-usage-heading"
+          class="mt-3"
+        />
 
-        <p
-          :if={@stopped}
-          data-role="agent-usage-stopped"
-          class="mt-3 flex items-start gap-2 text-sm font-semibold text-base-content"
-        >
-          <span class="hero-x-circle mt-0.5 size-5 shrink-0 text-error" aria-hidden="true" />
-          <span>{@stopped}</span>
-        </p>
-        <p
-          :if={@stop_action in [:update_card, :pay_invoice]}
-          data-role="agent-usage-stop-contact"
-          class="mt-1 text-sm text-secondary"
-        >
-          {Copy.contact_line(@stop_action)}
-        </p>
+        <.stop_line :if={@stopped} text={@stopped} action={@stop_action} class="mt-3" />
 
         <p
           :if={@strap && !@stopped}
@@ -364,6 +357,32 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
         </ul>
       </div>
     </section>
+    """
+  end
+
+  attr :text, :string, required: true
+  attr :action, :atom, default: nil, doc: "of `PlatformWeb.AgentUsageCopy.panel_stop/3`"
+  attr :class, :any, default: nil
+
+  @doc "Why usage stopped, and whom to ask when only the hosting provider can help."
+  def stop_line(assigns) do
+    ~H"""
+    <div class={@class}>
+      <p
+        data-role="agent-usage-stopped"
+        class="flex items-start gap-2 text-sm font-semibold text-base-content"
+      >
+        <span class="hero-x-circle mt-0.5 size-5 shrink-0 text-error" aria-hidden="true" />
+        <span>{@text}</span>
+      </p>
+      <p
+        :if={@action in [:update_card, :pay_invoice]}
+        data-role="agent-usage-stop-contact"
+        class="mt-1 text-sm text-secondary"
+      >
+        {Copy.contact_line(@action)}
+      </p>
+    </div>
     """
   end
 

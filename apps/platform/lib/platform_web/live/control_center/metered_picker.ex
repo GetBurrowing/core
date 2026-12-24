@@ -121,7 +121,10 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
   def add_credits(assigns) do
     ~H"""
     <a
-      :if={@picker.offer_credits? && Copy.stopped(@picker.usage) == :out_of_credits}
+      :if={
+        @picker.offer_credits? && !Copy.suspended?(@picker.usage) &&
+          Copy.stopped(@picker.usage) == :out_of_credits
+      }
       href="/admin#agent-usage"
       data-role="picker-add-credits"
       class="link inline-flex min-h-11 items-center font-medium"

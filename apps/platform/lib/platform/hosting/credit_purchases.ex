@@ -16,7 +16,12 @@ defmodule Platform.Hosting.CreditPurchases do
   surface. It is false while the install is stopped over an unpaid invoice; in
   the iPhone and Android apps, whose stores have rules about buying, unless
   `config :platform, :credits_buy_in_phone_apps` is true; and until the page has
-  connected, because only then is it known where the page runs. This decides what is shown, not what is allowed.
+  connected, because only then is it known where the page runs. This decides what
+  is shown, not what is allowed.
+
+  It knows of the invoice what the last check said. Where a balance was just
+  read, that answer counts as well (`PlatformWeb.AgentUsageCopy.suspended?/1`):
+  either one hides the button.
 
   ## How far it has come
 

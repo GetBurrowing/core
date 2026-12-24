@@ -55,6 +55,7 @@ defmodule PlatformWeb.AdminLive do
      |> assign(:agent_usage, AgentUsagePanel.load())
      # Task 01a29583 stage 4: buying or adding credits in that panel.
      |> PlatformWeb.CreditsBuying.init(params, "/admin#agent-usage")
+     |> recheck_invoice()
      # Task 01a29583 stage 2: the usage card names what its page counts.
      |> assign(:usage_card, usage_card(Platform.Hosting.UsageMode.mode()))
      # Task 01a10315 stage 5 / 01a19505: "Connect your AI" until the Burrow
@@ -152,6 +153,15 @@ defmodule PlatformWeb.AdminLive do
     else
       _ -> {:noreply, put_flash(socket, :error, "Could not resume that agent.")}
     end
+  end
+
+  # The last check may be minutes old, and the invoice paid since. The page
+  # doesn't wait: news comes as `:hosting_entitlement`, a failure as nothing.
+  defp recheck_invoice(socket) do
+    if connected?(socket) and match?(%{suspended?: true}, socket.assigns.buying),
+      do: Platform.Hosting.CloudLink.recheck()
+
+    socket
   end
 
   defp update_panel(socket, fun) do

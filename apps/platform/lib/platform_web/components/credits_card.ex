@@ -38,14 +38,19 @@ defmodule PlatformWeb.Components.CreditsCard do
   attr :focus, :string, required: true, doc: "ids to focus when the focused element went away"
   attr :class, :any, default: nil
 
+  attr :suspended?, :boolean,
+    default: false,
+    doc: "a balance read just now says an invoice is unpaid; `buying` knows the last check only"
+
   def card(%{buying: nil} = assigns), do: ~H""
 
   def card(assigns) do
-    buying = assigns.buying
+    buying = %{assigns.buying | offer?: assigns.buying.offer? and not assigns.suspended?}
     state = state(buying)
 
     assigns =
       assigns
+      |> assign(:buying, buying)
       |> assign(:state, state)
       |> assign(:line, line(state, buying))
       |> assign(:buy, (state in @sells and buying.offer?) && buy_label(buying))
