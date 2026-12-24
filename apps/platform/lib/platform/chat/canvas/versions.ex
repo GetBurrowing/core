@@ -90,6 +90,26 @@ defmodule Platform.Chat.Canvas.Versions do
   end
 
   @doc """
+  Whether agent `agent_id` wrote a version of `canvas` at or after `since`.
+  A version names its author by the agent's id (`"slug"`, a patch) or by its
+  participant row in the canvas's space (`"id"`, the first version).
+  """
+  @spec by_agent_since?(Canvas.t(), binary(), DateTime.t()) :: boolean()
+  def by_agent_since?(%Canvas{} = canvas, agent_id, %DateTime{} = since) do
+    participant = Chat.get_agent_participant(canvas.space_id, agent_id)
+    ids = [agent_id | List.wrap(participant && participant.id)]
+
+    Repo.exists?(
+      from(v in Version,
+        where: v.canvas_id == ^canvas.id and v.written_at >= ^since,
+        where:
+          fragment("?->>'slug'", v.written_by) == ^agent_id or
+            fragment("?->>'id'", v.written_by) in ^ids
+      )
+    )
+  end
+
+  @doc """
   Build the denormalized author attribution from a `Platform.Chat.Participant`
   struct.
 

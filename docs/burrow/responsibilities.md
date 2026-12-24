@@ -47,6 +47,7 @@ When a responsibility fires, Burrow finds its agent: the per-responsibility over
 - **Work that must happen every time something occurs**, such as summarizing each meeting: it is already a responsibility. Make sure its role is held.
 - **A duty going undone:** check the Roles tab. An unfilled role is the usual cause.
 - **One-off work:** file a task. Responsibilities are only for duties Burrow already declares.
+- **Recurring work of your own**, such as a nightly review: ask an agent to set a timed job. See `burrow/page/timed-jobs.md`.
 - **Moving a duty to a better-suited agent:** reassign the role, or override that one responsibility.
 
 ## How agents use it

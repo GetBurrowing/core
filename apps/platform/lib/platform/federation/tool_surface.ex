@@ -135,6 +135,7 @@ defmodule Platform.Federation.ToolSurface do
   # that path is built.
   @list_envelope_tools %{
     "calendar_list" => :events,
+    "timed_job_list" => :jobs,
     "plugin_list" => :plugins,
     "file_list" => :files,
     "skill_list" => :skills,
@@ -289,7 +290,9 @@ defmodule Platform.Federation.ToolSurface do
   defp tools_for_bundle("task"), do: tag(task_tools(), "task")
   defp tools_for_bundle("plan"), do: tag(plan_tools(), "plan")
   defp tools_for_bundle("review"), do: tag(review_tools(), "review")
-  defp tools_for_bundle("space"), do: tag(space_tools(), "space")
+  # `timed_job_*` (task 01a2a5fc): definitions and handlers in AgentJobTools.
+  defp tools_for_bundle("space"),
+    do: tag(space_tools() ++ Platform.Federation.AgentJobTools.definitions(), "space")
 
   defp tools_for_bundle("context_read"),
     do:
@@ -4541,6 +4544,9 @@ defmodule Platform.Federation.ToolSurface do
   def execute(tool, args, context)
       when tool in ["calendar_list", "calendar_propose", "calendar_draft"],
       do: Platform.Federation.CalendarTools.execute(tool, args, context)
+
+  def execute("timed_job_" <> _ = tool, args, context),
+    do: Platform.Federation.AgentJobTools.execute(tool, args, context)
 
   def execute("send_media", args, context) do
     space_id = Map.get(args, "space_id")

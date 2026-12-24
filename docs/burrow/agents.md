@@ -46,6 +46,10 @@ The Agent Resources page (`/control`) lists every agent with its connection stat
 
 The Roles tab lists the platform roles, such as the Historian, and the agent assigned to each.
 
+### Work on a schedule
+
+An agent can do work every hour, day or week as a **timed job**: Burrow wakes it, records each run and reports it in a space, also when a run is missed. See `burrow/page/timed-jobs.md`.
+
 ## When to use it
 
 - **Connecting a new agent:** register a runtime for it, then grant the bundles its work needs.

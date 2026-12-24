@@ -25,6 +25,7 @@ defmodule Platform.Federation.ToolArgumentsTest do
   @handler_sources [
     "lib/platform/federation/tool_surface.ex",
     "lib/platform/federation/calendar_tools.ex",
+    "lib/platform/federation/agent_job_tools.ex",
     "lib/platform/chat/canvas/tool_handlers.ex",
     "lib/platform/chat/attachments/tool_handlers.ex",
     "lib/platform/skills/tool_handlers.ex"
@@ -275,7 +276,11 @@ defmodule Platform.Federation.ToolArgumentsTest do
   # HONEST: `Platform.Federation.PluginCallTool.execute/2` reads both under
   # their declared keys only (no alias, no context fallback, never inferred);
   # an absent `space_id` is refused here before the handler runs.
-  @surveyed_required_count 248
+  # +5 adds timed_job_delete's job_id, timed_job_run_start's run_id and
+  # timed_job_run_finish's run_id, outcome and check_passed (task 01a2a5fc
+  # stage 2). HONEST: AgentJobTools reads each under its declared key only; a
+  # missing id answers :not_found, a missing outcome or verdict :invalid.
+  @surveyed_required_count 253
 
   defp read_source(relative) do
     # Resolved from __DIR__ (apps/platform/test/platform/federation) rather

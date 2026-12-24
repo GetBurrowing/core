@@ -502,6 +502,10 @@ config :platform, :start_support_access_sweeper, false
 # `tick_ms: :manual` (`test/platform/plugins/jobs_test.exs`).
 config :platform, :start_plugin_jobs, false
 
+# Agents' timed jobs ticker (task 01a2a5fc): the same. Tests start their own
+# with `tick_ms: :manual` (`test/platform/agent_jobs/`).
+config :platform, :start_agent_jobs_ticker, false
+
 # CandidateSweeper (task 01a03fba stage 3). Off in test: it is a
 # one-second tick that mints tasks and canvases, so an ambient instance
 # would fire other suites' candidates from outside their DataCase
