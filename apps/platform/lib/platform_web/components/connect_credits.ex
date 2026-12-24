@@ -76,7 +76,11 @@ defmodule PlatformWeb.Components.ConnectCredits do
 
   attr :buying, :map, required: true
   attr :agent, :any, required: true
-  attr :picker, :map, default: nil, doc: "`MeteredPicker` state, nil while credits are off; `refusal` from before its usage was read"
+
+  attr :picker, :map,
+    default: nil,
+    doc: "`MeteredPicker` state plus the `refusal` read before it, nil while credits are off"
+
   attr :connecting, :atom, default: nil, values: [nil, :connecting, :failed]
   attr :space, :any, default: nil, doc: "the Getting started space, once the agent has opened it"
 
