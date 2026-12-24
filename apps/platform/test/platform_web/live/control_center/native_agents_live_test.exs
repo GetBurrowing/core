@@ -367,6 +367,29 @@ defmodule PlatformWeb.ControlCenter.NativeAgentsLiveTest do
       assert has_element?(view, "#native-stop:not([disabled])")
     end
 
+    test "a needs_login agent's header says why, from the host's login step", %{
+      conn: conn,
+      owner: owner
+    } do
+      join_host!()
+      {agent, _} = native!(owner, "Dough", "running")
+      observe!(agent, "needs_login", %{"detail" => "auth_error"})
+
+      {:ok, view, _html} = live(as(conn, owner), ~p"/control/#{agent.slug}")
+
+      assert has_element?(view, "[data-role=row-tag]", "Needs login")
+      assert has_element?(view, "#native-agent-login-reason", "Claude refused the account")
+
+      # Back at a first-run sign-in screen: a different line. Running: none.
+      observe!(agent, "needs_login", %{"detail" => "login"})
+      render(view)
+      assert has_element?(view, "#native-agent-login-reason", "sign-in screen")
+
+      observe!(agent, "running")
+      render(view)
+      refute has_element?(view, "#native-agent-login-reason")
+    end
+
     test "every button is disabled while no host is connected", %{conn: conn, owner: owner} do
       {agent, _} = native!(owner, "Ada")
 
