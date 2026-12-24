@@ -62,6 +62,22 @@ defmodule Platform.Chat.AiDisclosureTest do
       assert again.preferences[AiDisclosure.preference_key()] == stamp
     end
 
+    # Task 01a2a93b: the wording changed, so consent to the old one is void.
+    test "consent to the earlier wording does not count; the new one is kept beside it" do
+      user = Platform.ExternalUserFixtures.old_consent_user!()
+      space = space!()
+      join_agent!(space, agent!("Asks again"))
+
+      refute AiDisclosure.acknowledged?(user)
+      refute AiDisclosure.acknowledged?(user.id)
+      assert AiDisclosure.check(user, space, "hi") == {:error, :ai_disclosure_required}
+
+      {:ok, user} = AiDisclosure.acknowledge(user.id)
+      assert AiDisclosure.acknowledged?(user)
+      assert AiDisclosure.check(user, space, "hi") == :ok
+      assert user.preferences["ai_disclosure_acknowledged_at"] == "2026-01-01T00:00:00Z"
+    end
+
     test "acknowledging keeps the person's other preferences" do
       user = user!("prefs")
       {:ok, _} = Accounts.update_user_preference(user.id, "chat_section_order", ["a", "b"])
