@@ -39,18 +39,13 @@ defmodule PlatformWeb.Components.CreditsCard do
   attr :class, :any, default: nil
 
   attr :invoice_unpaid?, :boolean,
-    default: nil,
-    doc: "what a page that reads the balance found; else `buying` says whether a call was refused"
+    default: false,
+    doc: "`PlatformWeb.AgentUsageCopy.invoice_unpaid?/3`, wherever credits are on"
 
   def card(%{buying: nil} = assigns), do: ~H""
 
   def card(assigns) do
-    unpaid? =
-      if is_nil(assigns.invoice_unpaid?),
-        do: assigns.buying.refused?,
-        else: assigns.invoice_unpaid?
-
-    buying = %{assigns.buying | offer?: assigns.buying.offer? and not unpaid?}
+    buying = %{assigns.buying | offer?: assigns.buying.offer? and not assigns.invoice_unpaid?}
     state = state(buying)
 
     assigns =
