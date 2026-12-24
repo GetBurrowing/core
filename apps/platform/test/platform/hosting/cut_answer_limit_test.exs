@@ -49,7 +49,7 @@ defmodule Platform.Hosting.CutAnswerLimitTest do
     assert {:end_turn, %{row: 0, total: 3}} = ask(agent, ["a"])
   end
 
-  test "what ends a turn and what does not", %{agent: agent} do
+  test "what ends a turn and what does not" do
     for {letters, ended?} <- [
           {"UUUUU", false},
           {"UUUUUU", true},
@@ -62,7 +62,7 @@ defmodule Platform.Hosting.CutAnswerLimitTest do
           {String.duplicate("UB", 19) <> "U", true},
           {String.duplicate("UB", 19), false}
         ] do
-      ids = [Ecto.UUID.generate()]
+      {agent, ids} = {Ecto.UUID.generate(), [Ecto.UUID.generate()]}
       answers(agent, ids, letters)
       assert match?({:end_turn, %{ids: ^ids}}, ask(agent, ids)) == ended?, letters
     end
