@@ -25,6 +25,10 @@ defmodule Platform.AgentJobs.Dispatch do
   time, after the runtime reconnected since the last send, and once at half of
   the start window.
 
+  Nor while another timed job of the agent runs: the agent does one after the
+  other. When that one ends, the run gets a new start window and its sends
+  start again (`Platform.AgentJobs.Runs.free_waiting/2`).
+
   ## The run id comes first
 
   A runtime drops a wake as a copy when it equals one of the last second or
@@ -38,7 +42,7 @@ defmodule Platform.AgentJobs.Dispatch do
 
   alias Platform.AgentHost
   alias Platform.AgentJobs
-  alias Platform.AgentJobs.{Run, Runs}
+  alias Platform.AgentJobs.{Job, Run, Runs}
   alias Platform.Agents.{Agent, AgentRuntime}
   alias Platform.Chat.AgentResponder
   alias Platform.Federation
@@ -61,7 +65,8 @@ defmodule Platform.AgentJobs.Dispatch do
         Runs.give_up(run.id, "space_unavailable", now)
         :gave_up
 
-      send_now?(run, connected_at(agent), now) and Runs.sent(run, now) ->
+      not Runs.agent_busy?(run) and send_now?(run, connected_at(agent), now) and
+          Runs.sent(run, now) ->
         AgentResponder.respond(signal(agent, run))
         :sent
 
@@ -75,7 +80,8 @@ defmodule Platform.AgentJobs.Dispatch do
   defp send_now?(%Run{send_count: n}, _connected_at, _now) when n >= @max_sends, do: false
 
   defp send_now?(run, connected_at, now) do
-    half = DateTime.add(run.due_at, div(DateTime.diff(run.start_by, run.due_at), 2), :second)
+    window = Repo.one(from(j in Job, where: j.id == ^run.job_id, select: j.start_within_min))
+    half = DateTime.add(run.start_by, -window * 30, :second)
 
     DateTime.compare(connected_at, run.sent_at) == :gt or
       (DateTime.compare(now, half) != :lt and DateTime.compare(run.sent_at, half) == :lt)
@@ -119,7 +125,7 @@ defmodule Platform.AgentJobs.Dispatch do
     run_id #{run_id}: a timed job of yours is due.
 
     1. Call timed_job_run_start with this run_id first. It returns what to do, how the result is checked, and when you must be finished. If it refuses, stop: the run is over.
-    2. Do the work in this turn and check the result.
+    2. Do the work in this turn and check the result. If you were told of several runs, do them one after the other, in the order they came.
     3. Call timed_job_run_finish with this run_id, also when you could not do the work. Without it the run counts as failed.
 
     Don't post the result or a comment yourself. Burrow posts one report in the space.

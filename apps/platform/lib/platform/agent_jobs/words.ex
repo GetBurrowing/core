@@ -122,6 +122,7 @@ defmodule Platform.AgentJobs.Words do
   defp why("agent_was_paused", name), do: "#{name} was paused."
   defp why("model_unavailable", name), do: "#{name}'s AI model was not available."
   defp why("model_no_answer", _name), do: "The AI service didn't answer."
+  defp why("agent_busy", name), do: "#{name} was still busy with another timed job."
   defp why("core_down", _name), do: "Burrow was not running."
   defp why("previous_run_going", _name), do: "The run before it was still going."
   defp why(_cause, _name), do: "Not known."
