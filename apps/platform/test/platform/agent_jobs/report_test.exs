@@ -331,6 +331,22 @@ defmodule Platform.AgentJobs.ReportTest do
     defp cause!("model call without an answer", ctx), do: calls!(ctx, [{:no_answer, 0}])
     defp cause!("nothing core can see", _ctx), do: :ok
 
+    test "Ada was still busy with another timed job.", ctx do
+      online!(ctx)
+      other = job!(ctx, %{schedule: "0 2 * * *", finish_within_min: 720}, @now)
+      {:ok, first} = Runs.claim(other.id, ctx.due)
+      {:ok, _} = Runs.start(first.id, ctx.due)
+      {:ok, run} = Runs.claim(ctx.job.id, ctx.due)
+      assert Runs.expire(run.start_by) == []
+      assert [ended] = Runs.expire(at(6 * 60, ctx.due))
+
+      assert lines(ended) == [
+               "Missed · Nightly review",
+               "Ada · Due 12 Jan, 02:00 UTC · Run did not start",
+               "Reason: Ada was still busy with another timed job."
+             ]
+    end
+
     test "Burrow was not running.", ctx do
       {:ok, run} = Runs.claim(ctx.job.id, at(4 * 60, ctx.due))
       assert "Reason: Burrow was not running." in lines(run)

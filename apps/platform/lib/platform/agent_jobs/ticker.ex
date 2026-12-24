@@ -13,7 +13,8 @@ defmodule Platform.AgentJobs.Ticker do
   Runs that can't move on must not hold up the others. A tick goes through the
   waiting runs and the due reports page by page, up to 2,000 of each, and
   the next tick goes on where this one stopped. A job that can't be claimed is
-  passed over while there are others to claim.
+  passed over while there are others to claim. Within a page the oldest due
+  time comes first.
 
   Options:
 
@@ -132,7 +133,7 @@ defmodule Platform.AgentJobs.Ticker do
   defp each(what, read, handle, now, after_id, pages) do
     runs = guard(what, [], fn -> read.(after_id) end)
 
-    for run <- runs do
+    for run <- Enum.sort_by(runs, & &1.due_at, DateTime) do
       guard("#{what}, run #{run.id}", :error, fn -> handle.(run, now) end)
     end
 

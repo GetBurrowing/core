@@ -26,6 +26,24 @@ defmodule Platform.AgentJobs.Runs do
   read at that moment (`Platform.AgentJobs.Cause`): it is the `cause` of a
   missed run, and `core_check["reason"]` of a run without a result.
 
+  ## Several jobs of one agent at once
+
+  An agent does one run after the other, so a run is not missed because
+  another timed job of the same agent is `running`. Only that counts: not one
+  that is due, and not a conversation.
+
+    * A `due` run whose start window ends in that time goes on waiting. Its
+      `start_by` becomes the latest time it may start: 6 hours after its due
+      time, or the job's next due time if that comes first, so the runs of an
+      hourly job don't pile up. If the other job still runs then, the run is
+      missed (`agent_busy`).
+    * When a running run ends, however it ends, every due run of the agent's
+      other jobs gets a whole new start window, up to that latest time, and
+      its sends start again (`free_waiting/2`).
+
+  Both are written to `start_by`, and everything that asks how long a run may
+  start reads it there. So a restart of core changes nothing.
+
   ## Which run has a report
 
   Every run is recorded, but a job that misses every run raises one alert,
@@ -78,6 +96,7 @@ defmodule Platform.AgentJobs.Runs do
   @kept_runs 200
   @late_after_s 90
   @report_again_after_s 20 * 60 * 60
+  @wait_for_others_s 6 * 60 * 60
   @failures_to_pause 5
   @page 100
   @never_held ~w(agent_paused space_unavailable unknown_time_zone bad_schedule)
@@ -327,13 +346,19 @@ defmodule Platform.AgentJobs.Runs do
   """
   @spec model_call(binary(), :refused | :no_answer | :answered, DateTime.t()) :: :ok
   def model_call(agent_id, ended, %DateTime{} = now) do
-    from(r in Run,
-      where:
-        r.agent_id == ^agent_id and
-          ((r.status == "due" and r.start_by > ^now) or
-             (r.status == "running" and r.finish_by > ^now))
-    )
-    |> note(ended)
+    open =
+      from(r in Run,
+        where:
+          r.agent_id == ^agent_id and
+            ((r.status == "due" and r.start_by > ^now) or
+               (r.status == "running" and r.finish_by > ^now))
+      )
+
+    # One at a time: a statement that held one run's row and waited for
+    # another's could block a run that is just ending, and be blocked by it.
+    for id <- Repo.all(from(r in open, select: r.id)) do
+      note(from(r in open, where: r.id == ^id), ended)
+    end
 
     :ok
   rescue
@@ -394,6 +419,8 @@ defmodule Platform.AgentJobs.Runs do
           | {:error, :not_found | :already_started | :ended | :too_late | :job_paused}
   def start(run_id, %DateTime{} = now) do
     with_run(run_id, fn job, run ->
+      run = wait_for_others(job, run, now)
+
       cond do
         run.status == "running" ->
           {:error, :already_started}
@@ -486,7 +513,11 @@ defmodule Platform.AgentJobs.Runs do
   end
 
   defp close_overdue(job, now) do
-    from(r in overdue(now), where: r.job_id == ^job.id, order_by: [asc: r.due_at])
+    from(r in overdue(now),
+      where: r.job_id == ^job.id,
+      order_by: [asc: r.due_at],
+      lock: "FOR UPDATE"
+    )
     |> Repo.all()
     |> Enum.each(&expire_run(read_job(job.id), &1, now))
   end
@@ -500,10 +531,12 @@ defmodule Platform.AgentJobs.Runs do
   end
 
   defp expire_run(job, %Run{status: "due"} = run, now) do
+    run = wait_for_others(job, run, now)
+
     cond do
       DateTime.compare(now, run.start_by) == :lt -> {:error, :not_overdue}
       job.status == "paused" -> end_run(job, run, "missed", [cause: "job_paused"], now)
-      true -> end_run(job, run, "missed", [cause: Cause.of(run), core_check: nil], now)
+      true -> end_run(job, run, "missed", [cause: missed_cause(run), core_check: nil], now)
     end
   end
 
@@ -518,6 +551,79 @@ defmodule Platform.AgentJobs.Runs do
 
   defp expire_run(_job, _run, _now), do: {:error, :ended}
 
+  # That the agent was busy is said when core knows nothing worse.
+  defp missed_cause(run) do
+    case Cause.of(run) do
+      "not_known" -> if agent_busy?(run), do: "agent_busy", else: "not_known"
+      cause -> cause
+    end
+  end
+
+  # ── Several jobs of one agent ─────────────────────────────────────────
+
+  @doc """
+  Whether another timed job of the agent runs, and has since before the time
+  until which `run` may start.
+  """
+  @spec agent_busy?(Run.t()) :: boolean()
+  def agent_busy?(%Run{} = run) do
+    Repo.exists?(
+      from(r in Run,
+        where:
+          r.agent_id == ^run.agent_id and r.job_id != ^run.job_id and r.status == "running" and
+            r.started_at < ^run.start_by
+      )
+    )
+  end
+
+  # A due run whose start window is over goes on waiting while the agent does
+  # another one. Both rows are locked.
+  defp wait_for_others(%Job{status: "on"} = job, %Run{status: "due"} = run, now) do
+    latest = latest_start(job, run)
+
+    if DateTime.compare(now, run.start_by) != :lt and DateTime.compare(now, latest) == :lt and
+         agent_busy?(run) do
+      {:ok, run} = change(run, "due", start_by: latest, updated_at: now)
+      run
+    else
+      run
+    end
+  end
+
+  defp wait_for_others(_job, run, _now), do: run
+
+  defp latest_start(job, run) do
+    latest = DateTime.add(run.due_at, @wait_for_others_s, :second)
+    if job.next_due_at, do: Enum.min([latest, job.next_due_at], DateTime), else: latest
+  end
+
+  @doc """
+  A run that was `running` has ended, or is gone with its job: the due runs of
+  the agent's other jobs get a whole new start window and new sends. Not one
+  whose window was over before that run started.
+  """
+  @spec free_waiting(Run.t(), DateTime.t()) :: :ok
+  def free_waiting(%Run{} = gone, %DateTime{} = now) do
+    # Locked in one order, so two runs that end at once don't block each other.
+    from(r in Run,
+      join: j in Job,
+      on: j.id == r.job_id,
+      where:
+        r.agent_id == ^gone.agent_id and r.job_id != ^gone.job_id and r.status == "due" and
+          r.start_by > ^gone.started_at,
+      order_by: [asc: r.id],
+      lock: fragment("FOR UPDATE OF ?", r),
+      select: {r, j}
+    )
+    |> Repo.all()
+    |> Enum.each(fn {run, job} ->
+      again = Enum.min([start_by(job, now), latest_start(job, run)], DateTime)
+      # Never less than the window it had at its due time.
+      until = Enum.max([again, start_by(job, run.due_at)], DateTime)
+      {:ok, _} = change(run, "due", start_by: until, sent_at: nil, send_count: 0, updated_at: now)
+    end)
+  end
+
   # The one way a stored run ends. The job row is locked.
   defp end_run(job, run, status, attrs, now) do
     report = report(job, status, attrs[:cause], now)
@@ -525,6 +631,7 @@ defmodule Platform.AgentJobs.Runs do
 
     with {:ok, ended} <- change(run, run.status, set) do
       carry_held(ended)
+      if run.status == "running", do: free_waiting(run, now)
       ended = pause_after_failures(job, ended, now)
       prune(job.id)
       {:ok, ended}
@@ -714,14 +821,16 @@ defmodule Platform.AgentJobs.Runs do
   defp read_job(job_id), do: Repo.one(from(j in Job, where: j.id == ^job_id))
 
   # Locks the job before the run is read, so every change of a run sees the
-  # others' reports.
+  # others' reports. The run is locked for the runs of the agent's other jobs,
+  # which change its `start_by` when they end.
   defp with_run(run_id, fun) do
     in_transaction(fn ->
       with true <- Platform.UUID.valid?(run_id),
            job_id when is_binary(job_id) <-
              Repo.one(from(r in Run, where: r.id == ^run_id, select: r.job_id)),
            %Job{} = job <- lock_job(job_id),
-           %Run{} = run <- Repo.one(from(r in Run, where: r.id == ^run_id)) do
+           %Run{} = run <-
+             Repo.one(from(r in Run, where: r.id == ^run_id, lock: "FOR UPDATE")) do
         fun.(job, run)
       else
         _ -> {:error, :not_found}

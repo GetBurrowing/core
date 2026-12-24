@@ -28,10 +28,14 @@ A process that ended without an error is never enough for "Passed".
 
 A schedule has five fields: minute, hour, day of month, month and day of week. `0 2 * * *` is 02:00 every day. It is read in the job's own time zone and stays at that local time when the clocks change. A time that is skipped in spring runs right after the change; a time that comes twice in autumn runs once.
 
+### Several jobs at the same time
+
+An agent does its timed jobs one after the other. If a job is due while the agent still works on another one, it waits and starts afterwards: up to 6 hours after its due time, or until its own next due time if that comes first. After that the run is missed, and the report says that the agent was still busy with another timed job.
+
 ### Limits
 
 - 20 timed jobs per agent, at least 15 minutes between two runs of a job, and at most 96 runs a day over all jobs of an agent.
-- A run may start up to 30 minutes after its due time and then has 60 minutes, unless the job says otherwise (5 to 720 minutes each).
+- A run may start up to 30 minutes after its due time, longer only while it waits for another timed job of the agent, and then has 60 minutes, unless the job says otherwise (5 to 720 minutes each).
 - Five runs in a row that fail or come out empty pause the job. Missed runs don't.
 
 ### When runs are missed
