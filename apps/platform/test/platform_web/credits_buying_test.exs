@@ -827,7 +827,11 @@ defmodule PlatformWeb.CreditsBuyingTest do
 
       for render <- [
             &render_component(fn a -> MeteredPicker.form(a) end, picker: &1),
-            &render_component(fn a -> CharacterWays.model_choices(a) end, id: "m", picker: &1)
+            &render_component(fn a -> CharacterWays.model_choices(a) end,
+              id: "m",
+              picker: &1,
+              retry: "r"
+            )
           ] do
         assert render.(%{picker | status: :failed}) =~ "picker-add-credits"
         refute render.(%{picker | status: :failed, offer_credits?: false}) =~ "Add credits"
