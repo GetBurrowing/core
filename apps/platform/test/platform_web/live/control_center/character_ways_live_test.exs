@@ -197,7 +197,9 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       agent = Repo.get_by!(Agent, name: n)
       assert agents() == before + 1
       assert agent.runtime_type == "built_in"
-      assert_patch(view, ~p"/control/#{agent.slug}")
+      # The builder's message starts the agent before the page moves on, which can
+      # take longer than the default 100 ms.
+      assert_patch(view, ~p"/control/#{agent.slug}", 2_000)
 
       # B-unconnected on its detail: the strip and Connect.
       assert has_element?(view, "#character-unconnected-strip", n)
@@ -289,7 +291,9 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       view |> form("#ba-models", %{"model" => "fake-claude-big"}) |> render_submit()
       agent = Repo.get_by!(Agent, name: n)
       assert agent.metadata["usage"]["model"] == "fake-claude-big"
-      assert_patch(view, ~p"/control/#{agent.slug}")
+      # The builder's message starts the agent before the page moves on, which can
+      # take longer than the default 100 ms.
+      assert_patch(view, ~p"/control/#{agent.slug}", 2_000)
     end
 
     test "no is-alive flash on any way", %{conn: conn, admin: a} do
