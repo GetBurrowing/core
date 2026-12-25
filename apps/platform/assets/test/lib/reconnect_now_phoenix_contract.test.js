@@ -40,8 +40,8 @@ const SOCKET_METHODS = [
   "push",
   "onMessage",
   "off",
-  // websocket_return.js (and returnToWebSocket)
-  "endPointURL",
+  // the websocket-first retry
+  "onOpen",
 ]
 const SOCKET_FIELDS = [
   "closeWasClean",
@@ -54,6 +54,9 @@ const SOCKET_FIELDS = [
   "channels",
   "encode",
   "decode",
+  // websocket_return.js testAddress
+  "endPoint",
+  "vsn",
 ]
 
 function socket() {
@@ -312,12 +315,35 @@ describe("the Phoenix internals reconnect_now.js relies on", () => {
       expect(s.transport).toBe(Other)
     })
 
-    it("endPointURL carries the params and the protocol version, as the real connection's address does", () => {
-      const s = new Socket("ws://app.test/live", {params: () => ({_csrf_token: "abc"})})
+    it("the real address is `endPoint` plus the params (called each time) plus `vsn`; testAddress builds its own from `endPoint` and `vsn`", () => {
+      let calls = 0
+      const s = new Socket("ws://app.test/live", {
+        params: () => {
+          calls += 1
+          return {_csrf_token: "abc"}
+        },
+      })
+      expect(s.endPoint).toBe("ws://app.test/live/websocket")
+      expect(s.vsn).toBe("2.0.0")
       const url = s.endPointURL()
+      expect(calls).toBe(1)
       expect(url).toContain("ws://app.test/live/websocket")
       expect(url).toContain("_csrf_token=abc")
       expect(url).toContain("vsn=2.0.0")
+    })
+
+    it("the retry timer counts its tries in `tries`, the count sets the next delay, and replaceTransport starts it again (why the websocket-first retry puts it back)", () => {
+      const s = socket()
+      expect(s.reconnectTimer.tries).toBe(0)
+      expect([1, 2, 3, 10].map((n) => s.reconnectAfterMs(n))).toEqual([10, 50, 100, 5000])
+      expect(String(s.reconnectTimer.scheduleTimeout)).toContain("this.timerCalc(this.tries + 1)")
+      s.reconnectTimer.tries = 4
+      s.replaceTransport(class {})
+      expect(s.reconnectTimer.tries).toBe(0)
+    })
+
+    it("a retry goes through connect(): the retry timer's callback ends in it (why wrapping connect catches every retry)", () => {
+      expect(String(socket().reconnectTimer.callback)).toMatch(/\(\(\) => this\.connect\(\)\)/)
     })
 
     it("encode and decode turn a heartbeat into the frame the server expects and its reply back", () => {

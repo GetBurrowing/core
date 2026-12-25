@@ -46,9 +46,15 @@
 // under way when the page goes to the background is cancelled, without
 // counting as a failure. The next wake tests again.
 //
-// The test socket carries the same parameters as the real one
-// (Socket#endPointURL). It does not send an `authToken` protocol; app.js sets
-// none.
+// THE TEST'S ADDRESS is the socket's endpoint with one parameter, `vsn`, the
+// protocol version: it selects the serializer on the server, so the
+// heartbeat frame and its reply have the format `encode` and `decode` here
+// use. Nothing else is sent. The socket's `params` function is NOT called:
+// the test joins no channel and needs no session, so it needs no CSRF token,
+// and whatever a page adds to the real connection's parameters (a
+// connection counter's `pc_` marks, for one) must not make this small
+// connection look like a real one in the server's logs. It does not send an
+// `authToken` protocol either; app.js sets none.
 //
 // `onResult(what, info)` reports every step ("testing", "works", "switched",
 // "refused", "not_switched", "failed", "cancelled", "skipped") for a
@@ -66,6 +72,15 @@ export function pushInFlight(s) {
   return (s.channels || []).some((channel) =>
     (channel.bindings || []).some((b) => typeof b.event === "string" && b.event.startsWith("chan_reply_")),
   )
+}
+
+// The address of the test: the socket's endpoint and `vsn`, nothing from
+// `params` (see THE TEST'S ADDRESS).
+export function testAddress(s, base = typeof location === "undefined" ? undefined : location.href) {
+  const url = new URL(s.endPoint, base)
+  url.protocol = url.protocol.replace(/^http/, "ws")
+  url.searchParams.set("vsn", s.vsn)
+  return url.toString()
 }
 
 export function createWebSocketReturn({
@@ -158,7 +173,7 @@ export function createWebSocketReturn({
   function start(s, reason) {
     const f = {s, reason, ref: `ws-return-${++refs}`, startedAt: now()}
     try {
-      f.ws = new WebSocketClass(s.endPointURL())
+      f.ws = new WebSocketClass(testAddress(s))
     } catch (_e) {
       return failed("error", now())
     }

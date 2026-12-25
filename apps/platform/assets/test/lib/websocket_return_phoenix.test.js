@@ -54,6 +54,8 @@ const env = vi.hoisted(() => {
     request(xhr) {
       setTimeout(() => {
         if (xhr.aborted) return
+        // The server is down: nothing answers.
+        if (server.down) return xhr.respond(null)
         if (xhr.method === "GET") {
           server.polls += 1
           if (!/token=t\b/.test(xhr.url)) return xhr.respond({status: 410, token: "t"})
@@ -85,6 +87,7 @@ const env = vi.hoisted(() => {
       if (xhr) xhr.respond(null)
     },
     reset() {
+      server.down = false
       server.polls = 0
       server.held = null
       server.holdReplies = false
@@ -124,6 +127,7 @@ import {installReconnectNow} from "../../js/lib/reconnect_now.js"
 import {
   createWebSocketReturn,
   pushInFlight,
+  testAddress,
   WS_RETURN_TEST_MS,
   WS_RETURN_FIRST_PAUSE_MS,
   WS_RETURN_MAX_PAUSE_MS,
@@ -209,6 +213,8 @@ const ORDERS = [
 
 describe("back from LongPoll to the websocket, with the real Phoenix Socket, LongPoll and Channel", () => {
   let socket, store, started, results, held, busy, nav, reconnectNow, back, chan, chanErrors
+  // Every transport started, with the time.
+  const startedAt = []
   // reconnect_now's own isHeld (a reload held for a running upload).
   let heldForUpload = false
   // True while Phoenix's Socket itself is making a transport (not the test).
@@ -235,6 +241,7 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
     const original = socket.transportConnect
     socket.transportConnect = function countedTransportConnect(...args) {
       started.push(this.transport === LongPoll ? "longpoll" : "ws")
+      startedAt.push([started.at(-1), Date.now()])
       viaSocket = true
       try {
         return original.apply(this, args)
@@ -426,7 +433,7 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
       const [probe] = FakeWebSocket.made
       expect(FakeWebSocket.made.length).toBe(1)
       expect(probe).not.toBe(socket.conn)
-      expect(probe.url).toBe(socket.endPointURL())
+      expect(probe.url).toBe("ws://app.test/live/websocket?vsn=2.0.0")
       // Until its reply is in, nothing has been touched.
       run(FakeWebSocket.openMs + FakeWebSocket.replyMs - 2)
       expectUndisturbedOnLongPoll(conn)
@@ -867,6 +874,61 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
       store.other = "kept"
       reconnectNow.forgetFallback()
       expect(store).toEqual({other: "kept"})
+    })
+  })
+
+  describe("the test's address", () => {
+    // A connection counter will add `pc_mark`, `pc_n` and `pc_shell` to the
+    // real connection's parameters; the server counts lines that carry a mark.
+    function socketWithParams(endPoint = "ws://app.test/live") {
+      let calls = 0
+      const s = new Socket(endPoint, {
+        transport: FakeWebSocket,
+        params: () => {
+          calls += 1
+          return {_csrf_token: "abc", timezone: "Europe/Berlin", pc_mark: "m1", pc_n: calls, pc_shell: "app"}
+        },
+      })
+      return {s, calls: () => calls}
+    }
+
+    it("carries no `pc_` key, and nothing else from the socket's params, although the real address carries them all", () => {
+      const {s} = socketWithParams()
+      expect(s.endPointURL()).toMatch(/pc_mark=m1/)
+      expect(s.endPointURL()).toMatch(/pc_n=/)
+      expect(s.endPointURL()).toMatch(/pc_shell=app/)
+      const url = new URL(testAddress(s))
+      expect([...url.searchParams.keys()]).toEqual(["vsn"])
+      expect(testAddress(s)).not.toMatch(/pc_/)
+      expect(testAddress(s)).toBe("ws://app.test/live/websocket?vsn=2.0.0")
+    })
+
+    it("does not call the socket's params function (a counter in it is not advanced by a test)", () => {
+      const {s, calls} = socketWithParams()
+      testAddress(s)
+      testAddress(s)
+      expect(calls()).toBe(0)
+    })
+
+    it("a whole test, from the wake to the switch, sends no `pc_` key on the test socket", () => {
+      pageOnLongPoll()
+      socket.params = () => ({_csrf_token: "abc", pc_mark: "m1", pc_n: 7, pc_shell: "app"})
+      sleepThenWake()
+      run(3000)
+      const [probe, real] = FakeWebSocket.made
+      expect(probe.url).toBe("ws://app.test/live/websocket?vsn=2.0.0")
+      expect(real.url).toMatch(/pc_mark=m1/)
+      expectBackOnTheWebSocket()
+    })
+
+    it.each([
+      ["/live", "https://app.test/chat/general?x=1", "wss://app.test/live/websocket?vsn=2.0.0"],
+      ["/live", "http://localhost:4000/inbox", "ws://localhost:4000/live/websocket?vsn=2.0.0"],
+      ["//other.test/live", "https://app.test/", "wss://other.test/live/websocket?vsn=2.0.0"],
+      ["wss://app.test/live", "https://elsewhere.test/", "wss://app.test/live/websocket?vsn=2.0.0"],
+    ])("endpoint %s on a page at %s gives %s", (endPoint, page, expected) => {
+      const {s} = socketWithParams(endPoint)
+      expect(testAddress(s, page)).toBe(expected)
     })
   })
 
