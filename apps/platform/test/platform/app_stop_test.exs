@@ -165,6 +165,16 @@ defmodule Platform.AppStopTest do
     end
   end
 
+  # Mutants: goes on with the libraries, ends a test run or a console as well -> red.
+  test "once the app has stopped the VM ends at once, if a signal began it" do
+    halt = fn -> send(self(), :ended) end
+    AppStop.stopped(halt)
+    refute_received :ended
+    capture_log(fn -> AppStop.on_sigterm(drain_ms: 0, end_ms: 60_000, halt: fn -> :ok end) end)
+    AppStop.stopped(halt)
+    assert_received :ended
+  end
+
   test "one line says that the app stops, with its routers and whether it has its database" do
     refute AppStop.stopping?()
     log = capture_log(fn -> AppStop.stopping(database?: fn -> true end) end)

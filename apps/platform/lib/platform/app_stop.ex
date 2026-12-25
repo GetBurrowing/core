@@ -12,7 +12,9 @@ defmodule Platform.AppStop do
     2. The requests that still run are cut, all at the same moment. The web server
        would stop them one after the other, each with its own wait.
     3. The app stops. `stopping?/0` is true from then on: what a process writes when it
-       is ended for good would be wrong for every one of them now.
+       is ended for good would be wrong for every one of them now. When the last one
+       ended, the VM ends at once: the libraries below the app have nothing to finish,
+       and taking them down one by one took a second in which nobody was answered.
 
   A process that is busy for longer, with a mailbox somewhere else for example, would
   hold up step 3 by up to 5 seconds, with nobody answering. So the VM ends what still
@@ -126,6 +128,10 @@ defmodule Platform.AppStop do
         if(read(:database) == :away, do: ", without the database", else: "")
     )
   end
+
+  @doc "From the application's `stop/1`: every process of the app has ended."
+  @spec stopped((-> any())) :: any()
+  def stopped(halt \\ fn -> System.halt(0) end), do: if(read(:halt), do: halt.())
 
   @doc false
   # For tests: as if nobody had told the app to stop.
