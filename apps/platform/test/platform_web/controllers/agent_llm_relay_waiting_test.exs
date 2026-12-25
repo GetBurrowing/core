@@ -1045,7 +1045,10 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     route = claude(owner)
     times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
     space = space!()
-    [a, b] = for name <- ["Alice", "Bob"], do: deliver!(route.agent, post!(space, person!(space, name)))
+
+    [a, b] =
+      for name <- ["Alice", "Bob"], do: deliver!(route.agent, post!(space, person!(space, name)))
+
     gateway_works()
     turn_call(route, [a, b], [])
     post!(space, seat!(space, route.agent), "the answer for Alice")
@@ -1116,7 +1119,12 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
         used(:messages, replied(space)) ++
         used(:messages, @reads) ++ [done, %{role: "user", content: channel_tag(later)}]
 
-    send_raw(route, "/v1/messages", Jason.encode!(%{model: "x", tools: [%{name: "x"}], messages: messages}))
+    send_raw(
+      route,
+      "/v1/messages",
+      Jason.encode!(%{model: "x", tools: [%{name: "x"}], messages: messages})
+    )
+
     assert_eventually(fn -> told(later_space) == [later.id] end)
     settle()
     assert told(space) == []

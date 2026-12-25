@@ -583,7 +583,10 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   # The same for a request that is not sent on.
   defp read_turn(conn, agent, raw) do
-    with {:ok, %{} = body} <- Jason.decode(raw), true <- main?(body), do: note_turn(conn, agent, body)
+    with {:ok, %{} = body} <- Jason.decode(raw),
+         true <- main?(body),
+         do: note_turn(conn, agent, body)
+
     conn
   end
 
