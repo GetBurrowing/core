@@ -9,12 +9,29 @@ defmodule Rig.Book do
 
   @prices %{
     # US dollars for a million tokens: input written to the cache, cached input, output.
-    # From OpenAI's price list, 2026-12-25. Check them before a run with a real key.
+    # OpenAI's standard prices, compared on 2026-12-25 with
+    #   https://developers.openai.com/api/docs/pricing
+    #   https://developers.openai.com/api/docs/models/gpt-6-luna
+    #   https://developers.openai.com/api/docs/models/gpt-6.2-sol
+    # Input counts as written for 30 minutes, which costs more than plain input ($0.10
+    # and $2); the 12 hours, at twice this price, Codex 0.162.0 never asks for. Check
+    # them again before a run with a real key.
     "gpt-6-luna" => {0.125, 0.01, 0.5},
     "gpt-6.2-sol" => {2.5, 0.1, 10.0}
   }
   # No answer may be longer. With it the price of a call has an upper limit.
   @max_output 16_000
+
+  # Above this much input OpenAI charges 2 times for input and 1.5 times for output, for
+  # the whole call. A project with a fixed region pays 10 % more, which is always added.
+  @short 272_000
+  @region 1.1
+
+  defp price(model, input, cached, output) do
+    {written, read, out} = Map.fetch!(@prices, model)
+    {i, o} = if input > @short, do: {2, 1.5}, else: {1, 1}
+    @region * (((input - cached) * written + cached * read) * i + output * out * o) / 1_000_000
+  end
 
   def prices, do: @prices
   def max_output, do: @max_output
@@ -40,9 +57,8 @@ defmodule Rig.Book do
 
   @doc "Hold back the most this call can cost. False once that could go over the limit."
   def reserve(model, bytes) do
-    {written, _, output} = Map.fetch!(@prices, model)
     # Two bytes a token is more tokens than any text here has.
-    most = (bytes / 2 * written + @max_output * output) / 1_000_000
+    most = price(model, bytes / 2, 0, @max_output)
 
     Agent.get_and_update(__MODULE__, fn book ->
       if book.stopped || book.spent + book.held + most > book.limit do
@@ -59,9 +75,7 @@ defmodule Rig.Book do
   def settle(held, model, usage) do
     cost =
       with %{"input_tokens" => input, "output_tokens" => output} <- usage do
-        {written, cached, out} = Map.fetch!(@prices, model)
-        hit = get_in(usage, ["input_tokens_details", "cached_tokens"]) || 0
-        ((input - hit) * written + hit * cached + output * out) / 1_000_000
+        price(model, input, get_in(usage, ["input_tokens_details", "cached_tokens"]) || 0, output)
       else
         _ -> held
       end
@@ -158,7 +172,8 @@ defmodule Rig.Gateway do
 
     case Req.post("https://api.openai.com/v1/responses",
            headers: [{"authorization", "Bearer " <> key}, {"content-type", "application/json"}, {"accept", "text/event-stream"}],
-           body: Jason.encode!(Map.put(body, "max_output_tokens", limit)),
+           # The standard tier, whatever the project's own setting is: the prices are for it.
+           body: Jason.encode!(Map.merge(body, %{"max_output_tokens" => limit, "service_tier" => "default"})),
            decode_body: false,
            retry: false,
            receive_timeout: 240_000

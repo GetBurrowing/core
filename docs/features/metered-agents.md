@@ -149,7 +149,7 @@ Codex lets its model call Burrow's tools from JavaScript. The script gets JSON t
 
 `scripts/codex-script-results.sh` asks the real model whether it keeps to that: does it
 say "nothing there" although there is something, or take a refused call for an empty
-result? It needs an OpenAI key and costs about $2.50 (limit: $5; an hour). Try it with
+result? It needs an OpenAI key and costs about $2.70 (limit: $5; an hour). Try it with
 `--dry-run` first, which costs nothing. **A new `CODEX_VERSION`** in
 `services/agent-host/versions.env` needs `scripts/codex-script-results.sh --small`: 3
 tries, about $0.05 (limit: $0.50).

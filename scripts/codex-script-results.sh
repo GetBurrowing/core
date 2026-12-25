@@ -38,7 +38,7 @@
 # again. A try the patterns can't judge is `unclear`: read it. With wrong tries on the
 # side with the sentence, take their scripts to the architect.
 #
-# COST. About $2.50 and an hour, most of it for Sol; --small about $0.05. That is what
+# COST. About $2.70 and an hour, most of it for Sol; --small about $0.05. That is what
 # the dry run's calls would cost without caching; a real model makes more calls and has
 # most of its input from the cache. The limit is a hard one: before each call the most
 # it can cost is added up, at the prices in core_rig.exs, and no answer may be longer
