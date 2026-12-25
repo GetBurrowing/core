@@ -51,6 +51,17 @@ on:
   pull_request:
     branches: [main, "feat/**", "stack/**"]
 
+# A new push to a pull request cancels that pull request's older run (task
+# 01a2ae17): runs nobody needs any more kept a release on main waiting for a
+# runner. Every other run, above all one on main, has a group of its own by its
+# run id and is never cancelled: on main every run is a release.
+#
+# A cancelled run says nothing about the newer head, which has a run and a first
+# attempt of its own. Do not rerun an older head's run: that cancels the newer.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 # JOB TIMEOUTS. Every job carries a job-level `timeout-minutes`, set from a
 # measurement, not a guess: 60 green CI runs of this workflow between
 # 2026-12-05T23:02Z and 2026-12-08T12:14Z (36 pull_request, 24 push), job
