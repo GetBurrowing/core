@@ -104,7 +104,8 @@ defmodule PlatformWeb.Components.MoreSheetTest do
           open: true,
           root_user: false,
           current_user: nil,
-          current_path: nil
+          current_path: nil,
+          user: nil
         },
         assigns
       )
@@ -115,6 +116,7 @@ defmodule PlatformWeb.Components.MoreSheetTest do
       root_user={@root_user}
       current_user={@current_user}
       current_path={@current_path}
+      user={@user}
     />
     """)
   end
@@ -129,10 +131,18 @@ defmodule PlatformWeb.Components.MoreSheetTest do
     end
   end
 
+  # A person who turned Games on (it is off until they do).
+  defp games_on, do: %Platform.Accounts.User{preferences: %{"nav" => %{"shown" => ["games"]}}}
+
+  # The sheet's own rows. The `data-native-fallback` copies of bar items
+  # (shown only inside an older iPhone app build) are not counted here;
+  # native_tab_bridge_test.exs pins them.
   defp row_keys(html) do
     html
     |> doc()
-    |> LazyHTML.query(".more-sheet-list .more-sheet-row[data-destination]")
+    |> LazyHTML.query(
+      ".more-sheet-list .more-sheet-row[data-destination]:not([data-native-fallback])"
+    )
     |> LazyHTML.attribute("data-destination")
   end
 
@@ -149,8 +159,10 @@ defmodule PlatformWeb.Components.MoreSheetTest do
       Platform.FixtureExtension.register()
       html = render_more_sheet(%{root_user: true})
 
+      # Task 01a2522a stage 3: the rest of the default order after its first
+      # four (Tasks is a tab now).
       assert row_keys(html) ==
-               ~w(voice tasks fixture email files context agents skills changelog)
+               ~w(voice fixture email files agents skills context changelog)
 
       footer = html |> doc() |> LazyHTML.query(".sheet-actions [data-destination=settings]")
       assert Enum.count(footer) == 1
@@ -165,17 +177,16 @@ defmodule PlatformWeb.Components.MoreSheetTest do
       assert IconRail.more_sheet_order() ==
                [
                  :voice,
-                 :tasks,
                  :email,
                  :files,
                  :games,
-                 :context,
-                 # Task 01a23287 stage 5: a row only on a rollup headquarters.
-                 :locations,
                  :agents,
                  # Task 01a2522a stage 2: directly after Agents, drawn as its
                  # child; Experiments left for Settings > Admin.
                  :skills,
+                 :context,
+                 # Task 01a23287 stage 5: a row only on a rollup headquarters.
+                 :locations,
                  :changelog
                ]
 
@@ -184,17 +195,20 @@ defmodule PlatformWeb.Components.MoreSheetTest do
       refute "canvases" in keys
       # Rung 21: no game_stream kind registered, so no Games row and no gap.
       refute "games" in keys
-      assert Enum.take(Enum.drop_while(keys, &(&1 != "files")), 2) == ["files", "context"]
+      assert Enum.take(Enum.drop_while(keys, &(&1 != "files")), 2) == ["files", "agents"]
       assert Enum.take(Enum.drop_while(keys, &(&1 != "agents")), 2) == ["agents", "skills"]
     end
 
-    test "with games enabled, Games sits after Files and before Org memory, linking the browser" do
+    test "with games enabled and turned on, Games sits after Files, linking the browser" do
       Platform.FixtureExtension.register([__MODULE__.GamesExtension])
       assert Platform.Files.Browser.games_enabled?()
 
-      html = render_more_sheet(%{root_user: false})
+      # Task 01a2522a stage 3: Games is off until a person turns it on.
+      refute "games" in row_keys(render_more_sheet(%{root_user: false}))
+
+      html = render_more_sheet(%{root_user: false, user: games_on()})
       keys = row_keys(html)
-      assert Enum.take(Enum.drop_while(keys, &(&1 != "files")), 3) == ~w(files games context)
+      assert Enum.take(Enum.drop_while(keys, &(&1 != "files")), 3) == ~w(files games agents)
 
       [row] =
         html
@@ -211,7 +225,13 @@ defmodule PlatformWeb.Components.MoreSheetTest do
     test "Games is current on the All-games view, Files on the All-canvases view" do
       Platform.FixtureExtension.register([__MODULE__.GamesExtension])
 
-      html = render_more_sheet(%{root_user: true, current_path: "/files?tab=browse&type=game"})
+      html =
+        render_more_sheet(%{
+          root_user: true,
+          current_path: "/files?tab=browse&type=game",
+          user: games_on()
+        })
+
       assert current_keys(html) == ["games"]
 
       current =
@@ -229,7 +249,7 @@ defmodule PlatformWeb.Components.MoreSheetTest do
       put_env(:mail_enabled, false)
       keys = row_keys(render_more_sheet(%{root_user: true}))
       refute "email" in keys
-      assert Enum.take(keys, 3) == ["voice", "tasks", "files"]
+      assert Enum.take(keys, 3) == ["voice", "files", "agents"]
     end
 
     test "no bar tab, no Admin, no Prompts, no Activity row; no headings" do
@@ -277,8 +297,9 @@ defmodule PlatformWeb.Components.MoreSheetTest do
       html = render_more_sheet(%{root_user: true, current_path: "/files"})
 
       links = html |> doc() |> LazyHTML.query("[data-phx-link]")
-      # Positive control: the query sees every row and the Settings link.
-      assert Enum.count(links) == length(row_keys(html)) + 1
+      # Positive control: the query sees every row, the one fallback copy of
+      # a bar item (Tasks, task 01a2522a stage 3) and the Settings link.
+      assert Enum.count(links) == length(row_keys(html)) + 2
 
       bare =
         for link <- Enum.to_list(links),
@@ -381,11 +402,9 @@ defmodule PlatformWeb.Components.MoreSheetTest do
         {"/admin/users", "settings"},
         {"/admin/prompts", "settings"},
         {"/changelog", "changelog"},
-        # Task 01a18d9f stage 5: Voice and Tasks are sheet rows now.
-        {"/voice", "voice"},
-        {"/tasks", "tasks"},
-        {"/tasks/abc", "tasks"},
-        {"/tasks/pipeline", "tasks"}
+        # Task 01a18d9f stage 5: Voice is a sheet row. Tasks is a tab with
+        # nothing saved (task 01a2522a stage 3), so it is no row here.
+        {"/voice", "voice"}
       ]
 
       for {path, key} <- cases do
@@ -634,8 +653,21 @@ defmodule PlatformWeb.Components.MoreSheetTest.Legacy do
         else:
           IconRail.more_sheet_rows(assigns[:access_scope], Map.get(assigns, :root_user, false))
 
+    # Task 01a2522a stage 3, pinned here by hand: every bar tab outside Chat,
+    # Calendar and Inbox is rendered once more, first, as a
+    # `data-native-fallback` row (not for the game dock).
+    fallback_rows =
+      if assigns[:gaming],
+        do: [],
+        else:
+          Enum.reject(
+            IconRail.tab_destinations(assigns[:access_scope]),
+            &(&1.key in [:chat, :calendar, :inbox])
+          )
+
     assigns =
       assigns
+      |> assign(:fallback_rows, fallback_rows)
       |> assign(:rows, rows)
       |> assign(:last_index, length(rows) - 1)
       |> assign(
@@ -659,6 +691,21 @@ defmodule PlatformWeb.Components.MoreSheetTest.Legacy do
       <:title>More</:title>
 
       <nav class="more-sheet-list" aria-label="More destinations">
+        <.link
+          :for={dest <- @fallback_rows}
+          navigate={dest.path}
+          class="more-sheet-row focus-visible-ring"
+          data-native-fallback
+          data-destination={dest.key}
+          data-nav-label={dest.label}
+          aria-label={dest.label}
+        >
+          <.icon
+            name={Map.get(dest, :hero_icon) || "hero-puzzle-piece"}
+            class="more-sheet-icon size-5"
+          />
+          <span class="min-w-0 truncate">{dest.label}</span>
+        </.link>
         <%= for {dest, index} <- Enum.with_index(@rows) do %>
           <%!-- The scroll cue sits just before the last row, which covers it
                once it is in view (app.css `.more-sheet-cue`). --%>
@@ -683,7 +730,13 @@ defmodule PlatformWeb.Components.MoreSheetTest.Legacy do
             aria-current={if dest.key == @current_key, do: "page"}
             aria-label={dest.label}
           >
+            <%!-- Task 01a2522a stage 3, pinned by hand: an Inbox row's icon
+                 sits in the badge anchor (the game dock lists Inbox). --%>
+            <span :if={dest.key == :inbox} class="icon-badge-anchor">
+              <.icon name={dest.hero_icon} class="more-sheet-icon size-5" />
+            </span>
             <.icon
+              :if={dest.key != :inbox}
               name={Map.get(dest, :hero_icon) || "hero-puzzle-piece"}
               class="more-sheet-icon size-5"
             />

@@ -4,29 +4,27 @@ defmodule PlatformWeb.Components.IconRail do
 
   One render function and the list every navigation surface reads:
 
-    * `bottom_rail/1` — mobile tab bar (<`lg` breakpoint). Link tabs from
-                       `mobile_tab_keys/0` (Chat, Calendar, Inbox,
+    * `bottom_rail/1` — mobile tab bar (<`lg` breakpoint). Link tabs for
+                       the person's first four destinations (`navigation/2`;
+                       Chat, Calendar, Inbox, Tasks with nothing saved,
                        filtered by Scope) plus a More button that fires
                        `phx-click="open_more_sheet"` (`close_more_sheet`
-                       while the sheet is open). Voice and Tasks are the
-                       More sheet's first rows (task 01a18d9f stage 5,
-                       the product lead's four-tab rule). The Inbox tab carries
+                       while the sheet is open). The Inbox tab carries
                        the count badge, `inbox_badge/1`: 1-9, then 9+, and
-                       nothing at 0. The product lead's ask of 2026-11-07
-                       (the dot never cleared and showed no count)
-                       supersedes the no-count part of the four-tab rule;
-                       the four tabs themselves are unchanged.
-    * `inbox_badge/1` — the one Inbox count badge, drawn on the phone tab and
-                       on the desktop sidebar's Inbox row alike (design
-                       canvas 01a1b674).
-    * `tab_destinations/1` and `more_sheet_rows/2` — the bar's link tabs and
-      the More sheet's rows.
-    * `desktop_rail_destinations/1` and `desktop_more_rows/2` — the desktop
-      sidebar's (`PlatformWeb.Components.Sidebar`) rows: the v4 rail
-      (`desktop_rail_keys/0`), then a More group led by Inbox. The phone and
-      desktop lists differ in order and split (task 01a18d9f stage 5), but
-      cover the same destinations: the More rows on both derive from the one
-      `@more_sheet_order`.
+                       nothing at 0; when Inbox is one of the More rows
+                       instead, the More tab carries the same badge.
+    * `inbox_badge/1` — the one Inbox count badge, drawn on Inbox wherever
+                       it is: a phone tab, a More row, a desktop sidebar
+                       row (design canvas 01a1b674).
+    * `navigation/2` — the person's lists: what they may see (the Scope
+      filter, the module switches) put through `Platform.Navigation.resolve/2`
+      with what they saved. Every surface draws from it.
+    * `tab_destinations/2` and `more_sheet_rows/3` — the bar's link tabs (the
+      person's first four) and the More sheet's rows (the rest).
+    * `desktop_rail_destinations/2` and `desktop_more_rows/3` — the desktop
+      sidebar's (`PlatformWeb.Components.Sidebar`) rows: the same four as
+      its top group, then the same rest under "More". Phone and desktop
+      draw one order.
 
   Active state uses segment-boundary longest-prefix matching against
   `current_path` (`active_destination_key/2`), so a nested route
@@ -58,9 +56,11 @@ defmodule PlatformWeb.Components.IconRail do
   @doc """
   Mobile tab bar. Hidden at the `lg` breakpoint and above.
 
-  Link tabs for `mobile_tab_keys/0` (Chat, Calendar, Inbox; a Scope
-  that does not admit one drops its cell, and the rest stay equal width), then
-  a More button. Admin and the long tail live in the More sheet, never in the bar.
+  Link tabs for the person's first four destinations (`tab_destinations/2`:
+  Chat, Calendar, Inbox, Tasks with nothing saved; with fewer than four
+  there are fewer cells, and they stay equal width), then a More button.
+  An extension's item can be one of the four; it draws its own icon
+  (`tab_glyph/1`).
 
   Active state (task 01a1557a-7a71 stage 2, Saru rules 3 and 4): the winner
   is computed over the link tabs by `current_path`. More is active instead
@@ -76,7 +76,11 @@ defmodule PlatformWeb.Components.IconRail do
   count badge (`inbox_badge/1`, `data-role="inbox-badge"`: "1".."9", then
   "9+") and the tab's aria-label reads "Inbox, N need you" with the real
   count. At 0 the badge is absent from the DOM and the label is "Inbox".
-  There is no bare dot: the badge is a count or nothing.
+  There is no bare dot: the badge is a count or nothing. When Inbox is not
+  one of the four but is one of the More rows, the More tab carries the
+  badge (`data-role="inbox-badge"` inside `[data-destination="more"]`) and
+  reads "More, N need you in Inbox". A person who hid Inbox sees no badge
+  in the navigation at all.
   """
   attr(:current_path, :string, default: "/")
   attr(:root_user, :boolean, default: false)
@@ -106,14 +110,20 @@ defmodule PlatformWeb.Components.IconRail do
   attr(:gaming, :boolean, default: false)
   attr(:project_id, :string, default: nil)
 
+  attr(:user, :any,
+    default: nil,
+    doc: "the viewer's `%User{}`; its saved navigation order decides the four tabs"
+  )
+
   def bottom_rail(assigns) do
     current_path = assigns |> Map.get(:current_path, "/") |> nav_path()
     scope = assigns[:access_scope]
+    user = assigns[:user]
 
     primary =
       if assigns[:gaming],
         do: gaming_destinations(scope, assigns[:project_id]),
-        else: tab_destinations(scope)
+        else: tab_destinations(scope, user)
 
     link_winner =
       active_destination_key(
@@ -127,9 +137,9 @@ defmodule PlatformWeb.Components.IconRail do
     more_destinations =
       if assigns[:gaming],
         do:
-          gaming_more_sheet_rows(scope, Map.get(assigns, :root_user, false)) ++
+          gaming_more_sheet_rows(scope, Map.get(assigns, :root_user, false), user) ++
             settings_destinations(),
-        else: more_sheet_destinations(scope, Map.get(assigns, :root_user, false))
+        else: more_sheet_destinations(scope, Map.get(assigns, :root_user, false), user)
 
     # `/more` is the More tab's own page (task 01a1fc7f stage 2, the open
     # iPhone Duo), so More is selected there, here and in the native strip.
@@ -138,12 +148,43 @@ defmodule PlatformWeb.Components.IconRail do
         (link_winner == nil and
            more_destinations |> active_destination_key(current_path) != nil)
 
-    unread? = is_integer(assigns[:inbox_unread_count]) and assigns[:inbox_unread_count] > 0
+    # The badge follows Inbox. In the bar it sits on the Inbox tab; among the
+    # More rows it sits on More; hidden by the person (in neither list), it
+    # is nowhere in the navigation and the native bar is told there is none.
+    # The game dock is as it was: its own tabs, no badge on More, and the
+    # count still sent to the native bar.
+    gaming? = assigns[:gaming] == true
+    inbox_in_bar? = Enum.any?(primary, &(&1.key == :inbox))
+
+    inbox_in_more? =
+      not gaming? and not inbox_in_bar? and Enum.any?(more_destinations, &(&1.key == :inbox))
+
+    inbox_count =
+      if gaming? or inbox_in_bar? or inbox_in_more?,
+        do: assigns[:inbox_unread_count],
+        else: 0
+
+    unread? = is_integer(inbox_count) and inbox_count > 0
+
+    active_key = if(more_active?, do: :more, else: link_winner)
+
+    # What the native bar is told is selected. An app build with the first
+    # catalog cannot select a tab it cannot draw, and reaches such an item
+    # through More (its `data-native-fallback` row), so More is selected
+    # for it there. `data-active-key-any` carries the real key for a build
+    # that can draw any item.
+    native_active_key =
+      if gaming? or is_nil(active_key) or active_key in [:more | native_catalog_keys()],
+        do: active_key,
+        else: :more
 
     assigns =
       assigns
       |> assign(:mobile_destinations, primary)
-      |> assign(:active_key, if(more_active?, do: :more, else: link_winner))
+      |> assign(:native_active_key, native_active_key)
+      |> assign(:nav_inbox_count, inbox_count)
+      |> assign(:more_inbox_count, if(inbox_in_more?, do: inbox_count, else: 0))
+      |> assign(:active_key, active_key)
       |> assign(:more_active?, more_active?)
       |> assign(:inbox_unread?, unread?)
 
@@ -176,10 +217,7 @@ defmodule PlatformWeb.Components.IconRail do
         aria-current={aria_current_for(dest, @active_key)}
       >
         <span class="icon-badge-anchor">
-          <.icon
-            name={tab_icon(dest.key, dest.key == @active_key)}
-            class="bottom-nav-icon size-5"
-          />
+          <.tab_glyph dest={dest} active?={dest.key == @active_key} />
           <.inbox_badge
             :if={dest.key == :inbox}
             id_prefix="bottom-nav-inbox-badge"
@@ -194,9 +232,12 @@ defmodule PlatformWeb.Components.IconRail do
         href={@more_href}
         class={["bottom-nav-tab", @more_active? && "bottom-nav-tab--active"]}
         data-destination="more"
-        aria-label="More"
+        aria-label={more_aria_label(@more_inbox_count)}
       >
-        <.icon name={tab_icon(:more, @more_active?)} class="bottom-nav-icon size-5" />
+        <span class="icon-badge-anchor">
+          <.icon name={tab_icon(:more, @more_active?)} class="bottom-nav-icon size-5" />
+          <.inbox_badge id_prefix="bottom-nav-more-inbox-badge" count={@more_inbox_count} />
+        </span>
         <span class="bottom-nav-label">More</span>
       </a>
       <button
@@ -205,18 +246,24 @@ defmodule PlatformWeb.Components.IconRail do
         phx-click={if @more_open, do: "close_more_sheet", else: "open_more_sheet"}
         class={["bottom-nav-tab press-hold", @more_active? && "bottom-nav-tab--active"]}
         data-destination="more"
-        aria-label="More"
+        aria-label={more_aria_label(@more_inbox_count)}
         aria-expanded={to_string(@more_open)}
         aria-haspopup="dialog"
       >
-        <.icon name={tab_icon(:more, @more_active?)} class="bottom-nav-icon size-5" />
+        <span class="icon-badge-anchor">
+          <.icon name={tab_icon(:more, @more_active?)} class="bottom-nav-icon size-5" />
+          <.inbox_badge id_prefix="bottom-nav-more-inbox-badge" count={@more_inbox_count} />
+        </span>
         <span class="bottom-nav-label">More</span>
       </button>
 
       <%!-- Bridge to the iOS app's native tab bar (task 01a1557b stage 3, the
            NativeTabBar hook). Inert outside a native build that has the bar.
-           data-items is the bar's own tab keys in order, More last, so native
-           draws exactly what this bar draws. The two ink probes (task
+           data-items is the bar's own tab keys in order (the person's four),
+           More last. An app build draws the keys its catalog knows and drops
+           the rest; a dropped item stays reachable inside the app through
+           its `data-native-fallback` row in More (`native_fallback_rows/1`).
+           The two ink probes (task
            01a174e8 stage 1) resolve the bar's selected and unselected inks
            through app.css, so the hook can send them as plain colours. They
            are NOT .bottom-nav-tab: tab_pill.js and other selectors match that.
@@ -230,9 +277,10 @@ defmodule PlatformWeb.Components.IconRail do
         hidden
         data-web-tabs={if @gaming, do: "true"}
         data-items={Enum.map_join(@mobile_destinations, ",", &to_string(&1.key)) <> ",more"}
-        data-active-key={@active_key}
+        data-active-key={@native_active_key}
+        data-active-key-any={@active_key}
         data-inbox-unread={to_string(@inbox_unread?)}
-        data-inbox-badge={badge_text(@inbox_unread_count)}
+        data-inbox-badge={badge_text(@nav_inbox_count)}
         data-more-open={to_string(@more_open)}
       >
         <span data-native-ink="selected"></span>
@@ -243,11 +291,11 @@ defmodule PlatformWeb.Components.IconRail do
   end
 
   @doc """
-  The bar's link-tab keys, in order. At most four (the product lead, 2026-10-30: "we can
-  have at most 4 items on the lower rail on mobile ... chat, calendar,
-  meetings, and inbox. We can move tasks and voice into the more menu";
-  task 01a18d9f stage 5). More is not a key here; it is the button after
-  the links.
+  The bar's link-tab keys with nothing saved, in order: the default's first
+  four (`Platform.Navigation.default_four/0`). A person's own four come
+  from `tab_destinations/2`. At most four (the product lead, 2026-10-30:
+  "we can have at most 4 items on the lower rail on mobile"). More is not a
+  key here; it is the button after the links.
 
   Meetings left the bar, the desktop rail and the More sheet in task
   01a1b8a5 stage 4 (calendar consolidation, prototype 01a178d2 v7
@@ -259,14 +307,30 @@ defmodule PlatformWeb.Components.IconRail do
   module gate; no navigation surface lists it.
   """
   @spec mobile_tab_keys() :: [atom()]
-  def mobile_tab_keys, do: [:chat, :calendar, :inbox]
+  def mobile_tab_keys, do: Platform.Navigation.default_four()
 
   @doc """
-  The desktop sidebar's module-row keys, in order: prototype 01a178d2 v4's
-  rail (`index.html` `.side`). The More group follows (`desktop_more_rows/2`).
+  The desktop sidebar's top-group keys with nothing saved, in order: the
+  same default four as the phone bar. The More group follows
+  (`desktop_more_rows/3`).
   """
   @spec desktop_rail_keys() :: [atom()]
-  def desktop_rail_keys, do: [:chat, :voice, :tasks, :calendar]
+  def desktop_rail_keys, do: Platform.Navigation.default_four()
+
+  @doc """
+  The keys every app build's native tab bar can draw. A bar item outside
+  them is also listed in More inside such an app (`native_fallback_rows/1`).
+  """
+  @spec native_catalog_keys() :: [atom()]
+  def native_catalog_keys, do: [:chat, :calendar, :inbox]
+
+  @doc """
+  The bar items an app build with the first native catalog cannot draw: the
+  More lists render each again as a `data-native-fallback` row, hidden by
+  app.css everywhere except inside such an app, so no item is lost there.
+  """
+  @spec native_fallback_rows([map()]) :: [map()]
+  def native_fallback_rows(four), do: Enum.reject(four, &(&1.key in native_catalog_keys()))
 
   @doc """
   Keys no navigation surface lists (task 01a1b8a5 stage 4): Meetings is
@@ -279,6 +343,11 @@ defmodule PlatformWeb.Components.IconRail do
 
   defp tab_aria_label(%{key: :inbox} = dest, count), do: inbox_aria_label(dest.label, count)
   defp tab_aria_label(dest, _), do: dest.label
+
+  defp more_aria_label(count) when is_integer(count) and count > 0,
+    do: "More, #{count} need you in Inbox"
+
+  defp more_aria_label(_), do: "More"
 
   @doc """
   The Inbox destination's accessible name: "Inbox, N need you" with the real
@@ -354,35 +423,53 @@ defmodule PlatformWeb.Components.IconRail do
     more: {"hero-ellipsis-horizontal", "hero-ellipsis-horizontal-solid"}
   }
 
-  @doc false
-  def tab_icon(key, active?) do
-    {outline, solid} = Map.fetch!(@tab_icons, key)
-    if active?, do: solid, else: outline
+  @doc """
+  The bar's icon class for a destination (or its key): the bar's own glyph,
+  outline at rest and solid when active. A destination outside the bar's
+  set (an extension's item, or a core row a person moved into their four)
+  falls back to its own icon (`dest_hero_icon/1`) and never raises.
+  """
+  @spec tab_icon(map() | atom(), boolean()) :: String.t()
+  def tab_icon(%{key: key} = dest, active?) do
+    if tab_icon?(key), do: tab_icon(key, active?), else: dest_hero_icon(dest)
   end
 
-  # The More sheet's module rows, in order (task 01a1557a-807f stage 2;
-  # coverage row 5, master-mobile.html v3 :727-736). ONE list: a key the
-  # actor may not see, or one switched off, is skipped and leaves no gap.
-  # Games opens the Files browser filtered to games (rung 21), and only
-  # while the game_stream kind is registered. There is no Canvases row:
-  # the Files browser's own Canvases filter is the way to that list.
-  # Voice and Tasks lead it since they left the bar (task 01a18d9f stage 5);
-  # Inbox and Calendar left it for the bar. Skills comes directly after
-  # Agents, which is what lets the lists draw it as Agents' child
-  # (`child_keys/1`). There is no Experiments row: that page is reached
-  # from Settings > Admin (see `@settings_paths`).
-  @more_sheet_order [
-    :voice,
-    :tasks,
-    :email,
-    :files,
-    :games,
-    :context,
-    :locations,
-    :agents,
-    :skills,
-    :changelog
-  ]
+  def tab_icon(key, active?) do
+    case Map.fetch(@tab_icons, key) do
+      {:ok, {outline, solid}} -> if active?, do: solid, else: outline
+      :error -> dest_hero_icon(%{})
+    end
+  end
+
+  @doc "Does the bar have its own glyph for this key?"
+  @spec tab_icon?(term()) :: boolean()
+  def tab_icon?(key), do: Map.has_key?(@tab_icons, key)
+
+  @doc """
+  A bar tab's icon, in the bar's icon box: the bar's own glyph when it has
+  one for the destination, else the destination's own icon (`dest_icon/1`,
+  which paints a plugin's SVG).
+  """
+  attr(:dest, :map, required: true)
+  attr(:active?, :boolean, default: false)
+  attr(:class, :string, default: "bottom-nav-icon size-5")
+
+  def tab_glyph(assigns) do
+    ~H"""
+    <.icon :if={tab_icon?(@dest.key)} name={tab_icon(@dest.key, @active?)} class={@class} />
+    <.dest_icon :if={!tab_icon?(@dest.key)} dest={@dest} class={@class} />
+    """
+  end
+
+  # The order itself is `Platform.Navigation`'s default (ONE list): a key
+  # the actor may not see, or one switched off, is skipped and leaves no
+  # gap. Games opens the Files browser filtered to games (rung 21), only
+  # while the game_stream kind is registered, and only for a person who
+  # turned it on. There is no Canvases row: the Files browser's own
+  # Canvases filter is the way to that list. Skills comes directly after
+  # Agents in the default, which is what lets the lists draw it as Agents'
+  # child (`child_keys/1`). There is no Experiments row: that page is
+  # reached from Settings > Admin (see `@settings_paths`).
 
   # A row drawn as the child of another: indented, with a smaller icon, on
   # the desktop sidebar, the phone More sheet and the /more page. It stays
@@ -415,9 +502,14 @@ defmodule PlatformWeb.Components.IconRail do
     "/access"
   ]
 
-  @doc "The More sheet's module-row key order (see `more_sheet_rows/2`)."
+  @doc """
+  The More rows' key order with nothing saved: the default order after its
+  first four (see `more_sheet_rows/3`). Extension rows are not keys here;
+  they come right after Voice.
+  """
   @spec more_sheet_order() :: [atom()]
-  def more_sheet_order, do: @more_sheet_order
+  def more_sheet_order,
+    do: Platform.Navigation.default_order() -- Platform.Navigation.default_four()
 
   @doc """
   The keys of `rows` that are drawn as a child of the row before them.
@@ -443,88 +535,102 @@ defmodule PlatformWeb.Components.IconRail do
   def settings_paths, do: @settings_paths
 
   @doc """
-  The mobile More sheet's module rows, for an actor (task 01a1557a-807f
-  stage 2): the destinations for `more_sheet_order/0`, in that order, with
-  every `Platform.Extensions.rail_items/0` item the actor may see placed
-  right after Tasks (after Voice and Tasks, whichever the actor sees), in
-  rail_items order.
+  The person's navigation: `Platform.Navigation.resolve/2` over what they may
+  see and what they saved (`%{four:, rest:, hidden:, available:}`).
 
-  Extension rows lead the long tail rather than trailing it. The list is
-  taller than the sheet on a phone browser (at 390x664, Safari's visible
-  viewport on a 390x844 phone, the last rows sit below the fold), and
-  a module appended after Changelog was the row nobody scrolled to: Social
-  read as missing on mobile. Voice and Tasks stay first (task 01a18d9f
-  stage 5: they left the bar for the sheet).
+  What they may see is decided first and exactly as before: the canonical
+  list through `rail_filter/2` (`Platform.Access.module_access?/3` with a
+  Scope) and `enabled?/1`, minus the retired keys and minus the entries no
+  navigation list carries (Admin and Prompts live in Settings). A saved
+  order only arranges that list; it cannot add to it.
 
-  Every row goes through the same `rail_filter/2` and `enabled?/1` as the
-  rails (via `destinations/1`), so a module the actor may not open, or one
-  switched off (Email with Mail off), is absent. Admin, Prompts and sign out
-  are not rows: they live on `/settings`, reached from the sheet's pinned
-  Settings row.
+  `user` is the viewer's `%User{}` (or anything `Platform.Navigation.get/1`
+  reads); nil is "nothing saved", which gives the default.
   """
-  @spec more_sheet_rows(Scope.t() | nil, boolean()) :: [map()]
-  def more_sheet_rows(scope, root_user) do
-    visible = scope |> rail_filter(root_user) |> destinations() |> drop_retired()
-    by_key = Map.new(visible, &{&1.key, &1})
-    extension_keys = Enum.map(Platform.Extensions.rail_items(), & &1.key)
-
-    {lead, rest} =
-      @more_sheet_order
-      |> Enum.flat_map(&List.wrap(Map.get(by_key, &1)))
-      |> Enum.split_while(&(&1.key in [:voice, :tasks]))
-
-    lead ++ Enum.filter(visible, &(&1.key in extension_keys)) ++ rest
+  @spec navigation(Scope.t() | nil, term()) :: %{
+          four: [map()],
+          rest: [map()],
+          hidden: [map()],
+          available: [map()]
+        }
+  def navigation(scope, user \\ nil) do
+    scope |> navigable() |> Platform.Navigation.resolve(user)
   end
 
+  @doc """
+  The destinations a person may see that a navigation list can carry, in
+  canonical order: the input to `Platform.Navigation.resolve/2` and to
+  `Platform.Navigation.change/3`.
+  """
+  @spec navigable(Scope.t() | nil) :: [map()]
+  def navigable(scope) do
+    extension_keys = Enum.map(Platform.Extensions.rail_items(), & &1.key)
+
+    scope
+    |> rail_filter(false)
+    |> destinations()
+    |> drop_retired()
+    |> Enum.filter(&(Platform.Navigation.core_key?(&1.key) or &1.key in extension_keys))
+  end
+
+  @doc """
+  The More rows for an actor, on the phone sheet and the `/more` page: the
+  person's destinations after their first four (`navigation/2`).
+
+  With nothing saved that is Voice, then every extension row the actor may
+  see (in `Platform.Extensions.rail_items/0` order), then Email, Files,
+  Agents, Skills, Org memory, Locations, Changelog. Extension rows lead the
+  long tail rather than trailing it: the list can be taller than the sheet
+  on a phone browser, and a module appended after Changelog was the row
+  nobody scrolled to.
+
+  Every row has been through the same `rail_filter/2` and `enabled?/1` as
+  the tabs, so a module the actor may not open, or one switched off (Email
+  with Mail off), is absent. Admin, Prompts and sign out are not rows: they
+  live on `/settings`, reached from the sheet's pinned Settings row.
+  `root_user` is kept for callers; no row depends on it.
+  """
+  @spec more_sheet_rows(Scope.t() | nil, boolean(), term()) :: [map()]
+  def more_sheet_rows(scope, _root_user, user \\ nil), do: navigation(scope, user).rest
+
   @doc "The game dock keeps the workspace's original tabs and tools reachable in More."
-  def gaming_more_sheet_rows(scope, root_user) do
+  def gaming_more_sheet_rows(scope, _root_user, user \\ nil) do
+    %{four: four, rest: rest} = navigation(scope, user)
+
     workspace_tabs =
-      Enum.map(tab_destinations(scope), fn
+      Enum.map(four, fn
         %{key: :chat} = destination -> %{destination | label: "All conversations"}
         destination -> destination
       end)
 
-    workspace_tabs ++ more_sheet_rows(scope, root_user)
+    workspace_tabs ++ rest
   end
 
   @doc """
-  The desktop sidebar's module rows for an actor: `desktop_rail_keys/0`, in
-  that order, filtered like the bar's tabs (`tab_destinations/1`).
+  The desktop sidebar's top group for an actor: the person's first four,
+  the same destinations as the bar's tabs (`tab_destinations/2`).
   """
-  @spec desktop_rail_destinations(Scope.t() | nil) :: [map()]
-  def desktop_rail_destinations(access_scope), do: keyed(desktop_rail_keys(), access_scope)
+  @spec desktop_rail_destinations(Scope.t() | nil, term()) :: [map()]
+  def desktop_rail_destinations(access_scope, user \\ nil),
+    do: navigation(access_scope, user).four
 
   @doc """
-  The desktop sidebar's More group for an actor (task 01a18d9f stage 5):
-  Inbox first (v4 `.side`), then every extension row the actor may see,
-  then the rest of `more_sheet_order/0` minus the rail's own rows
-  (`desktop_rail_keys/0`). Filtered exactly as `more_sheet_rows/2`, so
-  `desktop_rail_destinations/1 ++ desktop_more_rows/2` and
-  `tab_destinations/1 ++ more_sheet_rows/2` cover the same destinations.
+  The desktop sidebar's More group for an actor: the person's destinations
+  after their first four, the same rows as `more_sheet_rows/3`. So
+  `desktop_rail_destinations/2 ++ desktop_more_rows/3` and
+  `tab_destinations/2 ++ more_sheet_rows/3` are one list.
   """
-  @spec desktop_more_rows(Scope.t() | nil, boolean()) :: [map()]
-  def desktop_more_rows(scope, root_user) do
-    visible = scope |> rail_filter(root_user) |> destinations() |> drop_retired()
-    by_key = Map.new(visible, &{&1.key, &1})
-    extension_keys = Enum.map(Platform.Extensions.rail_items(), & &1.key)
-
-    rest =
-      @more_sheet_order
-      |> Enum.reject(&(&1 in desktop_rail_keys()))
-      |> Enum.flat_map(&List.wrap(Map.get(by_key, &1)))
-
-    List.wrap(Map.get(by_key, :inbox)) ++
-      Enum.filter(visible, &(&1.key in extension_keys)) ++ rest
-  end
+  @spec desktop_more_rows(Scope.t() | nil, boolean(), term()) :: [map()]
+  def desktop_more_rows(scope, _root_user, user \\ nil), do: navigation(scope, user).rest
 
   @doc """
   Every path the More sheet answers for: its module rows plus the Settings
   row's paths (`settings_paths/0`), as `%{key, path}` entries. The bar lights
   More on any of them (`bottom_rail/1`).
   """
-  @spec more_sheet_destinations(Scope.t() | nil, boolean()) :: [map()]
-  def more_sheet_destinations(scope, root_user) do
-    more_sheet_rows(scope, root_user) ++ settings_destinations()
+  @spec more_sheet_destinations(Scope.t() | nil, boolean(), term()) :: [map()]
+  def more_sheet_destinations(scope, root_user, user \\ nil) do
+    more_sheet_rows(scope, root_user, user) ++ settings_destinations()
   end
 
   @doc """
@@ -694,28 +800,14 @@ defmodule PlatformWeb.Components.IconRail do
   end
 
   @doc """
-  The tab bar's link tabs for an actor, in `mobile_tab_keys/0` order (not the
-  canonical list's order). With a Scope they are filtered through it (task
-  01a1386d-fb6e stage 1); without one they render unfiltered. The phone tab
-  bar (`bottom_rail/1`) reads this; the desktop sidebar reads
-  `desktop_rail_destinations/1`.
+  The tab bar's link tabs for an actor: the person's first four destinations
+  (`navigation/2`), `mobile_tab_keys/0` with nothing saved. With a Scope
+  they are filtered through it (task 01a1386d-fb6e stage 1); without one
+  they render unfiltered. The phone tab bar (`bottom_rail/1`) reads this;
+  the desktop sidebar reads `desktop_rail_destinations/2`, the same four.
   """
-  @spec tab_destinations(Scope.t() | nil) :: [map()]
-  def tab_destinations(access_scope), do: keyed(mobile_tab_keys(), access_scope)
-
-  defp keyed(keys, access_scope) do
-    by_key = Map.new(canonical_destinations(), &{&1.key, &1})
-
-    primary =
-      keys
-      |> Enum.flat_map(&List.wrap(Map.get(by_key, &1)))
-      |> Enum.filter(&enabled?/1)
-
-    case access_scope do
-      %Scope{} = scope -> Enum.filter(primary, &Access.module_access?(scope, &1.key))
-      _ -> primary
-    end
-  end
+  @spec tab_destinations(Scope.t() | nil, term()) :: [map()]
+  def tab_destinations(access_scope, user \\ nil), do: navigation(access_scope, user).four
 
   # Resolve the single active destination for a path. A destination matches
   # when current_path is the destination path itself OR a descendant of it at a
