@@ -32,6 +32,14 @@ defmodule Platform.Plugins.Kit.CanvasPlaces do
       it again; if another block asked first, that one has the place and the
       crashed block becomes the card. Either way one place is given once.
 
+  ## One limit of this count
+
+  It is kept per page process. A plugin page that nests views of its own,
+  each of which shows canvases, has one count in each of those views: each
+  shows up to 200 live by itself, and together they could ask for more than
+  the 250 channels the connection allows. Nothing here adds them up. A
+  plugin that needs many canvases keeps them in one view.
+
   The page's process learns that a view is running from
   `Platform.Chat.Registry`: the view registers itself under its page and its
   id on the connected mount (`started/1`), and the entry goes when it ends.
