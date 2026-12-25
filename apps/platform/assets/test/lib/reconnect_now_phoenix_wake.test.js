@@ -75,7 +75,7 @@ const env = vi.hoisted(() => {
 })
 
 import {Socket, LongPoll} from "../../../deps/phoenix"
-import {installReconnectNow, TEARDOWN_MAX_MS, VISIBLE_WAIT_MS} from "../../js/lib/reconnect_now.js"
+import {installReconnectNow, VISIBLE_WAIT_MS} from "../../js/lib/reconnect_now.js"
 
 const {win, doc} = env
 
@@ -323,23 +323,6 @@ describe("one wake, one reconnect, with the real Phoenix Socket", () => {
       const old = sleepWithClosingSocket()
       old.startClosing(null)
       wake(order)
-      settle()
-      expectOneWebSocketReconnect()
-    })
-
-    it("the connection is Phoenix's own, started when its teardown ends, and reconnect_now adds none", () => {
-      page()
-      const old = sleepWithClosingSocket()
-      old.startClosing(null)
-      const resets = vi.spyOn(socket.reconnectTimer, "reset")
-      wake(["visibilitychange", "resume", "online"])
-      vi.advanceTimersByTime(1499)
-      expect(started).toEqual([]) // 150 + 300 + 450 + 600 ms of waiting
-      vi.advanceTimersByTime(1)
-      expect(started).toEqual(["ws"])
-      expect(TEARDOWN_MAX_MS).toBeGreaterThan(3000)
-      // reconnect_now's own attempt would have reset the backoff timer first.
-      expect(resets).not.toHaveBeenCalled()
       settle()
       expectOneWebSocketReconnect()
     })

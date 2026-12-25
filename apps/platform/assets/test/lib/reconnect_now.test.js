@@ -1,13 +1,12 @@
 import {describe, it, expect, beforeEach} from "vitest"
-import {installReconnectNow, MIN_GAP_MS, FRESH_OPEN_MS, TEARDOWN_MAX_MS, VISIBLE_WAIT_MS} from "../../js/lib/reconnect_now.js"
+import {installReconnectNow, MIN_GAP_MS, FRESH_OPEN_MS, VISIBLE_WAIT_MS} from "../../js/lib/reconnect_now.js"
 
 /**
  * Reconnect at once on foreground and network return (task 01a296f2 stage 2,
  * fixed after review). The fake socket mirrors the Phoenix Socket parts the
  * module touches: conn + connectionState/isConnected, closeWasClean,
  * reconnectTimer.reset, transport / replaceTransport / primaryPassedHealthCheck
- * / getSession (the LongPoll fallback), connect() -> transportConnect(), and
- * teardown(callback).
+ * / getSession (the LongPoll fallback), and connect() -> transportConnect().
  *
  * Since task 01a2ab9f stage 2 an event only asks for a look, which runs in a
  * timer task after the event (so Phoenix's own handler has gone first). The
@@ -73,17 +72,6 @@ function fakeSocket(clock) {
       if (s.conn) return
       s.connects += 1
       s.transportConnect()
-    },
-    // Phoenix's teardown: the callback comes when the old conn has closed.
-    // Here the test decides when, with finishTeardown().
-    teardowns: [],
-    teardown(callback) {
-      s.teardowns.push(callback)
-    },
-    finishTeardown() {
-      const callback = s.teardowns.shift()
-      s.conn = null
-      if (callback) callback()
     },
   }
   s.conn.onclose = (e) => s.socketCloses.push(e.code)
@@ -343,39 +331,6 @@ describe("reconnect_now", () => {
       doc.visibilityState = "hidden"
       look()
       expect(socket.connects).toBe(0)
-    })
-
-    it("while Phoenix's teardown is under way the look waits, and looks again when it is over", () => {
-      socket.conn.readyState = "closing"
-      doc.fireOnly("visibilitychange")
-      socket.teardown(() => socket.connect()) // Phoenix: teardown(() => this.connect())
-      look()
-      expect(socket.connects).toBe(0)
-
-      clock.t += 450
-      socket.finishTeardown() // the old conn closed; Phoenix connects
-      expect(socket.connects).toBe(1)
-      expect(socket.resets).toBe(0) // and this module added nothing
-    })
-
-    it("a teardown that ends without a connection is followed by this module's own", () => {
-      socket.conn.readyState = "closing"
-      win.fireOnly("online")
-      socket.teardown(() => {}) // e.g. Phoenix's heartbeat timeout: it only schedules a backoff retry
-      look()
-      expect(socket.connects).toBe(0)
-      clock.t += 150
-      socket.finishTeardown()
-      expect(socket.connects).toBe(1)
-      expect(socket.resets).toBe(1)
-    })
-
-    it("a teardown older than TEARDOWN_MAX_MS (stopped by a frozen page) is not waited for", () => {
-      socket.conn.readyState = "closing"
-      socket.teardown(() => socket.connect())
-      clock.t += TEARDOWN_MAX_MS
-      win.fire("online")
-      expect(socket.connects).toBe(1)
     })
 
     it("`online` on a page that is in front and was never hidden does not wait", () => {
