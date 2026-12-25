@@ -29,7 +29,9 @@ defmodule Platform.Agents.CreditsWeb do
   Claude Code's settings file also gets a rule that denies WebSearch: a bare
   tool name in `permissions.deny` takes the tool off the model's list
   (https://code.claude.com/docs/en/permissions). An agent that changed that
-  file keeps the tool; its search still fails, and the section says so.
+  file keeps the tool; its search still fails, and the section says so. When the
+  owner then saves the copy from the disk, `for_storing/5` takes the rule out
+  again, or it would be stored and outlast the credits.
 
   Codex's own switch, `web_search = "disabled"`, is not here: the agent host
   writes it with the rest of the relay's settings.
@@ -83,6 +85,49 @@ defmodule Platform.Agents.CreditsWeb do
     end
   end
 
+  @doc """
+  What to store when the owner of `agent` saves `content` for a file the agent
+  changed on disk: without the WebSearch rule, when `for_start/4` put it there.
+  That is so when the agent is on credits and the rule is on the `disk` but not
+  in the `stored` copy. A rule the owner wrote is in the stored copy, or is not
+  on the disk yet, and stays.
+  """
+  @spec for_storing(String.t(), Agent.t(), String.t(), String.t() | nil, String.t() | nil) ::
+          String.t()
+  def for_storing(content, %Agent{} = agent, key, stored, disk) do
+    if key == @claude_settings and NativeLogin.metered?(agent) and denies_search?(disk) and
+         not denies_search?(stored),
+       do: allow_search(content),
+       else: content
+  end
+
+  defp denies_search?(content) do
+    case Jason.decode(content || "") do
+      {:ok, %{"permissions" => %{"deny" => deny}}} when is_list(deny) -> @denied in deny
+      _ -> false
+    end
+  end
+
+  # Leaves no empty `deny` or `permissions` behind.
+  defp allow_search(content) do
+    with {:ok, %Jason.OrderedObject{} = settings} <-
+           Jason.decode(content, objects: :ordered_objects),
+         %Jason.OrderedObject{} = permissions <- settings["permissions"],
+         [_ | _] = deny <- permissions["deny"],
+         true <- @denied in deny do
+      permissions = put_or_drop(permissions, "deny", Enum.reject(deny, &(&1 == @denied)))
+      settings |> put_or_drop("permissions", permissions) |> encode()
+    else
+      _ -> content
+    end
+  end
+
+  defp put_or_drop(object, key, value) do
+    if value in [[], %Jason.OrderedObject{values: []}],
+      do: %Jason.OrderedObject{values: List.keydelete(object.values, key, 0)},
+      else: put(object, key, value)
+  end
+
   defp with_section(content) do
     if String.contains?(content, @section),
       do: content,
@@ -100,12 +145,13 @@ defmodule Platform.Agents.CreditsWeb do
          false <- @denied in deny do
       settings
       |> put("permissions", put(permissions, "deny", deny ++ [@denied]))
-      |> Jason.encode!(pretty: true)
-      |> Kernel.<>("\n")
+      |> encode()
     else
       _ -> content
     end
   end
+
+  defp encode(settings), do: Jason.encode!(settings, pretty: true) <> "\n"
 
   defp put(%Jason.OrderedObject{values: values}, key, value),
     do: %Jason.OrderedObject{values: List.keystore(values, key, 0, {key, value})}
