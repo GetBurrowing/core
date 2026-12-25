@@ -1061,6 +1061,18 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     assert told(space) == [b.id]
   end
 
+  test "a side request in between says nothing about the turn", %{owner: owner} do
+    route = claude(owner)
+    times!(retry_ms: 0, decide_ms: 300, quiet_ms: 300)
+    {space, message} = first_word!(route)
+    gateway_answers(own_error(400))
+    turn_call(route, [message], [replied(space), @reads])
+    # The same message, without the turn and without tools.
+    call(route, [channel_tag(message)])
+    assert_eventually(fn -> told(space) == [message.id] end)
+    assert [%{content: @could_not_finish}] = notices(space)
+  end
+
   test "a waiting agent's refusal after a first post and a tool: it couldn't finish", %{
     owner: owner
   } do
