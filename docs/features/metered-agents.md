@@ -140,6 +140,20 @@ outage, with the real Codex, Claude Code and burrow-cli. Run it again when one o
 their versions in `services/agent-host/versions.env` changes: the limit's size and
 what people read rest on how those retry and what they post.
 
+## Codex and Burrow's results in a script
+
+Codex lets its model call Burrow's tools from JavaScript. The script gets JSON text in
+`r.content[0].text`, a refusal sets `r.isError` and doesn't throw, and there is no
+`r.structuredContent`. So core tells Codex in one sentence how to read a result
+(`Platform.Federation.ScriptResults`), when it connects.
+
+`scripts/codex-script-results.sh` asks the real model whether it keeps to that: does it
+say "nothing there" although there is something, or take a refused call for an empty
+result? It needs an OpenAI key and costs about $2.50 (limit: $5; an hour). Try it with
+`--dry-run` first, which costs nothing. **A new `CODEX_VERSION`** in
+`services/agent-host/versions.env` needs `scripts/codex-script-results.sh --small`: 3
+tries, about $0.05 (limit: $0.50).
+
 ## Limit notices
 
 `Platform.Hosting.UsageNotices` reads `/balance` `used_pct` at most once a
