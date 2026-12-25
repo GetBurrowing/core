@@ -80,7 +80,8 @@ defmodule Platform.BackgroundWorkers do
     Platform.Mail.Inbound.Supervisor,
     Platform.Mail.Outbox,
     Platform.Plugins.Directory.Publisher,
-    # One-shot boot tasks that can still end with a fault, and are then tried again.
+    # One-shot boot tasks that wait for the database, and can still end with a real
+    # fault.
     :meetings_sender_seed,
     :default_space_seed,
     :cohost_profile_import

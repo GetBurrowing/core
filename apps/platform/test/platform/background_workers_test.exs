@@ -15,6 +15,7 @@ defmodule Platform.BackgroundWorkersTest do
 
   alias Platform.BackgroundWorkers
   alias Platform.BackgroundWorkers.Keeper
+  alias Platform.Meetings.{CohostProfiles, SenderSeed}
   alias Platform.Orchestration.TaskRouterWatcher
   alias Platform.Role
   alias Platform.Rollup.{Curation, Link, Pusher, Supervision, Sweeper}
@@ -268,6 +269,110 @@ defmodule Platform.BackgroundWorkersTest do
       comes_back!(parent, TaskRouterWatcher, watcher)
       assert TaskRouterWatcher.sync() == :ok
       assert Process.alive?(parent)
+    end
+  end
+
+  describe "the tasks that run once at the start" do
+    @seeds [:meetings_sender_seed, :default_space_seed, :cohost_profile_import]
+
+    setup do
+      Repo.delete_all(from(s in Platform.Chat.Space, where: s.kind == "channel"))
+      Repo.delete_all(CohostProfiles.Profile)
+      Repo.delete_all(from(a in Platform.Agents.Agent, where: a.slug == ^SenderSeed.slug()))
+
+      key = "COHOST_PROFILE_IMPORT_PATH"
+      previous = System.get_env(key)
+      path = Path.join(System.tmp_dir!(), "cohost-#{System.unique_integer([:positive])}.json")
+      File.write!(path, Jason.encode!(%{name: "Studio", persona: "P.", episode_brief: "B."}))
+      System.put_env(key, path)
+
+      on_exit(fn ->
+        if previous, do: System.put_env(key, previous), else: System.delete_env(key)
+        File.rm!(path)
+      end)
+    end
+
+    # As the application lists them.
+    defp seeds do
+      Enum.filter(Platform.Application.children(:full, all_on()), &(Role.child_id(&1) in @seeds))
+    end
+
+    defp done do
+      spaces = from(s in Platform.Chat.Space, where: s.kind == "channel", select: s.slug)
+      sender = from(a in Platform.Agents.Agent, where: a.slug == ^SenderSeed.slug())
+
+      {Enum.sort(Repo.all(spaces)), Repo.aggregate(sender, :count),
+       Repo.aggregate(CohostProfiles.Profile, :count)}
+    end
+
+    # As measured: without a database at the start the sender's seed crashed every 4 s,
+    # up to three times within the main supervisor's 5 s.
+    # Mutants: one of them doesn't wait, each try writes a line, it gives up -> red.
+    test "wait for the database without one crash, and then do their work once", %{table: table} do
+      tables = ["chat_spaces", "agents", "meeting_cohost_profiles"]
+      Enum.each(tables, &unreadable!(&1, "57P03"))
+
+      log =
+        capture_log(fn ->
+          parent = parent!([worker(:page, table) | seeds()], @seeds)
+          before = pids(parent, @seeds)
+          assert Enum.all?(before, fn {_, pid} -> is_pid(pid) end)
+          refs = for {id, pid} <- before, do: {id, pid, Process.monitor(pid)}
+
+          # Two minutes, a try every 30 s.
+          for _ <- 1..4, {_, pid} <- before do
+            assert_eventually(fn -> waits?(pid) end)
+            send(pid, :again)
+          end
+
+          for {_, pid} <- before, do: assert_eventually(fn -> waits?(pid) end)
+          assert pids(parent, @seeds) == before
+          Enum.each(tables, &readable!/1)
+          assert done() == {[], 0, 0}
+
+          for {_, pid, ref} <- refs do
+            send(pid, :again)
+            assert_receive {:DOWN, ^ref, _, _, :normal}, 5_000
+          end
+
+          assert pids(parent, @seeds) == Map.new(@seeds, &{&1, nil})
+          assert Process.alive?(parent)
+        end)
+
+      assert done() == {["general", "help-and-feedback"], 1, 1}
+      lines = for [_, name] <- Regex.scan(~r/\[([\w.]+)\] database away/, log), do: name
+
+      assert Enum.sort(lines) ==
+               Enum.map([Platform.Chat.DefaultSpace, CohostProfiles, SenderSeed], &inspect/1)
+
+      refute log =~ "terminating"
+      refute log =~ "BackgroundWorkers]"
+      refute log =~ "secret row value"
+    end
+
+    defp waits?(pid) do
+      match?(
+        {:current_function, {Platform.BackgroundSweep, _, _}},
+        Process.info(pid, :current_function)
+      ) and
+        Process.info(pid, :message_queue_len) == {:message_queue_len, 0}
+    end
+
+    test "leave the application up when one meets a real fault", %{table: table} do
+      unreadable!("agents", "42P01")
+
+      log =
+        capture_log(fn ->
+          parent = parent!([worker(:page, table) | seeds()], @seeds)
+          before = pids(parent, [:page])
+          rests!(parent, :meetings_sender_seed)
+          assert pids(parent, [:page]) == before
+          readable!("agents")
+          assert_eventually(fn -> done() == {["general", "help-and-feedback"], 1, 1} end)
+        end)
+
+      assert log =~ "42P01"
+      assert log =~ "[Platform.BackgroundWorkers] :meetings_sender_seed ended more than 10 times"
     end
   end
 

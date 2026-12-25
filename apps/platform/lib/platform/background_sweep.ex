@@ -92,18 +92,47 @@ defmodule Platform.BackgroundSweep do
   @spec turn(term(), String.t(), (-> result)) :: {:ok, result} | :database_away
         when result: term()
   def turn(worker, lost \\ "turn skipped", fun) when is_function(fun, 0) do
+    with {:away, name} <- attempt(fun) do
+      Logger.warning("[#{inspect(worker)}] database away, #{lost} exception=#{inspect(name)}")
+      :database_away
+    end
+  end
+
+  @doc """
+  Runs `fun` for a task that has one thing to do, `worker`, and answers its result.
+  While the database is away it waits `again_ms/0` between two tries, however long
+  that takes, with one line for the first of them only. Everything else is raised on.
+
+  Blocks, so for a process of its own. The message `:again` ends a wait early.
+  """
+  @spec until_done(term(), (-> result)) :: result when result: term()
+  def until_done(worker, fun) when is_function(fun, 0) do
+    case turn(worker, "waits until it is back", fun) do
+      {:ok, result} -> result
+      :database_away -> wait_and_try(fun)
+    end
+  end
+
+  defp wait_and_try(fun) do
+    receive do
+      :again -> :ok
+    after
+      again_ms() -> :ok
+    end
+
+    case attempt(fun) do
+      {:ok, result} -> result
+      {:away, _name} -> wait_and_try(fun)
+    end
+  end
+
+  defp attempt(fun) do
     {:ok, fun.()}
   catch
     kind, reason ->
       if DatabaseAway.away?(kind, reason) do
         note_away()
-
-        Logger.warning(
-          "[#{inspect(worker)}] database away, #{lost} " <>
-            "exception=#{inspect(away_name(kind, reason))}"
-        )
-
-        :database_away
+        {:away, away_name(kind, reason)}
       else
         :erlang.raise(kind, reason, __STACKTRACE__)
       end
