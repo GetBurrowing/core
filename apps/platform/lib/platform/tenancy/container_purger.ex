@@ -73,6 +73,7 @@ defmodule Platform.Tenancy.ContainerPurger do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Platform.BackgroundSweep
   alias Platform.Chat.Space
   alias Platform.Repo
   alias Platform.Tasks.Project
@@ -90,18 +91,19 @@ defmodule Platform.Tenancy.ContainerPurger do
 
   @impl true
   def init(_opts) do
-    schedule_next_tick()
+    schedule_next_tick(BackgroundSweep.first_delay(@tick_interval_ms))
     {:ok, %{}}
   end
 
   @impl true
   def handle_info(:tick, state) do
-    {:ok, _count} = do_sweep()
+    BackgroundSweep.turn(__MODULE__, &do_sweep/0)
     schedule_next_tick()
     {:noreply, state}
   end
 
-  defp schedule_next_tick, do: Process.send_after(self(), :tick, @tick_interval_ms)
+  defp schedule_next_tick(delay \\ @tick_interval_ms),
+    do: Process.send_after(self(), :tick, delay)
 
   defp do_sweep do
     cutoff = DateTime.add(DateTime.utc_now(), -Lifecycle.retention_days(), :day)

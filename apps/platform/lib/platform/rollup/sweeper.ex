@@ -11,6 +11,7 @@ defmodule Platform.Rollup.Sweeper do
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Rollup.{Intake, Link}
 
   @default_sweep_ms 60 * 60 * 1000
@@ -44,11 +45,10 @@ defmodule Platform.Rollup.Sweeper do
   def handle_info(_message, state), do: {:noreply, state}
 
   defp sweep do
-    Intake.purge()
+    BackgroundSweep.turn(__MODULE__, &Intake.purge/0)
   rescue
     error ->
       Logger.warning("[rollup] sweep_failed #{inspect(error.__struct__)}")
-      0
   end
 
   defp safe_role do

@@ -45,6 +45,7 @@ defmodule Platform.Rollup.Curation do
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Repo
   alias Platform.Rollup.{CurationState, Entries, Entry, EntrySection, FeedItem, Link}
 
@@ -89,7 +90,7 @@ defmodule Platform.Rollup.Curation do
   """
   @spec curate_now(keyword()) :: result()
   def curate_now(opts \\ []) do
-    case Link.state() do
+    case Link.state!() do
       {:parent, answer} ->
         base_url = get_in(answer, ["curator", "base_url"])
         token = Link.curator_token()
@@ -153,19 +154,24 @@ defmodule Platform.Rollup.Curation do
 
   @impl GenServer
   def handle_info(:curate, state) do
-    delay =
-      case safe_curate() do
-        {:ok, %{more: true}} -> 1_000
-        {:ok, _} -> state.interval
-        {:paused, _} -> backoff_ms(status().failures)
-        _ -> state.interval
-      end
+    case BackgroundSweep.turn(__MODULE__, fn -> curate_and_wait(state.interval) end) do
+      {:ok, delay} -> schedule(delay)
+      :database_away -> schedule(state.interval)
+    end
 
-    schedule(delay)
     {:noreply, state}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  defp curate_and_wait(interval) do
+    case safe_curate() do
+      {:ok, %{more: true}} -> 1_000
+      {:ok, _} -> interval
+      {:paused, _} -> backoff_ms(status().failures)
+      _ -> interval
+    end
+  end
 
   @doc "The delay before the next attempt after `failures` failures in a row."
   @spec backoff_ms(non_neg_integer()) :: pos_integer()
@@ -476,6 +482,7 @@ defmodule Platform.Rollup.Curation do
     curate_now()
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
       Logger.warning("[rollup] curation_failed #{inspect(error.__struct__)}")
       :error
   end

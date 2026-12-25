@@ -80,6 +80,7 @@ defmodule Platform.Files.Purger do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Platform.BackgroundSweep
   alias Platform.Files.File
   alias Platform.Files.Storage
   alias Platform.Repo
@@ -107,30 +108,25 @@ defmodule Platform.Files.Purger do
 
   @impl true
   def init(_opts) do
-    schedule_next_tick()
+    schedule_next_tick(BackgroundSweep.first_delay(@tick_interval_ms))
     {:ok, %{}}
   end
 
   @impl true
   def handle_info(:tick, state) do
-    {:ok, _count} = do_sweep([])
+    BackgroundSweep.turn(__MODULE__, fn -> do_sweep([]) end)
     schedule_next_tick()
     {:noreply, state}
   end
 
-  defp schedule_next_tick, do: Process.send_after(self(), :tick, @tick_interval_ms)
+  defp schedule_next_tick(delay \\ @tick_interval_ms),
+    do: Process.send_after(self(), :tick, delay)
 
   defp do_sweep(opts) do
     batch_size = Keyword.get(opts, :batch_size, @default_batch_size)
     cutoff = DateTime.add(DateTime.utc_now(), -Lifecycle.retention_days(), :day)
 
     {purged, skipped_ids} = drain(cutoff, batch_size, MapSet.new(), [])
-
-    # Index scrub + telemetry fire only AFTER each row's transaction has
-    # committed (they run post-drain, and every per-file transaction is
-    # already resolved) — a rolled-back purge must not leave phantom
-    # audit rows or scrub a still-restorable file's index entry.
-    Enum.each(purged, &finalize_purge/1)
 
     skipped_count = MapSet.size(skipped_ids)
 
@@ -152,8 +148,17 @@ defmodule Platform.Files.Purger do
     {purged, skipped_ids} =
       Enum.reduce(batch, {[], skipped_ids}, fn file, {purged, skipped} ->
         case purge_one(file, cutoff) do
-          :purged -> {[file | purged], skipped}
-          :skipped -> {purged, MapSet.put(skipped, file.id)}
+          # Index scrub + telemetry fire only AFTER the row's transaction has
+          # committed: a rolled-back purge must not leave phantom audit rows
+          # or scrub a still-restorable file's index entry. They fire at once,
+          # not after the drain, so that a sweep the database cuts short still
+          # accounts for what it purged.
+          :purged ->
+            finalize_purge(file)
+            {[file | purged], skipped}
+
+          :skipped ->
+            {purged, MapSet.put(skipped, file.id)}
         end
       end)
 
@@ -217,6 +222,8 @@ defmodule Platform.Files.Purger do
     end
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+
       # One poisoned row (e.g. a raising storage adapter) must not starve
       # the rest of the sweep. The transaction already rolled back.
       Logger.error(

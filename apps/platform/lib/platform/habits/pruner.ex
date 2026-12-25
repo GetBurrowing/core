@@ -14,21 +14,25 @@ defmodule Platform.Habits.Pruner do
 
   require Logger
 
+  alias Platform.BackgroundSweep
+
   @tick_interval_ms 24 * 60 * 60 * 1000
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
   @impl true
   def init(_opts) do
-    schedule_next_tick()
+    schedule_next_tick(BackgroundSweep.first_delay(@tick_interval_ms))
     {:ok, %{}}
   end
 
   @impl true
   def handle_info(:tick, state) do
     try do
-      {:ok, deleted} = Platform.Habits.prune_signals()
-      if deleted > 0, do: Logger.info("[habits_pruner] deleted #{deleted} signal(s)")
+      BackgroundSweep.turn(__MODULE__, fn ->
+        {:ok, deleted} = Platform.Habits.prune_signals()
+        if deleted > 0, do: Logger.info("[habits_pruner] deleted #{deleted} signal(s)")
+      end)
     rescue
       error ->
         Logger.error(
@@ -40,5 +44,6 @@ defmodule Platform.Habits.Pruner do
     {:noreply, state}
   end
 
-  defp schedule_next_tick, do: Process.send_after(self(), :tick, @tick_interval_ms)
+  defp schedule_next_tick(delay \\ @tick_interval_ms),
+    do: Process.send_after(self(), :tick, delay)
 end

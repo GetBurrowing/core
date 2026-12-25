@@ -117,19 +117,27 @@ defmodule Platform.BackgroundSweep do
   ANY exception is rescued (`DBConnection.ConnectionError`, `Postgrex.Error`,
   `DBConnection.OwnershipError`, Ecto errors, ...) and logged at `:warning`
   with the exception's struct NAME only, never its message: a
-  `Postgrex.Error` message can carry row values. Exits are NOT caught, so a
-  supervisor shutdown still stops the worker. When `notify` is a pid it is
+  `Postgrex.Error` message can carry row values. The exit of a caller that
+  waited for a connection counts as `DBConnection.ConnectionError`. Other exits
+  are NOT caught, so a supervisor shutdown still stops the worker. When `notify` is a pid it is
   sent `{:background_sweep_failed, worker, exception_module}`.
   """
   @spec run(term(), (-> term()), pid() | nil) :: {:ok, term()} | {:error, module()}
   def run(worker, fun, notify \\ nil) when is_function(fun, 0) do
     {:ok, fun.()}
   rescue
-    exception ->
-      module = exception.__struct__
-      Logger.warning("[#{inspect(worker)}] sweep failed exception=#{inspect(module)}")
-      if is_pid(notify), do: send(notify, {:background_sweep_failed, worker, module})
-      {:error, module}
+    exception -> failed(worker, exception.__struct__, notify)
+  catch
+    :exit, reason ->
+      if DatabaseAway.away?(:exit, reason),
+        do: failed(worker, away_name(:exit, reason), notify),
+        else: :erlang.raise(:exit, reason, __STACKTRACE__)
+  end
+
+  defp failed(worker, module, notify) do
+    Logger.warning("[#{inspect(worker)}] sweep failed exception=#{inspect(module)}")
+    if is_pid(notify), do: send(notify, {:background_sweep_failed, worker, module})
+    {:error, module}
   end
 
   defp jitter(0), do: 0

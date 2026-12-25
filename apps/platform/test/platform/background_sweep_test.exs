@@ -145,5 +145,18 @@ defmodule Platform.BackgroundSweepTest do
 
       refute_received {:background_sweep_failed, _, _}
     end
+
+    test "answers the exit of a caller that waited for a connection as an error" do
+      gone = {:killed, {DBConnection.Holder, :checkout, [self(), []]}}
+
+      log =
+        capture_log(fn ->
+          assert BackgroundSweep.run(:worker, fn -> exit(gone) end, self()) ==
+                   {:error, DBConnection.ConnectionError}
+        end)
+
+      assert log =~ "sweep failed exception=DBConnection.ConnectionError"
+      assert_received {:background_sweep_failed, :worker, DBConnection.ConnectionError}
+    end
   end
 end

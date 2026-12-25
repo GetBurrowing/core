@@ -121,6 +121,7 @@ defmodule Platform.Responsibilities.Router do
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Chat.Message
   alias Platform.ExternalAgents.Dispatcher, as: ExternalDispatcher
   alias Platform.Orchestration.PromptTemplates
@@ -167,6 +168,8 @@ defmodule Platform.Responsibilities.Router do
       `gather_context/2` did the whole job server-side, returning
       `{:handled, summary}` (today only `Handlers.UxFrictionWatch`). No
       prompt was built and nothing was dispatched. Maps to `complete`.
+    * `{:error, :database_away}` — the assignee couldn't be read, so nothing
+      was sent. A cron duty stays due.
     * `{:error, term()}` — an assignee existed and the dispatch died.
       Maps to the ADR's `failed`.
 
@@ -448,7 +451,7 @@ defmodule Platform.Responsibilities.Router do
   @spec responsibility_filled?(atom() | binary()) :: boolean()
   def responsibility_filled?(key) when is_atom(key) or is_binary(key) do
     canonical = canonical_key(key)
-    not is_nil(safe_assignee_for(canonical))
+    match?({:ok, assignee} when not is_nil(assignee), read_assignee(canonical))
   end
 
   def responsibility_filled?(_), do: false
@@ -725,13 +728,19 @@ defmodule Platform.Responsibilities.Router do
 
   # One cron pass over the current bucket at `now`. Shared by `:tick` and
   # `{:tick_at, now}` so the real and simulated clocks cannot drift.
+  #
+  # A duty that is due while the database is away stays due: the pass stops
+  # there, with one line logged, and the next tick begins again with that duty.
   defp run_cron_tick(state, %DateTime{} = now) do
     {new_next, new_last} =
-      Enum.reduce(
+      Enum.reduce_while(
         state.by_trigger.cron,
         {state.cron_next_fire, state.cron_last_fire},
-        fn responsibility, {next_acc, last_acc} ->
-          maybe_fire_cron(responsibility, now, next_acc, last_acc)
+        fn responsibility, {next_acc, last_acc} = acc ->
+          case maybe_fire_cron(responsibility, now, next_acc, last_acc) do
+            :database_away -> {:halt, acc}
+            acc -> {:cont, acc}
+          end
         end
       )
 
@@ -769,15 +778,19 @@ defmodule Platform.Responsibilities.Router do
           %{key: responsibility.key, responsibility_id: id, fired_at: now}
         )
 
-        fire_trigger(responsibility, %{kind: :cron, fired_at: now})
+        case fire_trigger(responsibility, %{kind: :cron, fired_at: now}) do
+          {:error, :database_away} ->
+            :database_away
 
-        next_acc =
-          case compute_next_fire(responsibility, now) do
-            {:ok, dt} -> Map.put(next_acc, id, dt)
-            :error -> Map.delete(next_acc, id)
-          end
+          _fired ->
+            next_acc =
+              case compute_next_fire(responsibility, now) do
+                {:ok, dt} -> Map.put(next_acc, id, dt)
+                :error -> Map.delete(next_acc, id)
+              end
 
-        {next_acc, Map.put(last_acc, id, now)}
+            {next_acc, Map.put(last_acc, id, now)}
+        end
     end
   end
 
@@ -1373,10 +1386,12 @@ defmodule Platform.Responsibilities.Router do
 
   defp do_fire_trigger(%Responsibility{} = responsibility, trigger_meta) do
     try do
-      assignee = safe_assignee_for(responsibility.key)
+      case read_assignee(responsibility.key) do
+        # Nothing was sent yet. Not `:unfilled`: nobody knows who holds the key.
+        :database_away ->
+          {:error, :database_away}
 
-      case assignee do
-        nil ->
+        {:ok, nil} ->
           Logger.info(
             "[ResponsibilityRouter] unfilled responsibility=#{responsibility.key} " <>
               "trigger=#{inspect(Map.get(trigger_meta, :kind))}"
@@ -1390,11 +1405,11 @@ defmodule Platform.Responsibilities.Router do
 
           {:ok, :unfilled}
 
-        %{kind: kind} = agent
+        {:ok, %{kind: kind} = agent}
         when kind in ["external", "native", "local", "federated"] ->
           dispatch_assignee(responsibility, agent, trigger_meta, kind)
 
-        other ->
+        {:ok, other} ->
           # A real defect, not a progressive-enhancement path: something
           # resolved an assignee we cannot dispatch to.
           Logger.warning(
@@ -2812,6 +2827,9 @@ defmodule Platform.Responsibilities.Router do
   defp agent_slug(%{"slug" => slug}) when is_binary(slug), do: slug
   defp agent_slug(_), do: "unknown"
 
+  defp read_assignee(responsibility_key),
+    do: BackgroundSweep.turn(__MODULE__, fn -> safe_assignee_for(responsibility_key) end)
+
   # Tolerant lookup so the Router doesn't crash if `Platform.Roles` is
   # absent from a stripped build (mirrors the M4-absence guard the
   # M6 planner contracted for).
@@ -2837,6 +2855,8 @@ defmodule Platform.Responsibilities.Router do
           nil
 
         error ->
+          BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+
           Logger.warning(
             "[ResponsibilityRouter] Roles.assignee_for/1 raised " <>
               "key=#{responsibility_key}: #{Exception.message(error)}"
