@@ -89,6 +89,36 @@
 //     counts as visible. Safety net: if no `visibilitychange` has come
 //     VISIBILITY_NET_MS after such an event, look anyway. `onNet` is told
 //     each time the net was needed (the wake timing readout shows it).
+//
+// A SOCKET THAT SAYS OPEN AT THE WAKE (task 01a2ab9f stage 4). After a network
+// path change the old conn is dead but still reports open (measured 3 of 3),
+// and nothing reconnects until Phoenix's heartbeat gives up, 48 to 50 s
+// later. This module does not judge that; ./wake_probe.js does, with one
+// heartbeat and a deadline. The two meet at two points, so there is still
+// one set of wake rules and one reconnect path:
+//   * `onConnectedWake(reason)` is called by the look of a wake that finds
+//     the socket connected (and not opened within the last `minGapMs`: a
+//     connection that young has just proved itself). The probe starts there,
+//     so it inherits every rule above: one look per burst, nothing while
+//     hidden, Phoenix first.
+//   * `dropDead(reason, conn)` drops a conn the probe found silent and
+//     connects again, with the same gates and the same steps as `attempt`.
+//     Three things come first, because this conn never reported a close:
+//       1. Phoenix's heartbeat timers are stopped and the pending heartbeat
+//          is forgotten. An old timeout timer firing while the new
+//          connection is opening would tear the NEW one down.
+//       2. The conn is detached (handlers off, closed, `conn` null), as for
+//          any attempt.
+//       3. The channels are told about the error, so they rejoin on the new
+//          open. Without this they stay "joined" to a conn that is gone and
+//          the page is attached to nothing. It is done AFTER the conn is
+//          detached, not before as Phoenix's own heartbeat timeout does:
+//          LiveView reads a channel error on a socket that still says
+//          connected as a crashed view on the server (errorKind "server"),
+//          which the reconnect indicator counts as a failed retry. With the
+//          conn detached it is a plain client-side loss, counted once.
+//     Nothing is closed through Phoenix's own handlers (a close with code
+//     1000 through them reaches LiveView's reload path).
 
 export const MIN_GAP_MS = 1000
 export const FRESH_OPEN_MS = 1000
@@ -108,6 +138,8 @@ export function installReconnectNow({
   WebSocketClass = typeof WebSocket === "undefined" ? null : WebSocket,
   defer = (fn, ms) => setTimeout(fn, ms),
   onNet = () => {},
+  onConnectedWake = () => {},
+  onDeadDrop = () => {},
 } = {}) {
   let lastAttempt = -Infinity
   let openStartedAt = -Infinity
@@ -180,6 +212,10 @@ export function installReconnectNow({
     s.conn = null
   }
 
+  // The return from LongPoll to the websocket (see LONGPOLL above).
+  const shouldGoBackToWebSocket = (s) =>
+    onLongPoll(s) && s.primaryPassedHealthCheck && !fallbackMemorized(s) && typeof s.replaceTransport === "function"
+
   // `since`: when the wake being looked at began. A connection started at or
   // after it is Phoenix's own answer to the same wake.
   function attempt(reason, since = Infinity) {
@@ -187,8 +223,7 @@ export function installReconnectNow({
     if (!s) return false
     if (typeof s.isConnected === "function" && s.isConnected()) return false
     const longPoll = onLongPoll(s)
-    const backToWebSocket =
-      longPoll && s.primaryPassedHealthCheck && !fallbackMemorized(s) && typeof s.replaceTransport === "function"
+    const backToWebSocket = shouldGoBackToWebSocket(s)
     const connecting = typeof s.connectionState === "function" && s.connectionState() === "connecting"
     if (connecting && !longPoll && now() - openStartedAt < freshOpenMs) return false
     if (openStartedAt >= since && !backToWebSocket) return false
@@ -204,6 +239,37 @@ export function installReconnectNow({
     return reason || true
   }
 
+  // Drop a conn that still says open but is dead, and connect again (see A
+  // SOCKET THAT SAYS OPEN AT THE WAKE). `expected`: the conn that was found
+  // silent; if the socket has another one by now, nothing is done.
+  function dropDead(reason, expected) {
+    const s = getSocket()
+    if (!s || !s.conn) return false
+    if (expected && s.conn !== expected) return false
+    if (s.closeWasClean) return false
+    if (isHeld()) return false
+    // PHOENIX INTERNALS, used at this one place and pinned in
+    // test/lib/reconnect_now_phoenix_contract.test.js: Socket#clearHeartbeats,
+    // the field pendingHeartbeatRef, Socket#triggerChanError. If one is
+    // missing nothing is dropped: Phoenix's own heartbeat timeout still
+    // notices the dead conn, later.
+    if (typeof s.clearHeartbeats !== "function" || typeof s.triggerChanError !== "function") return false
+    if (!("pendingHeartbeatRef" in s)) return false
+    const backToWebSocket = shouldGoBackToWebSocket(s)
+    lastAttempt = now()
+    if (s.reconnectTimer && typeof s.reconnectTimer.reset === "function") s.reconnectTimer.reset()
+    s.clearHeartbeats()
+    s.pendingHeartbeatRef = null
+    abandon(s)
+    try {
+      onDeadDrop(reason)
+    } catch (_e) {}
+    s.triggerChanError()
+    if (backToWebSocket) s.replaceTransport(WebSocketClass)
+    s.connect()
+    return reason || true
+  }
+
   // The look after a wake: Phoenix's own handler has run by now.
   function look() {
     lookQueued = false
@@ -214,6 +280,17 @@ export function installReconnectNow({
     }
     const {reason, at} = wake
     wake = null
+    const s = getSocket()
+    if (s && typeof s.isConnected === "function" && s.isConnected()) {
+      // Says open. A connection started within the last `minGapMs` has just
+      // proved itself; any other may be dead (wake_probe.js finds out).
+      if (now() - openStartedAt >= minGapMs) {
+        try {
+          onConnectedWake(reason)
+        } catch (_e) {}
+      }
+      return false
+    }
     return attempt(reason, at)
   }
 
@@ -260,6 +337,7 @@ export function installReconnectNow({
 
   return {
     attempt,
+    dropDead,
     dispose() {
       win.removeEventListener("online", onOnline)
       doc.removeEventListener("resume", onResume)
