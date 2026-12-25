@@ -904,6 +904,10 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
           {own_error(500), 500},
           {provider_error(402), 402},
           {provider_error(429), 429},
+          # No place for a large body yet: Codex tries again by itself (task 01a2adac).
+          {answer_json(503, %{
+             error: %{code: "gateway_busy", reason: "large_requests", retry_after_seconds: 7}
+           }), 503},
           {stream(@message_start), 200}
         ] do
       gateway_answers(answer)
