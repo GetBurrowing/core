@@ -1,9 +1,10 @@
-import {describe, it, expect} from "vitest"
+import {describe, it, expect, vi, afterEach} from "vitest"
 // The REAL phoenix package the app bundles. app.js imports bare "phoenix",
 // which esbuild resolves through NODE_PATH (config/config.exs) to
 // apps/platform/deps/phoenix, whose package.json `exports.import` is
 // priv/static/phoenix.mjs. This resolves the same package by its directory.
 import {Socket, LongPoll} from "../../../deps/phoenix"
+import {installReconnectNow} from "../../js/lib/reconnect_now.js"
 
 /**
  * reconnect_now.js (task 01a296f2) reaches into Phoenix's Socket and LongPoll
@@ -59,5 +60,59 @@ describe("the Phoenix internals reconnect_now.js relies on", () => {
     const conn = {reqs: new Set(), onclose: () => (calls += 1)}
     LongPoll.prototype.close.call(conn)
     expect(calls).toBe(1)
+  })
+})
+
+/**
+ * The member lists above only say the names still exist. This runs the real
+ * module against the real bundled Socket (task 01a2abf4 stage 1): a client
+ * release can keep every name and still change what they do together, and
+ * then a wake would leave the socket closed with nothing failing above.
+ * Only the transport is a fake, so nothing touches the network.
+ */
+describe("installReconnectNow against the bundled Socket", () => {
+  afterEach(() => vi.useRealTimers())
+
+  it("one attempt() opens exactly one new transport and leaves the socket connecting", () => {
+    // Fake timers: connect() arms Phoenix's long-poll fallback timer.
+    vi.useFakeTimers()
+    const built = []
+    class FakeTransport {
+      constructor() {
+        this.readyState = 0 // connecting
+        built.push(this)
+      }
+      close() {
+        this.readyState = 3 // closed
+        if (typeof this.onclose === "function") this.onclose({code: 1006})
+      }
+    }
+    // As app.js builds it: the websocket first, long-poll as the fallback.
+    const s = new Socket("ws://app.test/live", {transport: FakeTransport, longPollFallbackMs: 2500})
+    s.connect()
+    expect(built).toHaveLength(1)
+    // The drop: the transport is dead and nothing closed it on purpose.
+    built[0].readyState = 3
+    expect(s.isConnected()).toBe(false)
+    expect(s.closeWasClean).toBe(false)
+
+    const target = {addEventListener() {}, removeEventListener() {}}
+    const reconnectNow = installReconnectNow({
+      socket: () => s,
+      win: target,
+      doc: {...target, visibilityState: "visible"},
+      now: () => 10_000,
+      WebSocketClass: FakeTransport,
+    })
+    try {
+      expect(reconnectNow.attempt("online")).toBe("online")
+      expect(built).toHaveLength(2)
+      expect(s.conn).toBe(built[1])
+      expect(s.connectionState()).toBe("connecting")
+      expect(s.transport).toBe(FakeTransport)
+    } finally {
+      reconnectNow.dispose()
+      vi.clearAllTimers()
+    }
   })
 })
