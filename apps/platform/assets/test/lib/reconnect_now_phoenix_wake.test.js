@@ -326,6 +326,18 @@ describe("one wake, one reconnect, with the real Phoenix Socket", () => {
       expect(socket.isConnected()).toBe(true)
     })
 
+    it("the websocket Phoenix started at the wake has already been refused when the look runs: the retry of THAT close is kept and connects", () => {
+      page()
+      dieJustBeforeTheWake(0)
+      wake(["visibilitychange"])
+      expect(started).toEqual(["ws"])
+      socket.conn.die() // refused before any timer ran; Phoenix schedules its retry
+      settle()
+      expect(started).toEqual(["ws", "ws"])
+      expect(socket.transport).toBe(FakeWebSocket)
+      expect(socket.isConnected()).toBe(true)
+    })
+
     it("a close 10 ms or more before the wake needs no cancelling: the retry ran while hidden and started nothing", () => {
       page()
       dieJustBeforeTheWake(10)

@@ -131,6 +131,23 @@
 //          conn detached it is a plain client-side loss, counted once.
 //     Nothing is closed through Phoenix's own handlers (a close with code
 //     1000 through them reaches LiveView's reload path).
+//
+// A PAGE LEFT ON LONGPOLL AT THE WAKE (extension of stage 2). The return
+// above needs a socket that is NOT connected and a fallback Phoenix has not
+// remembered. A page connected on LongPoll never got its turn (measured: 0
+// of 25 back on the websocket at the next wake), and a remembered fallback
+// lasted the whole browser session. ./websocket_return.js tests, with a
+// separate small websocket, whether websockets work by now. It meets this
+// module at three points:
+//   * `onLongPollWake(reason)` is called at the end of a wake's look when
+//     the page is on LongPoll after it, connected or not.
+//   * `forgetFallback()` removes Phoenix's remembered fallback. Called only
+//     after a test that passed.
+//   * `returnToWebSocket(reason)` drops the poll and connects on the
+//     websocket: the conn is detached as for any attempt, the channels are
+//     told (so they rejoin on the new open), the transport is replaced.
+//     Not while hidden, not after a deliberate disconnect, not while
+//     `isHeld()`.
 
 export const MIN_GAP_MS = 1000
 export const FRESH_OPEN_MS = 1000
@@ -152,6 +169,7 @@ export function installReconnectNow({
   onNet = () => {},
   onConnectedWake = () => {},
   onDeadDrop = () => {},
+  onLongPollWake = () => {},
 } = {}) {
   let lastAttempt = -Infinity
   let openStartedAt = -Infinity
@@ -301,6 +319,38 @@ export function installReconnectNow({
     return reason || true
   }
 
+  // PHOENIX INTERNALS: the field `sessionStore` and the key Phoenix's
+  // connectWithFallback writes, both pinned in the contract test.
+  function forgetFallback() {
+    const s = getSocket()
+    try {
+      if (s && s.sessionStore && typeof s.sessionStore.removeItem === "function") s.sessionStore.removeItem("phx:fallback:LongPoll")
+    } catch (_e) {}
+  }
+
+  // Leave LongPoll for the websocket (see A PAGE LEFT ON LONGPOLL AT THE
+  // WAKE). Phoenix's replaceTransport cancels the retry and fallback timers.
+  function returnToWebSocket(reason) {
+    const s = getSocket()
+    if (!s || !onLongPoll(s)) return false
+    if (hidden()) return false
+    if (s.closeWasClean) return false
+    if (isHeld()) return false
+    if (typeof s.replaceTransport !== "function" || typeof s.triggerChanError !== "function") return false
+    abandon(s)
+    s.triggerChanError()
+    s.replaceTransport(WebSocketClass)
+    s.connect()
+    return reason || true
+  }
+
+  function longPollWake(s, reason) {
+    if (!s || !onLongPoll(s)) return
+    try {
+      onLongPollWake(reason)
+    } catch (_e) {}
+  }
+
   // The look after a wake: Phoenix's own handler has run by now.
   function look() {
     lookQueued = false
@@ -320,9 +370,12 @@ export function installReconnectNow({
           onConnectedWake(reason)
         } catch (_e) {}
       }
+      longPollWake(s, reason)
       return false
     }
-    return attempt(reason, at)
+    const attempted = attempt(reason, at)
+    longPollWake(s, reason)
+    return attempted
   }
 
   function woke(reason) {
@@ -369,6 +422,8 @@ export function installReconnectNow({
   return {
     attempt,
     dropDead,
+    forgetFallback,
+    returnToWebSocket,
     dispose() {
       win.removeEventListener("online", onOnline)
       doc.removeEventListener("resume", onResume)

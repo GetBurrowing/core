@@ -17,6 +17,11 @@ import {Socket, LongPoll} from "../../../deps/phoenix"
  * clearHeartbeats, pendingHeartbeatRef and triggerChanError. wake_probe.js
  * itself uses public Socket API only (isConnected, makeRef, push, onMessage,
  * off) and reads `conn` for identity; those are pinned at the end.
+ *
+ * The extension of stage 2 added the way back from LongPoll
+ * (websocket_return.js, and `returnToWebSocket` / `forgetFallback` in
+ * reconnect_now.js). What they lean on is pinned in the last block; how the
+ * whole behaves with the real package is in websocket_return_phoenix.test.js.
  */
 
 const SOCKET_METHODS = [
@@ -35,8 +40,21 @@ const SOCKET_METHODS = [
   "push",
   "onMessage",
   "off",
+  // websocket_return.js (and returnToWebSocket)
+  "endPointURL",
 ]
-const SOCKET_FIELDS = ["closeWasClean", "primaryPassedHealthCheck", "transport", "reconnectTimer", "pendingHeartbeatRef"]
+const SOCKET_FIELDS = [
+  "closeWasClean",
+  "primaryPassedHealthCheck",
+  "transport",
+  "reconnectTimer",
+  "pendingHeartbeatRef",
+  // forgetFallback, websocket_return.js
+  "sessionStore",
+  "channels",
+  "encode",
+  "decode",
+]
 
 function socket() {
   // An absolute endpoint: a relative one reads window.location.
@@ -226,6 +244,115 @@ describe("the Phoenix internals reconnect_now.js relies on", () => {
     it("the LongPoll transport sends no regular heartbeat (skipHeartbeat), so the probe's push is the only one there", () => {
       expect(String(LongPoll)).toContain("this.skipHeartbeat = true")
       expect(String(Socket.prototype.resetHeartbeat)).toContain("skipHeartbeat")
+    })
+  })
+
+  describe("what the way back from LongPoll leans on (extension of stage 2)", () => {
+    const memory = () => {
+      const store = {}
+      return {
+        store,
+        sessionStorage: {getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => (store[k] = v), removeItem: (k) => delete store[k]},
+      }
+    }
+
+    it("the remembered fallback lives in `sessionStore` under phx:fallback:LongPoll, and a connect while it is there goes straight to LongPoll", () => {
+      const {store, sessionStorage} = memory()
+      const s = new Socket("ws://app.test/live", {longPollFallbackMs: 2500, sessionStorage, transport: class {}})
+      expect(s.sessionStore).toBe(sessionStorage)
+      s.storeSession("phx:fallback:LongPoll", "true")
+      expect(store).toEqual({"phx:fallback:LongPoll": "true"})
+      const made = []
+      s.transportConnect = function () {
+        made.push(this.transport)
+      }
+      s.connect()
+      expect(made).toEqual([LongPoll])
+    })
+
+    it("with the key removed, connect tries the websocket first again", () => {
+      const {sessionStorage} = memory()
+      class Primary {}
+      const s = new Socket("ws://app.test/live", {longPollFallbackMs: 2500, sessionStorage, transport: Primary})
+      s.storeSession("phx:fallback:LongPoll", "true")
+      s.sessionStore.removeItem("phx:fallback:LongPoll")
+      const made = []
+      s.transportConnect = function () {
+        made.push(this.transport)
+      }
+      s.connect()
+      clearTimeout(s.fallbackTimer)
+      expect(made).toEqual([Primary])
+    })
+
+    it("Phoenix remembers the fallback only when the websocket never passed its health check on this page", () => {
+      expect(String(Socket.prototype.connectWithFallback)).toMatch(/if \(!this\.primaryPassedHealthCheck\) \{\s*this\.storeSession\(/)
+    })
+
+    it("one failed websocket try is enough for the fallback: an error before the first open", () => {
+      expect(String(Socket.prototype.connectWithFallback)).toMatch(/if \(primaryTransport && !established\) \{\s*clearTimeout\(this\.fallbackTimer\);\s*fallback\(reason\)/)
+    })
+
+    it("replaceTransport closes the conn it finds, cancels the retry timer and the fallback timer, and sets the transport (returnToWebSocket detaches the poll first)", () => {
+      const s = socket()
+      let closed = 0
+      s.conn = {close: () => (closed += 1)}
+      let resets = 0
+      s.reconnectTimer.reset = () => (resets += 1)
+      class Other {}
+      s.replaceTransport(Other)
+      expect(closed).toBe(1)
+      expect(s.conn).toBe(null)
+      expect(resets).toBe(1)
+      expect(s.transport).toBe(Other)
+    })
+
+    it("endPointURL carries the params and the protocol version, as the real connection's address does", () => {
+      const s = new Socket("ws://app.test/live", {params: () => ({_csrf_token: "abc"})})
+      const url = s.endPointURL()
+      expect(url).toContain("ws://app.test/live/websocket")
+      expect(url).toContain("_csrf_token=abc")
+      expect(url).toContain("vsn=2.0.0")
+    })
+
+    it("encode and decode turn a heartbeat into the frame the server expects and its reply back", () => {
+      const s = socket()
+      let frame = null
+      s.encode({topic: "phoenix", event: "heartbeat", payload: {}, ref: "ws-return-1", join_ref: null}, (data) => (frame = data))
+      expect(JSON.parse(frame)).toEqual([null, "ws-return-1", "phoenix", "heartbeat", {}])
+      let msg = null
+      s.decode(JSON.stringify([null, "ws-return-1", "phoenix", "phx_reply", {status: "ok", response: {}}]), (m) => (msg = m))
+      expect(msg.ref).toBe("ws-return-1")
+      expect(msg.topic).toBe("phoenix")
+    })
+
+    it("a push that waits for its reply shows as a `chan_reply_<ref>` binding on its channel, and the reply removes it (pushInFlight reads this)", () => {
+      const s = socket()
+      s.conn = {readyState: 1, send() {}}
+      const chan = s.channel("room:1", {})
+      chan.state = "joined"
+      chan.joinedOnce = true
+      const waiting = () => chan.bindings.filter((b) => b.event.startsWith("chan_reply_")).map((b) => b.event)
+      expect(waiting()).toEqual([])
+      const push = chan.push("new_message", {})
+      expect(waiting()).toEqual([chan.replyEventName(push.ref)])
+      expect(chan.replyEventName("7")).toBe("chan_reply_7")
+      chan.trigger(chan.replyEventName(push.ref), {status: "ok", response: {}}, push.ref, chan.joinRef())
+      expect(waiting()).toEqual([])
+      push.cancelTimeout()
+    })
+
+    it("a push that times out removes its binding too", () => {
+      const s = socket()
+      s.conn = {readyState: 1, send() {}}
+      const chan = s.channel("room:1", {})
+      chan.state = "joined"
+      chan.joinedOnce = true
+      const push = chan.push("new_message", {}, 5)
+      return new Promise((resolve) => setTimeout(resolve, 30)).then(() => {
+        expect(chan.bindings.filter((b) => b.event.startsWith("chan_reply_"))).toEqual([])
+        void push
+      })
     })
   })
 })
