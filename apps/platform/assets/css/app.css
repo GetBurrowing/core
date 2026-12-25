@@ -5314,6 +5314,22 @@ body, .font-suite {
   display: none;
 }
 
+/* A bar item the app's native bar cannot draw (task 01a2522a stage 3). The
+   web sends the person's four keys; an app build whose catalog lacks one
+   drops it, so the More lists render that item again as a row carrying
+   the data-native-fallback attribute. Hidden everywhere, and shown only inside an
+   app with the native bar that has not announced the wider catalog
+   (data-native-tab-catalog~="2", set by a build that can draw any key).
+   !important because the row's own display rule is a class of the same
+   weight declared later in this file. */
+[data-native-fallback] {
+  display: none !important;
+}
+
+html[data-native-tab-bar]:not([data-native-tab-catalog~="2"]) [data-native-fallback] {
+  display: flex !important;
+}
+
 @media (max-width: 1023.98px) {
   :root[data-native-tab-bar]:has([data-bottom-rail]:not([data-web-tabs])) {
     --bottom-nav-height: var(--native-tab-bar-height, 0px);
@@ -5866,6 +5882,14 @@ body, .font-suite {
   text-decoration: none;
 }
 
+/* A row drawn under the row before it (Skills under Agents): its icon
+   starts where the parent's label does (8px padding + 18px icon + 8px gap)
+   and is smaller (14px, set on the icon). Height, paint, the current bar
+   and the focus ring are the row's own. */
+.sidebar-row--child {
+  padding-left: 34px;
+}
+
 /* Current: a 3px primary bar 8px outside the row's left edge (masters: left
    -8px, top/bottom 8px), in the sidebar's own 8px inset. */
 .sidebar-row--current::before {
@@ -6016,6 +6040,19 @@ body, .font-suite {
   height: 22px;
   flex-shrink: 0;
   color: var(--color-base-content);
+}
+
+/* A row drawn under the row before it (Skills under Agents): its icon
+   starts where the parent's label does (16px padding + 22px icon + 12px
+   gap) and is smaller. The row keeps the 44px touch target, the whole
+   width, the focus ring and the current bar at the list's edge. */
+.more-sheet-row--child {
+  padding-left: 50px;
+}
+
+.more-sheet-row--child .more-sheet-icon {
+  width: 18px;
+  height: 18px;
 }
 
 /* A runtime plugin's own rail icon (ADR 0065, task 01a241aa stage 3): an SVG

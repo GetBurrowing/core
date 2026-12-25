@@ -198,7 +198,8 @@ defmodule Platform.CiBuildIdentityTest do
                  "GIT_SHA=${{ github.sha }}",
                  "BURROW_IRREVERSIBLE_MIGRATIONS=${{ steps.release-labels.outputs.irreversible }}",
                  "BURROW_UPDATER_SHA256=${{ steps.release-labels.outputs.updater_sha256 }}",
-                 "AGENT_HOST_TREE=${{ steps.release-labels.outputs.agent_host_tree }}"
+                 "AGENT_HOST_TREE=${{ steps.release-labels.outputs.agent_host_tree }}",
+                 "RUNTIME_PACKAGES=${{ steps.release-labels.outputs.runtime_packages }}"
                ],
                "#{String.trim(name_line)}: unexpected build-args list"
       end

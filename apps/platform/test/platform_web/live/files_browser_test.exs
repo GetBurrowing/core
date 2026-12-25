@@ -240,6 +240,66 @@ defmodule PlatformWeb.FilesBrowserTest do
       assert text(html, "[data-role=files-title]") =~ "Canvases"
     end
 
+    # Task 01a2522a stage 1 removed the navigation's Canvases entry. The
+    # Files browser's own Canvases filter is what replaces it, so it is
+    # pinned here: the chip is offered on Files and leads to the canvases.
+    test "Files still offers the Canvases filter", ctx do
+      a = canvas!(ctx.design, ctx.p_design, "Alpha board")
+      b = canvas!(ctx.atlas, ctx.p_atlas, "Atlas board")
+      _file = file!(ctx.project_a, "alpha-brief.pdf")
+
+      {:ok, _view, html} = live(ctx.conn, ~p"/files?tab=browse")
+
+      chip = ~s([data-role=files-chips] [data-role=files-type-chip][data-chip="canvas"])
+      assert count(html, chip) == 1
+      assert html |> text(chip) |> String.trim() == "Canvases"
+      [href] = html |> q(chip) |> LazyHTML.attribute("href")
+      assert href == "/files?tab=browse&type=canvas"
+
+      {:ok, _view, filtered} = live(ctx.conn, href)
+      assert Enum.sort(row_ids(filtered)) == Enum.sort([a.id, b.id])
+      assert count(filtered, ~s([data-role=files-list] > li[data-kind="file"])) == 0
+    end
+
+    test "a canvas link in a message still opens with the entry gone", ctx do
+      canvas =
+        canvas!(ctx.design, ctx.p_design, "Linked board", Platform.Chat.CanvasDocument.new())
+
+      url = Platform.Chat.Canvas.Links.view_url(canvas.id)
+
+      {:ok, _msg} =
+        Chat.post_message(%{
+          space_id: ctx.design.id,
+          participant_id: ctx.p_design.id,
+          content_type: "text",
+          content: "the board is at #{url}"
+        })
+
+      # The message renders the link.
+      {:ok, _chat, chat_html} = live(ctx.conn, ~p"/chat/#{ctx.design.slug}")
+      path = "/canvases/#{canvas.id}"
+
+      hrefs =
+        chat_html
+        |> q("a[href]")
+        |> LazyHTML.attribute("href")
+        |> Enum.filter(&String.ends_with?(&1, path))
+
+      assert hrefs != [], "the message's canvas link was not rendered"
+
+      # The entry is gone from the page the link opens...
+      {:ok, view, html} = live(ctx.conn, path)
+      assert count(html, ~s([data-destination="files"])) > 0
+      assert count(html, ~s([data-destination="canvases"])) == 0
+
+      # ...and the link opens the canvas itself, not an error or denial.
+      assert has_element?(view, "[data-role=canvas-title]")
+      assert has_element?(view, "[data-role=canvas-personal-star]")
+      assert count(html, "[data-role=canvas-load-error]") == 0
+      assert count(html, "[data-role=canvas-forbidden-card]") == 0
+      assert html =~ "Linked board"
+    end
+
     test "?space=<id> lists that space's canvases and its shared files", ctx do
       canvas = canvas!(ctx.design, ctx.p_design, "Design board")
       pdf = attachment!(ctx.design, ctx.p_design, "spec.pdf", "application/pdf")
@@ -886,14 +946,25 @@ defmodule PlatformWeb.FilesBrowserTest do
                1
     end
 
-    test "on the All-games view the More sheet's Games row is current, Canvases is not", ctx do
+    test "on the All-games view the More sheet's Games row is current, Files is not", ctx do
+      # Task 01a2522a stage 3: Games is off until a person turns it on. Until
+      # then there is no Games row, and Files is current on the games view.
+      {:ok, view, _html} = live(ctx.conn, ~p"/files?tab=browse&type=game&sort=name")
+      html = render(view)
+      assert count(html, ~s(.more-sheet-list [data-destination="games"])) == 0
+
+      assert count(html, ~s(.more-sheet-list [data-destination="files"][aria-current="page"])) ==
+               1
+
+      {:ok, _} = Platform.Navigation.put(ctx.user.id, %{"shown" => ["games"]})
+
       {:ok, view, _html} = live(ctx.conn, ~p"/files?tab=browse&type=game&sort=name")
       html = render(view)
 
       assert count(html, ~s(.more-sheet-list [data-destination="games"][aria-current="page"])) ==
                1
 
-      assert count(html, ~s(.more-sheet-list [data-destination="canvases"][aria-current="page"])) ==
+      assert count(html, ~s(.more-sheet-list [data-destination="files"][aria-current="page"])) ==
                0
 
       # A games view inside one space is a Files view, as for canvases.

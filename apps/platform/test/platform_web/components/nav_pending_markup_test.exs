@@ -120,9 +120,18 @@ defmodule PlatformWeb.Components.NavPendingMarkupTest do
 
     for row <- rows do
       assert attr_of(row, "data-phx-link") == "redirect"
-      assert attr_of(row, "data-destination") not in [nil, ""]
+      # Every row names its destination, except the list's last row,
+      # "Customize" (task 01a2522a stage 4): a link to a Settings screen,
+      # not a destination. The module needs the link and the label only.
+      assert attr_of(row, "data-destination") not in [nil, ""] or
+               attr_of(row, "data-role") == "more-customize"
+
       assert attr_of(row, "data-nav-label") not in [nil, ""]
     end
+
+    assert [customize] = Enum.filter(rows, &(attr_of(&1, "data-role") == "more-customize"))
+    assert attr_of(customize, "data-nav-label") == "Customize"
+    assert customize == List.last(rows)
 
     files = Enum.find(rows, &(attr_of(&1, "data-destination") == "files"))
     assert attr_of(files, "data-nav-label") == "Files"
