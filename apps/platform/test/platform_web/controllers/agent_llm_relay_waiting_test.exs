@@ -63,6 +63,8 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
       couldn't finish, then cut off" goes red;
     * owe the rest to everybody in the turn -> "two people in one turn, one with
       the whole answer" goes red;
+    * judge a cut turn by the next turn's request -> "begun and cut off, and then
+      somebody else's turn" goes red, both ways;
     * let the logged end of a whole answer keep the failure run -> "a whole
       answer whose end is cut" goes red.
   """
@@ -1534,6 +1536,53 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     assert told(space) == [b.id]
     assert [%{content: @cut_line}] = notices(space)
   end
+
+  # The new turn's request says nothing more of the one before it, and it is noted
+  # before that turn's people are told.
+  test "begun and cut off, and then somebody else's turn: the first still gets the line", %{
+    owner: owner
+  } do
+    route = claude(owner)
+
+    for verdict <- [:before_the_new_turn, :after_it_began] do
+      cut_after!(60_000)
+      {space, first} = first_word!(route)
+
+      body =
+        [user(channel_tag(first))] ++ used(:messages, replied(space)) ++ used(:messages, @reads)
+
+      turn_call(route, [first], [replied(space), @reads])
+      {other_space, second} = waiting_message!(route.agent, :mention)
+      over = %{role: "assistant", content: [%{type: "text", text: "Half a sen"}]}
+      new = %{"messages" => decoded(body ++ [over, user(channel_tag(second))])}
+      ids = [first.id, second.id]
+
+      if verdict == :before_the_new_turn do
+        gateway_cuts()
+        turn_call(route, [first], [replied(space), @reads])
+        gateway_works()
+
+        send_raw(
+          route,
+          "/v1/messages",
+          Jason.encode!(Map.merge(new, %{model: "x", tools: [%{name: "x"}]}))
+        )
+      else
+        cut = FailedCalls.started(route.agent.id, [first.id])
+        ReplyFailure.note_turn(route.agent.id, ids, new)
+        FailedCalls.started(route.agent.id, ids)
+        FailedCalls.failed(cut, :cut_off, :answer_cut_off, %{detail: "llm_relay"})
+      end
+
+      assert_eventually(fn -> told(space) == [first.id] end)
+      settle_cut()
+      assert [%{content: @cut_line}] = notices(space)
+      assert told(other_space) == []
+    end
+  end
+
+  defp user(content), do: %{role: "user", content: content}
+  defp decoded(term), do: term |> Jason.encode!() |> Jason.decode!()
 
   test "a whole answer whose end is cut: no line, one log line, and no outage", %{owner: owner} do
     level = Logger.level()

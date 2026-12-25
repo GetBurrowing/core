@@ -523,13 +523,20 @@ defmodule Platform.Chat.ReplyFailure do
       :ok
   end
 
+  @typedoc "What one call's request said of its messages' turn (`note_turn/3`), by id."
+  @type said :: %{
+          binary() => %{owed_since: DateTime.t() | nil, after_last_post?: boolean()}
+        }
+
   @doc """
   Whether one of `message_ids` had a post as the last thing the agent did before
-  its newest call. A turn that ends there is only logged.
+  its newest call, or the call that `said` so. A turn that ends there is only logged.
   """
-  @spec after_last_post?(binary(), [binary()]) :: boolean()
-  def after_last_post?(agent_id, message_ids) do
-    agent_id |> Dedupe.waiting(message_ids) |> Enum.any?(& &1.after_last_post?)
+  @spec after_last_post?(binary(), [binary()], said()) :: boolean()
+  def after_last_post?(agent_id, message_ids, said \\ %{}) do
+    agent_id
+    |> Dedupe.waiting(message_ids)
+    |> Enum.any?(&as_said(&1, said).after_last_post?)
   rescue
     # The table is gone while its owner restarts.
     ArgumentError -> false
@@ -588,11 +595,11 @@ defmodule Platform.Chat.ReplyFailure do
   Consumes the records, as `notify_refused/4` does. `details` holds our own code
   and the provider's name, never the provider's text. Never raises.
   """
-  @spec notify_failed_call(binary(), cause(), map(), [binary()]) ::
+  @spec notify_failed_call(binary(), cause(), map(), [binary()], said()) ::
           [{:ok, Message.t()} | :deduped | :skipped | {:error, term()}]
-  def notify_failed_call(agent_id, cause, details, message_ids)
+  def notify_failed_call(agent_id, cause, details, message_ids, said \\ %{})
       when is_binary(agent_id) and cause in @causes and is_map(details) and is_list(message_ids) do
-    for context <- take_unanswered(agent_id, {:carried, message_ids}, cause),
+    for context <- take_unanswered(agent_id, {:carried, message_ids}, cause, said),
         do: notify(context, {:failed_call, cause, details})
   rescue
     error ->
@@ -607,10 +614,10 @@ defmodule Platform.Chat.ReplyFailure do
   Those of `message_ids` that wait for `agent_id` and that it has not answered,
   by the rule for model calls (see the moduledoc). Consumes nothing, never raises.
   """
-  @spec still_waiting_ids(binary(), [binary()]) :: [binary()]
-  def still_waiting_ids(agent_id, message_ids) when is_binary(agent_id) do
+  @spec still_waiting_ids(binary(), [binary()], said()) :: [binary()]
+  def still_waiting_ids(agent_id, message_ids, said \\ %{}) when is_binary(agent_id) do
     for record <- Dedupe.waiting(agent_id, message_ids),
-        still_waiting(agent_id, record) != :none,
+        still_waiting(agent_id, as_said(record, said)) != :none,
         do: record.message_id
   rescue
     # The table is gone while its owner restarts.
@@ -620,8 +627,9 @@ defmodule Platform.Chat.ReplyFailure do
   # The contexts for `notify/2`. The records are consumed, answered or not.
   # With `:all` the refused request was not read: an answer that an earlier one
   # showed as only begun is still owed, but no turn is known to end after a post.
-  defp take_unanswered(agent_id, scope, cause) do
+  defp take_unanswered(agent_id, scope, cause, said \\ %{}) do
     for record <- Dedupe.take_waiting(agent_id, scope),
+        record = as_said(record, said),
         record = if(scope == :all, do: %{record | after_last_post?: false}, else: record),
         {agent, message, unfinished?} <- [last_look(agent_id, record, cause)] do
       %{
@@ -633,6 +641,9 @@ defmodule Platform.Chat.ReplyFailure do
       }
     end
   end
+
+  # The record as one call's request described it, not the newest one's.
+  defp as_said(%{message_id: id} = record, said), do: Map.merge(record, said[id] || %{})
 
   # The one place that sees how often a turn ends right after a post. It may have
   # been the whole answer or only a first word, so nobody is told.
