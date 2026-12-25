@@ -35,8 +35,8 @@ tags, which installs follow, move at the very end and only here:
           and nothing moves.
         * core-<SHA> and play-<SHA> must exist, be built from SHA, and name an
           agent-host image that exists.
-        * The agent host's image is the one its job chose (that job's `image`
-          output), and must be of the tree core names.
+        * The agent host's image is the one its job chose (that job's
+          `agent_host_tag` output), and must be of the tree core names.
         * burrow-agent-host:<SHA>, under both names, is set first: like
           core-<SHA> it is a fixed tag that says "tested".
         * Only forward: a tag moves when the commit it carries is an ancestor
@@ -460,7 +460,7 @@ def move(sha):
     hex40(sha, "the commit")
     needs = check_needs()
     registry = Registry()
-    image = ((needs.get(AGENT_HOST_JOB) or {}).get("outputs") or {}).get("image")
+    image = ((needs.get(AGENT_HOST_JOB) or {}).get("outputs") or {}).get("agent_host_tag")
     todo = plan(registry, sha, image)
     for done, (tag, name, digest) in enumerate(todo):
         try:

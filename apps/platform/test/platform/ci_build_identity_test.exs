@@ -393,7 +393,11 @@ defmodule Platform.CiBuildIdentityTest do
 
     test "builds whenever this tree's image is missing, whatever the push changed",
          %{agent_host_job: job, step: step} do
-      asks = job |> named_step("Is this tree's image missing, or are its packages too old?") |> code_only()
+      asks =
+        job
+        |> named_step("Is this tree's image missing, or are its packages too old?")
+        |> code_only()
+
       assert asks =~ ~r/^\s+id: image\s*$/m
       assert asks =~ ~s|release_tags.py agent-host-needed "$TREE" >> "$GITHUB_OUTPUT"|
       # The slice runs on into the next, unnamed `- uses:` step.
@@ -424,7 +428,7 @@ defmodule Platform.CiBuildIdentityTest do
 
       assert step =~ "cache-to: type=inline\n"
       assert step =~ "no-cache: ${{ steps.image.outputs.no_cache == 'true' }}\n"
-      assert job =~ "    outputs:\n      image: ${{ steps.image.outputs.image }}\n"
+      assert job =~ "    outputs:\n      agent_host_tag: ${{ steps.image.outputs.image }}\n"
     end
 
     test "builds with AGENT_HOST_TREE from a step that reads the tree from git",

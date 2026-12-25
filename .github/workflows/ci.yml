@@ -2217,7 +2217,7 @@ jobs:
       packages: write
     # The tag of the image this release uses, built now or before.
     outputs:
-      image: ${{ steps.image.outputs.image }}
+      agent_host_tag: ${{ steps.image.outputs.image }}
 
     steps:
       - uses: actions/checkout@v5

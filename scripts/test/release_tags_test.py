@@ -231,7 +231,7 @@ class ReleaseTagsTest(unittest.TestCase):
 
     def move(self, sha, needs=None, **kwargs):
         self.registry.puts.clear()
-        host = {"result": "success", "outputs": {"image": self.host_image.get(sha, "")}}
+        host = {"result": "success", "outputs": {"agent_host_tag": self.host_image.get(sha, "")}}
         return self.run_script(
             "move", sha, needs={"build-and-push-agent-host": host} | (needs or {}), **kwargs
         )
