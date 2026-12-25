@@ -517,13 +517,6 @@ status: 200
   </span>
   <span class="min-w-0 truncate">Files</span>
   
-</a><a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="skills" data-module-id="skills" data-nav-label="Skills" data-phx-link-state="push" data-phx-link="redirect" href="/skills">
-  <span class="icon-badge-anchor">
-    <span class="hero-book-open size-[18px] shrink-0"></span>
-    
-  </span>
-  <span class="min-w-0 truncate">Skills</span>
-  
 </a><a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="context" data-module-id="context" data-nav-label="Org memory" data-phx-link-state="push" data-phx-link="redirect" href="/org_memory">
   <span class="icon-badge-anchor">
     <span class="hero-building-library size-[18px] shrink-0"></span>
@@ -538,12 +531,12 @@ status: 200
   </span>
   <span class="min-w-0 truncate">Agents</span>
   
-</a><a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="experiments" data-module-id="experiments" data-nav-label="Experiments" data-phx-link-state="push" data-phx-link="redirect" href="/control/experiments">
+</a><a class="sidebar-row focus-visible-ring sidebar-row--child text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="skills" data-module-id="skills" data-nav-child="true" data-nav-label="Skills" data-phx-link-state="push" data-phx-link="redirect" href="/skills">
   <span class="icon-badge-anchor">
-    <span class="hero-beaker size-[18px] shrink-0"></span>
+    <span class="hero-book-open size-[14px] shrink-0"></span>
     
   </span>
-  <span class="min-w-0 truncate">Experiments</span>
+  <span class="min-w-0 truncate">Skills</span>
   
 </a><a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="changelog" data-module-id="changelog" data-nav-label="Changelog" data-phx-link-state="push" data-phx-link="redirect" href="/changelog">
   <span class="icon-badge-anchor">
@@ -1834,14 +1827,6 @@ status: 200
   
     
     
-    <a aria-label="Skills" class="more-sheet-row focus-visible-ring" data-destination="skills" data-nav-label="Skills" data-phx-link-state="push" data-phx-link="redirect" href="/skills">
-      <span class="hero-book-open more-sheet-icon size-5"></span>
-      <span class="min-w-0 truncate">Skills</span>
-      
-    </a>
-  
-    
-    
     <a aria-label="Org memory" class="more-sheet-row focus-visible-ring" data-destination="context" data-nav-label="Org memory" data-phx-link-state="push" data-phx-link="redirect" href="/org_memory">
       <span class="hero-building-library more-sheet-icon size-5"></span>
       <span class="min-w-0 truncate">Org memory</span>
@@ -1858,9 +1843,9 @@ status: 200
   
     
     
-    <a aria-label="Experiments" class="more-sheet-row focus-visible-ring" data-destination="experiments" data-nav-label="Experiments" data-phx-link-state="push" data-phx-link="redirect" href="/control/experiments">
-      <span class="hero-beaker more-sheet-icon size-5"></span>
-      <span class="min-w-0 truncate">Experiments</span>
+    <a aria-label="Skills" class="more-sheet-row focus-visible-ring more-sheet-row--child" data-destination="skills" data-nav-child="true" data-nav-label="Skills" data-phx-link-state="push" data-phx-link="redirect" href="/skills">
+      <span class="hero-book-open more-sheet-icon size-5"></span>
+      <span class="min-w-0 truncate">Skills</span>
       
     </a>
   
