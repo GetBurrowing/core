@@ -244,6 +244,17 @@ defmodule Platform.BackgroundWorkersTest do
       assert log =~ ":cannot_start"
     end
 
+    # As measured: killed, it left its telemetry handler behind, and no later start of
+    # it succeeded. Mutant: it doesn't clear that -> red.
+    test "comes back after it was killed, also with a telemetry handler of its own" do
+      emitter = Platform.Files.CatalogEmitter
+      parent = parent!([emitter], [emitter])
+      pid = BackgroundWorkers.whereis(emitter, parent)
+      Process.exit(pid, :kill)
+      comes_back!(parent, emitter, pid)
+      assert emitter.await_idle() == :ok
+    end
+
     # As measured: the watcher's start reads the table too, so starting it again
     # failed again at once, and the whole application ended.
     test "because a table is missing doesn't end the application", %{table: table} do

@@ -170,6 +170,11 @@ defmodule Platform.Files.CatalogEmitter do
     # Attached here rather than in `Application.start/2` so the handler
     # cannot outlive the process it casts to, and so a test-started
     # instance gets its own subscription without a second wiring step.
+    #
+    # One that was killed never reached `terminate/2`. What it left behind would make
+    # every later start fail.
+    Platform.Role.Relay.detach_many(handler_id)
+
     :ok =
       Platform.Role.Relay.attach_many(
         handler_id,
