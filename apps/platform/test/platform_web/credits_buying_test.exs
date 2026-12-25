@@ -125,21 +125,30 @@ defmodule PlatformWeb.CreditsBuyingTest do
     |> String.trim()
   end
 
-  # The card as a person finds it: its line and its buttons.
+  # The card as a person finds it: its line and its buttons. From one picture of the page,
+  # which may change by itself at any time.
   defp card(view) do
+    card = view |> element("[data-role=credits-card]") |> render() |> LazyHTML.from_fragment()
+
+    find = fn role ->
+      for found <- LazyHTML.query(card, "[data-role=#{role}]"),
+          do: found |> LazyHTML.text() |> String.replace(~r/\s+/u, " ") |> String.trim()
+    end
+
+    [line] = find.("credits-card-status")
+
     buttons =
       for {role, label} <- [
             {"credits-buy", nil},
             {"credits-contact", "Contact support"},
             {"credits-check", "Check again"}
           ],
-          has_element?(view, "[data-role=#{role}]") do
-        said = text(view, "[data-role=#{role}]")
+          said <- find.(role) do
         if label, do: assert(said == label)
         said
       end
 
-    {text(view, "[data-role=credits-card-status]"), buttons}
+    {line, buttons}
   end
 
   defp card?(view), do: has_element?(view, "[data-role=credits-card]")
@@ -719,6 +728,8 @@ defmodule PlatformWeb.CreditsBuyingTest do
 
       for page <- pages, do: assert(card(page) == {"", ["Add credits"]})
       for buyer <- buyers, do: assert(buyer |> authed() |> buy() |> redirected_to() == @purchase)
+      # It has heard of the links before anybody pays.
+      _ = :sys.get_state(CloudLink)
       {pages, fn id, state -> Agent.update(latest, fn _ -> %{id: id, state: state} end) end}
     end
 
