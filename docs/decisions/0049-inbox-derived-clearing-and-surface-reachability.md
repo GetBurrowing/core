@@ -49,7 +49,9 @@ Deriving makes disagreement unrepresentable.
 This is the same instinct as ADR 0023, which derives unread from a
 `last_read_message_id` watermark compared against monotonic UUIDv7 ids rather
 than storing a per-message read flag. `Platform.Chat.message_read_by_user?/2`,
-added for this work, is literally that comparison reused. The badge's overflow
+added for this work, is literally that comparison reused. (Since task
+01a2abe6 that function is gone: the same comparison lives once, as a query,
+in `Platform.Inbox`, and the reconcile asks it for all rows together.) The badge's overflow
 grammar (the `99+` cap, no badge at zero) is unchanged and continues to follow
 ADR 0022; nothing here alters how the badge *looks*, only what it counts.
 
@@ -71,8 +73,9 @@ construction — a new kind is safe without anyone remembering to make it safe.
   requests. Rows key their source three ways historically (`task_review` rollup,
   plain `task`, legacy per-request `review_request`); an unresolvable task id is
   not stale.
-* `chat_mention` — stale iff `Chat.message_read_by_user?/2` says the user's
-  watermark has passed the message.
+* `chat_mention` — stale iff the user's watermark has passed the message
+  (originally `Chat.message_read_by_user?/2` per row; since task 01a2abe6 one
+  query in `Platform.Inbox` for all of the user's mention rows).
 * `task_plan_review` — stale iff the task exists and holds no plan in
   `pending_review`. This covers both producers of the kind, including
   `Platform.Tasks.ArchitectureRejection`'s escalation row, whose subject is also

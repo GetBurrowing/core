@@ -763,11 +763,13 @@ defmodule Platform.Inbox do
   end
 
   # Correlated on the outer `:inbox_item` row: its source message exists and
-  # sits at or below the row owner's read cursor in the message's space. The
-  # same rule as `Platform.Chat.message_read_by_user?/2`. A primary-key lookup
-  # on the message, then the participant row by (space, user). The badge,
-  # `dismiss_read_mentions/2` and `reconcile_for_user/1` all decide "read"
-  # with this one query.
+  # sits at or below the row owner's read cursor in the message's space. A
+  # primary-key lookup on the message, then the participant row by (space,
+  # user). THE ONE DEFINITION OF "READ IN CHAT": the badge,
+  # `dismiss_read_mentions/2` and `reconcile_for_user/1` all decide it with
+  # this query, and the per-row `Platform.Chat.message_read_by_user?/2` that
+  # said the same thing was deleted with task 01a2abe6 stage 4. Do not add a
+  # second one.
   defp read_in_chat_subquery do
     from(m in Message,
       join: p in Participant,
@@ -1626,11 +1628,16 @@ defmodule Platform.Inbox do
   # `EXISTS` the query is a semi join, and under the GENERIC plan a prepared
   # statement gets after a few runs on one connection Postgres hashes every
   # message the person has ever read (312,058 rows) to probe it 271 times:
-  # 50 to 126 ms, growing with the person's history. The limit keeps the
+  # about 50 ms on the page and 126 ms under a forced generic plan, growing
+  # with the person's history, and slower than the 542 small queries it
+  # replaced (about 22 ms). In a psql session with literal values the same
+  # query shows 1.7 ms, which is the custom plan only. The limit keeps the
   # subquery from being flattened into such a join, so each mention row
-  # costs two index lookups under either plan: 0.8 to 2.4 ms. Do not turn
-  # this back into `exists/1` without the query plan under
-  # `plan_cache_mode = force_generic_plan` at that size.
+  # costs two index lookups under either plan: 0.8 ms custom, 2.4 ms
+  # generic. No test can guard this (the bad plan needs hundreds of
+  # thousands of messages), so: do NOT turn this back into a plain
+  # `exists/1` without measuring at full size under
+  # `plan_cache_mode = force_generic_plan`.
   #
   # Not asked at all when the user has no mention row, so a user without
   # mentions pays what they paid before.
