@@ -38,6 +38,16 @@ defmodule Platform.Chat.CatchUp do
   that. When core started later than that window and the agent is older than
   core's start, it says that it doesn't know, and to look the chats up.
 
+  ## What people wrote
+
+  Names and messages are other people's text, and this text comes from Burrow.
+  A name and a line of context are kept to one line (`one_line/1`), so nobody
+  can write a heading there, and a name never looks like the agent's own
+  "you". Only a listed message keeps its line breaks, inside its `<message>`,
+  and no text can open or close a tag that means something here (`tame/1`).
+  Nothing else in the text is written by a person: chats and threads are named
+  by id, never by title.
+
   ## Size
 
   Claude Code cuts a hook's text at 10,000 characters. Open messages come
@@ -61,6 +71,7 @@ defmodule Platform.Chat.CatchUp do
   @post_chars 600
   @recent_chars 400
   @recent 10
+  @name_chars 80
 
   @look_up "Burrow doesn't know whether you were answering someone before that. " <>
              "Look up the chats you were working in with space_get_messages before you " <>
@@ -215,8 +226,12 @@ defmodule Platform.Chat.CatchUp do
     |> Enum.reduce(acc, fn %{message: m, seat: seat}, acc ->
       lines =
         for r <- recent({m.space_id, m.thread_id}, seat, listed, context) do
-          who = if r.participant_id == seat.id, do: "you", else: r.author_display_name
-          "- #{clock(r.inserted_at)} #{who}: #{cut(r.content, @recent_chars)}"
+          who =
+            if r.participant_id == seat.id,
+              do: "you",
+              else: ~s("#{attribute(r.author_display_name)}")
+
+          "- #{clock(r.inserted_at)} #{who}: #{r.content |> one_line() |> cut(@recent_chars)}"
         end
 
       # Newest first into the budget, oldest first on the page.
@@ -247,7 +262,10 @@ defmodule Platform.Chat.CatchUp do
 
     [
       message
-      | Enum.map(Enum.take(posts, -3), &"Your later post: #{cut(&1.content, @post_chars)}")
+      | Enum.map(
+          Enum.take(posts, -3),
+          &"Your later post: #{&1.content |> one_line() |> cut(@post_chars)}"
+        )
     ]
     |> Enum.join("\n")
   end
@@ -320,16 +338,24 @@ defmodule Platform.Chat.CatchUp do
 
   defp clock(at), do: at |> DateTime.truncate(:second) |> DateTime.to_iso8601()
 
-  # A person's text can't close the tag it stands in.
+  # A person's text can't open or close a tag that means something here: the
+  # one it stands in, the one a message arrives in, or Claude Code's own.
+  defp tame(text),
+    do: String.replace(text, ~r{<(?=\s*/?\s*(?:message|channel|system-reminder))}iu, "&lt;")
+
+  # Every kind of line break, not only \n, becomes a space.
+  defp one_line(text), do: String.replace(text || "", ~r/[\s\p{Cc}\x{2028}\x{2029}]+/u, " ")
+
   defp cut(text, max) do
-    text = String.replace(text || "", "</message", "&lt;/message")
+    text = tame(text || "")
 
     if String.length(text) > max,
       do: String.slice(text, 0, max) <> " … (cut; the rest is in space_get_messages)",
       else: text
   end
 
-  defp attribute(text), do: (text || "") |> String.replace(~r/["<>\r\n]/, " ")
+  defp attribute(text),
+    do: text |> one_line() |> String.replace(~r/["<>]/, " ") |> String.slice(0, @name_chars)
 
   defp units(text),
     do: text |> :unicode.characters_to_binary(:utf8, {:utf16, :big}) |> byte_size() |> div(2)
