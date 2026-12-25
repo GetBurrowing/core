@@ -15,8 +15,8 @@ import {installReconnectNow} from "../../js/lib/reconnect_now.js"
  *
  * Since 1.8.19 (task 01a2abf4) `conn` is a getter over `connection`, the
  * socket's wrapper around the transport, and connect() does nothing while a
- * connection is there that is not `ended`. abandon() therefore marks the
- * connection ended and sets `connection` to null.
+ * connection is there that is not `ended`. abandon() therefore sets
+ * `connection` to null.
  */
 
 const SOCKET_METHODS = ["connect", "connectionState", "isConnected", "getSession", "replaceTransport", "transportConnect"]
@@ -189,26 +189,32 @@ describe("installReconnectNow against the bundled Socket", () => {
  * One wake, Phoenix's handlers and ours together (task 01a2abf4 stage 2).
  *
  * Since 1.8.19 the client reconnects by itself on `visibilitychange` and on
- * the document's `resume`, beside our three handlers. This case RECORDS how
- * many transports one wake constructs, in every order of the three events
- * fired in one tick, and holds two things: the number is not above what the
- * same wake constructed before the update (Phoenix 1.8.5 with the
- * reconnect_now.js of that time, measured with this harness on 25 Dec 2026;
- * MAIN below), and the socket is connected again within 10 seconds.
+ * the document's `resume`, beside our three handlers. For every order of the
+ * three events fired in one tick, in four states, this holds the bar the
+ * architect set for the update (25 Dec 2026): one wake starts AT MOST TWO
+ * transports, the socket is connected again within 10 seconds, and it ends on
+ * the websocket, never on long-poll.
  *
- * It does NOT hold "exactly one": two in one wake is a known fault that the
- * old client had as well, and its repair belongs to the wake rework, not
- * here. When that lands, lower MAIN to what it measures.
+ * It does NOT hold "exactly one". Two in one wake is a known fault; task
+ * 01a2ab9f (one wake, one reconnect) lowers MOST_PER_WAKE to 1. MEASURED is
+ * the exact count per order today, so any change to it is seen: update the
+ * table when a number moves, and never above the bar. For comparison, Phoenix
+ * 1.8.5 with the reconnect_now.js of that time gave 2 in every order with
+ * the page hidden and 1 in every order with it visible (same harness): the
+ * 2s in the two "visible" rows are new with 1.8.19, whose client acts on
+ * `resume` itself.
  *
  * Phoenix binds its listeners to the `window` it finds when the module is
  * loaded, so this block loads its own copy of the client with a fake one.
  */
 describe("one wake with Phoenix's own handlers beside ours", () => {
-  const MAIN = {
-    "offline 20 s, page hidden": 2,
-    "offline 20 s, page visible": 1,
-    "transport dead without a close, hidden 60 s": 2,
-    "transport dead without a close, visible 2 s": 1,
+  const MOST_PER_WAKE = 2
+  // Transports started per wake, in the order of ORDERS below.
+  const MEASURED = {
+    "offline 20 s, page hidden": [2, 2, 1, 1, 2, 2],
+    "offline 20 s, page visible": [2, 2, 2, 2, 2, 2],
+    "transport dead without a close, hidden 60 s": [2, 2, 1, 1, 2, 2],
+    "transport dead without a close, visible 2 s": [1, 2, 1, 1, 2, 2],
   }
   const ORDERS = [
     ["visibilitychange", "resume", "online"],
@@ -394,17 +400,55 @@ describe("one wake with Phoenix's own handlers beside ours", () => {
     return result
   }
 
-  const cases = Object.keys(MAIN).flatMap((state) => ORDERS.map((order) => [state, order.join(", ")]))
+  const cases = Object.keys(MEASURED).flatMap((state) => ORDERS.map((order, i) => [state, order.join(", "), i]))
 
-  it.each(cases)("%s; %s: not more transports than before the update, connected within 10 s", async (state, order) => {
+  it.each(cases)("%s; %s: at most two transports, connected within 10 s, on the websocket", async (state, order, i) => {
     const r = await wake(state, order.split(", "))
-    // The record: read it with `npx vitest run <this file> --reporter verbose`.
-    console.log(`wake record | ${state} | ${order} | ${r.transports.length} [${r.transports}] | open after ${r.openedAfterMs} ms`)
     expect(r.connected).toBe(true)
     expect(r.openedAfterMs).not.toBe(null)
     expect(r.openedAfterMs).toBeLessThanOrEqual(10_000)
     expect(r.onWebSocket).toBe(true)
     expect(r.transports.length).toBeGreaterThanOrEqual(1)
-    expect(r.transports.length).toBeLessThanOrEqual(MAIN[state])
+    expect(r.transports.length).toBeLessThanOrEqual(MOST_PER_WAKE)
+    // The record: a different number is not a fault by itself, but it must be seen.
+    expect(`${state}; ${order}: ${r.transports.length}`).toBe(`${state}; ${order}: ${MEASURED[state][i]}`)
+  })
+
+  it("a reconnect of the client's own that is waiting when ours connects is dropped (why abandon() does not mark the old connection ended)", async () => {
+    vi.useFakeTimers({now: 1_000_000})
+    win.reset()
+    doc.reset()
+    doc.visibilityState = "visible"
+    net.up = true
+    const s = new WakeSocket("ws://app.test/live", {transport: FakeWS, longPollFallbackMs: 2500})
+    const reconnectNow = installReconnectNow({socket: () => s, win, doc, WebSocketClass: FakeWS})
+    let built = 0
+    const original = s.transportConnect
+    s.transportConnect = function countedTransportConnect(...args) {
+      built += 1
+      return original.apply(this, args)
+    }
+    s.connect()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(s.isConnected()).toBe(true)
+    // The client's heartbeat got no answer: it closes the transport and waits
+    // for the close before it schedules its own reconnect.
+    const old = s.connection
+    s.pendingHeartbeatRef = "unanswered"
+    s.heartbeatTimeout()
+    expect(s.connection).toBe(old)
+    expect(s.isConnected()).toBe(false)
+    // Ours comes in during that wait and drops the old connection unmarked.
+    expect(reconnectNow.attempt("online")).toBe("online")
+    expect(built).toBe(2)
+    expect(old.ended).toBe(false)
+    const ours = s.connection
+    await vi.advanceTimersByTimeAsync(10_000)
+    // The client's waiting reconnect saw that a connect happened meanwhile and did nothing.
+    expect(built).toBe(2)
+    expect(s.connection).toBe(ours)
+    expect(s.isConnected()).toBe(true)
+    reconnectNow.dispose()
+    s.disconnect()
   })
 })
