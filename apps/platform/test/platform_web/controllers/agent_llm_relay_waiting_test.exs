@@ -1252,11 +1252,22 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     assert main_call(route, [message]).status == 200
     settle()
     assert told(space) == []
-    # It was no outage: a later failure begins its minute anew.
-    limit!(:ahead)
+  end
+
+  test "no place is no outage: a failure after it begins its own minute", %{owner: owner} do
+    guard!()
+    route = claude(owner)
+    times!(retry_ms: 300, decide_ms: 60_000, quiet_ms: 60_000)
+    {space, message} = waiting_message!(route.agent)
+    without_a_place(route, [message], 0)
+    Process.sleep(400)
     gateway_answers(own_error(500))
-    {_space, later} = waiting_message!(route.agent)
-    refute stopped?(main_call(route, [later]))
+    refute stopped?(main_call(route, [message]))
+    assert told(space) == []
+    # The minute of the failure itself does end.
+    Process.sleep(400)
+    assert stopped?(main_call(route, [message]))
+    assert told(space) == [message.id]
   end
 
   test "no place, and Claude Code stops by itself: the line comes later", %{owner: owner} do
