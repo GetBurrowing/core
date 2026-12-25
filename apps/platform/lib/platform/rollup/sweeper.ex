@@ -7,7 +7,9 @@ defmodule Platform.Rollup.Sweeper do
   `:parent`, so a never-linked install never runs it.
   """
 
-  use GenServer
+  # A normal end is "not this install's role" (`Supervision.confirm/4`): not started
+  # again, and not counted as a restart.
+  use GenServer, restart: :transient
 
   require Logger
 

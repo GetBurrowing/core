@@ -20,7 +20,9 @@ defmodule Platform.Rollup.Pusher do
   operator and test seam and works with or without the process.
   """
 
-  use GenServer
+  # A normal end is "not this install's role" (`Supervision.confirm/4`): not started
+  # again, and not counted as a restart.
+  use GenServer, restart: :transient
 
   require Logger
 

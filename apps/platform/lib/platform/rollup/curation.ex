@@ -39,7 +39,9 @@ defmodule Platform.Rollup.Curation do
   Nothing from a request or response body, and no token, is logged.
   """
 
-  use GenServer
+  # A normal end is "not this install's role" (`Supervision.confirm/4`): not started
+  # again, and not counted as a restart.
+  use GenServer, restart: :transient
 
   import Ecto.Query
 

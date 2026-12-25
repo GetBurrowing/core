@@ -16,8 +16,10 @@ defmodule Platform.Rollup.Supervision do
   "Couldn't read" is not "no role": with the database away at the start the
   process starts all the same (`start_link/3`), with `role: :unread` in its options.
   Its turns then only ask for the role (`confirm/4`). An install that turns out
-  not to hold it ends the process with `:normal`, and the supervisor's restart
-  answers `:ignore`.
+  not to hold it ends the process with `:normal`. The processes are `:transient`, so
+  the supervisor neither starts them again nor counts them: three restarts within
+  5 s are all it allows. A crash still counts, and `ensure_started/1` can start
+  them later.
 
   Off in the test env (`config :platform, :rollup_supervise_on_link,
   false`): tests start the processes they exercise themselves.
@@ -66,19 +68,19 @@ defmodule Platform.Rollup.Supervision do
     do: BackgroundSweep.turn(module, "role not read", fn -> Link.role!() == role end)
 
   @doc "Start the processes for `role` under the application supervisor if they are not running."
-  @spec ensure_started(:child | :parent | atom()) :: :ok
-  def ensure_started(role) do
+  @spec ensure_started(:child | :parent | atom(), Supervisor.supervisor()) :: :ok
+  def ensure_started(role, supervisor \\ @supervisor) do
     if Application.get_env(:platform, :rollup_supervise_on_link, true) do
-      Enum.each(modules_for(role), &start/1)
+      Enum.each(modules_for(role), &start(&1, supervisor))
     end
 
     :ok
   end
 
-  defp start(module) do
-    with pid when is_pid(pid) <- Process.whereis(@supervisor),
+  defp start(module, supervisor) do
+    with pid when is_pid(pid) <- GenServer.whereis(supervisor),
          nil <- Process.whereis(module) do
-      _ = Supervisor.restart_child(@supervisor, module)
+      _ = Supervisor.restart_child(supervisor, module)
     end
 
     :ok

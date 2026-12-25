@@ -137,8 +137,14 @@ defmodule Platform.DatabaseFaults do
     Map.merge(collected(pid, seen), %{pid: pid, state: state})
   end
 
-  # Answers the worker's own state.
-  defp use_repo!(pid, repo) do
+  @doc "A `Platform.Repo` instance nobody can reach, for `use_repo!/2`."
+  def away_repo! do
+    {repo, _meanwhile} = fault!(:refused)
+    repo
+  end
+
+  @doc "`pid`, a GenServer or a supervisor, uses `repo` from now on. Answers its state."
+  def use_repo!(pid, repo) do
     :sys.replace_state(pid, fn state ->
       Repo.put_dynamic_repo(repo)
       state

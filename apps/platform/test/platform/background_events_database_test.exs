@@ -30,6 +30,7 @@ defmodule Platform.BackgroundEventsDatabaseTest do
 
   @moduletag :capture_log
   @again 30_000
+  @quiet [first_push_ms: 60_000, first_sweep_ms: 60_000, first_curate_ms: 60_000]
 
   defmodule Memory do
     @behaviour Platform.Memory.Provider
@@ -419,14 +420,74 @@ defmodule Platform.BackgroundEventsDatabaseTest do
     end
   end
 
+  # Mutant: `restart: :permanent` for the three -> red.
+  test "the rollup's processes that end because it isn't theirs don't count as restarts" do
+    env!(:rollup_supervise_on_link, true)
+    # The limits of `Platform.Supervisor`, the defaults: a fourth restart within 5 s
+    # ends it.
+    children = [%{id: :crashes, start: {Agent, :start_link, [fn -> :ok end]}}]
+
+    supervisor =
+      start_supervised!(%{
+        id: :parent,
+        type: :supervisor,
+        start: {Supervisor, :start_link, [children, [strategy: :one_for_one]]}
+      })
+
+    Link.reset_cache()
+    use_repo!(supervisor, away_repo!())
+
+    started =
+      for {module, _role, message} <- rollup() do
+        {:ok, pid} = Supervisor.start_child(supervisor, {module, @quiet})
+        assert :sys.get_state(pid).role == :unread
+        {module, pid, message}
+      end
+
+    use_repo!(supervisor, Repo)
+
+    for {module, pid, message} <- started do
+      ref = Process.monitor(pid)
+      send(pid, message)
+      assert_receive {:DOWN, ^ref, _, _, :normal}, 5_000
+      assert running(supervisor, module) == :undefined
+    end
+
+    # A crash is still a restart, and only that one was counted.
+    crashed = running(supervisor, :crashes)
+    Process.exit(crashed, :kill)
+    assert_eventually(fn -> running(supervisor, :crashes) not in [crashed, :restarting] end)
+    assert Process.alive?(supervisor)
+
+    {:ok, _} = Link.apply_link(%{"rollup" => %{"role" => "parent", "status" => "unlinked"}})
+    Link.reset_cache()
+    Platform.Rollup.Supervision.ensure_started(:parent, supervisor)
+    assert is_pid(running(supervisor, Sweeper))
+    assert is_pid(running(supervisor, Curation))
+    assert running(supervisor, Pusher) == :undefined
+
+    # A crash of one of the three is started again, as ever.
+    sweeper = running(supervisor, Sweeper)
+    Process.exit(sweeper, :kill)
+
+    assert_eventually(fn ->
+      pid = running(supervisor, Sweeper)
+      is_pid(pid) and pid != sweeper
+    end)
+  end
+
+  defp running(supervisor, id) do
+    {^id, pid, _, _} = supervisor |> Supervisor.which_children() |> List.keyfind(id, 0)
+    pid
+  end
+
   defp rollup,
     do: [{Pusher, :child, :push}, {Sweeper, :parent, :sweep}, {Curation, :parent, :curate}]
 
   defp start_rollup!(module, fault) do
     Link.reset_cache()
     name = :"away_#{System.unique_integer([:positive])}"
-    quiet = [first_push_ms: 60_000, first_sweep_ms: 60_000, first_curate_ms: 60_000]
-    started = with_fault!(fault, fn -> module.start_link([name: name] ++ quiet) end)
+    started = with_fault!(fault, fn -> module.start_link([name: name] ++ @quiet) end)
 
     with {:ok, pid} <- started do
       Process.unlink(pid)
