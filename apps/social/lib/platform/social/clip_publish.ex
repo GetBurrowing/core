@@ -66,6 +66,7 @@ defmodule Platform.Social.ClipPublish do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Platform.BackgroundSweep
   alias Platform.Repo
   alias Platform.Social.{Account, Clip, Post, Profile, Publishing}
 
@@ -199,16 +200,17 @@ defmodule Platform.Social.ClipPublish do
 
   @impl true
   def handle_continue(:boot_sweep, state) do
-    now = DateTime.utc_now()
-    sweep(now)
-    {:noreply, rearm(state, now)}
+    {:noreply, sweep_and_rearm(state, DateTime.utc_now())}
   end
 
   @impl true
   def handle_call({:sweep_now, now}, _from, state) do
     now = now || DateTime.utc_now()
-    results = sweep(now)
-    {:reply, results, rearm(state, latest(now, DateTime.utc_now()))}
+
+    case BackgroundSweep.turn(__MODULE__, fn -> sweep(now) end) do
+      {:ok, results} -> {:reply, results, rearm(state, latest(now, DateTime.utc_now()))}
+      :database_away -> {:reply, [], state}
+    end
   end
 
   @impl true
@@ -218,20 +220,26 @@ defmodule Platform.Social.ClipPublish do
   def handle_info({:window_closed, publish_after}, state) do
     # Never earlier than the window this timer was armed for.
     now = latest(DateTime.utc_now(), publish_after)
-    results = sweep(now)
-    # Re-arm first, then notify: a notified caller finds the server idle.
-    state = rearm(%{state | armed: nil}, now)
-    notify(state, results)
-    {:noreply, state}
+    {:noreply, sweep_and_rearm(%{state | armed: nil}, now)}
   end
 
   def handle_info(:sweep, state) do
-    now = DateTime.utc_now()
-    results = sweep(now)
     schedule_sweep(state)
-    state = rearm(state, now)
-    notify(state, results)
-    {:noreply, state}
+    {:noreply, sweep_and_rearm(state, DateTime.utc_now())}
+  end
+
+  # With the database away nothing is armed; the regular sweep finds every window
+  # that closed meanwhile.
+  defp sweep_and_rearm(state, now) do
+    case BackgroundSweep.turn(__MODULE__, fn -> {sweep(now), rearm(state, now)} end) do
+      {:ok, {results, state}} ->
+        # Re-armed first, then notified: a notified caller finds the server idle.
+        notify(state, results)
+        state
+
+      :database_away ->
+        state
+    end
   end
 
   # Keeps ONE timer, for the earliest window: a later window than the one
@@ -260,6 +268,7 @@ defmodule Platform.Social.ClipPublish do
     arm(state, next_due(now))
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
       Logger.warning("[Social.ClipPublish] re-arm failed: #{Exception.message(error)}")
       state
   end
@@ -277,6 +286,7 @@ defmodule Platform.Social.ClipPublish do
     end
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
       Logger.warning("[Social.ClipPublish] sweep failed: #{Exception.message(error)}")
       []
   end
@@ -286,6 +296,8 @@ defmodule Platform.Social.ClipPublish do
     result
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+
       Logger.warning(
         "[Social.ClipPublish] post #{post_id} publish raised: #{Exception.message(error)}"
       )

@@ -24,6 +24,7 @@ defmodule Platform.Rollup.Pusher do
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Rollup.{Feed, Ledger, Link}
 
   @default_push_ms 15 * 60 * 1000
@@ -55,7 +56,7 @@ defmodule Platform.Rollup.Pusher do
   """
   @spec push_now(keyword()) :: outcome()
   def push_now(opts \\ []) do
-    case Link.state() do
+    case Link.state!() do
       {:child, %{"status" => "linked", "hq" => %{"feed_url" => url}}} when is_binary(url) ->
         case Link.child_feed_token() do
           token when is_binary(token) -> push(url, token, opts)
@@ -86,8 +87,11 @@ defmodule Platform.Rollup.Pusher do
 
   @impl GenServer
   def handle_info(:push, state) do
-    _ = safe_push()
-    _ = safe_purge()
+    BackgroundSweep.turn(__MODULE__, fn ->
+      _ = safe_push()
+      safe_purge()
+    end)
+
     schedule(state.interval)
     {:noreply, state}
   end
@@ -164,6 +168,7 @@ defmodule Platform.Rollup.Pusher do
     push_now()
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
       Logger.warning("[rollup] push_failed #{inspect(error.__struct__)}")
       :error
   end
@@ -171,7 +176,9 @@ defmodule Platform.Rollup.Pusher do
   defp safe_purge do
     Ledger.purge()
   rescue
-    _ -> 0
+    error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+      0
   end
 
   defp schedule(ms), do: Process.send_after(self(), :push, ms)
