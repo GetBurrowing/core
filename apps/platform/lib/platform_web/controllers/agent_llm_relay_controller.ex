@@ -90,6 +90,26 @@ defmodule PlatformWeb.AgentLlmRelayController do
   turn and the tag is lost, that message is not matched. It falls to the
   no-reply watchdog.
 
+  ## A conversation that is too large (task 01a2adac)
+
+  An agent sends its whole history with every call, so a call refused for its
+  size comes back larger, and the agent falls silent for good, unless the answer
+  makes it shorten its history. The gateway gives that answer: its limit (25 MB)
+  is below this relay's `@max_body`, which only has to let such a call through.
+
+  Above `@max_body` Codex gets the same answer from here: HTTP 200 and a
+  `response.failed` with the code `context_length_exceeded`. The turn ends, and
+  Codex shortens the thread before the next one. It ignores that code in an HTTP
+  error, and tries a 413 six times. Its request to shorten carries the whole
+  thread too and Codex drops nothing from it by itself, so a thread that gets
+  past `@max_body` in one step does not come back. Claude Code gets a 413.
+
+  Memory: such a call is held here about three times over, and an install can have
+  4 GB for everything. So a body above `@large` waits for the one that is on its
+  way, half a minute or so, before its first byte is read (`one_large/4`). Then the
+  answer is that the service is overloaded, which both engines try again by
+  themselves. A body whose length nobody said may not grow beyond `@large`.
+
   ## Failed calls on the Claude route (task 01a29c1b)
 
   Anything else that goes wrong: the gateway cannot be reached, it answers
@@ -183,7 +203,9 @@ defmodule PlatformWeb.AgentLlmRelayController do
   alias Platform.Hosting.{AgentGuard, AgentUsage, UsageNotices}
   alias Platform.Hosting.AgentUsage.{Gateway, RelayKey}
 
-  @max_body 32 * 1024 * 1024
+  # Above the gateway's own limit, see "A conversation that is too large".
+  @max_body 60 * 1024 * 1024
+  @large 25 * 1024 * 1024
   @max_tap 1024 * 1024
   @timeout_ms 600_000
   @anthropic_version "2023-06-01"
@@ -279,11 +301,57 @@ defmodule PlatformWeb.AgentLlmRelayController do
     with :ok <- not_paused(agent),
          :ok <- available(),
          {:ok, call} <- admit(agent) do
-      relay_admitted(conn, agent, call, path, kind)
+      one_large(conn, call, :anthropic, fn -> relay_admitted(conn, agent, call, path, kind) end)
     else
       {:waiting, code} -> refuse_waiting(conn, agent, code, :anthropic)
       {:refuse, code} -> refuse(conn, agent, code)
     end
+  end
+
+  # One large body at a time, see the moduledoc. The lock goes with its process.
+  defp one_large(conn, call, dialect, fun) do
+    if (content_length(conn) || 0) <= @large do
+      fun.()
+    else
+      tries = Application.get_env(:platform, :agent_llm_relay_large_tries, 12)
+
+      case :global.trans({{__MODULE__, :large}, self()}, fun, [node()], tries) do
+        :aborted ->
+          AgentGuard.failed(call)
+          Logger.warning("[agent_llm_relay] another large request is on its way")
+          conn |> drop_body(@max_body) |> overloaded(dialect)
+
+        conn ->
+          # The web server keeps this process for the connection's next request.
+          :erlang.garbage_collect()
+          conn
+      end
+    end
+  end
+
+  defp content_length(conn) do
+    with value when is_binary(value) <- header(conn, "content-length"),
+         {length, ""} <- Integer.parse(value),
+         do: length,
+         else: (_ -> nil)
+  end
+
+  # An engine sends all of its body before it reads the answer. Nothing is kept.
+  defp drop_body(conn, left) do
+    case left > 0 and Plug.Conn.read_body(conn, length: 1_000_000) do
+      {:more, chunk, conn} -> drop_body(conn, left - byte_size(chunk))
+      {:ok, _chunk, conn} -> conn
+      _ -> conn
+    end
+  end
+
+  defp overloaded(conn, dialect) do
+    conn = put_resp_header(conn, "retry-after", "10")
+    message = "The model service is overloaded. Try again."
+
+    if dialect == :anthropic,
+      do: anthropic_error(conn, 529, "overloaded_error", message),
+      else: openai_error(conn, 503, "server_error", "overloaded", message)
   end
 
   # From here on the call has its place in the guard's count, and every end
@@ -307,7 +375,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   defp relay_not_sent(conn, agent, {:refuse, code}), do: refuse(conn, agent, code)
 
   defp relay_not_sent(_conn, _agent, {:error, :too_large, conn}),
-    do: anthropic_error(conn, 413, "request_too_large", "Request body is too large.")
+    do: too_large(conn, :anthropic)
 
   defp relay_not_sent(_conn, _agent, {:error, :read_failed, conn}),
     do: anthropic_error(conn, 400, "invalid_request_error", "Request body is unreadable.")
@@ -322,7 +390,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
          :ok <- not_paused(agent),
          :ok <- available(),
          {:ok, call} <- admit(agent) do
-      responses_admitted(conn, agent, call)
+      one_large(conn, call, :openai, fn -> responses_admitted(conn, agent, call) end)
     else
       {:waiting, code} ->
         refuse_waiting(conn, agent, code, :openai)
@@ -366,15 +434,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
     )
   end
 
-  defp responses_not_sent(_conn, _agent, {:error, :too_large, conn}) do
-    openai_error(
-      conn,
-      413,
-      "invalid_request_error",
-      "request_too_large",
-      "Request body is too large."
-    )
-  end
+  defp responses_not_sent(_conn, _agent, {:error, :too_large, conn}),
+    do: too_large(conn, :openai)
 
   defp responses_not_sent(_conn, _agent, {:error, :read_failed, conn}) do
     openai_error(
@@ -394,6 +455,24 @@ defmodule PlatformWeb.AgentLlmRelayController do
       "invalid_json",
       "Request body must be a JSON object."
     )
+  end
+
+  # See the moduledoc, "A conversation that is too large".
+  defp too_large(conn, :anthropic),
+    do: anthropic_error(conn, 413, "request_too_large", "Request body is too large.")
+
+  defp too_large(conn, :openai) do
+    id = "resp_refused_" <> Ecto.UUID.generate()
+    created = %{"id" => id, "object" => "response", "status" => "in_progress", "output" => []}
+
+    error = %{
+      "code" => "context_length_exceeded",
+      "message" => "This conversation is too large for one request."
+    }
+
+    failed = Map.merge(created, %{"status" => "failed", "error" => error})
+
+    send_events(conn, [{"response.created", created}, {"response.failed", failed}])
   end
 
   defp codex(agent) do
@@ -517,9 +596,14 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
     created = %{response | "status" => "in_progress", "usage" => nil}
 
+    send_events(conn, [{"response.created", created}, {"response.completed", response}])
+  end
+
+  defp send_events(conn, events) do
     body =
-      sse("response.created", %{"type" => "response.created", "response" => created}) <>
-        sse("response.completed", %{"type" => "response.completed", "response" => response})
+      Enum.map_join(events, fn {type, response} ->
+        sse(type, %{"type" => type, "response" => response})
+      end)
 
     conn
     |> put_resp_content_type("text/event-stream", nil)
@@ -1077,19 +1161,21 @@ defmodule PlatformWeb.AgentLlmRelayController do
   end
 
   defp continue(conn, acc) do
-    if IO.iodata_length(acc) > @max_body,
+    if IO.iodata_length(acc) > max_body(conn),
       do: {:error, :too_large, conn},
       else: read_all(conn, acc)
   end
 
   defp finish(conn, acc) do
-    if IO.iodata_length(acc) > @max_body do
+    if IO.iodata_length(acc) > max_body(conn) do
       {:error, :too_large, conn}
     else
       raw = IO.iodata_to_binary(acc)
       {:ok, raw, note_carried(conn, raw)}
     end
   end
+
+  defp max_body(conn), do: if(content_length(conn), do: @max_body, else: @large)
 
   # Remember which chat messages this call carries, for `refuse/5`, and that
   # the model has now been given them.
@@ -1108,7 +1194,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # so the opening quote may be escaped, at any depth. Whitespace must come
   # before the name, which leaves out `in_reply_to_message_id=`; a JSON field
   # `"message_id": ...` in a tool result has no `=`. A plain search with each
-  # id copied out: the body can be 32 MB, and must be neither scanned with a
+  # id copied out: the body can be 60 MB, and must be neither scanned with a
   # regex nor kept alive by a sub-binary.
   defp carried_message_ids(raw) do
     for {at, length} <- :binary.matches(raw, @id_attribute),

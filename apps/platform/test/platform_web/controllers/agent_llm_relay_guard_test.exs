@@ -319,6 +319,41 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
     end
   end
 
+  # Task 01a2adac. Mutants: no lock; a lock that outlives its call; the body read first.
+  test "one large request at a time: the next is told to try again, and reads nothing", %{
+    owner: owner
+  } do
+    Application.put_env(:platform, :agent_llm_relay_large_tries, 0)
+    on_exit(fn -> Application.delete_env(:platform, :agent_llm_relay_large_tries) end)
+    # Not `self()`: that is the caller here, who may take its own lock again.
+    lock = {{@relay, :large}, :another_call}
+    gateway_works()
+
+    for route <- routes(owner) do
+      # Said to be large: the length decides, before a byte is read.
+      large = fn ->
+        route
+        |> authorized()
+        |> put_req_header("content-length", "#{26 * 1024 * 1024}")
+        |> post(path(route.name), "[]")
+      end
+
+      assert :global.set_lock(lock, [node()], 0)
+      conn = large.()
+      assert conn.status == if(route.name == :responses, do: 503, else: 529)
+      assert get_resp_header(conn, "retry-after") == ["10"]
+      assert get_resp_header(conn, "x-should-retry") == []
+      assert {gateway_calls(), guard_count(route.agent)} == {0, 0}
+      # Any other call goes on.
+      assert call(route).status == 200
+      assert gateway_calls() == 1
+
+      :global.del_lock(lock, [node()])
+      # Read now, and refused for what it is; twice, so the lock was given back.
+      for _ <- 1..2, do: assert(large.().status == 400)
+    end
+  end
+
   test "core's own answers after the guard are free: nothing was sent", %{owner: owner} do
     gateway_works()
 
@@ -330,7 +365,10 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
       end
 
       free.(post_raw(route, "[]"), 400)
-      free.(post_raw(route, String.duplicate("x", 33 * 1024 * 1024)), 413)
+
+      # Codex is told in a stream, see the relay's "A conversation that is too large".
+      too_large = if route.name == :responses, do: 200, else: 413
+      free.(post_raw(route, String.duplicate("x", 61 * 1024 * 1024)), too_large)
 
       free.(call_unreadable(route), 400)
 
