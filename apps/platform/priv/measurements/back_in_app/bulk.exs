@@ -499,13 +499,13 @@ defmodule BackInAppBulkSeed do
       kinds = Map.new(spaces)
 
       # Invented time: the bulk's messages spread evenly over @days, ending
-      # where the first bulk space row was written. A resumed run continues
-      # at the position the earlier runs stopped at.
+      # about a day before the structure was built (an hour after the newest
+      # bulk space row's own invented time). The end is read back from those
+      # rows, so a resumed run continues where the earlier runs stopped.
       t1 =
         Repo.one(from(s in Space, where: s.description == ^@marker, select: max(s.updated_at)))
         |> DateTime.to_unix(:millisecond)
 
-      # A fixed end keeps a resumed run after the earlier ones.
       t1 = t1 + 3_600_000
       t0 = t1 - @days * 86_400_000
       step = max(div(t1 - t0, max(quota_total, 1)), 1)
