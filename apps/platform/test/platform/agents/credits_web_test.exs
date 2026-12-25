@@ -19,11 +19,18 @@ defmodule Platform.Agents.CreditsWebTest do
       red;
     * leave the connection's text out (m7) -> "tells an agent on credits" goes
       red;
-    * send it to every agent (m8) -> the same test goes red.
+    * send it to every agent (m8) -> the same test goes red;
+    * store the rule with the disk copy (m9) -> "the rule is not stored" and
+      "the screen" go red;
+    * ignore the stored copy (m10) -> "a rule the owner had stored" goes red;
+    * ignore the disk copy (m11) -> "a rule the owner adds while saving" goes
+      red;
+    * leave what was sent in the editor (m12) -> "the screen" goes red.
   """
   use Platform.DataCase, async: false
 
   import Phoenix.ConnTest
+  import Phoenix.LiveViewTest
   import Plug.Conn, only: [put_req_header: 3]
 
   import Platform.AgentUsageFixtures,
@@ -31,7 +38,9 @@ defmodule Platform.Agents.CreditsWebTest do
 
   alias Platform.AgentHost
   alias Platform.AgentHost.FakeHost
-  alias Platform.Agents.{AgentRuntime, CreditsWeb, MemoryContext, NativeAgents}
+  alias Platform.Agents.{AgentRuntime, ConfigFiles, CreditsWeb, MemoryContext, NativeAgents}
+  alias Platform.Agents.ConfigFiles.Backend.WorkspaceStore
+  alias Platform.FakeAgentHost
 
   @endpoint PlatformWeb.Endpoint
   @settings ".claude/settings.json"
@@ -153,6 +162,99 @@ defmodule Platform.Agents.CreditsWebTest do
     end
   end
 
+  # The agent changed its settings file, so the disk holds its change and core's
+  # rule. The owner compares and saves that copy, then moves to an own login.
+  describe "saving the copy from the disk" do
+    setup do
+      %{owner: Platform.TenancyFixtures.root_admin!()}
+    end
+
+    test "the rule is not stored, stays while on credits, and search is back on an own login",
+         %{owner: owner} do
+      {agent, _} = metered_agent!(owner, "Ada")
+      disk = with_hook(started(agent)[@settings])
+      assert disk =~ "WebSearch"
+      changed_on_disk!(agent, disk)
+
+      assert {:ok, %{content: shown, sha256: sha}} =
+               ConfigFiles.read_disk(owner, agent, @settings)
+
+      assert {:ok, _} = ConfigFiles.write(owner, agent, @settings, shown, sha)
+
+      assert Jason.decode!(stored(agent, @settings).content) == %{"disableWorkflows" => true}
+      assert NativeAgents.force_keys(agent) == [@settings]
+
+      assert Jason.decode!(started(agent)[@settings]) == %{
+               "disableWorkflows" => true,
+               "permissions" => %{"deny" => ["WebSearch"]}
+             }
+
+      agent = leave_credits!(agent)
+      assert Jason.decode!(started(agent)[@settings]) == %{"disableWorkflows" => true}
+    end
+
+    test "only core's rule goes: the owner's other rules stay", %{owner: owner} do
+      {agent, _} = metered_agent!(owner, "Ada")
+      save!(agent, @settings, ~s({"permissions": {"deny": ["Edit"], "allow": ["Read"]}}))
+      saved = save_from_disk!(owner, agent, with_hook(started(agent)[@settings]))
+
+      assert saved["permissions"] == %{"deny" => ["Edit"], "allow" => ["Read"]}
+    end
+
+    test "a rule the owner had stored stays, on an own login too", %{owner: owner} do
+      {agent, _} = metered_agent!(owner, "Ada")
+      save!(agent, @settings, ~s({"permissions": {"deny": ["WebSearch"]}}))
+      saved = save_from_disk!(owner, agent, with_hook(started(agent)[@settings]))
+      assert saved["permissions"] == %{"deny" => ["WebSearch"]}
+
+      agent = leave_credits!(agent)
+      assert started(agent)[@settings] =~ "WebSearch"
+    end
+
+    test "a rule the owner adds while saving stays", %{owner: owner} do
+      {agent, _} = metered_agent!(owner, "Ada")
+      disk = ~s({"disableWorkflows": true})
+      content = ~s({"disableWorkflows": true, "permissions": {"deny": ["WebSearch"]}})
+      saved = save_from_disk!(owner, agent, disk, content)
+      assert saved["permissions"] == %{"deny" => ["WebSearch"]}
+    end
+
+    # The next save starts from what the editor holds, so the rule can't be left in it.
+    test "the screen shows what was stored", %{owner: owner} do
+      {agent, _} = metered_agent!(owner, "Ada")
+      disk = with_hook(started(agent)[@settings])
+      changed_on_disk!(agent, disk)
+
+      {:ok, view, _} =
+        build_conn()
+        |> init_test_session(current_user_id: owner.id)
+        |> live("/control/#{agent.slug}/config")
+
+      view |> element("#section-settings") |> render_click()
+      view |> element("#config-toggle-raw") |> render_click()
+
+      submit = fn content ->
+        view |> form("#config-file-form", file: %{content: content}) |> render_submit()
+      end
+
+      submit.(~s({"model": "mine"}))
+      view |> element("#config-compare") |> render_click()
+      view |> element("#config-take-theirs") |> render_click()
+      html = submit.(String.replace(disk, "{", ~s({"model": "mine",), global: false))
+
+      [editor] =
+        html |> LazyHTML.from_fragment() |> LazyHTML.query("#config-file-form") |> Enum.to_list()
+
+      assert LazyHTML.text(editor) =~ "disableWorkflows"
+      refute LazyHTML.text(editor) =~ "WebSearch"
+
+      assert Jason.decode!(stored(agent, @settings).content) == %{
+               "model" => "mine",
+               "disableWorkflows" => true
+             }
+    end
+  end
+
   # The agent may have changed its own instructions file, which the host then
   # leaves alone. This text arrives all the same.
   describe "the connection to Burrow's tools" do
@@ -218,6 +320,35 @@ defmodule Platform.Agents.CreditsWebTest do
       refute files["CLAUDE.md"] =~ @no_search
       assert files[@settings] == "{}"
     end
+  end
+
+  # The agent's own change to its settings file.
+  defp with_hook(content),
+    do: content |> Jason.decode!() |> Map.put("disableWorkflows", true) |> Jason.encode!()
+
+  # A host whose copy of the settings file is `disk`, reported as changed.
+  defp changed_on_disk!(agent, disk) do
+    root = Path.join(System.tmp_dir!(), "credits-web-#{System.unique_integer([:positive])}")
+    path = Path.join([root, agent.id, @settings])
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, disk)
+    on_exit(fn -> File.rm_rf(root) end)
+
+    host = start_supervised!({FakeAgentHost, root: root})
+
+    :ok =
+      FakeAgentHost.report(host, agent.id, "running", %{
+        "files_applied" => %{@settings => stored(agent, @settings).version},
+        "files_drifted" => [@settings]
+      })
+  end
+
+  # The owner saves `content` on top of the `disk` copy they were shown.
+  defp save_from_disk!(owner, agent, disk, content \\ nil) do
+    changed_on_disk!(agent, disk)
+    sha = WorkspaceStore.sha256(disk)
+    {:ok, _} = ConfigFiles.write(owner, agent, @settings, content || disk, sha)
+    Jason.decode!(stored(agent, @settings).content)
   end
 
   # MCP `initialize` through the endpoint, as this runtime.
