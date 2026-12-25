@@ -8,8 +8,8 @@ defmodule Platform.Rollup.Supervision do
   `start_link/1` returns `:ignore` unless this install holds that role, so
   a never-linked install runs neither. When `Platform.Hosting.CloudLink`
   applies a child or parent answer to an install that booted unlinked,
-  `ensure_started/1` asks the application supervisor to start the matching
-  child, so linking does not wait for a restart.
+  `ensure_started/1` asks the matching child's keeper
+  (`Platform.BackgroundWorkers.restart_child/2`) to start it, so linking does not wait for a restart.
 
   ## Started without knowing the role
 
@@ -17,15 +17,14 @@ defmodule Platform.Rollup.Supervision do
   process starts all the same (`start_link/3`), with `role: :unread` in its options.
   Its turns then only ask for the role (`confirm/4`). An install that turns out
   not to hold it ends the process with `:normal`. The processes are `:transient`, so
-  the supervisor neither starts them again nor counts them: three restarts within
-  5 s are all it allows. A crash still counts, and `ensure_started/1` can start
+  the supervisor neither starts them again nor counts them. A crash still counts, and `ensure_started/1` can start
   them later.
 
   Off in the test env (`config :platform, :rollup_supervise_on_link,
   false`): tests start the processes they exercise themselves.
   """
 
-  alias Platform.BackgroundSweep
+  alias Platform.{BackgroundSweep, BackgroundWorkers}
   alias Platform.Rollup.Link
 
   @supervisor Platform.Supervisor
@@ -80,7 +79,7 @@ defmodule Platform.Rollup.Supervision do
   defp start(module, supervisor) do
     with pid when is_pid(pid) <- GenServer.whereis(supervisor),
          nil <- Process.whereis(module) do
-      _ = Supervisor.restart_child(supervisor, module)
+      _ = BackgroundWorkers.restart_child(module, supervisor)
     end
 
     :ok

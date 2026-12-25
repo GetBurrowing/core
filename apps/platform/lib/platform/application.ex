@@ -63,7 +63,9 @@ defmodule Platform.Application do
     # receiver. See Platform.Role.Relay.
     if role == :web, do: Platform.Role.Relay.attach()
 
-    children = children(role, &boot_flag/3)
+    # Last, so that `children/2` stays a flat list in its order: each background
+    # worker gets a keeper in its place (task 01a2aa81). See Platform.BackgroundWorkers.
+    children = role |> children(&boot_flag/3) |> Platform.BackgroundWorkers.keep()
 
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options

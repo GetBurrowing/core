@@ -606,6 +606,25 @@ defmodule Platform.Orchestration.TaskRouterDatabaseTest do
       end
     end
 
+    # Mutants: it isn't sent again, it begins a second row of ticks -> red.
+    test "reconciles after the outage when the routers' supervisor started again in it" do
+      pid = watcher!()
+      # Off in the test config, and then a second row couldn't be seen here.
+      Application.put_env(:platform, :task_router_watcher_reconcile, true)
+      on_exit(fn -> Application.put_env(:platform, :task_router_watcher_reconcile, false) end)
+
+      for fault <- faults() do
+        turn = turn!(pid, :routers_gone, fault)
+        assert turn.down == nil
+        assert turn.timers == [{:routers_gone, @again}]
+        assert one_line!(turn, TaskRouterWatcher)
+      end
+
+      turn = turn!(pid, :routers_gone)
+      assert turn.timers == []
+      assert turn.queries > 0
+    end
+
     # Mutant: it isn't sent again -> red.
     test "dispatches to a runtime that reconnected after the outage" do
       pid = watcher!()

@@ -16,6 +16,16 @@ defmodule Platform.Goals.WorkersDatabaseTest do
     assert Platform.Goals.Application.background_ids() == [Scheduler]
   end
 
+  test "core says where it hangs, without naming it" do
+    places = Platform.BackgroundWorkers.places([:goals])
+
+    running =
+      for {id, _, _, _} <- Supervisor.which_children(Platform.Goals.Application.Supervisor),
+          do: id
+
+    assert for({:goals, id, "its module's own" <> _} <- places, do: id) == running
+  end
+
   for fault <- [:refused, :shut_down, :pool_gone] do
     test "the clock's scheduler outlives #{fault}" do
       enable_goals!()

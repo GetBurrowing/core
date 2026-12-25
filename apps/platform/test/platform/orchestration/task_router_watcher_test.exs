@@ -709,6 +709,45 @@ defmodule Platform.Orchestration.TaskRouterWatcherTest do
 
   # ── Reconciliation ─────────────────────────────────────────────────────
 
+  describe "when the routers' supervisor starts again" do
+    # Mutants: it says nothing to the watcher, the watcher reconciles with routers that
+    # are gone -> red.
+    test "every router is back at once, not at the next tick", %{task: task} do
+      {agent, _runtime} = create_linked_agent_runtime()
+
+      {:ok, task} =
+        Tasks.update_task(task, %{
+          status: "in_progress",
+          assignee_type: "agent",
+          assignee_id: agent.id
+        })
+
+      TaskRouterWatcher.sync()
+      assert [{router, _}] = Registry.lookup(Platform.Orchestration.Registry, task.id)
+      supervisor = Process.whereis(TaskRouterSupervisor)
+
+      # The registry hears of a router's end only after the watcher has looked.
+      partition = Process.whereis(Module.concat(Platform.Orchestration.Registry, PIDPartition0))
+      :sys.suspend(partition)
+
+      try do
+        Process.exit(supervisor, :kill)
+
+        assert_eventually(fn ->
+          case Registry.lookup(Platform.Orchestration.Registry, task.id) do
+            [{pid, _}] -> pid != router
+            [] -> false
+          end
+        end)
+      after
+        :sys.resume(partition)
+      end
+
+      assert Process.whereis(TaskRouterSupervisor) != supervisor
+      assert Process.alive?(Process.whereis(TaskRouterWatcher))
+    end
+  end
+
   describe "reconciliation" do
     test "reconcile message is handled without crashing the watcher" do
       watcher_pid = Process.whereis(TaskRouterWatcher)

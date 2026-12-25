@@ -22,7 +22,8 @@ defmodule Platform.InstructionPacks.Poller do
 
   The first poll is delayed and every timed poll is rescued
   (`Platform.BackgroundSweep`), so a database stall backs the poller off
-  instead of crash-looping it through `Platform.Supervisor`'s restart budget.
+  instead of ending it again and again until its keeper
+  (`Platform.BackgroundWorkers`) lets it rest.
   """
   def start_link(options),
     do: GenServer.start_link(__MODULE__, options, name: Keyword.get(options, :name, __MODULE__))

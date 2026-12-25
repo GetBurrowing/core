@@ -168,17 +168,17 @@ defmodule Platform.Orchestration.TaskRouterWatcher do
   # supervisor RESTART of this globally-supervised singleton must not be
   # able to cascade into a suite-killing failure in test env.
   #
-  # The watcher and Platform.Repo are sibling children of Platform.Supervisor
-  # (:one_for_one). When the watcher crashes for any reason and the
+  # When the watcher crashes for any reason and the
   # supervisor restarts it, `init/1` runs `list_should_run_tasks/0` — a Repo
   # query. The restarted process is NOT in any DataCase sandbox allow-list
   # (the test that would allow it isn't driving the restart), so the query
   # raises DBConnection.OwnershipError, or exits `:noproc` if a shared-mode
   # connection was already torn down. Unguarded, that crashes the restart,
-  # the supervisor retries immediately, and 3 failed restarts in <5ms trip
-  # Platform.Supervisor's max restart intensity — terminating the supervisor
-  # and taking sibling Platform.Repo down with it, cascading "could not
-  # lookup Ecto repo Platform.Repo" across every subsequent DataCase setup.
+  # the supervisor retries immediately, and the failed restarts used to end
+  # Platform.Supervisor and its child Platform.Repo with it, cascading "could not
+  # lookup Ecto repo Platform.Repo" across every subsequent DataCase setup. Since
+  # task 01a2aa81 the watcher has a keeper (`Platform.BackgroundWorkers`), so that
+  # only the watcher itself would rest, for 30 s.
   # See notes/2026-07-06-datacase-cascade-rootcause.md for the sibling shape.
   #
   # `DBConnection.OwnershipError` is a sandbox-only error class — production
@@ -281,6 +281,23 @@ defmodule Platform.Orchestration.TaskRouterWatcher do
     # sweeps anything: a list that couldn't be read is not an empty list.
     BackgroundSweep.turn(__MODULE__, &reconcile_and_sweep/0)
     schedule_reconcile()
+    {:noreply, state}
+  end
+
+  # From `TaskRouterSupervisor`, when it started again: at once, and not at the next
+  # tick, which keeps its own time.
+  def handle_info(:routers_gone, state) do
+    # The routers of a supervisor that was killed outlive it for a moment, and would
+    # look as if they ran.
+    if TaskRouterSupervisor.orphans?() do
+      Process.send_after(self(), :routers_gone, 50)
+    else
+      case BackgroundSweep.turn(__MODULE__, "routers still gone", &reconcile_and_sweep/0) do
+        {:ok, _} -> :ok
+        :database_away -> Process.send_after(self(), :routers_gone, BackgroundSweep.again_ms())
+      end
+    end
+
     {:noreply, state}
   end
 
@@ -1481,8 +1498,7 @@ defmodule Platform.Orchestration.TaskRouterWatcher do
   end
 
   defp running_task_ids do
-    Platform.Orchestration.Registry
-    |> Registry.select([{{:"$1", :_, :_}, [], [:"$1"]}])
+    for {task_id, _pid} <- TaskRouterSupervisor.registered(), do: task_id
   end
 
   defp schedule_reconcile(delay \\ @reconcile_interval_ms) do

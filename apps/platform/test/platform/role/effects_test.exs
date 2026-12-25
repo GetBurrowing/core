@@ -91,9 +91,10 @@ defmodule Platform.Role.EffectsTest do
 
     background = MapSet.new(Role.background_ids())
 
-    for {id, pid, _type, _mods} <- Supervisor.which_children(Platform.Supervisor),
-        is_pid(pid),
-        MapSet.member?(background, id) do
+    for {id, _pid, _type, _mods} <- Supervisor.which_children(Platform.Supervisor),
+        MapSet.member?(background, id),
+        # The worker itself, not its keeper.
+        pid = Platform.BackgroundWorkers.whereis(id) do
       try do
         :sys.get_state(pid, 2_000)
       catch
