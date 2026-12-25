@@ -164,6 +164,8 @@ Every agent this host starts, whatever it's paid with:
 - **Claude Code** gets `DISABLE_ERROR_REPORTING=1`, from the runner and for its sign-in:
   no error reports to Anthropic. Usage metrics stay on, because
   `DISABLE_TELEMETRY` also switches off what Burrow's message channel depends on.
+  An owner switches them on with `"DISABLE_ERROR_REPORTING": ""` under `env` in the agent's
+  `.claude/settings.json`. It has to be empty: Claude Code takes `0` and `false` as "off" too.
 - **Codex** finds `[analytics] enabled = false` in `/etc/codex/config.toml`, which
   `packaging/install-tools.sh` writes in the image and on a full_machine host, unless there
   is such a file already. The agent's own `config.toml` wins over it: an owner switches it on
