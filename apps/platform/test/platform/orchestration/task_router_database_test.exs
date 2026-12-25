@@ -421,6 +421,185 @@ defmodule Platform.Orchestration.TaskRouterDatabaseTest do
     end
   end
 
+  # A router that replaces one that ended doesn't send a stage again that went out a
+  # moment ago: 30 s, and twice as long with each sending nobody answered. As measured:
+  # then nothing had an alarm for it any more, for good.
+  describe "a stage that went out a moment ago" do
+    setup context do
+      update!(context.plan, inserted_at: DateTime.add(DateTime.utc_now(), -3_600))
+      stage = update!(running!(context.stage), started_at: DateTime.add(DateTime.utc_now(), -900))
+      task = update!(context.task, status: "in_progress")
+      Phoenix.PubSub.subscribe(Platform.PubSub, "runtime:#{context.assignee.id}")
+      window!(30_000)
+      context = %{context | stage: stage, task: task}
+      pid = router!(context)
+      assert dispatches() == 1
+      Map.put(context, :pid, pid)
+    end
+
+    defp window!(ms) do
+      previous = Application.get_env(:platform, :redispatch_backoff_base_ms)
+      Application.put_env(:platform, :redispatch_backoff_base_ms, ms)
+      on_exit(fn -> Application.put_env(:platform, :redispatch_backoff_base_ms, previous) end)
+    end
+
+    # `count` sendings, the last of them `ago_s` ago. What the stored attempt says
+    # is another time.
+    defp sent!(context, count, ago_s) do
+      sent_earlier!(context)
+
+      sent =
+        from(m in Platform.Chat.Message,
+          where: fragment("?->>'reason' = 'task_assigned'", m.metadata),
+          where: fragment("?->>'stage_id' = ?", m.metadata, ^context.stage.id)
+        )
+
+      Repo.update_all(sent, set: [inserted_at: DateTime.add(DateTime.utc_now(), -ago_s)])
+      [first | _] = rows = Repo.all(sent)
+
+      for n <- (length(rows) + 1)..count//1 do
+        first
+        |> Map.from_struct()
+        |> Map.take(Platform.Chat.Message.__schema__(:fields))
+        |> Map.merge(%{
+          id: Ecto.UUID.generate(),
+          inserted_at: DateTime.add(first.inserted_at, -n)
+        })
+        |> then(
+          &Repo.insert_all(Platform.Chat.Message, [Map.reject(&1, fn {_, v} -> is_nil(v) end)])
+        )
+      end
+    end
+
+    defp safety_net_s,
+      do: div(LeaseManager.stage_kind_timeouts()["coding"].safety_net_ms, 1_000)
+
+    defp left(context, field),
+      do: DateTime.diff(LeaseManager.get(context.task.id)[field], DateTime.utc_now())
+
+    # Mutants: nothing is armed, the time is now, the time is the stored attempt's,
+    # the old lease is written anew -> red.
+    for {count, ago, lease_left} <- [{1, 10, 250}, {4, 200, 60}], lease <- [:there, :gone] do
+      test "#{count} times has its alarm after a restart, from that sending (lease: #{lease})",
+           context do
+        sent!(context, unquote(count), unquote(ago))
+
+        if unquote(lease) == :there,
+          do: end_router!(context, :kill, 300 - unquote(lease_left)),
+          else: end_router!(context, :stop, 0)
+
+        old = LeaseManager.get(context.task.id)
+        pid = router!(context)
+        assert dispatches() == 0
+
+        assert_in_delta left(context, :no_ack_at),
+                        if(unquote(lease) == :there,
+                          do: unquote(lease_left),
+                          else: 300 - unquote(ago)
+                        ),
+                        3
+
+        if old,
+          do: assert(LeaseManager.get(context.task.id) == old),
+          else: assert_in_delta(left(context, :safety_net_at), safety_net_s() - unquote(ago), 3)
+
+        state = :sys.get_state(pid)
+        assert {state.status, state.current_stage_id} == {:running, context.stage.id}
+
+        # Once: not by each `:dispatch` that is throttled.
+        safety_net = LeaseManager.get(context.task.id).safety_net_at
+        turn = turn!(pid, :dispatch_now)
+        assert turn.timers == []
+        assert LeaseManager.get(context.task.id).safety_net_at == safety_net
+        assert dispatches() == 0
+      end
+    end
+
+    # The windows are longer here, so that its own timer comes due in the test.
+    for {count, window} <- [{1, 310_000}, {4, 40_000}], lease <- [:there, :gone] do
+      test "#{count} times raises one alarm at the first deadline (lease: #{lease}, killed twice)",
+           context do
+        window!(unquote(window))
+        sent!(context, unquote(count), 297)
+
+        context =
+          for _ <- 1..2, reduce: context do
+            context ->
+              if unquote(lease) == :there,
+                do: end_router!(context, :kill, 297),
+                else: end_router!(context, :stop, 0)
+
+              %{context | pid: router!(context)}
+          end
+
+        assert alarms(context.task) == []
+        assert_eventually(fn -> length(alarms(context.task)) == 1 end, 8_000)
+        assert :sys.get_state(context.pid).status == :stalled
+        Process.sleep(500)
+        assert length(alarms(context.task)) == 1
+        assert dispatches() == 0
+      end
+    end
+
+    test "and that somebody acknowledged has no alarm after a restart, as before", context do
+      acked!(context)
+      sent!(context, 1, 10)
+      end_router!(context, :stop, 0)
+      router!(context)
+      assert dispatches() == 0
+      assert LeaseManager.get(context.task.id).no_ack_at == nil
+      assert alarms(context.task) == []
+    end
+
+    # Mutant: the new router's first real sending begins the time again -> red.
+    test "and goes out later all the same keeps its first deadline", context do
+      sent!(context, 1, 10)
+      end_router!(context, :stop, 0)
+      pid = router!(context)
+      deadline = LeaseManager.get(context.task.id).no_ack_at
+      window!(0)
+      turn!(pid, :dispatch_now)
+      assert dispatches() == 1
+      assert LeaseManager.get(context.task.id).no_ack_at == deadline
+    end
+
+    # Mutant: the router still believes in an alarm it took back itself -> red.
+    test "has its alarm again when a person's review took it away", context do
+      sent!(context, 1, 10)
+
+      {:ok, validation} =
+        Tasks.create_validation(%{stage_id: context.stage.id, kind: "manual_approval"})
+
+      {:ok, review} =
+        Platform.Tasks.ReviewRequests.create_review_request(%{
+          "validation_id" => validation.id,
+          "task_id" => context.task.id,
+          "submitted_by" => "a test",
+          "items" => [%{"label" => "a page", "content" => "text"}]
+        })
+
+      turn!(context.pid, :dispatch_now)
+      assert LeaseManager.get(context.task.id) == nil
+      Repo.delete!(review)
+      turn!(context.pid, :dispatch_now)
+      assert dispatches() == 0
+      assert_in_delta left(context, :no_ack_at), 290, 3
+    end
+
+    # Killed, it never got to clear its lease, whose sending was `ago_s` ago.
+    defp end_router!(context, :kill, ago_s) do
+      lease!(context, ago_s)
+      ref = Process.monitor(context.pid)
+      Process.exit(context.pid, :kill)
+      assert_receive {:DOWN, ^ref, _, _, :killed}
+    end
+
+    defp end_router!(context, :stop, _ago_s) do
+      GenServer.stop(context.pid)
+      assert LeaseManager.get(context.task.id) == nil
+    end
+  end
+
   describe "a stage somebody works on" do
     setup context do
       stage = running!(context.stage)

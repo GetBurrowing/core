@@ -105,13 +105,20 @@ defmodule Platform.BackgroundWorkersTest do
   defp all_on, do: fn _app, _key, _default -> true end
 
   describe "the lists" do
-    test "every background child has a keeper, or a reason why not" do
+    test "every child of either role has a keeper, or a reason why not" do
       jobs = Platform.Plugins.Jobs.Supervisor
       stays = Map.keys(BackgroundWorkers.stays())
       listed = BackgroundWorkers.ids() ++ stays
+      roles = Role.background_ids() ++ Role.web_ids()
 
-      assert Enum.sort(listed -- [jobs]) == Enum.sort(Role.background_ids())
+      assert roles -- listed == []
+      assert listed -- roles == [jobs]
       assert listed == Enum.uniq(listed)
+
+      for role <- [:full, :web], child <- Platform.Application.children(role, all_on()) do
+        assert Role.child_id(child) in listed
+      end
+
       refute jobs in Role.web_ids()
       for {id, reason} <- BackgroundWorkers.stays(), do: assert(reason =~ " ", inspect(id))
     end
@@ -132,9 +139,32 @@ defmodule Platform.BackgroundWorkersTest do
       end
     end
 
-    test "a web node has no keepers" do
-      children = Platform.Application.children(:web, all_on())
-      assert BackgroundWorkers.keep(children) == children
+    # As found: two workers that do work of their own are on the role's WEB list, had no
+    # keeper, and killed often enough they ended the application.
+    test "what runs directly under the main supervisor is kept, or has its reason" do
+      running =
+        for {id, _, _, mods} <- Supervisor.which_children(Platform.Supervisor),
+            do: {id, mods == [Keeper]}
+
+      assert length(running) > 60
+
+      for {id, kept?} <- running do
+        assert kept? == id in BackgroundWorkers.ids(), inspect(id)
+        assert kept? or is_binary(BackgroundWorkers.stays()[id]), inspect(id)
+      end
+    end
+
+    test "a web node keeps the workers of its own list, and no other" do
+      web = Platform.Application.children(:web, all_on())
+
+      kept =
+        for {child, now} <- Enum.zip(web, BackgroundWorkers.keep(web)),
+            child != now,
+            do: Role.child_id(child)
+
+      assert kept == Enum.filter(Role.web_ids(), &(&1 in BackgroundWorkers.ids()))
+      assert Platform.Meetings.TranscriberRedispatcher in kept
+      assert Platform.Hosting.AgentGuard in kept
     end
 
     test "the application runs its workers under keepers, and says where each process hangs" do
@@ -257,6 +287,25 @@ defmodule Platform.BackgroundWorkersTest do
 
     # As measured: the watcher's start reads the table too, so starting it again
     # failed again at once, and the whole application ended.
+    # As measured: 10 starts failed in 0.13 s on the names of its old children.
+    test "and has children of its own is back at once when it was killed" do
+      jobs = Platform.Plugins.Jobs.Supervisor
+      parent = parent!([jobs], [jobs])
+      pid = BackgroundWorkers.whereis(jobs, parent)
+      # Its old children take a moment to go.
+      :sys.suspend(Platform.Plugins.Jobs.Ticker)
+      ticker = Process.whereis(Platform.Plugins.Jobs.Ticker)
+
+      log =
+        capture_log(fn ->
+          Process.exit(pid, :kill)
+          comes_back!(parent, jobs, pid)
+        end)
+
+      assert Process.whereis(Platform.Plugins.Jobs.Ticker) != ticker
+      refute log =~ "BackgroundWorkers]"
+    end
+
     test "because a table is missing doesn't end the application", %{table: table} do
       page = worker(:page, table)
       parent = parent!([page, TaskRouterWatcher], [TaskRouterWatcher])
