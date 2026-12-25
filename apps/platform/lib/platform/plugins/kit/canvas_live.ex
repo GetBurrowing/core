@@ -75,6 +75,8 @@ defmodule Platform.Plugins.Kit.CanvasLive do
       |> assign(:state, :loading)
 
     if connected?(socket) do
+      # The page counts its live blocks (`Platform.Plugins.Kit.CanvasPlaces`).
+      Platform.Plugins.Kit.CanvasPlaces.started(socket)
       {:ok, fetch(socket, first_mount?(socket))}
     else
       {:ok, socket}

@@ -400,7 +400,8 @@ defmodule Platform.Plugins.Skill do
     this canvas.` with `Try again`.
 
     Show at most 50 canvases at once on a page, and more only when the viewer
-    opens them.
+    opens them; a page shows 200 live, and each one after that as a card
+    with its title and an `Open canvas` link.
 
     - `socket` (required): your page's `@socket`.
     - `id` (required): unique on your page.

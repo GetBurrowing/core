@@ -199,14 +199,18 @@ defmodule PlatformWeb.LiveSocketChannelLimitTest do
     end
   end
 
-  test "250 views join on one connection, the 251st is refused, and leaving one makes room" do
+  test "the connection starts with the limit the endpoint declares" do
     session = open_session!(browser!())
     assert transport(session.pid).max_channels_per_transport == @limit
+  end
+
+  test "250 views join on one connection, the 251st is refused, and leaving one makes room" do
+    session = open_session!(browser!())
 
     views = for _ <- 1..(@limit + 1), do: rendered_view!()
     {fit, [one_more]} = Enum.split(views, @limit)
 
-    # Positive control for the counts below: more than Phoenix's default of
+    # Positive control for the refusal below: more than Phoenix's default of
     # 100 really are on this one connection.
     fit
     |> Enum.with_index(1)
@@ -216,12 +220,22 @@ defmodule PlatformWeb.LiveSocketChannelLimitTest do
 
     replies = session |> poll!() |> join_replies()
 
-    not_joined = Enum.reject(fit, &match?({"ok", _}, replies[&1.topic]))
-    assert Enum.map(not_joined, &replies[&1.topic]) == []
+    # Which join was the first one not accepted, counted from 1. With the
+    # setting removed from the endpoint this names the 101st.
+    first_not_joined =
+      fit
+      |> Enum.with_index(1)
+      |> Enum.find_value(fn {view, n} ->
+        if not match?({"ok", _}, replies[view.topic]), do: {n, replies[view.topic]}
+      end)
+
+    assert first_not_joined == nil
     assert map_size(replies) == @limit
     assert map_size(transport(session.pid).channels) == @limit
 
-    # One more than the limit: refused, and nothing already joined is lost.
+    # The 251st join is really attempted, and its reply read: refused, and
+    # nothing already joined is lost. With a limit of 251 this is where the
+    # test fails, on an accepted join.
     log = capture_log(fn -> post_lines!(session, [join_frame(one_more, @limit + 1)]) end)
     replies = session |> poll!() |> join_replies()
     assert {"error", %{"reason" => "too many channels joined"}} = replies[one_more.topic]

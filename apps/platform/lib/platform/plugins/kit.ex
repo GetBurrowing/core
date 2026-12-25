@@ -41,7 +41,9 @@ defmodule Platform.Plugins.Kit do
   """
   use Phoenix.Component
 
+  alias Platform.Chat.CanvasAccess
   alias Platform.Chat.ContentRenderer
+  alias Platform.Plugins.Kit.CanvasPlaces
 
   @stylesheet_path Path.expand("../../../priv/plugin_kit/kit.css", __DIR__)
   @external_resource @stylesheet_path
@@ -145,18 +147,92 @@ defmodule Platform.Plugins.Kit do
   attr :class, :string, default: nil
 
   def canvas(assigns) do
+    # A page shows at most 200 canvases live; see `CanvasPlaces` for why.
+    assigns = assign(assigns, :place, CanvasPlaces.request(assigns.socket, assigns.id))
+
     ~H"""
-    {live_render(@socket, Platform.Plugins.Kit.CanvasLive,
-      id: "pk-canvas-" <> @id,
-      session: %{
-        "canvas_id" => @canvas_id,
-        "user_id" => @user_id,
-        "min_height" => @min_height,
-        "class" => @class
-      }
-    )}
+    <%= if @place == :live do %>
+      {live_render(@socket, Platform.Plugins.Kit.CanvasLive,
+        id: "pk-canvas-" <> @id,
+        session: %{
+          "canvas_id" => @canvas_id,
+          "user_id" => @user_id,
+          "min_height" => @min_height,
+          "class" => @class
+        }
+      )}
+    <% else %>
+      <.canvas_card
+        id={@id}
+        canvas_id={@canvas_id}
+        title={card_title(@canvas_id, @user_id)}
+        min_height={@min_height}
+        class={@class}
+      />
+    <% end %>
     """
   end
+
+  # The card a block is drawn as when the page already shows 200 canvases
+  # live: the canvas's title and a link that opens the canvas on its own
+  # page. It is plain markup and opens no channel. For a viewer who may not
+  # open the canvas, or a canvas that is gone, it is the same element with
+  # the same one line as the live block in that case
+  # (`CanvasLive`'s unavailable state), so a card reveals nothing more.
+  attr :id, :string, required: true
+  attr :canvas_id, :string, required: true
+  attr :title, :string, default: nil
+  attr :min_height, :integer, default: 240
+  attr :class, :string, default: nil
+
+  defp canvas_card(%{title: nil} = assigns) do
+    ~H"""
+    <div class={["pk-canvas pk-canvas-empty", @class]} style={"min-height:#{@min_height}px"}>
+      <p class="pk-canvas-line">This canvas isn't available.</p>
+    </div>
+    """
+  end
+
+  defp canvas_card(assigns) do
+    ~H"""
+    <div
+      id={"pk-canvas-card-" <> @id}
+      class={["pk-canvas pk-canvas-empty pk-canvas-card", @class]}
+    >
+      <p class="pk-canvas-line">{@title}</p>
+      <p class="pk-canvas-line">
+        <a href={"/canvases/" <> @canvas_id} class="pk-canvas-retry">Open canvas</a>
+      </p>
+    </div>
+    """
+  end
+
+  # Read with the viewer's own access, once per page process, and never
+  # audited: a card is not a read of the canvas's content.
+  defp card_title(canvas_id, user_id) when is_binary(canvas_id) and is_binary(user_id) do
+    key = {__MODULE__, :card_title, canvas_id, user_id}
+
+    with nil <- Process.get(key) do
+      fetch =
+        Application.get_env(:platform, :plugin_kit_canvas_fetch, &CanvasAccess.fetch_for_viewer/3)
+
+      title =
+        try do
+          case fetch.(canvas_id, {:user, user_id}, audit: false) do
+            {:ok, %{title: title}, _level} when is_binary(title) and title != "" -> title
+            {:ok, _canvas, _level} -> "Canvas"
+            _refused -> false
+          end
+        rescue
+          _error -> false
+        end
+
+      Process.put(key, title)
+      title
+    end || nil
+  end
+
+  defp card_title(_canvas_id, _user_id), do: nil
 
   defp root_classes(:reading), do: "pk-markdown pk-reading"
   defp root_classes(_compact), do: "pk-markdown pk-compact " <> @compact_classes
