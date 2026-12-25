@@ -380,7 +380,10 @@ defmodule Platform.Chat.ReplyFailure.UnfinishedTurnTest do
           body = made_up(engine)
           ids = Enum.take_random(@ids, :rand.uniform(4) - 1)
           answer = UnfinishedTurn.read(body, ids)
-          assert answer == Platform.UnfinishedTurnFromTheFront.read(body, ids), inspect({n, body, ids})
+
+          assert answer == Platform.UnfinishedTurnFromTheFront.read(body, ids),
+                 inspect({n, body, ids})
+
           answer
         end
 
@@ -419,8 +422,11 @@ defmodule Platform.Chat.ReplyFailure.UnfinishedTurnTest do
     defp in_another_shape(item), do: item
 
     # A message that came during the turn stands in the entry with the tools' results.
-    defp with_a_message(%{"role" => "user", "content" => [%{"type" => "tool_result"} | _] = results}),
-      do: %{"role" => "user", "content" => results ++ [text("text", tag(a_message()))]}
+    defp with_a_message(%{
+           "role" => "user",
+           "content" => [%{"type" => "tool_result"} | _] = results
+         }),
+         do: %{"role" => "user", "content" => results ++ [text("text", tag(a_message()))]}
 
     defp with_a_message(item), do: item
 
