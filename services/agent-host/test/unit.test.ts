@@ -1431,23 +1431,33 @@ describe("pdftoppm and pdftotext, for PDFs (task 01a2ad90)", () => {
     expect(dockerfile).toContain("\nRUN command -v pdftoppm && command -v pdftotext\n");
   });
 
-  test("a full_machine host gets them from install-tools.sh: only when one is missing, and a failure stops nothing", () => {
+  test("a full_machine host gets them from install-tools.sh: only when one is missing, only downloads can be cut off, and a failure stops nothing", () => {
     const block = /^if ! command -v pdftoppm [\s\S]*?^fi$/m.exec(read("packaging/install-tools.sh"))![0];
-    const run = (has: string[], failing: string) => {
+    expect(block).toContain("[ ! -d /run/systemd/system ]");
+    const run = (has: string[], failing: string, systemd = false) => {
       const bin = mkdtempSync(join(tmpdir(), "poppler-"));
       const stub = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-      stub("timeout", 'shift; exec "$@"');
-      stub("apt-get", `echo "$DEBIAN_FRONTEND $NEEDRESTART_SUSPEND $*" >> ${bin}/calls\ncase "$*" in *" ${failing} "*|*" ${failing}") exit 100;; esac`);
+      stub("timeout", 'LIMIT="$1s "; export LIMIT; shift; exec "$@"');
+      stub("systemd-run", 'APART="apart($*) "; export APART; while [ "${1#--}" != "$1" ]; do shift; done; exec "$@"');
+      stub("env", 'while [ "${1#*=}" != "$1" ]; do export "$1"; shift; done; exec "$@"');
+      stub("apt-get", `echo "$APART$LIMIT$DEBIAN_FRONTEND$NEEDRESTART_SUSPEND $*" >> ${bin}/calls\ncase "$*" in *" ${failing} "*|*" ${failing}") exit 100;; esac`);
       for (const name of has) stub(name, "");
-      const r = Bun.spawnSync(["/bin/sh", "-c", `set -eu\n${block}\necho after`], { env: { PATH: bin } });
+      const here = block.replace("/run/systemd/system", systemd ? bin : join(bin, "none"));
+      const r = Bun.spawnSync(["/bin/sh", "-c", `set -eu\n${here}\necho after`], { env: { PATH: bin } });
       const calls = existsSync(join(bin, "calls")) ? readFileSync(join(bin, "calls"), "utf8").trim().split("\n") : [];
-      return { code: r.exitCode, out: r.stdout.toString(), warned: r.stderr.toString().includes("poppler-utils could not be installed"), calls };
+      return { code: r.exitCode, out: r.stdout.toString(), warned: r.stderr.toString().includes("poppler-utils could not be installed"), calls: calls.map((c) => c.replace(/apart\(.*?\) /, "apart ")) };
     };
-    const lock = "noninteractive 1 -o DPkg::Lock::Timeout=120";
-    const both = [`${lock} update`, `${lock} install -y --no-install-recommends poppler-utils`];
-    expect(run(["pdftoppm", "pdftotext"], "-")).toEqual({ code: 0, out: "after\n", warned: false, calls: [] });
-    for (const has of [[], ["pdftoppm"], ["pdftotext"]]) expect(run(has, "-")).toEqual({ code: 0, out: "after\n", warned: false, calls: both });
-    expect(run([], "install")).toEqual({ code: 0, out: "after\n", warned: true, calls: both });
-    expect(run([], "update")).toEqual({ code: 0, out: "after\n", warned: true, calls: both.slice(0, 1) });
+    const lock = "-o DPkg::Lock::Timeout=120";
+    const unpack = `noninteractive1 ${lock} install --no-download -y --no-install-recommends poppler-utils`;
+    const downloads = [`300s  ${lock} update`, `300s  ${lock} install --download-only -y --no-install-recommends poppler-utils`];
+    const good = { code: 0, out: "after\n", warned: false };
+    expect(run(["pdftoppm", "pdftotext"], "-")).toEqual({ ...good, calls: [] });
+    for (const has of [[], ["pdftoppm"], ["pdftotext"]]) expect(run(has, "-")).toEqual({ ...good, calls: [...downloads, unpack] });
+    // On a host with systemd what unpacks is out of reach of this script's own unit.
+    expect(run([], "-", true)).toEqual({ ...good, calls: [...downloads, `apart ${unpack}`] });
+    // A download that fails or is cut off installs nothing.
+    expect(run([], "update")).toEqual({ ...good, warned: true, calls: downloads.slice(0, 1) });
+    expect(run([], "--download-only")).toEqual({ ...good, warned: true, calls: downloads });
+    expect(run([], "--no-download", true)).toEqual({ ...good, warned: true, calls: [...downloads, `apart ${unpack}`] });
   });
 });
