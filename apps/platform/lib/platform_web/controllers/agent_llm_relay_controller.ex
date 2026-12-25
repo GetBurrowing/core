@@ -117,6 +117,13 @@ defmodule PlatformWeb.AgentLlmRelayController do
   groups, else as `unknown`. The provider's text never leaves the answer to the
   engine. Status and body are otherwise what they were.
 
+  A 200 that ENDED can leave a person without an answer too: cut off at the
+  output limit or for lack of context, with no tool call in it
+  (`Platform.Chat.ReplyFailure.CutAnswer`, task 01a29e0c). Claude Code tries a
+  few times and stops without a word. Such a call gets the verdict `:cut_off`,
+  and `FailedCalls` has the rest. The answer goes to the engine unchanged, and it
+  counts for the guard: it was charged.
+
   A person whose answer was only begun ("I'll read it", then a tool, then this) is
   told as well, that it couldn't finish: every main call notes what it says of its
   turn (`ReplyFailure.note_turn/3`, task 01a29e21).
@@ -179,7 +186,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   require Logger
 
   alias Platform.Chat.ReplyFailure
-  alias Platform.Chat.ReplyFailure.FailedCalls
+  alias Platform.Chat.ReplyFailure.{CutAnswer, FailedCalls}
   alias Platform.Hosting.{AgentGuard, AgentUsage, UsageNotices}
   alias Platform.Hosting.AgentUsage.{Gateway, RelayKey}
 
@@ -605,6 +612,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
       tracked: tracked,
       streaming: streaming,
       ended: false,
+      answer: CutAnswer.new(),
       started: false,
       tap: "",
       raw: [],
@@ -665,9 +673,21 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   defp track_end(state, resp) do
     if state.started and json?(resp),
-      do: FailedCalls.succeeded(state.tracked),
+      do: track_whole(state.tracked, read_answer(state, Jason.decode(state.tap))),
       else: FailedCalls.failed(state.tracked, :broken, :unknown, %{})
   end
+
+  # The verdict on an answer that came whole.
+  defp track_whole(tracked, %{answer: answer}) do
+    if CutAnswer.cut?(answer),
+      do: FailedCalls.failed(tracked, :cut_off, :answer_cut_off, %{}),
+      else: FailedCalls.succeeded(tracked)
+  end
+
+  defp read_answer(state, {:ok, event}),
+    do: %{state | answer: CutAnswer.read(state.answer, event)}
+
+  defp read_answer(state, _not_json), do: state
 
   # The verdict on a failed call whose answer is still to be written: with the
   # header when the engine is to stop.
@@ -788,7 +808,10 @@ defmodule PlatformWeb.AgentLlmRelayController do
   end
 
   defp tap_line("data:" <> json, state) do
-    case Jason.decode(String.trim(json)) do
+    decoded = Jason.decode(String.trim(json))
+    state = read_answer(state, decoded)
+
+    case decoded do
       {:ok, %{"type" => "message_start", "message" => %{"usage" => %{} = usage}}} ->
         AgentGuard.counted(state.call)
         %{state | start: usage}
@@ -799,7 +822,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
       {:ok, %{"type" => "message_stop"}} ->
         AgentGuard.counted(state.call)
-        FailedCalls.succeeded(state.tracked)
+        track_whole(state.tracked, state)
         %{state | ended: true}
 
       # OpenAI Responses: usage only on the terminal event.

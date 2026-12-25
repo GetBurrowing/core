@@ -192,8 +192,54 @@ watchdog. If a future Claude Code ignores the header, an answer could follow the
 line: run cases 8, 9, 14 and 15 of the script below when the Claude Code or Codex pin
 changes.
 
+### Answers that were cut off (task 01a29e0c)
+
+A call can succeed and still leave a person without an answer: the model ran out
+of room before it finished. When Claude Code has given up on such a turn,
+everyone the turn was for reads one line under their own message:
+
+"<Agent> ran out of room before finishing an answer. Try asking for one part at a
+time."
+
+There is no button and no hint about who can fix it, because nothing is broken.
+"Is busy" goes away with it, and it is spoken as it stands on a voice turn. Each
+cut answer was charged, so each counts for the guard.
+
+**When it comes.** Measured on Claude Code 2.1.354 in the session our agents use:
+it asks again within 0.1 s of a cut answer (within 1.7 s on a machine with all its
+cores busy), and stops after 4 of them. The sign core goes by is a cut answer with
+no tool call in it, and then no newer call that carries the message for 10 s
+(`cut_ms`). It does not count to four: a compaction can come in between, and the
+number belongs to one version. If Claude Code recovers, nobody reads a line.
+
+* Two people waiting on the same turn each get the line.
+* A message that arrives in the middle waits until the turn is over, and then goes
+  out in a request of its own that still carries the earlier tag. At that moment the
+  first person gets the line. The second gets an answer, or a line of their own.
+* A cut file write isn't counted here. Claude Code goes on with the turn. Its limit
+  is separate.
+* Codex and Gemini: no line from core. Their bridges post one themselves.
+
+**Known limits.**
+
+* An "On it" that was the last thing the agent did counts as a reply: if it then ran
+  out of room, there is no line. If it used a tool after that post, the answer was
+  only begun (below), and the person reads this one line, not "couldn't finish
+  replying". That is the same rule as for every other failure.
+* When a turn gives up while a background helper still runs, Claude Code wakes up
+  once that one ends, and may answer after the line.
+* When a compaction loses the message's tag, or the agent's own queued work starts
+  right after the turn, the message is left to the no-reply watchdog.
+* Four long answers can take more than the watchdog's 30 minutes. Then its line,
+  "Something went wrong before <Agent> could reply.", comes first and is the only
+  one.
+
+### Checking it
+
 `scripts/credits-refusal-lines-e2e.sh` runs the whole path, post to line,
-against a stub gateway; its cases 8, 9, 14 and 15 with the real Claude Code and Codex.
+against a stub gateway; its cases 8, 9, 11, 14 and 15 with the real Claude Code and
+Codex. Cases 10 and 11 are the answers that were cut off. Run the five again when the
+Claude Code or Codex pin changes.
 `scripts/agent-guard-outage-e2e.sh` does it for an
 outage, with the real Codex, Claude Code and burrow-cli. Run it again when one of
 their versions in `services/agent-host/versions.env` changes: the limit's size and
@@ -208,7 +254,7 @@ or failed call. The person waits for the rest, so they read:
 > Something went wrong before <Agent> could finish.
 
 When the reason is known (no credits, a limit, the model service is down), the
-second line is the usual one. When it comes is as above: a turn that recovers says
+second line is the usual one. A cut-off answer has its own single line instead. When it comes is as above: a turn that recovers says
 nothing.
 
 Core reads the refused request itself
