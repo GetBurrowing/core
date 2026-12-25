@@ -947,6 +947,17 @@ defmodule PlatformWeb.FilesBrowserTest do
     end
 
     test "on the All-games view the More sheet's Games row is current, Files is not", ctx do
+      # Task 01a2522a stage 3: Games is off until a person turns it on. Until
+      # then there is no Games row, and Files is current on the games view.
+      {:ok, view, _html} = live(ctx.conn, ~p"/files?tab=browse&type=game&sort=name")
+      html = render(view)
+      assert count(html, ~s(.more-sheet-list [data-destination="games"])) == 0
+
+      assert count(html, ~s(.more-sheet-list [data-destination="files"][aria-current="page"])) ==
+               1
+
+      {:ok, _} = Platform.Navigation.put(ctx.user.id, %{"shown" => ["games"]})
+
       {:ok, view, _html} = live(ctx.conn, ~p"/files?tab=browse&type=game&sort=name")
       html = render(view)
 
