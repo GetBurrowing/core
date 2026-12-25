@@ -22,7 +22,7 @@ import {
 } from "../src/ids.ts";
 import { loginScreenStatus, observe, parseShow, parseStart, renderEnvFile } from "../src/agents.ts";
 import { PACKAGED_RUNNER, dropIn, templateUnit } from "../src/units.ts";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PhoenixChannel, agentHostUrl, backoffMs, type SocketLike } from "../src/phoenix.ts";
 import { writeRelayConfig } from "../src/codex_login.ts";
@@ -1425,32 +1425,59 @@ describe("a subscription login's expiry, read from the pane (task 01a27560)", ()
   });
 });
 
-describe("pdftoppm, for PDFs of more than 10 pages (task 01a2ad90)", () => {
+describe("pdftoppm and pdftotext, for PDFs (task 01a2ad90)", () => {
   const read = (p: string) => readFileSync(resolve(import.meta.dir, "..", p), "utf8");
 
-  test("the image has it from its packages, before anything is installed by the script", () => {
+  test("the image has them from its packages, and its build checks for each", () => {
     const dockerfile = read("Dockerfile");
     expect(dockerfile).toMatch(/apt-get install -y --no-install-recommends(?: \\\n| [a-z-]+| )+ poppler-utils /);
-    expect(dockerfile.indexOf("poppler-utils")).toBeLessThan(dockerfile.indexOf("RUN sh ./packaging/install-tools.sh"));
+    expect(dockerfile).toContain("\nRUN command -v pdftoppm && command -v pdftotext\n");
   });
 
-  test("a full_machine host gets it from install-tools.sh: only when it's missing, and a failure stops nothing", () => {
+  test("a full_machine host gets them from install-tools.sh: only when one is missing, and a failure stops nothing", () => {
     const block = /^if ! command -v pdftoppm [\s\S]*?^fi$/m.exec(read("packaging/install-tools.sh"))![0];
-    const run = (has: boolean, failing: string) => {
+    const run = (has: string[], failing: string) => {
       const bin = mkdtempSync(join(tmpdir(), "poppler-"));
       const stub = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
       stub("timeout", 'shift; exec "$@"');
       stub("apt-get", `echo "$DEBIAN_FRONTEND $NEEDRESTART_SUSPEND $*" >> ${bin}/calls\ncase "$*" in *" ${failing} "*|*" ${failing}") exit 100;; esac`);
-      if (has) stub("pdftoppm", "");
+      for (const name of has) stub(name, "");
       const r = Bun.spawnSync(["/bin/sh", "-c", `set -eu\n${block}\necho after`], { env: { PATH: bin } });
       const calls = existsSync(join(bin, "calls")) ? readFileSync(join(bin, "calls"), "utf8").trim().split("\n") : [];
       return { code: r.exitCode, out: r.stdout.toString(), warned: r.stderr.toString().includes("poppler-utils could not be installed"), calls };
     };
     const lock = "noninteractive 1 -o DPkg::Lock::Timeout=120";
     const both = [`${lock} update`, `${lock} install -y --no-install-recommends poppler-utils`];
-    expect(run(true, "-")).toEqual({ code: 0, out: "after\n", warned: false, calls: [] });
-    expect(run(false, "-")).toEqual({ code: 0, out: "after\n", warned: false, calls: both });
-    expect(run(false, "install")).toEqual({ code: 0, out: "after\n", warned: true, calls: both });
-    expect(run(false, "update")).toEqual({ code: 0, out: "after\n", warned: true, calls: both.slice(0, 1) });
+    expect(run(["pdftoppm", "pdftotext"], "-")).toEqual({ code: 0, out: "after\n", warned: false, calls: [] });
+    for (const has of [[], ["pdftoppm"], ["pdftotext"]]) expect(run(has, "-")).toEqual({ code: 0, out: "after\n", warned: false, calls: both });
+    expect(run([], "install")).toEqual({ code: 0, out: "after\n", warned: true, calls: both });
+    expect(run([], "update")).toEqual({ code: 0, out: "after\n", warned: true, calls: both.slice(0, 1) });
+  });
+});
+
+describe("Codex sends no analytics (task 01a2ad90)", () => {
+  const script = readFileSync(resolve(import.meta.dir, "../packaging/install-tools.sh"), "utf8");
+  const block = /^codex_config=[\s\S]*?^fi$/m.exec(script)![0];
+  const run = (own?: string) => {
+    const path = join(mkdtempSync(join(tmpdir(), "codex-etc-")), "codex", "config.toml");
+    if (own !== undefined) {
+      mkdirSync(join(path, ".."));
+      writeFileSync(path, own);
+    }
+    const r = Bun.spawnSync(["/bin/sh", "-c", `umask 077; set -eu\n${block.replace("codex_config=/etc/codex/config.toml", `codex_config=${path}`)}`]);
+    return { code: r.exitCode, warned: r.stderr.toString().includes("left as it is"), text: readFileSync(path, "utf8"), mode: statSync(path).mode & 0o777, dir: statSync(join(path, "..")).mode & 0o777 };
+  };
+
+  test("its system-wide file says so, and every agent can read it", () => {
+    expect(block).toStartWith("codex_config=/etc/codex/config.toml\n");
+    const r = run();
+    expect(Bun.TOML.parse(r.text)).toEqual({ analytics: { enabled: false } });
+    expect(r).toMatchObject({ code: 0, warned: false, mode: 0o644, dir: 0o755 });
+  });
+
+  test("a file that is already there stays, ours at a second run or somebody else's", () => {
+    for (const [own, warned] of [["[analytics]\nenabled = true\n", false], ['model = "m"\n', true]] as const) {
+      expect(run(own)).toMatchObject({ code: 0, text: own, warned });
+    }
   });
 });

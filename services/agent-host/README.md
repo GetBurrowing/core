@@ -164,18 +164,22 @@ Every agent this host starts, whatever it's paid with:
 - **Claude Code** gets `DISABLE_ERROR_REPORTING=1`, in the agent's env file and for its
   sign-in: no error reports to Anthropic. Usage metrics stay on, because
   `DISABLE_TELEMETRY` also switches off what Burrow's message channel depends on.
-- **Codex** gets `analytics.enabled = false` in its `config.toml`, written before Codex
-  runs. An owner's own `analytics` entry, of any shape, takes its place: two of them would
-  keep Codex from starting. To switch it on, write `[analytics]` with `enabled = true`.
+- **Codex** finds `[analytics] enabled = false` in `/etc/codex/config.toml`, which
+  `packaging/install-tools.sh` writes in the image and on a full_machine host, unless there
+  is such a file already. The agent's own `config.toml` wins over it: an owner switches it on
+  with `[analytics]` and `enabled = true` there. Not written into that file by us, because
+  two entries would keep Codex from starting, and Burrow would show the file as changed by
+  the agent and stop applying the owner's edits.
 
 This host can't tell who runs the server it is on: Burrow, or a customer with an install of
 their own. Both get the same. An agent somebody joined from their own computer never comes
 through this host, and burrow-cli leaves its settings alone.
 
-## PDFs of more than 10 pages
+## PDFs
 
-Claude Code reads those a few pages at a time, and turns the pages into pictures with
-`pdftoppm` (Debian's and Ubuntu's `poppler-utils`). The image has it. On a full_machine
+Claude Code reads a PDF of more than 10 pages a few pages at a time, and turns the pages
+into pictures with `pdftoppm`. When a PDF is refused, it falls back on `pdftotext`. Both are
+in Debian's and Ubuntu's `poppler-utils`; the image build checks for each. On a full_machine
 host, which gets only this directory out of the image, `packaging/install-tools.sh`
 installs the package when it's missing, at first boot and at a refresh of the agent host.
 

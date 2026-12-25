@@ -173,8 +173,7 @@ describe("the record a start writes", () => {
 const HOME = "/home/agent-98259d347cbe";
 const WORK = `${HOME}/work`;
 const AGENT = "01a10322-e24f-7001-8356-98259d347cbe";
-const CODEX_HOME = mkdtempSync(join(tmpdir(), "rt-codex-"));
-const OPTS = { codexBin: "codex", codexHome: CODEX_HOME, env: { CODEX_HOME } };
+const OPTS = { codexBin: "codex", codexHome: `${WORK}/.codex`, env: { CODEX_HOME: `${WORK}/.codex` } };
 const PRIOR = {
   dir: WORK,
   burrowUrl: "https://b.test",

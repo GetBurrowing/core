@@ -34,6 +34,9 @@ WORKDIR /opt/burrow/agent-host
 COPY versions.env ./versions.env
 COPY packaging/install-tools.sh packaging/third-party-notices.mjs ./packaging/
 RUN sh ./packaging/install-tools.sh ./versions.env
+# Claude Code reads a long PDF with pdftoppm, and falls back on pdftotext when a
+# PDF is refused (poppler-utils, core task 01a2ad90).
+RUN command -v pdftoppm && command -v pdftotext
 
 COPY package.json bun.lock tsconfig.json ./
 RUN bun install --frozen-lockfile --production
