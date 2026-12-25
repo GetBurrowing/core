@@ -400,6 +400,71 @@ defmodule PlatformWeb.Components.IconRailScopeTest do
     end
   end
 
+  # Task 01a2522a stage 2: Skills is drawn under Agents only when the row
+  # directly before it is Agents.
+  describe "Skills and Agents (task 01a2522a stage 2)" do
+    setup ctx do
+      org = ctx.w.org_a.id
+      locked = human!(fn u -> member!(u, org, "member") end)
+      %{org: org, locked: locked}
+    end
+
+    defp child_rows(html, selector) do
+      html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query(selector <> ~s([data-nav-child="true"]))
+      |> LazyHTML.attribute("data-destination")
+    end
+
+    defp row_class(html, selector) do
+      html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query(selector)
+      |> LazyHTML.attribute("class")
+      |> Enum.flat_map(&String.split/1)
+    end
+
+    test "Skills without Agents is an ordinary row", ctx do
+      # Positive control: before the lock this person sees both, and Skills
+      # is drawn as the child on both lists.
+      before = scope_of(ctx.locked)
+      assert :agents in desktop_keys(%{access_scope: before})
+      assert child_rows(desktop_html(%{access_scope: before}), ".sidebar-row") == ["skills"]
+
+      assert child_rows(more_sheet_html(%{access_scope: before}), ".more-sheet-row") ==
+               ["skills"]
+
+      lock_all_but!(ctx.locked, ctx.org, Grant.lockable_modules() -- ["agents"])
+      locked = scope_of(ctx.locked)
+
+      for {html, selector, child_class} <- [
+            {desktop_html(%{access_scope: locked}), ".sidebar-row", "sidebar-row--child"},
+            {more_sheet_html(%{access_scope: locked}), ".more-sheet-row", "more-sheet-row--child"}
+          ] do
+        keys = keys(html, selector <> "[data-destination]")
+        refute :agents in keys
+        # Nobody loses the way in: Skills is still a row.
+        assert :skills in keys
+        # And it is an ordinary one: no child mark, no child class.
+        assert child_rows(html, selector) == []
+        skills = selector <> ~s([data-destination="skills"])
+        refute child_class in row_class(html, skills)
+        assert row_class(html, skills) != []
+      end
+
+      # The sidebar's Skills icon is the full size again.
+      icon =
+        desktop_html(%{access_scope: locked})
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query(~s(.sidebar-row[data-destination="skills"] .icon-badge-anchor > span))
+        |> LazyHTML.attribute("class")
+        |> Enum.flat_map(&String.split/1)
+
+      assert "size-[18px]" in icon
+      refute "size-[14px]" in icon
+    end
+  end
+
   defp lock_all_but!(user, org, keep) do
     for module <- Grant.lockable_modules() -- keep do
       {:ok, _} =

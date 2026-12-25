@@ -150,7 +150,7 @@ defmodule PlatformWeb.Components.MoreSheetTest do
       html = render_more_sheet(%{root_user: true})
 
       assert row_keys(html) ==
-               ~w(voice tasks fixture email files skills context agents experiments changelog)
+               ~w(voice tasks fixture email files context agents skills changelog)
 
       footer = html |> doc() |> LazyHTML.query(".sheet-actions [data-destination=settings]")
       assert Enum.count(footer) == 1
@@ -169,12 +169,13 @@ defmodule PlatformWeb.Components.MoreSheetTest do
                  :email,
                  :files,
                  :games,
-                 :skills,
                  :context,
                  # Task 01a23287 stage 5: a row only on a rollup headquarters.
                  :locations,
                  :agents,
-                 :experiments,
+                 # Task 01a2522a stage 2: directly after Agents, drawn as its
+                 # child; Experiments left for Settings > Admin.
+                 :skills,
                  :changelog
                ]
 
@@ -183,16 +184,17 @@ defmodule PlatformWeb.Components.MoreSheetTest do
       refute "canvases" in keys
       # Rung 21: no game_stream kind registered, so no Games row and no gap.
       refute "games" in keys
-      assert Enum.take(Enum.drop_while(keys, &(&1 != "files")), 2) == ["files", "skills"]
+      assert Enum.take(Enum.drop_while(keys, &(&1 != "files")), 2) == ["files", "context"]
+      assert Enum.take(Enum.drop_while(keys, &(&1 != "agents")), 2) == ["agents", "skills"]
     end
 
-    test "with games enabled, Games sits after Files and before Skills, linking the browser" do
+    test "with games enabled, Games sits after Files and before Org memory, linking the browser" do
       Platform.FixtureExtension.register([__MODULE__.GamesExtension])
       assert Platform.Files.Browser.games_enabled?()
 
       html = render_more_sheet(%{root_user: false})
       keys = row_keys(html)
-      assert Enum.take(Enum.drop_while(keys, &(&1 != "files")), 3) == ~w(files games skills)
+      assert Enum.take(Enum.drop_while(keys, &(&1 != "files")), 3) == ~w(files games context)
 
       [row] =
         html
@@ -367,8 +369,10 @@ defmodule PlatformWeb.Components.MoreSheetTest do
         {"/files?tab=browse&type=canvas", "files"},
         {"/files?tab=browse", "files"},
         {"/files?tab=browse&type=doc", "files"},
-        {"/control/experiments", "experiments"},
-        {"/control/experiments/x", "experiments"},
+        # Task 01a2522a stage 2: Experiments is a row of Settings > Admin.
+        {"/control/experiments", "settings"},
+        {"/control/experiments/x", "settings"},
+        {"/skills", "skills"},
         {"/control", "agents"},
         {"/control/some-agent", "agents"},
         {"/control/usage", "settings"},
@@ -670,10 +674,12 @@ defmodule PlatformWeb.Components.MoreSheetTest.Legacy do
             navigate={dest.path}
             class={[
               "more-sheet-row focus-visible-ring",
+              pinned_child?(@rows, index) && "more-sheet-row--child",
               dest.key == @current_key && "more-sheet-row--current"
             ]}
             data-destination={dest.key}
             data-nav-label={dest.label}
+            data-nav-child={pinned_child?(@rows, index) && "true"}
             aria-current={if dest.key == @current_key, do: "page"}
             aria-label={dest.label}
           >
@@ -730,6 +736,14 @@ defmodule PlatformWeb.Components.MoreSheetTest.Legacy do
   defp display_name(%{name: name}, _user) when is_binary(name) and name != "", do: name
   defp display_name(_, %{name: name}) when is_binary(name) and name != "", do: name
   defp display_name(_, _), do: "Account"
+
+  # Task 01a2522a stage 2, pinned here by hand and not through
+  # `IconRail.child_keys/1`: the Skills row directly after the Agents row is
+  # drawn as its child.
+  defp pinned_child?(rows, index) do
+    index > 0 and Enum.at(rows, index).key == :skills and
+      Enum.at(rows, index - 1).key == :agents
+  end
 end
 
 defmodule PlatformWeb.Components.MoreSheetEqualityTest do

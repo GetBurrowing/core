@@ -10,8 +10,12 @@ defmodule PlatformWeb.Components.MoreSheet do
   One list, no headings (Saru: it is a list), from
   `IconRail.more_sheet_rows/2`: Voice and Tasks (they left the bar for the
   sheet, task 01a18d9f stage 5), then every extension row the actor may see
-  (Social), then Email, Files, Skills, Org memory, Agents, Experiments,
-  Changelog. Inbox and Calendar are tabs in the bar, not rows here.
+  (Social), then Email, Files, Org memory, Agents, Skills, Changelog. Inbox
+  and Calendar are tabs in the bar, not rows here. Skills is drawn as the
+  child of Agents when it comes directly after it
+  (`IconRail.child_keys/1`): indented, with a smaller icon, still a 44px
+  row with the same focus ring. Without an Agents row it is an ordinary
+  row. Experiments is not a row: it is under Settings > Admin.
   Games, after Files, opens the Files browser filtered to games
   (`/files?tab=browse&type=game`, rung 21), and is present only while the
   game_stream kind is registered. There is no Canvases row: the Files
@@ -37,7 +41,9 @@ defmodule PlatformWeb.Components.MoreSheet do
 
   Rows are 44px, the touch-target floor, so every row a root admin with
   Mail on sees fits above the bar, with Settings pinned, in Safari's visible
-  390x664 and at 375x667. On a shorter screen the list scrolls, and a fade
+  390x664 and at 375x667. That is eight rows since Canvases and Experiments
+  left (task 01a2522a), two fewer than the ten the sheet has room for; an
+  extension's rows, Games and Locations come on top where they apply. On a shorter screen the list scrolls, and a fade
   with a chevron (`data-role="more-sheet-cue"`, just before the last row)
   pins to the bottom of the list until the last row scrolls over it. CSS
   only (app.css `.more-sheet-cue`).
@@ -48,7 +54,8 @@ defmodule PlatformWeb.Components.MoreSheet do
   body, so it stays in view): the viewer's avatar, "Settings" and
   "<name> · profile, appearance, admin". It opens `/settings`, which now
   carries what the sheet used to: Admin, Prompts, Usage and sign out. It is
-  current on /settings, /control/usage, /admin and below, /admin/prompts.
+  current on /settings, /control/usage, /control/experiments, /admin and
+  below, /admin/prompts.
 
   ## Dismissal (task 01a1557a-807f stage 4)
 
@@ -205,10 +212,12 @@ defmodule PlatformWeb.Components.MoreSheet do
           navigate={dest.path}
           class={[
             "more-sheet-row focus-visible-ring",
+            dest.key in @child_keys && "more-sheet-row--child",
             dest.key == @current_key && "more-sheet-row--current"
           ]}
           data-destination={dest.key}
           data-nav-label={dest.label}
+          data-nav-child={dest.key in @child_keys && "true"}
           aria-current={if dest.key == @current_key, do: "page"}
           aria-label={dest.label}
         >
@@ -280,6 +289,7 @@ defmodule PlatformWeb.Components.MoreSheet do
 
     entries = %{
       rows: rows,
+      child_keys: IconRail.child_keys(rows),
       last_index: length(rows) - 1,
       current_key:
         IconRail.more_sheet_current_key(rows, IconRail.nav_path(assigns[:current_path])),

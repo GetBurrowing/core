@@ -367,34 +367,76 @@ defmodule PlatformWeb.Components.IconRail do
   # while the game_stream kind is registered. There is no Canvases row:
   # the Files browser's own Canvases filter is the way to that list.
   # Voice and Tasks lead it since they left the bar (task 01a18d9f stage 5);
-  # Inbox and Calendar left it for the bar.
+  # Inbox and Calendar left it for the bar. Skills comes directly after
+  # Agents, which is what lets the lists draw it as Agents' child
+  # (`child_keys/1`). There is no Experiments row: that page is reached
+  # from Settings > Admin (see `@settings_paths`).
   @more_sheet_order [
     :voice,
     :tasks,
     :email,
     :files,
     :games,
-    :skills,
     :context,
     :locations,
     :agents,
-    :experiments,
+    :skills,
     :changelog
   ]
+
+  # A row drawn as the child of another: indented, with a smaller icon, on
+  # the desktop sidebar, the phone More sheet and the /more page. It stays
+  # its own destination with its own key and permission.
+  @child_rows %{skills: :agents}
 
   # The Settings row is pinned in the sheet's footer, not in the list. It is
   # current on /settings and on the pages it now carries (Usage, Admin and
   # everything under it, Prompts), so those paths join the same longest-prefix
   # match as the rows: /control/usage resolves to Settings, not to Agents'
-  # /control, and /control/experiments still resolves to Experiments.
-  # `/access` joined with the Settings Admin sheet (task 01a1557a-e538 stage
-  # 3), which links it; `/tasks/pipeline`, also in that sheet, stays under
-  # Tasks by the same longest-prefix rule.
-  @settings_paths ["/settings", "/control/usage", "/admin", "/admin/prompts", "/access"]
+  # /control. `/access` joined with the Settings Admin sheet (task
+  # 01a1557a-e538 stage 3), which links it; `/tasks/pipeline`, also in that
+  # sheet, stays under Tasks by the same longest-prefix rule.
+  #
+  # Experiments (`/control/experiments`, ADR-0048) is no longer a row of its
+  # own: it is a row of Settings > Admin, so Settings is the current row on
+  # it and on every page under it, not Agents' /control. The page itself is
+  # unchanged: its routes sit in `live_session :authenticated`, so a member
+  # holding experiments.read may read it, and writes (start, stop, conclude)
+  # stay admin-gated inside the LiveView. Hiding the way in from such a
+  # member would make an approved member-readable page unreachable, so the
+  # Settings row is shown by the page's own gate (`ModuleGate.mounts?/2` in
+  # `SettingsLive.visible_admin_rows/1`), never by an admin check.
+  @settings_paths [
+    "/settings",
+    "/control/usage",
+    "/control/experiments",
+    "/admin",
+    "/admin/prompts",
+    "/access"
+  ]
 
   @doc "The More sheet's module-row key order (see `more_sheet_rows/2`)."
   @spec more_sheet_order() :: [atom()]
   def more_sheet_order, do: @more_sheet_order
+
+  @doc """
+  The keys of `rows` that are drawn as a child of the row before them.
+
+  A row is a child only when the row DIRECTLY before it in the list being
+  drawn is its parent: Skills under Agents. A person who may open Skills
+  but not Agents has no Agents row, so Skills is an ordinary row for them
+  and nobody loses the way in. The rule reads the rendered order, so it
+  holds wherever a list puts the two.
+  """
+  @spec child_keys([map()]) :: [atom()]
+  def child_keys(rows) do
+    rows
+    |> Enum.map(& &1.key)
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.flat_map(fn [before, key] ->
+      if Map.get(@child_rows, key) == before, do: [key], else: []
+    end)
+  end
 
   @doc "The paths on which the More sheet's pinned Settings row is current."
   @spec settings_paths() :: [String.t()]
@@ -927,22 +969,6 @@ defmodule PlatformWeb.Components.IconRail do
         hero_icon: "hero-command-line",
         cluster: :working,
         root_only?: true
-      },
-      %{
-        # Task 019fe6ba / ADR-0048: the experiments surface at
-        # `/control/experiments`. Deliberately NOT root_only? — the routes
-        # sit in `live_session :authenticated`, so reads are member-visible
-        # and the tile must be too. Writes (start/stop/conclude) stay
-        # admin-gated server-side inside the LiveView, which is where the
-        # asymmetry belongs; hiding the tile would make an approved
-        # member-readable surface unreachable, which is exactly the defect
-        # this entry fixes.
-        key: :experiments,
-        label: "Experiments",
-        path: "/control/experiments",
-        hero_icon: "hero-beaker",
-        cluster: :working,
-        root_only?: false
       },
       %{
         key: :calendar,

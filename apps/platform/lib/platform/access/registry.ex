@@ -336,6 +336,11 @@ defmodule Platform.Access.Registry do
         rail: [%{key: :email, permission: "mail.use"}]
       },
       %{module: "prototypes", permissions: ~w(prototypes.read prototypes.publish)},
+      # The Experiments page has no navigation row (it is a row of Settings
+      # > Admin), so this rail entry has no destination, like `:activity`.
+      # It stays because `PlatformWeb.ModuleGate` maps ExperimentsLive to
+      # {:experiments, nil} and `Access.module_access?/3` resolves that
+      # through `rail_entry(:experiments)`, failing CLOSED without it.
       %{
         module: "experiments",
         permissions: ~w(experiments.read experiments.propose),

@@ -151,7 +151,8 @@ defmodule PlatformWeb.Components.SidebarTest do
       # Control: the two scopes really differ, so the restricted render is
       # not the root render under another name.
       assert row_keys(render_sidebar(%{access_scope: guest})) == [:chat]
-      assert length(row_keys(render_sidebar(%{access_scope: root}))) > 10
+      # (Ten rows since task 01a2522a stage 2: Canvases and Experiments left.)
+      assert length(row_keys(render_sidebar(%{access_scope: root}))) >= 10
     end
 
     test "labels are the destination labels, More rows under a More label" do

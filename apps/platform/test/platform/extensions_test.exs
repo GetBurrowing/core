@@ -1108,7 +1108,6 @@ defmodule Platform.ExtensionsTest do
       :files,
       :context,
       :prompts,
-      :experiments,
       # Native Calendar destination, task 01a16991 stage 2.
       :calendar,
       :meetings,

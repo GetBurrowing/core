@@ -49,7 +49,7 @@ defmodule PlatformWeb.Components.IconRailTest do
       assert :changelog in Enum.map(more_sheet_rows(nil, true), & &1.key)
     end
 
-    test "returns 12 destinations for a non-Acme user (Admin + Prompts filtered out)" do
+    test "returns 11 destinations for a non-Acme user (Admin + Prompts filtered out)" do
       # Count bumped from 7 → 8 when ADR-0042 stage 5 added the Files
       # destination (working cluster, root_only?: false), 8 → 9 when
       # task 019fe6ba added Experiments, 9 → 10 when task 019fea0d added
@@ -59,10 +59,11 @@ defmodule PlatformWeb.Components.IconRailTest do
       # 01a1557a-807f stage 2 added the More-sheet-only Changelog, and 10 -> 11
       # when task 01a1557a-b5f9 stage 3 added the More-sheet-only Canvases,
       # and 11 -> 12 when task 01a1557a-eab7 stage 2 added Voice, and 13 -> 12
-      # when task 01a2522a stage 1 removed Canvases again.
+      # when task 01a2522a stage 1 removed Canvases again, and 12 -> 11 when
+      # its stage 2 moved Experiments into Settings > Admin.
       # Any future destination addition should bump the matching guard below.
       list = destinations(root_user: false)
-      assert length(list) == 12
+      assert length(list) == 11
       refute Enum.any?(list, &(&1.key == :admin))
       # Prompts is also root_only?: true as of 2026-05-20 (admin-only access
       # at the route level; previously rendered for members but redirected
@@ -72,11 +73,12 @@ defmodule PlatformWeb.Components.IconRailTest do
       assert Enum.any?(list, &(&1.key == :files))
     end
 
-    test "returns all 14 destinations for an Acme user (Admin + Prompts included)" do
+    test "returns all 13 destinations for an Acme user (Admin + Prompts included)" do
       # 13 -> 14 when task 01a1557a-eab7 stage 2 added Voice; 15 -> 14 when
-      # task 01a2522a stage 1 removed Canvases.
+      # task 01a2522a stage 1 removed Canvases; 14 -> 13 when its stage 2
+      # moved Experiments into Settings > Admin.
       list = destinations(root_user: true)
-      assert length(list) == 14
+      assert length(list) == 13
       assert Enum.any?(list, &(&1.key == :admin))
       assert Enum.any?(list, &(&1.key == :prompts))
       assert Enum.any?(list, &(&1.key == :files))
@@ -105,20 +107,39 @@ defmodule PlatformWeb.Components.IconRailTest do
       assert active_destination_key(list, "/filesystem") == nil
     end
 
-    test "Experiments is a member-visible destination pointing at /control/experiments" do
-      # Reachability guard for task 019fe6ba: `/control/experiments` sits in
-      # `live_session :authenticated`, so a NON-admin member must see the nav
-      # entry. Asserting against the root_user: false list is the whole
-      # point — a root_only? regression here restores the original defect
-      # (the page reachable only by typing the URL).
-      dest =
-        destinations(root_user: false)
-        |> Enum.find(&(&1.key == :experiments))
+    test "Experiments is no destination; its address belongs to the Settings row" do
+      # Task 01a2522a stage 2: Experiments moved into Settings > Admin. The
+      # reachability guard of task 019fe6ba (a member who may read the page
+      # must have a way in) now lives in settings_live_test.exs: `a member
+      # who may read experiments finds the row in Settings`.
+      for opts <- [[root_user: false], [root_user: true]] do
+        refute Enum.any?(destinations(opts), &(&1.key == :experiments))
+        refute Enum.any?(destinations(opts), &(&1.path == "/control/experiments"))
+      end
 
-      assert dest, "Experiments must appear for a non-Acme member"
-      assert dest.path == "/control/experiments"
-      assert dest.cluster == :working
-      refute dest.root_only?
+      assert "/control/experiments" in settings_paths()
+      rows = more_sheet_rows(nil, true)
+      # Positive control: Agents' /control is a row and wins its own page.
+      assert more_sheet_current_key(rows, "/control") == :agents
+      assert more_sheet_current_key(rows, "/control/some-agent") == :agents
+      assert more_sheet_current_key(rows, "/control/experiments") == :settings
+      assert more_sheet_current_key(rows, "/control/experiments/some-slug") == :settings
+      assert more_sheet_current_key(rows, "/control/usage") == :settings
+    end
+
+    test "child_keys/1: Skills is a child only directly after Agents" do
+      rows = fn keys -> Enum.map(keys, &%{key: &1}) end
+
+      assert child_keys(rows.([:files, :agents, :skills, :changelog])) == [:skills]
+      # Not directly after Agents: an ordinary row.
+      assert child_keys(rows.([:agents, :files, :skills])) == []
+      assert child_keys(rows.([:skills, :agents])) == []
+      # No Agents row at all.
+      assert child_keys(rows.([:files, :skills, :changelog])) == []
+      assert child_keys(rows.([:skills])) == []
+      assert child_keys([]) == []
+      # The real list, for an actor who sees everything: Skills follows Agents.
+      assert child_keys(more_sheet_rows(nil, true)) == [:skills]
     end
 
     test "the rail offers no Pipeline destination at all" do

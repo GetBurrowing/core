@@ -51,6 +51,21 @@ defmodule PlatformWeb.SettingsLiveTest do
   defp root!, do: user!("admin", acme_org_id())
   defp guest!, do: user!("member", tenant_org_id("settings-guest"), true)
 
+  # A member whose org has the experiments module locked for them: the
+  # nearest thing to "a member without experiments.read".
+  defp without_experiments! do
+    user = member!()
+
+    {:ok, _} =
+      Grants.deny(%{
+        principal: {:user, user.id},
+        permission: "experiments",
+        resource: {:module, acme_org_id()}
+      })
+
+    user
+  end
+
   # A child-org member holding a project-scoped prompts.manage grant: the
   # nearest thing to a "prompts module admin" short of root.
   defp prompts_grantee! do
@@ -614,9 +629,10 @@ defmodule PlatformWeb.SettingsLiveTest do
       {:ok, view, _html} = live(authed(root), "/settings")
       assert "Users" in (view |> open_admin() |> admin_labels())
 
+      # A member's Admin sheet holds only the page a member may read.
       member = member!()
       {:ok, mview, _} = live(authed(member), "/settings")
-      refute has_element?(mview, "[data-role=settings-admin]")
+      assert mview |> open_admin() |> admin_labels() == ["Experiments"]
     end
 
     test "Themes is a desktop-only admin row for a root admin and absent for a member" do
@@ -648,11 +664,70 @@ defmodule PlatformWeb.SettingsLiveTest do
     end
 
     test "the Admin row is absent when no admin page mounts" do
-      member = member!()
+      # A member may read Experiments (task 01a2522a stage 2), so the actor
+      # with no row at all is a member locked out of that module.
+      member = without_experiments!()
       assert SettingsLive.visible_admin_rows(scope(member)) == []
       {:ok, _view, html} = live(authed(member), "/settings")
       refute "settings-admin" in roles(html)
       refute mounts?(member, "/admin/orgs")
+    end
+
+    # Task 01a2522a stage 2: Experiments left the navigation lists for this
+    # sheet. The page is member-readable, so the row follows the page's own
+    # gate, never an admin check.
+    test "a member who may read experiments finds the row in Settings" do
+      member = member!()
+      refute Tenancy.root_admin?(Accounts.get_user(member.id))
+      assert ModuleGate.mounts?(scope(member), PlatformWeb.ExperimentsLive)
+
+      {:ok, view, html} = live(authed(member), "/settings")
+      assert "settings-admin" in roles(html)
+
+      sheet = open_admin(view)
+      assert admin_labels(sheet) == ["Experiments"]
+
+      assert sheet
+             |> query(
+               ~s(#settings-admin-sheet [data-role=settings-admin-row][href="/control/experiments"])
+             )
+             |> Enum.count() == 1
+
+      # The row leads somewhere: following it mounts the page.
+      assert {:ok, _experiments, _} =
+               view
+               |> element(~s([data-role=settings-admin-row][data-path="/control/experiments"]))
+               |> render_click()
+               |> follow_redirect(authed(member), "/control/experiments")
+    end
+
+    test "a person without experiments.read sees no Experiments row" do
+      for {who, user} <- [{"locked member", without_experiments!()}, {"guest", guest!()}] do
+        s = scope(user)
+        refute ModuleGate.mounts?(s, PlatformWeb.ExperimentsLive), who
+        labels = Enum.map(SettingsLive.visible_admin_rows(s), & &1.label)
+        refute "Experiments" in labels, who
+
+        {:ok, _view, html} = settings(user)
+        refute html =~ ~s(href="/control/experiments"), who
+        refute "Experiments" in admin_labels(html), who
+        # And the page itself refuses them, as it did before the move.
+        refute mounts?(user, "/control/experiments"), who
+      end
+
+      # Positive control: the same checks find the row for a root admin.
+      {:ok, view, _} = live(authed(root!()), "/settings")
+      assert "Experiments" in (view |> open_admin() |> admin_labels())
+    end
+
+    test "the address /control/experiments still opens for a member" do
+      member = member!()
+      assert mounts?(member, "/control/experiments")
+
+      {:ok, view, _html} = live(authed(member), "/control/experiments")
+      assert render(view) =~ "Experiments"
+      # No navigation row leads there; the address and the Settings row do.
+      refute has_element?(view, ~s(#sidebar [data-destination="experiments"]))
     end
 
     test "a guest Scope passes the page gate and is shown no gated row" do
