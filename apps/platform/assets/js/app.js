@@ -49,6 +49,7 @@ import {installPublicGamePage} from "./public_game_page"
 import {installDeadViewInstallSwitch} from "./lib/dead_view_install_switch"
 import {installDeadViewTabBar} from "./lib/dead_view_tab_bar"
 import {installNativeBack} from "./hooks/native_back"
+import {installNativeStatusBar} from "./lib/native_status_bar"
 import {installDuoMorePage} from "./lib/duo_more_page"
 import {installConsentReciprocal} from "./lib/switcher_consent_reciprocal"
 import {createPageConnect} from "./lib/page_connect"
@@ -65,6 +66,8 @@ installDeadViewTabBar(document)
 // 01a1fa7c stage 3). Global, not a phx-hook, so it survives LiveView
 // remounts; a no-op outside a native build with `navBarState`.
 installNativeBack(window, document)
+// The iOS app's clock and battery follow a theme change without a reload.
+installNativeStatusBar(window, document)
 // Another install's consent hop: remember that install so this one's
 // switcher lists it back (reciprocal add).
 installConsentReciprocal(document, window)
