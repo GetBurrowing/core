@@ -46,6 +46,24 @@ defmodule Platform.DatabaseFaults do
   @doc "As `turn!/3`, with the working Repo. Also returns how many `queries` ran."
   def turn!(pid, message), do: watched(pid, message, Repo, fn _pid -> :ok end)
 
+  @doc """
+  Lets all `pids` handle `message` at the same moment, with one Repo nobody can
+  reach. The working Repo is back after it.
+  """
+  def turn_together!(pids, message) do
+    {repo, _meanwhile} = fault!(:refused)
+    Enum.each(pids, &use_repo!(&1, repo))
+    Enum.each(pids, &send(&1, message))
+
+    for pid <- pids do
+      try do
+        use_repo!(pid, Repo)
+      catch
+        :exit, _ -> :ended
+      end
+    end
+  end
+
   defp watched(pid, message, repo, meanwhile) do
     before = use_repo!(pid, repo)
     ref = Process.monitor(pid)

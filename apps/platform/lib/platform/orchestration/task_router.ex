@@ -2867,7 +2867,7 @@ defmodule Platform.Orchestration.TaskRouter do
             # for this stage-instance. `arm_liveness_timers/2` no-ops on
             # manual_approval stage kinds (no timers armed at all).
             stage_kind = current_stage_type(%{state | current_stage_id: stage && stage.id})
-            arm_liveness_timers(state.task_id, stage, stage_kind, state.assignee.id)
+            arm_liveness_timers(state.task_id, stage, stage_kind, state.assignee.id, sent?: true)
 
             state =
               state
@@ -3667,9 +3667,10 @@ defmodule Platform.Orchestration.TaskRouter do
   # `owner_runtime_id` is the runtime this dispatch was addressed to
   # (`state.assignee.id`); the lease only accepts acks from it (task
   # 01a0c762).
-  defp arm_liveness_timers(_task_id, nil, _stage_kind, _owner_runtime_id), do: :ok
+  defp arm_liveness_timers(task_id, stage, stage_kind, owner_runtime_id, opts \\ [])
+  defp arm_liveness_timers(_task_id, nil, _stage_kind, _owner_runtime_id, _opts), do: :ok
 
-  defp arm_liveness_timers(task_id, %Stage{} = stage, stage_kind, owner_runtime_id) do
+  defp arm_liveness_timers(task_id, %Stage{} = stage, stage_kind, owner_runtime_id, opts) do
     existing = LeaseManager.get(task_id)
 
     restore? =
@@ -3695,6 +3696,11 @@ defmodule Platform.Orchestration.TaskRouter do
         RuntimeSupervision.dispatch_activity(task_id, stage.id, owner_runtime_id)
 
       LeaseManager.restore_activity(task_id, stage.id, owner_runtime_id, acked_at, progress_at)
+
+      # A router that restarted sent a stage nobody had acknowledged once more: the
+      # wait for that begins now, not when a router that is gone sent it first. How
+      # often that can happen is bounded by `redispatch_cap/0`.
+      if opts[:sent?] && is_nil(acked_at), do: LeaseManager.renew(task_id)
     end
 
     timeouts =
@@ -3728,7 +3734,7 @@ defmodule Platform.Orchestration.TaskRouter do
     :ok
   end
 
-  defp arm_liveness_timers(_task_id, _other, _stage_kind, _owner_runtime_id), do: :ok
+  defp arm_liveness_timers(_task_id, _other, _stage_kind, _owner_runtime_id, _opts), do: :ok
 
   # Clear the LeaseManager row for the task, unconditionally. Pending
   # `:check_no_ack` / `:check_safety_net` timers may still fire later — their

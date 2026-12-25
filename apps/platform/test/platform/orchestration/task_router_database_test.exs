@@ -13,7 +13,13 @@ defmodule Platform.Orchestration.TaskRouterDatabaseTest do
   import Ecto.Query
   import Platform.DatabaseFaults
 
-  alias Platform.Orchestration.{LeaseManager, TaskRouter, TaskRouterWatcher}
+  alias Platform.Orchestration.{
+    LeaseManager,
+    TaskRouter,
+    TaskRouterSupervisor,
+    TaskRouterWatcher
+  }
+
   alias Platform.Tasks
 
   @moduletag :capture_log
@@ -133,6 +139,45 @@ defmodule Platform.Orchestration.TaskRouterDatabaseTest do
     do: assert([{:reassess_dependency_waits, _ms}] = timers)
 
   defp next_timer!(_name, _timers), do: :ok
+
+  # Measured: 3 to 9 routers whose timers came together ended their supervisor, and
+  # then no router ran until the watcher's next tick.
+  test "many routers at the same moment keep their pids, and so does their supervisor",
+       %{task: task, assignee: assignee} do
+    supervisor = Process.whereis(TaskRouterSupervisor)
+
+    pids =
+      for n <- 1..9 do
+        {:ok, other} = Tasks.create_task(%{project_id: task.project_id, title: "Away #{n}"})
+        {:ok, pid} = TaskRouterSupervisor.start_assignment(other.id, assignee)
+
+        on_exit(fn ->
+          TaskRouterSupervisor.stop_assignment(other.id)
+          LeaseManager.clear(other.id)
+        end)
+
+        settle!(pid)
+        pid
+      end
+
+    # The board tells every router about every task; those wait too.
+    timers = [:reassess_dependency_waits, :dispatch_now]
+
+    for message <- timers ++ [:handle_held] do
+      turn_together!(pids, message)
+      assert Enum.all?(pids, &Process.alive?/1)
+    end
+
+    children = for {_, pid, _, _} <- DynamicSupervisor.which_children(supervisor), do: pid
+    assert pids -- children == []
+    assert Process.whereis(TaskRouterSupervisor) == supervisor
+
+    for pid <- pids do
+      assert Enum.filter(:sys.get_state(pid).held, &is_atom/1) == timers
+      send(pid, :handle_held)
+      assert :sys.get_state(pid).held == []
+    end
+  end
 
   # The older event last would take the lease of the stage that began since.
   test "events that come while a router waits are handled in their order", context do
@@ -266,6 +311,45 @@ defmodule Platform.Orchestration.TaskRouterDatabaseTest do
       assert alarm =~ "never acked"
       assert turn!(context.pid, :check_no_ack).timers == []
       assert length(alarms(context.task)) == 1
+    end
+
+    # Mutant: the time runs from the first sending -> red.
+    test "and that isn't acknowledged goes out again after a restart, with a new time", context do
+      ago = DateTime.add(DateTime.utc_now(), -419)
+
+      Repo.update_all(
+        from(e in Platform.Orchestration.RuntimeEvent,
+          where: e.task_id == ^context.task.id and e.event_type == "execution.dispatch_attempt"
+        ),
+        set: [occurred_at: ago]
+      )
+
+      GenServer.stop(context.pid)
+      assert LeaseManager.get(context.task.id) == nil
+      pid = router!(context)
+
+      assert dispatches() == 1
+      lease = LeaseManager.get(context.task.id)
+      assert lease.ack_at == nil
+      assert DateTime.diff(lease.no_ack_at, DateTime.utc_now()) in 290..300
+      assert :sys.get_state(pid).status == :running
+      assert alarms(context.task) == []
+    end
+
+    test "and that was acknowledged isn't sent again after a restart", context do
+      {:ok, _} =
+        Platform.Orchestration.record_runtime_event(%{
+          "task_id" => context.task.id,
+          "phase" => "execution",
+          "runtime_id" => context.assignee.id,
+          "event_type" => "execution.acked",
+          "payload" => %{"stage_id" => context.stage.id}
+        })
+
+      GenServer.stop(context.pid)
+      router!(context)
+      assert dispatches() == 0
+      assert alarms(context.task) == []
     end
 
     test "and whose alarm is silenced stays silent through it", context do
