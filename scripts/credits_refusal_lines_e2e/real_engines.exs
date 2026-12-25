@@ -41,8 +41,9 @@ defmodule Rig.Model do
     Enum.reject(names, &(&1 == "ToolSearch"))
   end
 
+  # The last one: the channel puts the space's recent messages before the new one.
   defp plan(message) do
-    case Regex.run(~r/PLAN ([a-z,]+)/, Jason.encode!(message)) do
+    case List.last(Regex.scan(~r/PLAN ([a-z,]+)/, Jason.encode!(message))) do
       [_, steps] -> String.split(steps, ",")
       nil -> ["post"]
     end
@@ -470,7 +471,7 @@ defmodule Rig.Real do
 
   defp still_answers(agent, person, what) do
     Rig.Cloud.script(agent.id, [:real_answer])
-    {space, message} = dm(person, agent, "And now?")
+    {space, message} = dm(person, agent, "And now? PLAN post")
     wait(90, fn -> mine(space, agent, message) != [] end)
     check("#{what}: the next message is answered", mine(space, agent, message) == ["On it."], mine(space, agent, message))
     # The turn goes on after the answer.

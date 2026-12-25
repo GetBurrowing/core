@@ -214,13 +214,17 @@ defmodule Platform.Chat.ReplyFailure.UnfinishedTurnTest do
       [@c]
     )
 
-    # Not the other way round, and not in another space.
+    # Not for one written later, not for somebody else's, not in another space.
     named = reply("s1", %{"in_reply_to_message_id" => @a})
+    assert_turn([chat([{@a, "s1"}]), chat([{@c, "s1"}]), {:calls, [named]}], [])
 
     assert_turn(
       [chat([{@a, "s1"}]), chat([{@c, "s1"}]), {:calls, [named]}, {:calls, [read()]}],
       [@c]
     )
+
+    named = reply("s1", %{"in_reply_to_message_id" => @b})
+    assert_turn([chat([{@a, "s1"}, {@b, "s1"}]), {:calls, [named]}, {:calls, [read()]}], [@a])
 
     named = reply("s1", %{"in_reply_to_message_id" => @c})
 
