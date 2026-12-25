@@ -145,10 +145,9 @@ defmodule Platform.Orchestration.TaskRouterPausedAgentTest do
         forget!(ctx.agent)
       end
 
-      {:ok, _} = AgentGuard.trip(ctx.agent, "requests")
+      paused_since!(ctx.agent, 1)
       assert Repo.reload!(ctx.agent).metadata["usage"]["pause"]["step"] == 3
       overdue!(ctx.task, 90)
-      Process.sleep(5)
       assert check(ctx, unquote(timer)) == []
 
       {:ok, _} = AgentGuard.resume(TenancyFixtures.root_admin!(), Repo.reload!(ctx.agent))

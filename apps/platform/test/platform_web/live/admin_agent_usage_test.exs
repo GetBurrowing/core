@@ -19,6 +19,7 @@ defmodule PlatformWeb.AdminAgentUsageTest do
   import Phoenix.LiveViewTest
 
   import Platform.AgentGuardFixtures, only: [guard!: 0, move_clock!: 1]
+
   import Platform.AgentUsageFixtures,
     only: [link!: 2, unlink!: 0, fp: 1, user!: 1, metered_agent!: 2]
 
