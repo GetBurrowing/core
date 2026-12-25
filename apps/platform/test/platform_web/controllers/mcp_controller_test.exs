@@ -3,8 +3,9 @@ defmodule PlatformWeb.MCPControllerTest do
 
   import Platform.TenancyFixtures
 
-  alias Platform.Agents.AgentRuntime
+  alias Platform.Agents.{AgentRuntime, CreditsWeb}
   alias Platform.Access.RuntimeProfiles
+  alias Platform.Federation.ScriptResults
   alias Platform.Repo
   alias Platform.Tasks
   alias Platform.Tasks.Stacks
@@ -89,6 +90,67 @@ defmodule PlatformWeb.MCPControllerTest do
       assert is_binary(body["result"]["protocolVersion"])
       assert body["result"]["capabilities"]["tools"]
     end
+
+    # Task 01a2adc5. Mutants: send the hint to everyone, to nobody, or only to an
+    # agent the install runs with Codex -> the first test goes red; drop one of the
+    # two texts for a Codex agent on credits -> the second does.
+    test "tells Codex, and only Codex, how a script reads a result", %{conn: conn} do
+      # Not run by the install, so nothing but the client says what it is.
+      {%{harness: nil}, token} = create_runtime()
+
+      instructions = fn params ->
+        conn
+        |> mcp_post(token, rpc("initialize", params))
+        |> json_response(200)
+        |> get_in(["result", "instructions"])
+      end
+
+      assert instructions.(client("codex-mcp-client")) == ScriptResults.hint()
+      assert ScriptResults.hint() =~ "In a script"
+      assert ScriptResults.hint() =~ "check `r.isError` first"
+      assert ScriptResults.hint() =~ "JSON.parse(r.content[0].text)"
+
+      for params <- [
+            client("claude-code"),
+            client("burrow-host"),
+            client(nil),
+            %{"clientInfo" => "codex-mcp-client"},
+            %{}
+          ] do
+        assert instructions.(params) == nil
+      end
+    end
+
+    test "a Codex agent on credits gets both texts, a Claude agent only its own", %{conn: conn} do
+      {_runtime, token} = create_runtime(%{agent_id: credits_agent!().id})
+
+      instructions = fn name ->
+        conn
+        |> mcp_post(token, rpc("initialize", client(name)))
+        |> json_response(200)
+        |> get_in(["result", "instructions"])
+      end
+
+      assert instructions.("claude-code") == CreditsWeb.section()
+
+      assert instructions.("codex-mcp-client") ==
+               CreditsWeb.section() <> "\n" <> ScriptResults.hint()
+    end
+  end
+
+  # What Codex and Claude Code send in `initialize`, as far as it matters here.
+  defp client(name) do
+    %{
+      "protocolVersion" => "2025-06-18",
+      "capabilities" => %{},
+      "clientInfo" => %{"name" => name, "version" => "0.162.0"}
+    }
+  end
+
+  defp credits_agent! do
+    Platform.PrototypeFixtures.agent!()
+    |> Ecto.Changeset.change(metadata: %{"usage" => %{"mode" => "metered", "model" => "m"}})
+    |> Repo.update!()
   end
 
   describe "tools/list" do
