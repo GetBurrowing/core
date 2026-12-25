@@ -70,15 +70,17 @@
 //   * `resume` and `online` do nothing while the page is hidden; the
 //     `visibilitychange` that follows does the work.
 //   * `resume` or `online` can reach the page in an EARLIER task than the
-//     `visibilitychange` of the same wake (the app shell sends `resume`
-//     through its own bridge call) and find the page already reported
-//     visible. Acting then is the measured fault again: Phoenix's handler
-//     comes later and tears the new websocket down. So when the last
-//     `visibilitychange` this module saw was to hidden, such an event waits
-//     up to VISIBLE_WAIT_MS for the one to visible. If it comes, the look
-//     follows it as above; if not, the look runs when the wait is over. A
-//     page that is in front and was never hidden (the network came back:
-//     `online` alone) does not wait.
+//     `visibilitychange` of the same wake (the app shell sends `resume` by a
+//     script call of its own) and find the page already reported visible.
+//     Acting then is the measured fault again: Phoenix's handler comes later
+//     and tears the new websocket down. So this module keeps a NOTE of the
+//     last `visibilitychange` it received, hidden or visible. Page visible
+//     but the note still hidden: the `visibilitychange` is on its way, do
+//     nothing, it will do the work. Note visible: act at once, so `online`
+//     with no wake costs nothing. At install the note is what the page
+//     reports: a page that loads visible has received no event yet and
+//     counts as visible. Safety net: if no `visibilitychange` has come
+//     VISIBILITY_NET_MS after such an event, look anyway.
 
 export const MIN_GAP_MS = 1000
 export const FRESH_OPEN_MS = 1000
@@ -86,11 +88,9 @@ export const FRESH_OPEN_MS = 1000
 // the close (4 steps of 150 ms * tries, each). A teardown older than this was
 // stopped by a frozen page and is no longer waited for.
 export const TEARDOWN_MAX_MS = 4000
-// How long `resume` or `online` waits for the `visibilitychange` of the same
-// wake. 100 ms: the two reach the page as separate messages of one return to
-// the foreground, milliseconds apart, and a person does not notice 100 ms in
-// the rare case that the wait runs out. Adjustable (`visibleWaitMs`).
-export const VISIBLE_WAIT_MS = 100
+// The safety net for a `visibilitychange` that never comes (see the note
+// above). Adjustable (`visibilityNetMs`).
+export const VISIBILITY_NET_MS = 1000
 
 export function installReconnectNow({
   socket = () => null,
@@ -101,7 +101,7 @@ export function installReconnectNow({
   minGapMs = MIN_GAP_MS,
   freshOpenMs = FRESH_OPEN_MS,
   teardownMaxMs = TEARDOWN_MAX_MS,
-  visibleWaitMs = VISIBLE_WAIT_MS,
+  visibilityNetMs = VISIBILITY_NET_MS,
   WebSocketClass = typeof WebSocket === "undefined" ? null : WebSocket,
   defer = (fn, ms) => setTimeout(fn, ms),
 } = {}) {
@@ -114,9 +114,10 @@ export function installReconnectNow({
   let wake = null
   let lookQueued = false
   let lookOwed = false
-  // False from a `visibilitychange` to hidden until the one to visible.
-  let visibleSeen = doc.visibilityState !== "hidden"
-  let waitQueued = false
+  // The note: the last `visibilitychange` received said visible. Before the
+  // first one it is what the page reports.
+  let notedVisible = doc.visibilityState !== "hidden"
+  let netQueued = false
 
   // Stamp every transport open Phoenix starts (its own backoff retries
   // included), so "connecting" can be told apart from a stuck retry loop and
@@ -230,14 +231,15 @@ export function installReconnectNow({
     if (hidden()) return
     getSocket() // a socket made since install is stamped before Phoenix connects it
     if (!wake) wake = {reason, at: now()}
-    if (!visibleSeen) {
-      // Visible, but its `visibilitychange` has not been here yet: wait for it.
-      if (waitQueued) return
-      waitQueued = true
+    if (!notedVisible) {
+      // Visible, but the note says hidden: the `visibilitychange` is on its
+      // way and will do the work. Only the safety net is set.
+      if (netQueued) return
+      netQueued = true
       defer(() => {
-        waitQueued = false
+        netQueued = false
         look()
-      }, visibleWaitMs)
+      }, visibilityNetMs)
       return
     }
     if (lookQueued) return
@@ -251,7 +253,7 @@ export function installReconnectNow({
   // LiveView 1.1 reloads the page itself (live_socket.js bindTopLevelEvents)
   // before this code could do anything useful.
   const onVisibility = () => {
-    visibleSeen = !hidden()
+    notedVisible = !hidden()
     woke("visible")
   }
 

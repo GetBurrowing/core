@@ -75,7 +75,7 @@ const env = vi.hoisted(() => {
 })
 
 import {Socket, LongPoll} from "../../../deps/phoenix"
-import {installReconnectNow, TEARDOWN_MAX_MS, VISIBLE_WAIT_MS} from "../../js/lib/reconnect_now.js"
+import {installReconnectNow, TEARDOWN_MAX_MS, VISIBILITY_NET_MS} from "../../js/lib/reconnect_now.js"
 
 const {win, doc} = env
 
@@ -94,13 +94,15 @@ class FakeWebSocket {
     this.url = url
     this.readyState = CONNECTING
     this.bufferedAmount = 0
+    this.mute = false // dead but still reported open: nothing comes back
+    this.closeLagMs = 1 // close() to CLOSED; null: never reported closed
     FakeWebSocket.made.push(this)
   }
   send(data) {
     const [, ref, topic, event] = JSON.parse(data)
     if (topic === "phoenix" && event === "heartbeat") {
       setTimeout(() => {
-        if (this.readyState === OPEN) this.onmessage({data: JSON.stringify([null, ref, "phoenix", "phx_reply", {status: "ok", response: {}}])})
+        if (this.readyState === OPEN && !this.mute) this.onmessage({data: JSON.stringify([null, ref, "phoenix", "phx_reply", {status: "ok", response: {}}])})
       }, 1)
     }
   }
@@ -119,15 +121,16 @@ class FakeWebSocket {
     this.readyState = CLOSING
     if (ms !== null) setTimeout(() => this.die(), ms)
   }
-  close() {
+  close(code) {
     if (this.readyState >= CLOSING) return
     const neverOpened = this.readyState === CONNECTING
     this.readyState = CLOSING
+    if (this.closeLagMs === null) return
     setTimeout(() => {
       this.readyState = CLOSED
       if (neverOpened) this.onerror({type: "error"})
-      this.onclose({code: neverOpened ? 1006 : 1005})
-    }, 1)
+      this.onclose({code: neverOpened ? 1006 : code || 1005})
+    }, this.closeLagMs)
   }
 }
 
@@ -287,15 +290,17 @@ describe("one wake, one reconnect, with the real Phoenix Socket", () => {
       expectOneWebSocketReconnect()
     })
 
-    it("no visibilitychange comes at all: the reconnect starts when VISIBLE_WAIT_MS is over", () => {
+    it("no visibilitychange comes at all: the safety net looks after VISIBILITY_NET_MS, one connection", () => {
       page()
       sleepWithDeadSocket()
       doc.visibilityState = "visible"
       fire("online")
-      vi.advanceTimersByTime(VISIBLE_WAIT_MS - 1)
+      vi.advanceTimersByTime(VISIBILITY_NET_MS - 1)
       expect(started).toEqual([])
       vi.advanceTimersByTime(1)
       expect(started).toEqual(["ws"])
+      settle()
+      expectOneWebSocketReconnect()
     })
   })
 
@@ -340,6 +345,43 @@ describe("one wake, one reconnect, with the real Phoenix Socket", () => {
       expect(TEARDOWN_MAX_MS).toBeGreaterThan(3000)
       // reconnect_now's own attempt would have reset the backoff timer first.
       expect(resets).not.toHaveBeenCalled()
+      settle()
+      expectOneWebSocketReconnect()
+    })
+  })
+
+  describe("Phoenix's heartbeat-timeout teardown still under way at the wake (it ends by scheduling a retry, not by connecting)", () => {
+    // The socket died without a close while the page was hidden. Phoenix's
+    // heartbeat goes unanswered, heartbeatTimeout() starts a teardown, and
+    // the old conn takes `closeLagMs` to report closed (null: never). The
+    // wake comes 50 ms into that teardown.
+    function sleepIntoHeartbeatTeardown(closeLagMs) {
+      const timeout = vi.spyOn(socket, "heartbeatTimeout")
+      const old = socket.conn
+      old.mute = true
+      old.closeLagMs = closeLagMs
+      hide()
+      vi.advanceTimersByTime(60_000 - 50 - 1) // page() left the clock 50 ms after the open
+      expect(timeout).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      expect(timeout).toHaveBeenCalledTimes(1)
+      expect(socket.connectionState()).toBe("closing")
+      vi.advanceTimersByTime(50)
+      started.length = 0
+    }
+
+    it.each(ORDERS)("%s, %s, %s, old conn closed after 400 ms: one connection, on the websocket", (...order) => {
+      page()
+      sleepIntoHeartbeatTeardown(400)
+      wake(order)
+      settle()
+      expectOneWebSocketReconnect()
+    })
+
+    it.each(ORDERS)("%s, %s, %s, old conn never reported closed: one connection, on the websocket", (...order) => {
+      page()
+      sleepIntoHeartbeatTeardown(null)
+      wake(order)
       settle()
       expectOneWebSocketReconnect()
     })
