@@ -158,7 +158,8 @@ defmodule Platform.Plugins.Kit.CanvasPlacesTest do
     pages =
       for person <- 1..2 do
         spawn_link(fn ->
-          answers = render_page(ids("w", 1..150), 0)
+          # Different blocks for each person: 300 in all.
+          answers = render_page(ids("person#{person}-", 1..150), 0)
           send(test, {:page, person, length(live(answers)), length(cards(answers))})
         end)
       end

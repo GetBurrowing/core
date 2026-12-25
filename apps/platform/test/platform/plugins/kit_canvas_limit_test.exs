@@ -74,8 +74,8 @@ defmodule Platform.Plugins.KitCanvasLimitTest do
   end
   """
 
-  # `?canvas=<id>&n=<blocks>`: n blocks of one canvas, in two sections, and a
-  # button of the page's own.
+  # `?canvas=<id>&n=<blocks>&p=<id prefix>`: n blocks of one canvas, in two
+  # sections, and a button of the page's own.
   @page """
   defmodule Plugins.KitWall.Page do
     @moduledoc false
@@ -90,6 +90,7 @@ defmodule Platform.Plugins.KitCanvasLimitTest do
        assign(socket,
          user_id: session["user_id"],
          canvas_id: query["canvas"],
+         prefix: query["p"] || "w",
          first: Enum.to_list(1..div(n, 2)//1),
          second: Enum.to_list((div(n, 2) + 1)..n//1),
          presses: 0
@@ -109,7 +110,7 @@ defmodule Platform.Plugins.KitCanvasLimitTest do
           <Platform.Plugins.Kit.canvas
             :for={i <- blocks}
             socket={@socket}
-            id={"w\#{i}"}
+            id={@prefix <> Integer.to_string(i)}
             canvas_id={@canvas_id}
             user_id={@user_id}
             min_height={40}
@@ -171,8 +172,9 @@ defmodule Platform.Plugins.KitCanvasLimitTest do
     user
   end
 
-  defp open(conn, user, canvas, n) do
-    {:ok, view, _html} = live(login(conn, user.id), "/m/kit_wall?canvas=#{canvas.id}&n=#{n}")
+  defp open(conn, user, canvas, n, prefix \\ "w") do
+    path = "/m/kit_wall?canvas=#{canvas.id}&n=#{n}&p=#{prefix}"
+    {:ok, view, _html} = live(login(conn, user.id), path)
     page = find_live_child(view, "ext-page-kit_wall")
     assert page, "the plugin's page is nested"
     page
@@ -254,8 +256,10 @@ defmodule Platform.Plugins.KitCanvasLimitTest do
 
   test "two people on the same page do not count towards each other",
        %{conn: conn, space: space, org: org, canvas: canvas} do
-    first = open(conn, member!(space, org), canvas, 150)
-    second = open(conn, member!(space, org), canvas, 150)
+    # Each person's page names its blocks differently, as a page that shows
+    # each person their own items does: 300 different blocks in all.
+    first = open(conn, member!(space, org), canvas, 150, "mine")
+    second = open(conn, member!(space, org), canvas, 150, "yours")
 
     for page <- [first, second] do
       assert length(live_children(page)) == 150
