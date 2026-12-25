@@ -388,8 +388,10 @@ defmodule Platform.Tasks.ChatPinsTest do
   end
 
   # Task 01a2abe6 stage 5: the chat list asks for all pinned task
-  # conversations' names at once. The proof is equality with the per-space
-  # function, which stays as it is for its other callers.
+  # conversations' names at once. At 6d80e75ed the per-space function still
+  # ran its own query and these tests proved the two equal over every kind of
+  # space below; since then it asks the list form with a list of one, so the
+  # expected names are also written out.
   describe "display_names_for_spaces/1" do
     defp count_queries(fun) do
       tag = make_ref()
@@ -445,11 +447,13 @@ defmodule Platform.Tasks.ChatPinsTest do
       gone = task_space("task-exec-gone", %{"task_id" => Ecto.UUID.generate()})
       nameless = %Space{id: Ecto.UUID.generate(), kind: "execution", name: nil, metadata: %{}}
 
+      # Two spaces of one task.
+      twin = task_space("task-exec-twin", %{"task_id" => task.id})
+
       spaces = [
         pinned,
         second,
-        # Two spaces of one task.
-        task_space("task-exec-twin", %{"task_id" => task.id}),
+        twin,
         capitals,
         task_space("task-exec-no-key", %{}),
         task_space("task-exec-no-metadata", nil),
@@ -464,6 +468,16 @@ defmodule Platform.Tasks.ChatPinsTest do
 
       assert names == reference
       assert queries == 1
+
+      # Written out: a title where a task resolves, else the space's own name.
+      titled = %{
+        pinned.id => task.title,
+        second.id => other.title,
+        twin.id => task.title,
+        capitals.id => other.title
+      }
+
+      assert names == Map.new(spaces, &{&1.id, Map.get(titled, &1.id, &1.name)})
 
       # The comparison is of real answers: titles where a task resolves, the
       # space's own name where none does.
@@ -527,14 +541,14 @@ defmodule Platform.Tasks.ChatPinsTest do
       end
     end
 
-    test "the one named difference: an id that is no UUID answers the space's name" do
+    test "a task id that is no UUID asks no query and answers the space's name" do
       space = task_space("task-exec-malformed", %{"task_id" => "not-a-uuid"})
 
-      assert ChatPins.display_names_for_spaces([space]) == %{space.id => "task-exec-malformed"}
-      # The per-space function raises on it. The pinned list cannot hold
-      # such a space: `list_pinned_task_spaces_for/1` joins the metadata's
-      # id to a pin's UUID column.
-      assert_raise Ecto.Query.CastError, fn -> ChatPins.display_name_for_space(space) end
+      assert count_queries(fn -> ChatPins.display_names_for_spaces([space]) end) ==
+               {%{space.id => "task-exec-malformed"}, 0}
+
+      assert count_queries(fn -> ChatPins.display_name_for_space(space) end) ==
+               {"task-exec-malformed", 0}
     end
   end
 end

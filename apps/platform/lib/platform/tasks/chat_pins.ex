@@ -326,28 +326,18 @@ defmodule Platform.Tasks.ChatPins do
   `space.metadata["task_id"]` and returns the task's real title.
 
   Defensive fallback to `space.name` on any lookup miss (metadata
-  missing the `task_id` key, task deleted, non-execution space passed
-  in). Keeps the rail render infallible — the label is presentation,
-  not a source of truth.
+  missing the `task_id` key, a `task_id` that is no UUID, task deleted,
+  non-execution space passed in). Keeps the rail render infallible — the
+  label is presentation, not a source of truth, and a page must not fail
+  because of a name.
 
-  Kept as an on-demand render helper rather than baked into
-  `list_pinned_task_spaces_for/1` so downstream callers of the list
-  don't inherit a shape change; only the rail template pays the extra
-  round-trip, and only for the small number of pinned rows a single
-  user actually has.
+  It asks `display_names_for_spaces/1` with a list of one, so the rule for
+  a task conversation's name exists once (task 01a2abe6 stage 5). A caller
+  with several spaces asks that function directly: one query for all.
   """
-  @spec display_name_for_space(Space.t()) :: String.t()
-  def display_name_for_space(%Space{metadata: metadata} = space) do
-    case metadata do
-      %{"task_id" => task_id} when is_binary(task_id) ->
-        case Repo.one(from(t in TaskSchema, where: t.id == ^task_id, select: t.title)) do
-          title when is_binary(title) and title != "" -> title
-          _ -> space.name
-        end
-
-      _ ->
-        space.name
-    end
+  @spec display_name_for_space(Space.t()) :: String.t() | nil
+  def display_name_for_space(%Space{} = space) do
+    [space] |> display_names_for_spaces() |> Map.fetch!(space.id)
   end
 
   @doc """
@@ -355,15 +345,12 @@ defmodule Platform.Tasks.ChatPins do
   query whatever the length of the list (none for an empty list, or when no
   space carries a task id).
 
-  Each name is what `display_name_for_space/1` answers for that space: the
-  task's title, else `space.name` (no `task_id` in the metadata, the task
-  gone, an empty title). The chat list asks once for all of a person's
-  pinned task conversations instead of once per row (task 01a2abe6 stage 5:
-  the page's query count must not depend on the number of spaces).
-
-  One difference, on input the pinned list cannot produce: a `task_id` that
-  is not a UUID makes `display_name_for_space/1` raise (the query pins a
-  UUID column) and answers `space.name` here.
+  THE ONE RULE for a task conversation's name, which
+  `display_name_for_space/1` asks too: the task's title, else `space.name`
+  (no `task_id` in the metadata, a `task_id` that is no UUID, the task gone,
+  an empty title). The chat list asks once for all of a person's pinned task
+  conversations instead of once per row (task 01a2abe6 stage 5: the page's
+  query count must not depend on the number of spaces).
   """
   @spec display_names_for_spaces([Space.t()]) :: %{optional(binary()) => String.t() | nil}
   def display_names_for_spaces(spaces) when is_list(spaces) do

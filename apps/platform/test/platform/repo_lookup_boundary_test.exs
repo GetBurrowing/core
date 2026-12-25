@@ -1078,7 +1078,7 @@ defmodule Platform.RepoLookupBoundaryTest do
     {"platform/tasks/chat_pins.ex", :get_by, "ChatPin", 1, :safe_internal,
      "keyed `task_id:` + `participant_kind:` + `participant_id:`; `get_pin/3` is only reached from `pin/3`, whose ids the mention resolver already matched to rows"},
     {"platform/tasks/chat_pins.ex", :platform_uuid_guard, "-", 1, :safe_internal,
-     "task 01a2abe6 stage 5: `display_names_for_spaces/1` keeps only the `metadata[\"task_id\"]` values that pass Platform.UUID.valid?/1 before its one `t.id in ^task_ids` query; a space whose value is malformed answers its own name, never a raise. The chat list passes it `list_pinned_task_spaces_for/1`'s rows, whose metadata id already equals a pin's UUID column"},
+     "task 01a2abe6 stage 5: `display_names_for_spaces/1` keeps only the `metadata[\"task_id\"]` values that pass Platform.UUID.valid?/1 before its one `t.id in ^task_ids` query; a space whose value is malformed answers its own name, never a raise. `display_name_for_space/1` asks it with a list of one (its own `Repo.one` is gone: this file's `@repo_one_counts` chat_pins.ex entry, 1 -> 0, removed), so the chat header and the rail rows go through the same guard"},
     {"platform/tasks/context_hydrator.ex", :get, "Task", 1, :safe_internal,
      "load_task/1 checks Platform.UUID.valid?/1 on the run-dispatch task_id, folding a malformed id into the existing {:error, :task_not_found}"},
     {"platform/tasks/deploy_merge_reconciler.ex", :platform_uuid_guard, "-", 1, :safe_internal,
@@ -2421,7 +2421,6 @@ defmodule Platform.RepoLookupBoundaryTest do
     # first `a.canvas_id == ^canvas_id`); every caller has passed
     # Platform.UUID.valid?/1 on both ids first (the guards counted above).
     "platform/tasks/canvas_attachments.ex" => 2,
-    "platform/tasks/chat_pins.ex" => 1,
     # 0 → 1 for task 019fba18 stage 4's `why_not_live/1`, which names WHY a
     # validation id is not a live reconciler candidate so
     # `mix suite.deploy.scope_gate` can refuse with a reason instead of a
