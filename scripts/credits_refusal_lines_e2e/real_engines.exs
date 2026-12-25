@@ -1,5 +1,5 @@
-# Cases 8 and 9 (task 01a29c1b), 11 (task 01a29e0c) and 13 (task 01a29e24) of
-# scripts/credits-refusal-lines-e2e.sh: the same
+# Cases 8 and 9 (task 01a29c1b), 11 (task 01a29e0c), 13 (task 01a29e24) and 14 (task
+# 01a2ad97-697c) of scripts/credits-refusal-lines-e2e.sh: the same
 # relay and stub gateway as rig.exs, with a REAL Claude Code and a REAL Codex. They
 # run in the agent host's own image, started by core as every hosted agent is, so
 # their environment, key and channel are the product's. Core's limits are the
@@ -54,6 +54,57 @@ defmodule Rig.Model do
     }
 
     sse(conn, [{"response.incomplete", %{response: response}}])
+  end
+
+  @doc """
+  An answer of `items` on the Codex route. `:thinking`; `{:half_text, text}`;
+  `{:run, command}`, a whole call of its shell tool, and `{:half_run, command}`, one
+  that was cut. `ending`: `:whole`, or the reason why it is incomplete.
+  """
+  def codex(conn, body, items, ending) do
+    n = System.unique_integer([:positive])
+    # Named, or the call would fail for another reason than the one under test.
+    true = Enum.any?(body["tools"] || [], &(&1["name"] == "exec_command"))
+
+    done =
+      for {item, i} <- Enum.with_index(items) do
+        id = "#{n}_#{i}"
+        {"response.output_item.done", %{output_index: i, item: codex_item(item, id)}}
+      end
+
+    usage = %{input_tokens: 10, output_tokens: 1024, total_tokens: 1034}
+    response = %{id: "resp_#{n}", usage: usage}
+
+    last =
+      if ending == :whole,
+        do: {"response.completed", %{response: response}},
+        else:
+          {"response.incomplete",
+           %{response: Map.merge(response, %{status: "incomplete", incomplete_details: %{reason: ending}})}}
+
+    sse(conn, [{"response.created", %{response: %{id: "resp_#{n}"}}}] ++ done ++ [last])
+  end
+
+  defp codex_item(:thinking, id),
+    do: %{type: "reasoning", id: "rs_#{id}", summary: [], encrypted_content: "c3R1Yg=="}
+
+  defp codex_item({:half_text, text}, id) do
+    content = [%{type: "output_text", text: text, annotations: []}]
+    %{type: "message", id: "msg_#{id}", role: "assistant", status: "incomplete", content: content}
+  end
+
+  defp codex_item({run, command}, id) do
+    arguments = Jason.encode!(%{cmd: command})
+    whole? = run == :run
+
+    %{
+      type: "function_call",
+      id: "fc_#{id}",
+      call_id: "call_#{id}",
+      name: "exec_command",
+      status: if(whole?, do: "completed", else: "incomplete"),
+      arguments: if(whole?, do: arguments, else: String.slice(arguments, 0..-4//1))
+    }
   end
 
   # A whole tool call, and the text after it is cut.
@@ -311,7 +362,7 @@ defmodule Rig.Model do
 end
 
 defmodule Rig.Real do
-  @moduledoc "Cases 8, 9, 11 and 13. See the header of the script."
+  @moduledoc "Cases 8, 9, 11, 13 and 14. See the header of the script."
   import Rig, except: [wait: 2, wait: 3, agent: 3, pass: 1]
 
   alias Platform.AgentHost
@@ -874,6 +925,139 @@ defmodule Rig.Real do
     end)
   end
 
+  def pass("14") do
+    say("Case 14. Real Codex, answers that are cut at the output limit.")
+    begin()
+    pat = person("Pat")
+    cut = "max_output_tokens"
+
+    for {name, what, items, kept} <- [
+          {"Ada", "in its thinking", [:thinking], []},
+          {"Bea", "in a text", [:thinking, {:half_text, "Half a sentence that is"}], ["Half a sentence that is"]},
+          {"Cleo", "in a tool call", [:thinking, {:half_run, "echo ran >> half"}], []}
+        ] do
+      with_agent(name, :codex, "cut #{what}; then another message", fn agent ->
+        {space, message, watch, since} = cut_turn(pat, agent, {:codex, items, cut})
+        calls = timeline(agent, since, %{message.id => "Pat"}, [space])
+        check("one paid call, not six", length(calls) == 1, length(calls))
+        check_codex_line(space, agent, message)
+        not_busy(space, watch)
+
+        {second, calls} = codex_next(pat, agent, space)
+        check("the next message is answered, in one call and its reply's", mine(space, agent, second) == ["On it."] and length(calls) == 2, {mine(space, agent, second), length(calls)})
+        check("no second line", length(lines(space)) == 1, texts(space))
+        said = calls |> hd() |> said()
+        say("  what the agent had said, in that request: #{inspect(said)}")
+        check("the written text is still there, then core's note", Enum.slice(said, -(length(kept) + 1)..-1//1) |> Enum.map(&String.slice(&1, 0, 23)) == Enum.map(kept ++ ["My last answer was cut off"], &String.slice(&1, 0, 23)), said)
+        lost = lost_reasoning(hd(calls).input)
+        check("no reasoning in it has lost its item", lost == 0, lost)
+        check("nor is there half a tool call", not Enum.any?(hd(calls).input, &(&1["type"] == "function_call" and &1["name"] == "exec_command")), hd(calls).input |> Enum.map(& &1["type"]))
+        if name == "Cleo", do: check("and it never ran", effect(pat, agent, space, "half") == "0", effect(pat, agent, space, "half"))
+      end)
+    end
+
+    with_agent("Dina", :codex, "two tool calls in one answer: the first whole, the second cut", fn agent ->
+      # Codex's own second try would get the same answer again, six in all.
+      {:ok, made} = Agent.start_link(fn -> 0 end)
+      both = {:codex, [:thinking, {:run, "echo ran >> whole"}, :thinking, {:half_run, "echo ran >> half"}], cut}
+
+      script = fn _ids, call ->
+        n = Agent.get_and_update(made, &{&1, &1 + 1})
+        if n < 6 and not went_on?(call), do: both, else: :real_answer
+      end
+
+      {space, message, _watch, since} = cut_turn(pat, agent, script)
+      calls = timeline(agent, since, %{message.id => "Pat"}, [space])
+      check("Codex went on after the whole call, and answered: 3 calls", length(calls) == 3, length(calls))
+      check("Pat has the answer and no line", {told(space), mine(space, agent, message)} == {[], ["On it."]}, texts(space))
+      outputs = calls |> List.last() |> Map.get(:input) |> Enum.count(&(&1["type"] == "function_call_output"))
+      check("the second call holds the result of one tool call", outputs == 2, outputs)
+      lost = calls |> List.last() |> Map.get(:input) |> lost_reasoning()
+      check("no reasoning in it has lost its item", lost == 0, lost)
+      whole = effect(pat, agent, space, "whole")
+      check("BY ITS EFFECT the whole tool call ran exactly once", whole == "1", whole)
+      half = effect(pat, agent, space, "half")
+      check("and the half one never", half == "0", half)
+    end)
+
+    with_agent("Eve", :codex, "a whole tool call in every cut answer: core ends that turn", fn agent ->
+      both = {:codex, [{:run, "echo ran >> whole"}], cut}
+      {space, message, watch, since} = cut_turn(pat, agent, both)
+      calls = timeline(agent, since, %{message.id => "Pat"}, [space])
+      check("6 paid calls, each after new work", length(calls) == 6, length(calls))
+      check("core ended it once", length(ended_by_core(agent, since)) == 1, ended_by_core(agent, since))
+      check_codex_line(space, agent, message)
+      not_busy(space, watch)
+      whole = effect(pat, agent, space, "whole")
+      check("6 answers, 6 lines written", whole == "6", whole)
+    end)
+
+    with_agent("Fay", :codex, "a content filter: as before, core changes nothing", fn agent ->
+      {space, message, _watch, since} = cut_turn(pat, agent, {:codex, [:thinking], "content_filter"})
+      calls = timeline(agent, since, %{message.id => "Pat"}, [space])
+      check("Codex decides how often it asks", length(calls) > 1, length(calls))
+      check("no line from core, and the bridge's", {told(space), mine(space, agent, message)} == {[], [Rig.Engine.bridge()]}, texts(space))
+    end)
+  end
+
+  # One message whose calls get `script`, and what follows for a while after its end.
+  defp cut_turn(person, agent, script) do
+    Rig.Cloud.script(agent.id, if(is_function(script), do: script, else: [script]))
+    {space, message, watch, since} = ask(person, agent)
+    wait(120, fn -> lines(space) != [] or mine(space, agent, message) != [] end)
+    # Past the 45 s after which a waiting person reads that the agent is busy.
+    Process.sleep(60_000)
+    {space, message, watch, since}
+  end
+
+  defp check_codex_line(space, agent, message) do
+    check("exactly one line", told(space) == [{message.id, ran_out(agent.name)}], told(space))
+    check("the agent posted nothing, nor did its bridge", mine(space, agent, message) == [], texts(space))
+  end
+
+  defp codex_next(person, agent, space) do
+    Rig.Cloud.script(agent.id, [:real_answer])
+    since = now()
+    {_, message} = dm(person, agent, "Another question from #{person.name}")
+    wait(60, fn -> mine(space, agent, message) != [] end)
+    Process.sleep(8_000)
+    {message, timeline(agent, since, %{message.id => "#{person.name}, second"}, [space])}
+  end
+
+  # How many lines a tool wrote into `file`: the agent is told to count them, and its
+  # next request brings the answer.
+  defp effect(person, agent, space, file) do
+    count = {:codex, [{:run, "echo COUNT-#{file}=$(cat #{file} 2>/dev/null | wc -l | tr -d ' ')"}], :whole}
+    Rig.Cloud.script(agent.id, [count, :real_answer])
+    {_, message} = dm(person, agent, "How often?")
+    wait(60, fn -> mine(space, agent, message) != [] end)
+    Process.sleep(8_000)
+    last = agent.id |> Rig.Cloud.log() |> List.last()
+
+    case Regex.scan(~r/COUNT-#{file}=(\d+)/, Jason.encode!(for(%{"output" => output} <- last.input, do: output))) do
+      [] -> "not counted"
+      found -> found |> List.last() |> List.last()
+    end
+  end
+
+  defp said(call) do
+    for %{"role" => "assistant", "content" => [%{"text" => text} | _]} <- call.input, do: text
+  end
+
+  defp went_on?(call), do: Enum.any?(said(call), &(&1 =~ codex_went_on()))
+
+  # Reasoning with nothing of the same answer after it.
+  defp lost_reasoning(input) do
+    input
+    |> Enum.chunk_every(2, 1)
+    |> Enum.count(fn
+      [%{"type" => "reasoning"}, %{"role" => "assistant", "content" => [%{"text" => text} | _]}] -> text =~ codex_stopped() or text =~ codex_went_on()
+      [%{"type" => "reasoning"}, %{"type" => type}] when type in ["function_call", "custom_tool_call", "reasoning"] -> false
+      [%{"type" => "reasoning"} | _] -> true
+      _ -> false
+    end)
+  end
+
   # The agent's main calls get what `fun` says of the ids and the call. What Claude
   # Code asks besides, a title or a suggestion after a turn, gets a plain answer.
   defp script(agent, fun) do
@@ -1058,7 +1242,9 @@ defmodule Rig.Real do
     calls = Rig.Cloud.log(agent.id)
 
     for row <- Rig.Relay.rows(agent.id),
-        row.at >= since and String.ends_with?(row.path, "/v1/messages") and is_integer(row.status),
+        row.at >= since and String.ends_with?(row.path, ["/v1/messages", "/v1/responses"]) and is_integer(row.status),
+        # Codex first asks for a WebSocket.
+        row.status != 404,
         not Enum.any?(calls, &(row.at <= &1.at and &1.at <= row.over)),
         do: row
   end

@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # credits-refusal-lines-e2e.sh: who reads a line when a credits agent's model
 # call is refused (task 01a29c15) or fails (task 01a29c1b), or its answers are cut
-# off (tasks 01a29e0c and 01a29e24). Manual check, never in CI. No real provider and
+# off (tasks 01a29e0c, 01a29e24 and 01a2ad97-697c). Manual check, never in CI. No real provider and
 # no money: the gateway is a stub and every credential is fake.
 #
 #   scripts/credits-refusal-lines-e2e.sh [--case N]... [--ref REF]
 #       [--only NAMES] [--elixir-image IMAGE] [--mix-cache DIR] [--out DIR]
 #       [--subnet A.B.C] [--calm PERCENT]
 #
-#   --case N              1 to 13, repeatable; default 1 to 7, 10 and 12
-#   --only NAMES          cases 8, 9, 11 and 13: only the agents of these names, such as
+#   --case N              1 to 14, repeatable; default 1 to 7, 10 and 12
+#   --only NAMES          cases 8, 9, 11, 13 and 14: only the agents of these names, such as
 #                         Ada,Cleo; to repeat one, never as the result of a case
 #   --ref REF             test core at this commit instead of HEAD, with this
 #                         checkout's copy of the rig (for the control on main)
@@ -106,10 +106,18 @@
 #      one that keeps only the second person's tag; a sub-agent; both rules meeting; the 20 for one message. Prints every request and
 #      how each turn ended. About 25 min:
 #        scripts/credits-refusal-lines-e2e.sh --case 13
+#  14. REAL Codex and answers that are cut at the output limit (task 01a2ad97-697c): in
+#      the thinking, in a text, in a tool call, each with the message after it; a whole
+#      tool call and then half of one, counted by what the tools wrote; a whole one in
+#      every answer, until core ends the turn; and another reason than the limit. About
+#      15 min:
+#        scripts/credits-refusal-lines-e2e.sh --case 14
+#      The control on the commit before that task ends in RESULT: FAIL: six calls for
+#      each, and the whole tool call runs six times:
+#        scripts/credits-refusal-lines-e2e.sh --case 14 --ref 3fd48bdf5
 #
-# RUN 8, 9, 11 AND 13 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF
-# in services/agent-host/versions.env changes, and 12 with the latter two, as Codex
-# ends a turn of cut answers itself. When core's line comes rests on how
+# RUN 8, 9, 11, 13 AND 14 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF
+# in services/agent-host/versions.env changes, and 12 with the latter two. When core's line comes rests on how
 # Claude Code retries, on it obeying `x-should-retry: false`, and on it asking again
 # at once after a cut-off answer.
 #
@@ -124,7 +132,7 @@
 # gateway (a stub on 127.0.0.1 that counts calls and answers what the case says)
 # and the engines (a stand-in that renders the channel tag from the broadcast the
 # way burrow-cli's bridge does and calls the relay on the Claude or Codex route).
-# In cases 8, 9, 11 and 13 the engines are real too: the agent host's own image, with the
+# In cases 8, 9, 11, 13 and 14 the engines are real too: the agent host's own image, with the
 # pinned burrow-cli, Claude Code and Codex, started by core. There the providers'
 # names lead to 127.0.0.1, where a small stand-in tells Claude Code that channels
 # are switched on (scripts/agent_guard_outage_e2e/anthropic_flags.ts).
@@ -132,7 +140,7 @@
 #
 # Everything runs in containers on a network of its own with a throwaway
 # Postgres in memory, and all of it is removed at the end. Needs podman, and for cases 8,
-# 9, 11 and 13 the network, for the image's tools and the agents' channel plugin.
+# 9, 11, 13 and 14 the network, for the image's tools and the agents' channel plugin.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -162,9 +170,9 @@ for c in "${CASES[@]}"; do
     3) PASSES+=(3 3-short-window) ;;
     12) PASSES+=(12 12-long) ;;
     1|2|4|5|6|7|10) PASSES+=("$c") ;;
-    8|9) PASSES+=("$c"); REAL=1 ;;
+    8|9|14) PASSES+=("$c"); REAL=1 ;;
     11|13) PASSES+=("$c"); REAL=1 COMPACT=1 ;;
-    *) echo "--case is 1 to 13" >&2; exit 2 ;;
+    *) echo "--case is 1 to 14" >&2; exit 2 ;;
   esac
 done
 command -v podman >/dev/null || { echo "podman is required" >&2; exit 2; }

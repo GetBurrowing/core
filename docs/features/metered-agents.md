@@ -271,8 +271,8 @@ ended. At 12 in a row any request is, with a 503 that Claude Code does not retry
 * A sub-agent has a count of its own. When it is ended, the main agent goes on, and
   nobody reads a line for it.
 * The agent's own work is ended in the same way, without a line.
-* Codex and Gemini stop such a turn by themselves after a few tries, and their
-  bridges post the line. Core does not count there.
+* Gemini stops such a turn by itself after a few tries, and its bridge posts the line.
+  Core does not count there. For Codex see the next section.
 
 **Known limits.**
 
@@ -289,12 +289,33 @@ ended. At 12 in a row any request is, with a 503 that Claude Code does not retry
   without a line.
 * The engine's next request can overtake the count: then it is one call more.
 
+### A cut answer on Codex (task 01a2ad97-697c)
+
+Codex takes an answer that ended with `response.incomplete` for a broken stream and
+sends the same request again, six times in all. Each one is charged, and a tool call
+that was finished before the cut runs each time. So for the reason
+`max_output_tokens`, and no other, core's relay gives the answer a proper end
+(`Platform.Hosting.CodexAnswer`):
+
+* **Cut in the thinking, in a text or in a tool call:** the turn is over after that one
+  answer. Whoever waits reads the line above. Text that was written stays in the
+  conversation, half a tool call is dropped and never runs, and a short note, as the
+  agent's own last words, says why it stopped.
+* **A whole tool call before the cut:** it runs once and Codex goes on. The 6 and the
+  20 above bound that, for each conversation (one per space).
+* **Reasoning whose item was cut away** is left out of every later request, since a
+  provider can refuse it without the item it belonged to.
+* **A compaction** is not changed: Codex would take the note for the summary. It fails
+  after three tries, and the bridge posts its line.
+
+An agent with its own sign-in doesn't use the relay, so Codex's six tries stay there.
+
 ### Checking it
 
 `scripts/credits-refusal-lines-e2e.sh` runs the whole path, post to line,
-against a stub gateway; its cases 8, 9, 11 and 13 with the real Claude Code and Codex.
+against a stub gateway; its cases 8, 9, 11, 13 and 14 with the real Claude Code and Codex.
 Cases 10 and 11 are the answers that were cut off, 12 and 13 the turns that core
-ends. Run 8, 9, 11 and 13 again when the Claude Code pin changes, and 9 and 12 when the
+ends, 14 the cut answers on Codex. Run 8, 9, 11, 13 and 14 again when the Claude Code pin changes, and 9 and 12 when the
 Codex pin does.
 `scripts/agent-guard-outage-e2e.sh` does it for an
 outage, with the real Codex, Claude Code and burrow-cli. Run it again when one of

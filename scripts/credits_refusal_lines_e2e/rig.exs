@@ -68,6 +68,7 @@ defmodule Rig.Cloud do
     * `:reply`, a call of the reply tool, for the stand-in engine;
       `:reply_then_cut`, the same from a real one, then only cut thinking;
     * `:summary`, for a compaction, which quotes the message; `:summary_without_tag`;
+    * `{:codex, items, ending}`, an answer on the Codex route: see `Rig.Model.codex/4`;
     * `{:after, ms, mode}`, that answer after `ms`;
       `{:trip, agent, mode}`, that answer once the guard has paused the agent.
   """
@@ -118,6 +119,8 @@ defmodule Rig.Cloud do
         about: about(body, raw =~ "Do NOT call any tools"),
         # Also in a tool's result, or in what a sub-agent brought back.
         holds_stopped?: raw =~ Rig.stopped(),
+        # Codex: what its conversation holds.
+        input: List.wrap(body["input"]),
         ids:
           ~r/<channel [^>]*message_id=\\*"([0-9a-f-]{36})/
           |> Regex.scan(raw)
@@ -222,6 +225,7 @@ defmodule Rig.Cloud do
     do: apply(Rig.Model, mode, [conn, body])
 
   defp respond(conn, {:say, text}, body), do: Rig.Model.say(conn, body, text)
+  defp respond(conn, {:codex, items, ending}, body), do: Rig.Model.codex(conn, body, items, ending)
 
   defp respond(conn, mode, _body) when mode in [:cut, :cut_in_call] do
     route = List.last(conn.path_info)
@@ -606,7 +610,13 @@ defmodule Rig.Engine do
       for text <- state.turns,
           do: %{type: "message", role: "user", content: [%{type: "input_text", text: text}]}
 
-    headers = [{"authorization", "Bearer " <> state.key}]
+    # What the real one says of a turn's call.
+    headers = [
+      {"authorization", "Bearer " <> state.key},
+      {"thread-id", "rig"},
+      {"x-codex-turn-metadata", Jason.encode!(%{request_kind: "turn"})}
+    ]
+
     tools = [%{type: "function", name: "burrow_reply", parameters: %{type: "object"}}]
     body = %{model: "x", stream: true, input: input, tools: tools}
 
@@ -618,6 +628,10 @@ defmodule Rig.Engine do
         if sse =~ ~s("output":[]) and sse =~ "event: response.completed\n",
           do: {response, {200, "empty turn"}},
           else: {response, {200, "unexpected stream"}}
+
+      # A cut answer that core gave an end (task 01a2ad97-697c).
+      %{status: 200, body: "event: response.output_item.added\n" <> _ = sse} = response ->
+        {response, if(sse =~ Rig.codex_stopped(), do: :ended, else: {200, "unexpected stream"})}
 
       %{status: 200, body: "event: response.incomplete\n" <> _} = response ->
         {response, :incomplete}
@@ -1341,6 +1355,9 @@ defmodule Rig do
         "I will not send the same long call again. " <>
         "Long content goes in several smaller parts, one call each."
 
+  def codex_stopped, do: "My last answer was cut off at the output limit, so I stopped here."
+  def codex_went_on, do: "The rest of this answer was cut off at the output limit."
+
   def pass("10") do
     say("Case 10. Answers that were cut off. Once the engine has given up, everyone the turn")
     say("         was for reads one line. The scale of case 6: #{inspect(@scaled)}.")
@@ -1365,7 +1382,8 @@ defmodule Rig do
                 # Core ends that one itself (task 01a29e24; case 12): 6 and the ended one.
                 {"half a file write, again and again", :claude, fn _ -> [{:after, 1_500, {:cut_off, :write}}] end, :ended, [], 7},
                 {"a cut answer, then a refusal by the guard", :claude, fn row -> [{:trip, row, thinking}] end, :paused, [], 2},
-                {"cut answers on the Codex route", :codex, fn _ -> [thinking] end, nil, [Rig.Engine.bridge()], 6}
+                # One, and no second try (task 01a2ad97-697c; case 14).
+                {"a cut answer on the Codex route", :codex, fn _ -> [thinking] end, :ended, [], 1}
               ],
               1
             ) do
@@ -1408,7 +1426,8 @@ defmodule Rig do
     for %{line: :ended, agent: agent, space: space, message: message} <- chats do
       waited = System.os_time(:millisecond) - ms(message.inserted_at)
       say("  #{agent.name}, #{secs(waited)} after the question:")
-      check("6 gateway calls", made(agent, message) == 6, made(agent, message))
+      calls = if agent.route == :codex, do: 1, else: 6
+      check("#{calls} gateway calls", made(agent, message) == calls, made(agent, message))
       check("past its limit, the watchdog watches nothing here any more and has added nothing", waited > Watchdog.busy_max_ms() + Watchdog.window_ms() and watched([agent]) == [] and length(lines(space)) == 1, {waited, watched([agent]), told(space)})
     end
 
@@ -1476,7 +1495,7 @@ defmodule Rig do
                 {"five cut file writes, then cut thinking answers", :claude, List.duplicate(cut, 5) ++ [thinking], :ran_out, [], 9, 9},
                 {"streams that break in a text", :claude, [:cut], :broke, [], 11, 11},
                 {"streams that break in a tool call", :claude, [:cut_in_call], :broke, [], 11, 11},
-                {"cut answers on the Codex route", :codex, [cut], nil, [Rig.Engine.bridge()], 6, 6}
+                {"a cut answer on the Codex route", :codex, [cut], :ended, [], 1, 1}
               ],
               1
             ) do
@@ -1889,7 +1908,7 @@ true = Platform.Hosting.AgentUsage.metered_available?()
 Rig.say("")
 Rig.say("notice window: #{Platform.Chat.ReplyFailure.dedupe_window_ms()} ms")
 case System.fetch_env!("E2E_PASS") do
-  pass when pass in ["8", "9", "11", "13"] -> Rig.Real.pass(pass)
+  pass when pass in ["8", "9", "11", "13", "14"] -> Rig.Real.pass(pass)
   pass -> Rig.pass(pass)
 end
 
