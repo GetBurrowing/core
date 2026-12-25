@@ -31,7 +31,10 @@
 //               phx:page-loading-stop
 //   notice      every change of the connection notice (#connection-status
 //               data-state) with its time, so "how long did the notice stay
-//               after the page was back" can be read off
+//               after the page was back" can be read off. The readout
+//               says `notice=shown[...]` when the line and pill (or the red
+//               toast) were on screen in this wake, `notice=quiet[...]` when
+//               the loss stayed inside the quiet window and nothing showed
 //   msg_ms      when the first new message row appeared in the timeline
 //   reloaded    a fresh document load followed this wake
 //   ord         the wake events of this row in the order they arrived, each
@@ -274,11 +277,27 @@ export function formatTries(tries) {
   return `tries=${tries.length}[${parts.join(",")}]`
 }
 
+// The states in which something is on screen: the line and pill, or the red
+// toast. "pending" (wait) is a loss inside the quiet window: nothing shown.
+const SHOWN_NOTICE = new Set(["reconnecting", "up_to_date", "escalated"])
+
+// Was a notice on screen at any time in this wake row (task 01a2ab9f stage
+// 3)? True also when it was already up at the wake.
+export function noticeShown(row) {
+  if (!row) return false
+  if (SHOWN_NOTICE.has(row.notice_at_wake)) return true
+  return (row.notice || []).some((c) => SHOWN_NOTICE.has(c.state))
+}
+
+// "notice=quiet[wait@3>off@700]": a loss was seen and nothing was shown.
+// "notice=shown[wait@3>recon@1503>done@2100>off@3600]": the notice was on
+// screen. "notice=none": the notice slot never changed.
 export function formatNotice(row) {
   const changes = (row && row.notice) || []
   const start = row && row.notice_at_wake && row.notice_at_wake !== "idle" ? [SHORT_NOTICE[row.notice_at_wake] || row.notice_at_wake] : []
   const parts = start.concat(changes.map((c) => `${SHORT_NOTICE[c.state] || c.state}@${c.at_ms}`))
-  return `notice=${parts.length ? parts.join(">") : "none"}`
+  if (parts.length === 0) return "notice=none"
+  return `notice=${noticeShown(row) ? "shown" : "quiet"}[${parts.join(">")}]`
 }
 
 const SHORT_EVENT = {visible: "vis"}

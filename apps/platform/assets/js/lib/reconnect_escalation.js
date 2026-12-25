@@ -12,10 +12,26 @@
 // STATES, emitted through onState({state, kind}) once per transition:
 //
 //   idle          nothing is wrong
-//   pending       lost, still inside the grace period: nothing is shown
-//   reconnecting  lost for longer than graceMs: the quiet line + pill
-//   up_to_date    recovered: "Up to date" for upToDateMs, then idle
+//   pending       lost, still inside the quiet window: nothing is shown
+//   reconnecting  lost for longer than quietMs: the quiet line + pill
+//   up_to_date    recovered after the notice was shown: "Up to date" for
+//                 upToDateMs, then idle
 //   escalated     red toast; kind "client" (#client-error) or "server"
+//
+// THE QUIET WINDOW (task 01a2ab9f stage 3). A reconnect that is over
+// quickly shows nothing at all: no line, no "Reconnecting…", and no "Up to
+// date" either, whether or not the content changed. "Up to date" follows
+// only a notice that was really shown (reconnecting or escalated). Before,
+// the notice came 300 ms into a loss and every recovery from it, and every
+// recovery that changed the content, showed "Up to date" for 1.5 s: a phone
+// wake that was back in about a second showed about three seconds of notice.
+//   - "quickly" is quietMs, default QUIET_RECONNECT_MS;
+//   - it counts only time in front of someone, from the later of the loss
+//     and the last wake: resumed() and a detected freeze restart it, and it
+//     never ends while isHidden() is true (the wake that follows restarts
+//     it). A loss that began before the phone slept does not count sleep;
+//   - the red limits below are separate and unchanged. A loss that goes red
+//     inside the quiet window (quietMs set above a red limit) still goes red.
 //
 // ESCALATION: red when ANY of these holds, whichever comes first:
 //
@@ -98,6 +114,12 @@ export function scheduleMs(n) {
   for (let k = 1; k <= n; k++) total += PHOENIX_BACKOFF_MS[k - 1] || 5000
   return total
 }
+// How long a loss may last, in front of someone, before the reconnecting
+// notice shows (see THE QUIET WINDOW above). Chosen from measurements, task
+// 01a2ab9f: on the dev rig a wake with the socket closed was joined again
+// 650 to 1254 ms later on the websocket (n = 6) and 1015 to 1221 ms on long
+// polling, all on a LAN; a phone adds its radio and network time.
+export const QUIET_RECONNECT_MS = 1500
 export const DEFAULT_ATTEMPTS = 11
 export const DEFAULT_SECONDS = 10
 export const MAX_ATTEMPTS = 100
@@ -138,7 +160,7 @@ export function parseThresholds(raw) {
 
 export function createReconnectEscalation(opts = {}) {
   const { attempts, seconds } = parseThresholds({ attempts: opts.attempts, seconds: opts.seconds })
-  const graceMs = opts.graceMs == null ? 300 : opts.graceMs
+  const quietMs = opts.quietMs == null ? QUIET_RECONNECT_MS : opts.quietMs
   const upToDateMs = opts.upToDateMs == null ? 1500 : opts.upToDateMs
   const offlineGraceMs = opts.offlineGraceMs == null ? 3000 : opts.offlineGraceMs
   const freezeGapMs = opts.freezeGapMs == null ? 2500 : opts.freezeGapMs
@@ -156,7 +178,8 @@ export function createReconnectEscalation(opts = {}) {
   let failures = 0
   let firstLossAt = null
   let dropClosed = false
-  let graceTimer = null
+  let quietFrom = null
+  let quietTimer = null
   let deadlineTimer = null
   let floorTimer = null
   let upToDateTimer = null
@@ -172,7 +195,7 @@ export function createReconnectEscalation(opts = {}) {
   }
 
   function clearAll() {
-    graceTimer = clear(graceTimer)
+    quietTimer = clear(quietTimer)
     deadlineTimer = clear(deadlineTimer)
     floorTimer = clear(floorTimer)
     upToDateTimer = clear(upToDateTimer)
@@ -191,7 +214,7 @@ export function createReconnectEscalation(opts = {}) {
   }
 
   function escalate(k) {
-    graceTimer = clear(graceTimer)
+    quietTimer = clear(quietTimer)
     deadlineTimer = clear(deadlineTimer)
     floorTimer = clear(floorTimer)
     offlineTimer = clear(offlineTimer)
@@ -264,7 +287,8 @@ export function createReconnectEscalation(opts = {}) {
   }
 
   // Start the loss clock over: a resume or a detected freeze. The loss
-  // itself (state, kind, dropClosed) is unchanged.
+  // itself (state, kind, dropClosed) is unchanged. The quiet window starts
+  // over with it while nothing has been shown yet.
   function restartClock() {
     failures = 0
     floorTimer = clear(floorTimer)
@@ -272,6 +296,36 @@ export function createReconnectEscalation(opts = {}) {
     lastCheckAt = now()
     if (offlineSince != null) startOffline()
     armDeadline(seconds * 1000)
+    if (state === "pending") startQuiet()
+  }
+
+  function startQuiet() {
+    quietFrom = now()
+    armQuiet(quietMs)
+  }
+
+  function armQuiet(ms) {
+    quietTimer = clear(quietTimer)
+    quietTimer = setT(() => {
+      quietTimer = null
+      if (state !== "pending") return
+      if (check()) return
+      showIfDue()
+    }, Math.max(0, ms))
+  }
+
+  // The quiet window is over and the loss is still there: show the notice.
+  // Never while hidden (resumed() restarts the window on the wake). The 1 s
+  // tick calls this too, so a lost timer cannot keep a real outage unseen.
+  function showIfDue() {
+    if (state !== "pending" || isHidden()) return
+    const left = quietMs - (now() - quietFrom)
+    if (left > 0) {
+      armQuiet(left)
+      return
+    }
+    quietTimer = clear(quietTimer)
+    go("reconnecting", kind)
   }
 
   function tick() {
@@ -280,6 +334,7 @@ export function createReconnectEscalation(opts = {}) {
       tickTimer = null
       if (state !== "pending" && state !== "reconnecting") return
       if (check()) return
+      showIfDue()
       tick()
     }, tickMs)
   }
@@ -299,12 +354,7 @@ export function createReconnectEscalation(opts = {}) {
     lastCheckAt = null
     go("pending", k)
     if (check()) return
-    graceTimer = setT(() => {
-      graceTimer = null
-      if (state !== "pending") return
-      if (check()) return
-      go("reconnecting", kind)
-    }, graceMs)
+    startQuiet()
     armDeadline(seconds * 1000)
     tick()
   }
@@ -391,15 +441,19 @@ export function createReconnectEscalation(opts = {}) {
     if (connected && LOST.has(state)) recovered({ changed: false })
   }
 
-  function recovered({ changed = false } = {}) {
+  // `changed` (did the content differ after the rejoin) no longer decides
+  // anything here: a recovery before the notice was shown is silent either
+  // way. app.js still uses it for the settle of the refreshed region.
+  function recovered(_info = {}) {
     if (!LOST.has(state)) return
-    const wasPending = state === "pending"
+    const noticeShown = state !== "pending"
     clearAll()
     failures = 0
     dropClosed = false
     firstLossAt = null
+    quietFrom = null
     offlineSince = null
-    if (wasPending && !changed) {
+    if (!noticeShown) {
       go("idle")
       return
     }
@@ -425,5 +479,6 @@ export function createReconnectEscalation(opts = {}) {
     destroy,
     getState: () => ({ state, kind, failures }),
     thresholds: { attempts, seconds },
+    quietMs,
   }
 }

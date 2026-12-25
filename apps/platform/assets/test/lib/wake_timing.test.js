@@ -4,6 +4,7 @@ import {
   installWakeTiming,
   aliveVerdict,
   noticeGoneMs,
+  noticeShown,
   formatRow,
   formatRows,
   formatTries,
@@ -342,7 +343,7 @@ describe("formatting for the on-phone readout", () => {
   it("formats a wake as two plain lines", () => {
     expect(formatRow(row)).toBe(
       "03:04:05 visible+resume bg=4s open=no(closed) alive=- ping=- closed=- tr=ws\n" +
-        "  tries=1[ws@12>opened@812] sock=812 join=832..1732 notice=recon@312>done@1740>off@3240 msg=- reload=no ord=vis+0,resume+12 net=no",
+        "  tries=1[ws@12>opened@812] sock=812 join=832..1732 notice=shown[recon@312>done@1740>off@3240] msg=- reload=no ord=vis+0,resume+12 net=no",
     )
   })
 
@@ -355,8 +356,30 @@ describe("formatting for the on-phone readout", () => {
     )
   })
 
+  // Task 01a2ab9f stage 3: the row says whether a notice was on screen.
+  it("says quiet when the loss stayed inside the quiet window, shown when a notice was on screen", () => {
+    const quiet = {notice_at_wake: "idle", notice: [{state: "pending", at_ms: 3}, {state: "idle", at_ms: 704}]}
+    expect(noticeShown(quiet)).toBe(false)
+    expect(formatNotice(quiet)).toBe("notice=quiet[wait@3>off@704]")
+    // The loss began while the page was hidden: still nothing on screen.
+    const asleep = {notice_at_wake: "pending", notice: [{state: "idle", at_ms: 650}]}
+    expect(noticeShown(asleep)).toBe(false)
+    expect(formatNotice(asleep)).toBe("notice=quiet[wait>off@650]")
+    const shown = {
+      notice_at_wake: "idle",
+      notice: [{state: "pending", at_ms: 3}, {state: "reconnecting", at_ms: 1503}, {state: "up_to_date", at_ms: 2100}, {state: "idle", at_ms: 3600}],
+    }
+    expect(noticeShown(shown)).toBe(true)
+    expect(formatNotice(shown)).toBe("notice=shown[wait@3>recon@1503>done@2100>off@3600]")
+    expect(noticeShown({notice_at_wake: "idle", notice: [{state: "escalated", at_ms: 10000}]})).toBe(true)
+    expect(noticeShown({notice_at_wake: "up_to_date", notice: []})).toBe(true)
+    expect(noticeShown({notice_at_wake: "idle", notice: []})).toBe(false)
+    expect(formatNotice({notice_at_wake: "idle", notice: []})).toBe("notice=none")
+    expect(noticeShown(null)).toBe(false)
+  })
+
   it("shows a notice that was already up at the wake, and an attempt still running", () => {
-    expect(formatNotice({notice_at_wake: "reconnecting", notice: [{state: "idle", at_ms: 900}]})).toBe("notice=recon>off@900")
+    expect(formatNotice({notice_at_wake: "reconnecting", notice: [{state: "idle", at_ms: 900}]})).toBe("notice=shown[recon>off@900]")
     expect(formatTries([{at_ms: 3, tr: "ws", end: null, end_ms: null}])).toBe("tries=1[ws@3>?]")
     expect(formatTries([])).toBe("tries=0")
   })
