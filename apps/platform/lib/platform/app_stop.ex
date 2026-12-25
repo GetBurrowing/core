@@ -91,11 +91,11 @@ defmodule Platform.AppStop do
     halt = Keyword.get(opts, :halt, &halt/0)
     write({:halt, halt})
     end_after(Keyword.get(opts, :end_ms, @end_ms), "the signal", halt)
-    drain(Keyword.get(opts, :drain_ms, @drain_ms))
+    drain(Keyword.get(opts, :drain_ms, @drain_ms), Keyword.get(opts, :database?, &database?/0))
   end
 
   @doc false
-  def drain(drain_ms) do
+  def drain(drain_ms, ask \\ fn -> true end) do
     running = requests()
     write({:phase, :draining})
 
@@ -104,23 +104,25 @@ defmodule Platform.AppStop do
       wait(running, now() + drain_ms)
     end
 
-    cut = for {pid, since} <- requests(), now() - since >= @young_ms, do: pid
+    # Without the database a request that needs it is not done in a moment either.
+    young_ms = if note_database(ask) == :away, do: 0, else: @young_ms
+    cut = for {pid, since} <- requests(), now() - since >= young_ms, do: pid
     if cut != [], do: Logger.warning("[AppStop] cutting #{length(cut)} running requests")
     Enum.each(cut, &Process.exit(&1, :kill))
     :ok
   end
 
   @doc """
-  From the application's `prep_stop/1`, so in every orderly stop. Asks once whether the
-  database is there: without it, no process should try for itself.
+  From the application's `prep_stop/1`, so in every orderly stop. Asks whether the
+  database is there, unless `drain/2` just did: without it, no process should try for
+  itself.
   """
   @spec stopping(keyword()) :: :ok
   def stopping(opts \\ []) do
     if halt = read(:halt),
       do: end_after(Keyword.get(opts, :stop_ms, @stop_ms), "the stop began", halt)
 
-    ask = Keyword.get(opts, :database?, &database?/0)
-    write({:database, if(ask.(), do: :there, else: :away)})
+    if read(:database) == nil, do: note_database(Keyword.get(opts, :database?, &database?/0))
     write({:phase, :stopping})
 
     Logger.info(
@@ -157,11 +159,19 @@ defmodule Platform.AppStop do
     spawn(fn ->
       Process.sleep(ms)
       Logger.error("[AppStop] not stopped #{ms} ms after #{what}, ending now")
+      # Long enough for the line to get out.
+      Process.sleep(100)
       halt.()
     end)
   end
 
   defp halt, do: :erlang.halt(1, flush: false)
+
+  defp note_database(ask) do
+    answer = if ask.(), do: :there, else: :away
+    write({:database, answer})
+    answer
+  end
 
   defp database? do
     Platform.DatabaseAway.Check.answers?(Platform.DatabaseAway.Check, @database_ms)

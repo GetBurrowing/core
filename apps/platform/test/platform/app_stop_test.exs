@@ -90,6 +90,20 @@ defmodule Platform.AppStopTest do
     assert log =~ "cutting 5 running requests"
   end
 
+  # As measured: a few of them held up the stop by a second each, one after the other.
+  # Mutant: they get their moment like any other -> red.
+  test "without the database young requests are cut as well", %{port: port} do
+    {task, _pid} = request!(port)
+    {ms, log} = timed(fn -> AppStop.drain(0, fn -> false end) end)
+    assert ms < 500
+    assert {:error, _} = Task.await(task, 1_000)
+    assert log =~ "cutting 1 running requests"
+
+    # And nobody asks for it a second time.
+    log = capture_log(fn -> AppStop.stopping(database?: fn -> flunk("asked again") end) end)
+    assert log =~ "without the database"
+  end
+
   # Mutant: waits for whatever runs, so a busy install waits to the end -> red.
   test "a request that came after the signal is neither waited for nor cut", %{port: port} do
     {old, old_pid} = request!(port)
@@ -135,7 +149,13 @@ defmodule Platform.AppStopTest do
 
       log =
         capture_log(fn ->
-          AppStop.on_sigterm(drain_ms: 10, end_ms: 200, halt: fn -> send(test, :ended) end)
+          AppStop.on_sigterm(
+            database?: fn -> true end,
+            drain_ms: 10,
+            end_ms: 200,
+            halt: fn -> send(test, :ended) end
+          )
+
           refute_received :ended
           assert_receive :ended, 1_000
         end)
@@ -149,7 +169,13 @@ defmodule Platform.AppStopTest do
 
       log =
         capture_log(fn ->
-          AppStop.on_sigterm(drain_ms: 10, end_ms: 60_000, halt: fn -> send(test, :ended) end)
+          AppStop.on_sigterm(
+            database?: fn -> true end,
+            drain_ms: 10,
+            end_ms: 60_000,
+            halt: fn -> send(test, :ended) end
+          )
+
           AppStop.stopping(database?: fn -> true end, stop_ms: 200)
           assert_receive :ended, 1_000
         end)
@@ -170,7 +196,16 @@ defmodule Platform.AppStopTest do
     halt = fn -> send(self(), :ended) end
     AppStop.stopped(halt)
     refute_received :ended
-    capture_log(fn -> AppStop.on_sigterm(drain_ms: 0, end_ms: 60_000, halt: fn -> :ok end) end)
+
+    capture_log(fn ->
+      AppStop.on_sigterm(
+        database?: fn -> true end,
+        drain_ms: 0,
+        end_ms: 60_000,
+        halt: fn -> :ok end
+      )
+    end)
+
     AppStop.stopped(halt)
     assert_received :ended
   end
@@ -183,6 +218,7 @@ defmodule Platform.AppStopTest do
     refute AppStop.draining?()
     refute AppStop.stopping_without_database?()
 
+    AppStop.reset()
     log = capture_log(fn -> AppStop.stopping(database?: fn -> false end) end)
     assert log =~ "task routers, without the database"
     assert AppStop.stopping_without_database?()
