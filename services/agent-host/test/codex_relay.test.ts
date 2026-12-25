@@ -11,12 +11,13 @@
  */
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   RELAY_ENV,
   codexEnv,
+  ensureCodexLogin,
   ensureRelayLogin,
   relayFromEnv,
   setRelayConfig,
@@ -25,6 +26,7 @@ import {
   type CodexRelay,
   type CodexStatus,
 } from "../src/codex_login.ts";
+import { COMPARED_WITH, MODELS, SOURCES, assembleModels, modelsFileProblem, setCreditsLines } from "../src/codex_models.ts";
 import { isAgentEnvName } from "../src/ids.ts";
 import { CODEX_BRIDGE, runCodexAgent, type RunnerIo } from "../src/runner.ts";
 
@@ -214,7 +216,7 @@ describe("ensureRelayLogin", () => {
     const home = tmpHome();
     const c = fakeCodex();
     expect(await ensureRelayLogin(A, c.io, opts(home), RELAY)).toBe("ready");
-    expect(readFileSync(join(home, "config.toml"), "utf8")).toBe(`openai_base_url = "${RELAY.baseUrl}"\nmodel = "fake-gpt"\n`);
+    expect(readFileSync(join(home, "config.toml"), "utf8")).toStartWith(`openai_base_url = "${RELAY.baseUrl}"\nmodel = "fake-gpt"\n`);
     expect(c.calls.some((x) => x.argv.includes("--device-auth"))).toBe(false);
     expect(c.statuses).toEqual([{ state: "starting" }]);
   });
@@ -266,5 +268,157 @@ describe("the runner's codex loop with a relay", () => {
       ["codex", "login", "status"],
       ["codex", "login", "--device-auth"],
     ]);
+  });
+});
+
+describe("the description of Burrow's models, for agents on credits (task 01a2ac68)", () => {
+  const SOL: CodexRelay = { ...RELAY, model: "gpt-6.2-sol" };
+  const MARK = "# set by Burrow while on credits";
+  const good = JSON.stringify({ models: Object.keys(MODELS).map((slug) => ({ slug })) });
+
+  /** An agent's Codex home and a list of models with this content; null for no file. */
+  function setup(list: string | null, config?: string) {
+    const home = tmpHome();
+    const file = join(mkdtempSync(join(tmpdir(), "codex-models-")), "codex-models.json");
+    if (list !== null) writeFileSync(file, list);
+    mkdirSync(home);
+    const path = join(home, "config.toml");
+    if (config !== undefined) writeFileSync(path, config.replaceAll("FILE", file));
+    const read = () => (existsSync(path) ? readFileSync(path, "utf8").replaceAll(file, "FILE") : null);
+    return { home, file, read, opts: { ...opts(home), modelsFile: file } };
+  }
+  const noSearch = `web_search = "disabled" ${MARK}\n`;
+  const relayLines = `openai_base_url = "${RELAY.baseUrl}"\nmodel = "gpt-6.2-sol"\n`;
+  const ours = `model_catalog_json = "FILE"\nmodel_reasoning_effort = "medium" ${MARK}\nmodel_context_window = 272000 ${MARK}\n${noSearch}`;
+
+  test("C1 every GPT model on sale has an entry", () => {
+    // Typed out, not read from the source: a model added to the offer is added in both.
+    expect(Object.keys(MODELS).sort()).toEqual(["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"]);
+  });
+
+  test("C2 the pinned Codex is the one the list was compared with", () => {
+    const pin = /^CODEX_VERSION=(.+)$/m.exec(readFileSync(resolve(import.meta.dir, "../versions.env"), "utf8"))![1];
+    if (pin !== COMPARED_WITH) {
+      throw new Error(
+        `CODEX_VERSION is ${pin}, and src/codex_models.ts was compared with ${COMPARED_WITH}. The entries there REPLACE Codex's own.\n` +
+          `Read codex-rs/models-manager/models.json at tag rust-v${pin} of openai/codex: for each model in MODELS that it has, take the entry\n` +
+          "from there (a newer SOURCES release), or remove the whole file when it has them all. Then measure a first request and set COMPARED_WITH.",
+      );
+    }
+  });
+
+  test("C3 the list has OpenAI's entries, each from its release, without the tools that reach nobody; a missing one fails the build", () => {
+    const entry = (slug: string, from: string) => ({ slug, from, nested: { b: [1, null], a: "\u00e9" }, experimental_supported_tools: ["clock", "send_message_to_user_async", "send_user_message_async", "request_user_input_async", "z"] });
+    const source = (from: string) => JSON.stringify({ models: ["other", ...Object.keys(MODELS)].map((s) => entry(s, from)) }, null, 2);
+    const sources = Object.fromEntries(Object.keys(SOURCES).map((r) => [r, source(r)])) as Record<keyof typeof SOURCES, string>;
+    expect(JSON.parse(assembleModels(sources))).toEqual({
+      models: Object.entries(MODELS).map(([s, r]) => ({ ...entry(s, r), experimental_supported_tools: ["clock", "z"] })),
+    });
+    expect(() => assembleModels({ ...sources, "rust-v0.180.0": '{"models":[]}' })).toThrow("rust-v0.180.0 has no gpt-6.2-sol");
+  });
+
+  test("C4 with a good list a start on credits points Codex at it, before Codex runs", async () => {
+    const s = setup(good);
+    const c = fakeCodex();
+    const atLogin: (string | null)[] = [];
+    const io = { ...c.io, feed: async (...a: Parameters<CodexLoginIo["feed"]>) => (atLogin.push(s.read()), await c.io.feed(...a)) };
+    expect(await ensureRelayLogin(A, io, s.opts, SOL)).toBe("ready");
+    expect(atLogin).toEqual([ours]);
+    expect(s.read()).toBe(relayLines + ours);
+    expect(c.logs.join()).not.toContain("model list");
+    // A restart changes nothing.
+    expect(await ensureRelayLogin(A, c.io, s.opts, SOL)).toBe("ready");
+    expect(s.read()).toBe(relayLines + ours);
+    expect(statSync(join(s.home, "config.toml")).mode & 0o777).toBe(0o600);
+  });
+
+  test("C5 a missing, broken or empty list, or one without the model: the agent starts without it, and one line says so", async () => {
+    for (const [list, why] of [
+      [null, "it can't be read (ENOENT)"],
+      [good.slice(0, 40), "it is not JSON"],
+      ["", "it is not JSON"],
+      ["null", "it lists no models"],
+      ['{"models":[]}', "it lists no models"],
+      ['{"models":{}}', "it lists no models"],
+      ['{"models":[null,{"slug":"gpt-6-luna"}]}', "it has no entry for gpt-6.2-sol"],
+    ] as const) {
+      // An earlier start wrote the lines; the owner's own stay.
+      const s = setup(list, `${relayLines}${ours}approval_policy = "never"\n`);
+      const c = fakeCodex();
+      const atLogin: (string | null)[] = [];
+      const io = { ...c.io, feed: async (...a: Parameters<CodexLoginIo["feed"]>) => (atLogin.push(s.read()), await c.io.feed(...a)) };
+      expect(modelsFileProblem("gpt-6.2-sol", s.file)).toBe(why);
+      expect(await ensureRelayLogin(A, io, s.opts, SOL)).toBe("ready");
+      expect({ why, atLogin }).toEqual({ why, atLogin: [`${noSearch}${relayLines}approval_policy = "never"\n`] });
+      expect(s.read()).toBe(`${relayLines}${noSearch}approval_policy = "never"\n`);
+      expect(c.logs.filter((l) => l.includes("without Burrow's model list"))).toEqual([`agent ${A}: Codex runs without Burrow's model list ${s.file}: ${why}`]);
+    }
+  });
+
+  test("C6 the owner's effort wins, and a smaller window; a larger window does not", () => {
+    const owner = 'model_reasoning_effort = "high"\nmodel_context_window = 100_000\n';
+    expect(setCreditsLines(owner, { list: "/f" })).toBe(`model_catalog_json = "/f"\n${noSearch}${owner}`);
+    expect(setCreditsLines("model_context_window = 500000\n", { list: "/f" })).toBe(
+      `model_catalog_json = "/f"\nmodel_reasoning_effort = "medium" ${MARK}\nmodel_context_window = 272000 ${MARK}\n${noSearch}`,
+    );
+    // A table's keys are its own.
+    const table = '[profiles.x]\nmodel_reasoning_effort = "high"\nmodel_catalog_json = "/mine"\n';
+    expect(setCreditsLines(table, { list: "/f" })).toBe(`${ours.replace("FILE", "/f")}${table}`);
+    // One key twice is a config Codex refuses.
+    const twice = setCreditsLines('"model_catalog_json" = "/mine"\nmodel = "m"\n', { list: "/f" });
+    expect(twice.match(/model_catalog_json/g)).toHaveLength(1);
+  });
+
+  test("C7 leaving credits takes out Burrow's lines and nothing else, before Codex runs", async () => {
+    const s = setup(good, `${relayLines}${ours}# mine\nmodel_verbosity = "low"\n\n[profiles.x]\nmodel_context_window = 272000\n`);
+    const c = fakeCodex();
+    const atStatus: (string | null)[] = [];
+    const io = { ...c.io, exitCode: async () => (atStatus.push(s.read()), 0) };
+    expect(await ensureCodexLogin(A, io, s.opts)).toBe(true);
+    const left = `${relayLines}# mine\nmodel_verbosity = "low"\n\n[profiles.x]\nmodel_context_window = 272000\n`;
+    expect(atStatus).toEqual([left]);
+    // And back on credits.
+    expect(await ensureRelayLogin(A, c.io, s.opts, SOL)).toBe("ready");
+    expect(s.read()).toContain(ours);
+  });
+
+  test("C8 an agent with its own login never gets the list, and its config is not touched", async () => {
+    for (const config of [undefined, 'web_search = "live"\nmodel_catalog_json = "/home/me/models.json"\r\nmodel_reasoning_effort = "low"\nmodel_context_window = 400000']) {
+      const s = setup(good, config);
+      const path = join(s.home, "config.toml");
+      const before = config === undefined ? null : statSync(path).ino;
+      expect(await ensureCodexLogin(A, { ...fakeCodex().io, exitCode: async () => 0 }, s.opts)).toBe(true);
+      expect(s.read()).toBe(config ?? null);
+      expect(existsSync(path) ? statSync(path).ino : null).toBe(before);
+    }
+  });
+
+  test("C10 web search is off on credits, once, whatever the owner wrote, and with no list too", () => {
+    for (const list of ["/f", null]) {
+      const text = setCreditsLines('web_search = "live"\n[tools]\nweb_search = true\n', { list });
+      expect(text.match(/^web_search.*$/gm)).toEqual([noSearch.trim(), "web_search = true"]);
+      expect(text.indexOf(noSearch)).toBeLessThan(text.indexOf("[tools]"));
+    }
+  });
+
+  test("C11 a conversation from before the list keeps its effort: the bridge gets it as an argument", async () => {
+    const bridge = async (s: ReturnType<typeof setup>, relay: CodexRelay | null) => {
+      let argv: string[] = [];
+      const io = { ...fakeCodex().io, exitCode: async () => 0 };
+      const runner: RunnerIo = { spawn: async () => ({ exitCode: 0, stdout: "" }), sleep: async () => {}, log: () => {}, stopping: () => false };
+      await runCodexAgent(runner, io, A, s.opts, async (a) => ((argv = a), 0), undefined, undefined, relay);
+      return argv;
+    };
+    expect(await bridge(setup(good), SOL)).toEqual([...CODEX_BRIDGE, "--effort", "medium"]);
+    expect(await bridge(setup(good, 'model_reasoning_effort = "high"\n[x]\n'), SOL)).toEqual([...CODEX_BRIDGE, "--effort", "high"]);
+    // Without the list Codex sends none, as before; an own login's is its own business.
+    expect(await bridge(setup(null), SOL)).toEqual(CODEX_BRIDGE);
+    expect(await bridge(setup(good, 'model_reasoning_effort = "high"\n'), null)).toEqual(CODEX_BRIDGE);
+  });
+
+  test("C9 no provider entry and no retry key is ever written", () => {
+    const text = setRelayConfig(setCreditsLines("", { list: "/f" }), SOL);
+    expect(text).not.toContain("[");
+    expect(text).not.toMatch(/provider|retr/);
   });
 });

@@ -132,6 +132,31 @@ Do not make the line go away by allowing user namespaces for bwrap. That opens
 them to every local user, and the host does it only while an
 `openai_compatible` agent is enabled (below).
 
+## Codex's list of models on credits (core task 01a2ac68)
+
+Codex describes to itself what each model can do. For a model that isn't in its
+built-in list it uses a general description, and then sends every tool with every
+request. The pinned 0.162.0 knows one of the four models Burrow sells. So the image
+carries OpenAI's own entries for all four, less the tools whose messages reach nobody in Burrow, in
+`/opt/burrow/agent-host/codex-models/` (`src/codex_models.ts` says from which Codex
+release each is), with OpenAI's Apache 2.0 licence and notice. The build fetches them by
+commit, checks them, and asks the image's own Codex what it sends with them
+(`packaging/check-codex-models.ts`); a server that takes the agent host out of the image fetches
+nothing.
+
+- An agent on credits gets `model_catalog_json` in its `config.toml`, and two values that
+  keep what applied without the entries: `model_reasoning_effort = "medium"`, unless the
+  owner chose one (also passed as `burrow codex --effort`, for older conversations), and `model_context_window = 272000`, above which OpenAI charges more.
+- Codex's web search is off (`web_search = "disabled"`): core's relay has no search, and the
+  tool's description would go along with every request. Core tells the agent so.
+- An agent with its own OpenAI login gets none of it: the file replaces Codex's list.
+  Burrow's lines go at its first start off credits.
+- A missing or broken file, or one without the agent's model, stops no agent: it starts
+  without the list, and its journal says `Codex runs without Burrow's model list`.
+- **A new model on credits** needs an entry in `MODELS`. **A new `CODEX_VERSION`** needs a
+  comparison with that release's own list; a test fails until it was made.
+- A change here reaches an agent at its next start. Its conversations go on.
+
 ## The sandboxed harness: `openai_compatible` (core task 01a2337d)
 
 An `openai_compatible` agent runs the pi coding agent (pinned in
