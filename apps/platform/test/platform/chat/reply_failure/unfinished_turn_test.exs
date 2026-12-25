@@ -148,16 +148,18 @@ defmodule Platform.Chat.ReplyFailure.UnfinishedTurnTest do
     end
   end
 
-  test "work, then tidying up: still owed" do
-    assert_turn(
-      [
-        chat([{@a, "s1"}]),
-        {:calls, [reply("s1")]},
-        {:calls, [read()]},
-        {:calls, [{"burrow_typing", %{}}]}
-      ],
-      [@a]
-    )
+  test "work, then tidying up or a reaction: still owed" do
+    for tool <- ["burrow_typing", "react"] do
+      assert_turn(
+        [
+          chat([{@a, "s1"}]),
+          {:calls, [reply("s1")]},
+          {:calls, [read()]},
+          {:calls, [{tool, %{"message_id" => @a}}]}
+        ],
+        [@a]
+      )
+    end
   end
 
   test "every way of posting counts as a post" do
