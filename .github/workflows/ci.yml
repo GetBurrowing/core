@@ -1452,22 +1452,23 @@ jobs:
           echo "key=$key" >> "$GITHUB_OUTPUT"
           echo "toolchain cache key: $key"
 
-      - name: Cache module deps (with Social)
-        uses: actions/cache@v5
+      # Read only: `Test (with Social, checks)` compiles for both envs and saves
+      # these. After a lock change every shard compiles the deps itself, once.
+      - name: Restore module deps (with Social)
+        uses: actions/cache/restore@v5
         with:
           path: |
             apps/social/deps
             apps/platform/deps
-          key: deps-with-social-${{ steps.toolchain.outputs.key }}-test-${{ hashFiles('apps/social/mix.lock', 'apps/platform/mix.lock') }}
-          restore-keys: deps-with-social-${{ steps.toolchain.outputs.key }}-test-
+          key: deps-with-social-${{ steps.toolchain.outputs.key }}-dev-test-${{ hashFiles('apps/social/mix.lock', 'apps/platform/mix.lock') }}
+          restore-keys: deps-with-social-${{ steps.toolchain.outputs.key }}-dev-test-
 
-      # Compiled deps, test only: this job compiles nothing for dev.
-      - name: Cache module _build (with Social)
-        uses: actions/cache@v5
+      - name: Restore module _build (with Social)
+        uses: actions/cache/restore@v5
         with:
           path: apps/social/_build
-          key: build-with-social-${{ steps.toolchain.outputs.key }}-test-${{ hashFiles('apps/social/mix.lock', 'apps/platform/mix.lock') }}
-          restore-keys: build-with-social-${{ steps.toolchain.outputs.key }}-test-
+          key: build-with-social-${{ steps.toolchain.outputs.key }}-dev-test-${{ hashFiles('apps/social/mix.lock', 'apps/platform/mix.lock') }}
+          restore-keys: build-with-social-${{ steps.toolchain.outputs.key }}-dev-test-
 
       - name: Install module dependencies (with Social)
         run: mix deps.get
