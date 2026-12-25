@@ -1564,7 +1564,8 @@ describe("around a shortened history (core task 01a2ac7d)", () => {
 
   test("the hook as Claude Code runs it: text on stdout, 2 to block, and a subagent's shortening is left alone", async () => {
     connect();
-    const core = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r) => new Response(r.headers.get("authorization") === "Bearer tok-CANARY-01a2ac7d" ? "open: one" : "", { status: new URL(r.url).pathname.startsWith("/older/") ? 404 : 200 }) });
+    let older = false;
+    const core = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r) => new Response(r.headers.get("authorization") === "Bearer tok-CANARY-01a2ac7d" ? "open: one" : "", { status: older ? 404 : 200 }) });
     writeFileSync(paths.record, JSON.stringify({ burrowUrl: `http://127.0.0.1:${core.port}` }));
     const run = async (verb: string, input: object) => {
       const p = Bun.spawn([process.execPath, "run", resolve(import.meta.dir, "../src/compact_hook.ts"), home, `${home}/work`, verb], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "pipe" });
@@ -1576,8 +1577,8 @@ describe("around a shortened history (core task 01a2ac7d)", () => {
       expect((await run("pre-compact", { trigger: "auto" })).code).toBe(0);
       expect((await run("pre-compact", { trigger: "auto" })).code).toBe(2);
       expect(await run("session-start", { source: "compact" })).toEqual({ out: "If you are a helper, subagent or fork of another agent, ignore this.\nopen: one\n", code: 0 });
-      // The first line also where core can't be asked.
-      writeFileSync(paths.record, JSON.stringify({ burrowUrl: `http://127.0.0.1:${core.port}/older` }));
+      // The first line also where core is too old to be asked.
+      older = true;
       expect((await run("session-start", { source: "compact" })).out).toStartWith("If you are a helper, subagent or fork of another agent, ignore this.\nYour conversation was just shortened");
       expect((await run("pre-compact", { trigger: "auto" })).code).toBe(0);
       expect(await run("session-start", { source: "compact", agent_id: "sub" })).toEqual({ out: "", code: 0 });
