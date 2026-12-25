@@ -936,6 +936,83 @@ defmodule Platform.Accounts do
 
   def put_meeting_ring(_user_id, _enabled), do: {:error, :not_found}
 
+  # ── Navigation order (`Platform.Navigation`) ───────────────────────────
+
+  @doc """
+  Change a person's stored navigation order (`preferences["nav"]`) with
+  their row locked.
+
+  `fun` receives the value stored at this moment (nil when none) and
+  returns `{:ok, map}` to store or `{:error, reason}` to store nothing. The
+  row is locked for the read and the write (`FOR NO KEY UPDATE`: the lock an
+  ordinary update takes, so a new row that references this person, a
+  message for example, is not held up), so two calls at the same moment
+  run one after the other and the second sees the first's result. Only the
+  one key is written (`jsonb_set`), never the whole map, so a sibling key
+  written by another session survives.
+
+  Returns `{:ok, user}` with the updated row, `{:error, reason}` from `fun`,
+  or `{:error, :not_found}` when no user has that id (or the id is not a
+  UUID). Validation of the map's shape is `Platform.Navigation`'s job;
+  call this through it.
+  """
+  @spec update_nav_preference(term(), (term() -> {:ok, map()} | {:error, term()})) ::
+          {:ok, User.t()} | {:error, term()}
+  def update_nav_preference(user_id, fun) when is_binary(user_id) and is_function(fun, 1) do
+    if Platform.UUID.valid?(user_id) do
+      Repo.transaction(fn ->
+        stored =
+          Repo.one(
+            from(u in User,
+              where: u.id == ^user_id,
+              lock: "FOR NO KEY UPDATE",
+              select: {u.id, fragment("?->'nav'", u.preferences)}
+            )
+          )
+
+        case stored do
+          nil ->
+            Repo.rollback(:not_found)
+
+          {_id, current} ->
+            case fun.(current) do
+              {:ok, %{} = next} -> write_nav_preference!(user_id, next)
+              {:error, reason} -> Repo.rollback(reason)
+              _ -> Repo.rollback(:invalid)
+            end
+        end
+      end)
+    else
+      {:error, :not_found}
+    end
+  end
+
+  def update_nav_preference(_user_id, _fun), do: {:error, :not_found}
+
+  defp write_nav_preference!(user_id, nav) do
+    now = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_naive()
+
+    query =
+      from(u in User,
+        where: u.id == ^user_id,
+        select: u,
+        update: [
+          set: [
+            preferences:
+              fragment(
+                "jsonb_set(coalesce(?, '{}'::jsonb), '{nav}', ?::jsonb)",
+                u.preferences,
+                type(^nav, :map)
+              ),
+            updated_at: ^now
+          ]
+        ]
+      )
+
+    {1, [user]} = Repo.update_all(query, [])
+    user
+  end
+
   # ── Tasks project and epic (task 01a161fd stage 2) ─────────────────────
   #
   # Stored as `preferences["tasks_project"] = %{"project_id" => uuid | nil,
