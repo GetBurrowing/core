@@ -86,6 +86,10 @@ defmodule PlatformWeb.AgentLlmRelayController do
   A refusal in Anthropic's shape carries `x-should-retry: false`: the line is
   posted at the first try, so no later one may answer after it.
 
+  KNOWN LIMIT: when an engine compacts its conversation in the middle of a
+  turn and the tag is lost, that message is not matched. It falls to the
+  no-reply watchdog.
+
   ## A conversation that is too large (task 01a2adac)
 
   An agent sends its whole history with every call, so a call refused for its
@@ -116,10 +120,6 @@ defmodule PlatformWeb.AgentLlmRelayController do
   through.
 
   A body whose length nobody said may not grow beyond `@large`.
-
-  KNOWN LIMIT: when an engine compacts its conversation in the middle of a
-  turn and the tag is lost, that message is not matched. It falls to the
-  no-reply watchdog.
 
   ## Failed calls on the Claude route (task 01a29c1b)
 
