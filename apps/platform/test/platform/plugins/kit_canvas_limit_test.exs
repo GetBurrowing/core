@@ -162,11 +162,12 @@ defmodule Platform.Plugins.KitCanvasLimitTest do
     user
   end
 
-  # A member of the org who is not in the canvas's space: the page opens, the
-  # canvas does not.
-  defp without_access!(org) do
+  # A member of another org: no grant on the canvas at all. (A member of the
+  # canvas's own org may read a canvas that lives in one of its channels.)
+  defp without_access! do
     user = create_user!()
-    plain_member!(user, org)
+    slug = "kit-limit-#{System.unique_integer([:positive])}"
+    plain_member!(user, %{id: Platform.TenancyFixtures.tenant_org_id(slug)})
     user
   end
 
@@ -218,8 +219,8 @@ defmodule Platform.Plugins.KitCanvasLimitTest do
   end
 
   test "without access, a card is the same element as a live block without access",
-       %{conn: conn, org: org, canvas: canvas} do
-    page = open(conn, without_access!(org), canvas, 201)
+       %{conn: conn, canvas: canvas} do
+    page = open(conn, without_access!(), canvas, 201)
     assert length(live_children(page)) == 200
 
     unavailable =
