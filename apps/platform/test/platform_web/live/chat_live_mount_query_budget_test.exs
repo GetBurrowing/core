@@ -15,9 +15,10 @@ defmodule PlatformWeb.ChatLiveMountQueryBudgetTest do
       the span `PlatformWeb.MountTiming` logs as `queries=`, and it ends
       before anything the view sent to itself or started as a task.
 
-  TWO PEOPLE BUILT THE SAME WAY, one unit of ten spaces repeated once and
-  fifty times. A unit holds four channels (one never opened, one part read
-  and set to Off, one read to the tip, one archived), two direct messages
+  TWO PEOPLE BUILT THE SAME WAY, each in an organisation of their own, one
+  unit of ten spaces repeated once and fifty times. A unit holds four
+  channels (one never opened, one part read and set to Off, one read to the
+  tip, one archived), two direct messages
   with two different people, one group, and three task conversations (one
   pinned, two not). Every space has three messages from somebody else. Half
   the spaces of a unit carry a chat-mention inbox row on an unread message,
@@ -215,6 +216,18 @@ defmodule PlatformWeb.ChatLiveMountQueryBudgetTest do
     })
   end
 
+  defp member_of!(user, org_id) do
+    %Platform.Tenancy.OrgMembership{}
+    |> Platform.Tenancy.OrgMembership.changeset(%{
+      user_id: user.id,
+      org_id: org_id,
+      role: "member"
+    })
+    |> Repo.insert!()
+
+    user
+  end
+
   defp seat_row(space_id, %User{} = user, now, attrs \\ %{}) do
     Map.merge(
       %{
@@ -272,10 +285,13 @@ defmodule PlatformWeb.ChatLiveMountQueryBudgetTest do
   # A person in `count` spaces (a multiple of ten) with `count / 2`
   # chat-mention rows, and the path of the space they open.
   defp person_in!(count, conn) when rem(count, @unit) == 0 do
-    person = user!("in#{count}") |> Platform.TenancyFixtures.member_of_all_orgs!()
+    # An organisation of the person's own: every member of an organisation
+    # is shown all of its channels, so in a shared one the person in 10
+    # spaces would be shown the other person's channels as well.
+    org_id = Platform.TenancyFixtures.tenant_org_id("mount_budget_#{u()}")
+    person = user!("in#{count}") |> member_of!(org_id)
     writer = user!("writer#{count}")
     third = user!("third#{count}")
-    org_id = Platform.TenancyFixtures.acme_org_id()
     {:ok, project} = Tasks.create_project(%{name: "Mount budget #{u()}", org_id: org_id})
     now = DateTime.utc_now()
 
