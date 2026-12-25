@@ -699,6 +699,8 @@ config :platform, :native_reply_watchdog_ms, false
 # The delivery queue holds and redelivers on timers; a test that wants it
 # turns it on (test/platform/federation/delivery_queue_test.exs).
 config :platform, :delivery_queue_enabled, false
+# Ends pauses by a timer; a test ends them itself (`AgentPause.sweep/0`).
+config :platform, :agent_pause_sweep_ms, false
 
 # Chat async fault seam (task 01a17bf4): compile-time gate for the dev/test-only
 # `:chat_async_fault` env (a list of segment atoms, e.g. [:history_backfill]).

@@ -149,7 +149,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   require Logger
 
-  alias Platform.Chat.ReplyFailure
+  alias Platform.Chat.{PausedAgent, ReplyFailure}
   alias Platform.Hosting.{AgentGuard, AgentUsage, UsageNotices}
   alias Platform.Hosting.AgentUsage.{Gateway, RelayKey}
   alias PlatformWeb.AgentLlmRelayPool
@@ -177,7 +177,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
     out_of_credits: "This install has no agent credits left.",
     price_not_configured: "This agent's model isn't available on this install.",
     gateway_provider_unavailable: "The model service is down.",
-    agent_paused: "This agent is paused for spending too fast. An admin can resume it.",
+    agent_paused: "This agent is paused because it did a lot in a short time.",
     agent_usage_off: "Agent usage is off for this install."
   }
 
@@ -185,6 +185,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # messages the request body carried.
   @agent :agent_llm_relay_agent
   @carried :agent_llm_relay_carried
+  @space :agent_llm_relay_space
 
   plug(:verify_key)
 
@@ -437,10 +438,29 @@ defmodule PlatformWeb.AgentLlmRelayController do
     end
   end
 
+  # A paused agent's body is read for the space its turn is about, so that it goes on
+  # there afterwards (`Platform.Chat.PausedAgent`, which also tells the people).
+  defp refuse_paused(conn, agent, dialect) do
+    conn =
+      case read_all(conn, []) do
+        {:ok, _raw, conn} -> conn
+        {:error, _reason, conn} -> conn
+      end
+
+    lines = PausedAgent.cut_short(agent, conn.private[@space])
+    Logger.info("[agent_llm_relay] refused agent_paused agent=#{agent.id} lines=#{length(lines)}")
+    refusal_answer(conn, :agent_paused, dialect)
+  end
+
   # One refusal: the harness gets its route's answer, and each person whose
   # message the call belongs to gets a system line (deduped by ReplyFailure).
-  defp refuse(conn, agent, code, dialect \\ :anthropic, extra \\ %{}) do
-    {status, type, cause} = Map.fetch!(@refusals, code)
+  defp refuse(conn, agent, code, dialect \\ :anthropic, extra \\ %{})
+
+  defp refuse(conn, agent, :agent_paused, dialect, _extra),
+    do: refuse_paused(conn, agent, dialect)
+
+  defp refuse(conn, agent, code, dialect, extra) do
+    {_status, _type, cause} = Map.fetch!(@refusals, code)
     scope = refusal_scope(conn)
     details = fn -> Map.merge(notice_details(code), extra) end
     told = ReplyFailure.notify_refused(agent.id, cause, details, scope)
@@ -450,12 +470,14 @@ defmodule PlatformWeb.AgentLlmRelayController do
         "lines=#{Enum.count(told, &match?({:ok, _}, &1))}"
     )
 
-    message = Map.fetch!(@messages, cause)
+    refusal_answer(conn, code, dialect)
+  end
 
-    case dialect do
-      :anthropic -> anthropic_error(conn, status, type, message)
-      :openai -> responses_refusal(conn, code)
-    end
+  defp refusal_answer(conn, code, :openai), do: responses_refusal(conn, code)
+
+  defp refusal_answer(conn, code, :anthropic) do
+    {status, type, cause} = Map.fetch!(@refusals, code)
+    anthropic_error(conn, status, type, Map.fetch!(@messages, cause))
   end
 
   # The agent waits (see the moduledoc). Only the messages this call carries are
@@ -539,16 +561,6 @@ defmodule PlatformWeb.AgentLlmRelayController do
       _ ->
         base
     end
-  end
-
-  defp notice_details(:agent_paused) do
-    cfg = AgentGuard.config()
-
-    %{
-      "code" => "agent_paused",
-      "max_millicredits" => cfg[:max_millicredits],
-      "window_s" => cfg[:window_s]
-    }
   end
 
   defp notice_details(code), do: %{"code" => Atom.to_string(code)}
@@ -977,10 +989,14 @@ defmodule PlatformWeb.AgentLlmRelayController do
     with {:ok, agent} <- authenticate(conn),
          do: ReplyFailure.note_carried(agent.id, ids)
 
-    put_private(conn, @carried, ids)
+    conn |> put_private(@carried, ids) |> put_private(@space, turn_space(raw))
   end
 
   @id_attribute "message_id="
+  @space_attribute "space_id="
+
+  # The space of the turn: the last `<channel ... space_id="<uuid>" ...>` in the body.
+  defp turn_space(raw), do: raw |> quoted_ids(@space_attribute) |> List.last()
 
   # The `message_id="<uuid>"` attributes in a request body. The body is JSON,
   # so the opening quote may be escaped, at any depth. Whitespace must come
@@ -988,11 +1004,12 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # `"message_id": ...` in a tool result has no `=`. A plain search with each
   # id copied out: the body can be 32 MB, and must be neither scanned with a
   # regex nor kept alive by a sub-binary.
-  defp carried_message_ids(raw) do
-    for {at, length} <- :binary.matches(raw, @id_attribute),
+  defp carried_message_ids(raw), do: raw |> quoted_ids(@id_attribute) |> Enum.uniq()
+
+  defp quoted_ids(raw, attribute) do
+    for {at, length} <- :binary.matches(raw, attribute),
         at > 0 and :binary.at(raw, at - 1) in ~c" \t\r\n",
         {:ok, id} <- [quoted_uuid(binary_part(raw, at + length, byte_size(raw) - at - length))],
-        uniq: true,
         do: id
   end
 

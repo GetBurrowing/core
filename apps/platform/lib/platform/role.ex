@@ -279,6 +279,8 @@ defmodule Platform.Role do
     Platform.Federation.DeadLetterReplay,
     # Holds and redelivers chat to runtimes on timers: it acts.
     Platform.Federation.DeliveryQueue,
+    # Ends the spending guard's pauses and dispatches what was open: it acts.
+    Platform.Hosting.AgentPause,
     Platform.Federation.Peers.Supervisor,
     Platform.Federation.Peers.Boot,
     Platform.Chat.ContextPlane,
@@ -396,7 +398,7 @@ defmodule Platform.Role do
       file: "lib/platform/hosting/usage_notices.ex",
       class: :follows_caller,
       note:
-        "50%/90% agent usage push to install admins, once per period; runs in a TaskSupervisor child after a relay request or a CloudLink poll (task 01a22e24)"
+        "50%/90% agent usage push to install admins, once per period; runs in a TaskSupervisor child after a relay request or a CloudLink poll (task 01a22e24). Also one push when an agent's third pause waits for an admin (task 01a2ad97)"
     },
     %{
       kind: :push,

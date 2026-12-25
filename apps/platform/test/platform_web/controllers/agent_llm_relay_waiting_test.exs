@@ -76,7 +76,6 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
   @headline "Ada couldn't reply to this message.\n"
   @out_of_credits "Ada can't reply: this install has no agent credits left. Ask an admin."
   @usage_off "Agent usage is off for this install. Ask an admin."
-  @paused "Ada is paused for spending too fast. Ask an admin to resume it."
 
   # {gateway code, status, extra error fields, line 2}
   @codes [
@@ -254,12 +253,9 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
   defp gateway_codes(codes),
     do: MapSet.new(codes -- [:agent_paused, :agent_usage_off], &Atom.to_string/1)
 
-  test "both of core's own checks: each message and each person gets a line", %{owner: owner} do
-    for route <- routes(owner) do
-      {:ok, _} = AgentGuard.trip(route.agent, "spend")
-      assert_every_person_told(route, @paused, 403)
-    end
-
+  # The other of core's own checks, a pause, has a rule of its own:
+  # `Platform.Chat.PausedAgentTest`.
+  test "usage switched off: each message and each person gets a line", %{owner: owner} do
     routes = routes(owner)
     GatewayStub.set(GatewayStub.linked(%{ai_usage_suspended: true}))
     for route <- routes, do: assert_every_person_told(route, @usage_off, 403)

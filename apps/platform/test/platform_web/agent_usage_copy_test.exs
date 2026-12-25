@@ -96,15 +96,32 @@ defmodule PlatformWeb.AgentUsageCopyTest do
       assert Copy.refusal(:price_not_configured, "Ada", :admin, %{}).text ==
                "Ada can't reply: its model isn't available on this install. Contact Acme Hosting."
 
-      assert Copy.refusal(:agent_paused, "Ada", :admin, %{
-               "max_millicredits" => 5_000,
-               "window_s" => 600
-             }) ==
-               %{
-                 text: "Ada is paused: it spent more than $5 in 10 minutes.",
-                 action: :resume,
-                 note: "If it keeps happening, check what Ada is doing."
-               }
+    end
+
+    test "a pause: the same sentence for everybody, and Resume for an admin" do
+      for {ctx, line} <- [
+            {%{"minutes" => 10},
+             "Ada did a lot in a short time and is taking a break; " <>
+               "it goes on by itself in about 10 minutes."},
+            {%{"minutes" => 1},
+             "Ada did a lot in a short time and is taking a break; " <>
+               "it goes on by itself in about 1 minute."},
+            {%{"minutes" => nil},
+             "Ada has done a lot in a short time again and is paused until an admin resumes it."},
+            # Posted before pauses ended by themselves.
+            {%{"max_millicredits" => 5_000, "window_s" => 600},
+             "Ada is paused until an admin resumes it."}
+          ] do
+        assert Copy.refusal(:agent_paused, "Ada", :admin, ctx) ==
+                 %{
+                   text: line,
+                   action: :resume,
+                   note: "If it keeps happening, check what Ada is doing."
+                 }
+
+        assert Copy.refusal(:agent_paused, "Ada", :member, ctx) ==
+                 %{text: line, action: nil, note: nil}
+      end
     end
 
     test "member lines, verbatim" do
@@ -121,7 +138,7 @@ defmodule PlatformWeb.AgentUsageCopyTest do
                "Ada can't reply: its model isn't available right now."
 
       assert Copy.refusal(:agent_paused, "Ada", :member, %{"max_millicredits" => 5_000}).text ==
-               "Ada is paused for spending too fast. Ask an admin to resume it."
+               "Ada is paused until an admin resumes it."
 
       assert Copy.refusal(:gateway_provider_unavailable, "Ada", :member, %{}).text ==
                "Ada can't reply right now: the model service is down."

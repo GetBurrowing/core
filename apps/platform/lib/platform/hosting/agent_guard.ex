@@ -16,16 +16,18 @@ defmodule Platform.Hosting.AgentGuard do
     * `micros_per_credit` (1_000_000): converts the gateway's marked-up
       micro prices to credits for the spend estimate;
     * `now_ms` (nil, the system clock): a function returning milliseconds,
-      for a test to move the time.
+      for a test to move the time;
+    * `Platform.Hosting.AgentPause`'s own settings.
 
   Spend is tapped by the relay from the SSE usage and priced with
   `Platform.Hosting.AgentUsage.models/0`'s marked-up prices. It is an
   APPROXIMATION; the gateway's ledger stays the truth.
 
-  A trip writes `agent.metadata["usage"]["paused_at"]`, so the pause
-  survives a restart and every node sees it. The relay checks it BEFORE any
-  gateway call (`admit/1`) and refuses with `agent_paused`. Only an install
-  admin clears it (`resume/2`).
+  A trip pauses the agent, in its row, so the pause survives a restart and every
+  node sees it. The relay checks it BEFORE any gateway call (`admit/1`) and refuses
+  with `agent_paused`. The first pause ends by itself after 10 minutes, the next one
+  after 60, and the third needs an install admin, who can also end the others early
+  (`resume/2`): `Platform.Hosting.AgentPause` has the rules.
 
   ## Which calls count (task 01a29bff)
 
@@ -72,7 +74,7 @@ defmodule Platform.Hosting.AgentGuard do
   Every charge is a row of its own, and the spend in the window is the sum of the
   agent's rows, read after the new one is in. So calls that end together lose
   nothing, and of those that pass the maximum together the last one to read sees
-  them all. Two may then both pause the agent: the same pause, written twice.
+  them all. Two may then both ask for the pause: it begins once.
 
   The rows have a table of their own, ordered by agent and time, so a sum reads
   only that agent's rows. Rows older than the window do not count, and are pruned.
@@ -91,7 +93,7 @@ defmodule Platform.Hosting.AgentGuard do
   require Logger
 
   alias Platform.Agents.Agent
-  alias Platform.Repo
+  alias Platform.Hosting.AgentPause
 
   @table __MODULE__
   # {{agent_id, at_ms, make_ref()}, millicredits}: the ref keeps two charges of
@@ -126,9 +128,7 @@ defmodule Platform.Hosting.AgentGuard do
 
   @doc "True when `agent` is paused by the guard."
   @spec paused?(Agent.t()) :: boolean()
-  def paused?(%Agent{metadata: metadata}) do
-    match?(%{"usage" => %{"paused_at" => at}} when is_binary(at), metadata || %{})
-  end
+  defdelegate paused?(agent), to: AgentPause
 
   @doc """
   Admit one relay call for `agent`, BEFORE any gateway call: `{:ok, call}`, or
@@ -153,7 +153,15 @@ defmodule Platform.Hosting.AgentGuard do
     end
   end
 
-  defp check_paused(agent), do: if(paused?(agent), do: {:error, :agent_paused}, else: :ok)
+  # A pause that is over is written down by whoever comes first, so the calls from
+  # before it count no longer.
+  defp check_paused(agent) do
+    case AgentPause.status(agent) do
+      :none -> :ok
+      :over -> with {:error, _} <- AgentPause.finish(agent.id), do: :ok
+      _ -> {:error, :agent_paused}
+    end
+  end
 
   defp check_waiting(agent_id) do
     case waiting(agent_id) do
@@ -255,36 +263,23 @@ defmodule Platform.Hosting.AgentGuard do
   def first_this_minute?(what),
     do: not table?() or :ets.insert_new(@table, {{:logged, what, minute()}, true})
 
-  @doc "Pause `agent` now (`reason`: \"spend\" or \"requests\")."
+  @doc "Pause `agent` now (`reason`: \"spend\" or \"requests\"), unless it is paused already."
   @spec trip(Agent.t(), String.t()) :: {:ok, Agent.t()} | {:error, term()}
-  def trip(%Agent{} = agent, reason) do
-    Logger.warning("[hosting] agent_guard paused agent=#{agent.id} reason=#{reason}")
-
-    update_usage(agent, fn usage ->
-      usage
-      |> Map.put(
-        "paused_at",
-        DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
-      )
-      |> Map.put("paused_reason", reason)
-    end)
-  end
+  defdelegate trip(agent, reason), to: AgentPause, as: :start
 
   @doc """
   Resume a paused `agent`, as `actor`. Install admins only
-  (`Platform.Tenancy.root_admin?/1`). Clears the pause and the window.
+  (`Platform.Tenancy.root_admin?/1`). Ends the pause, clears the window, and the
+  next pause is a first one again.
   """
   @spec resume(map() | nil, Agent.t()) :: {:ok, Agent.t()} | {:error, :forbidden | term()}
   def resume(actor, %Agent{} = agent) do
-    if Platform.Tenancy.root_admin?(actor) do
-      clear(agent.id)
-      update_usage(agent, &Map.drop(&1, ["paused_at", "paused_reason"]))
-    else
-      {:error, :forbidden}
-    end
+    if Platform.Tenancy.root_admin?(actor),
+      do: AgentPause.resume(agent),
+      else: {:error, :forbidden}
   end
 
-  @doc "Test seam: forget every counter for `agent_id`."
+  @doc "Forget every counter for `agent_id`: its pause is over."
   @spec clear(binary()) :: :ok
   def clear(agent_id) do
     if table?() do
@@ -298,16 +293,6 @@ defmodule Platform.Hosting.AgentGuard do
 
     if table?(@charges), do: :ets.match_delete(@charges, {{agent_id, :_, :_}, :_})
     :ok
-  end
-
-  defp update_usage(agent, fun) do
-    agent = Repo.get(Agent, agent.id) || agent
-    metadata = agent.metadata || %{}
-    usage = fun.(Map.get(metadata, "usage") || %{})
-
-    agent
-    |> Agent.changeset(%{metadata: Map.put(metadata, "usage", usage)})
-    |> Repo.update()
   end
 
   defp start_call(agent_id) do

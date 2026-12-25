@@ -41,6 +41,8 @@ defmodule PlatformWeb.AgentUsageCopy do
   is `:unavailable`, and no figure is ever shown for it.
   """
 
+  alias Platform.Hosting.AgentPause
+
   @stop_phrase "Agents and transcription stop"
   @limit_stop_phrase "Agents stop"
   @ceiling_ask "Ask the install's owner to raise the ceiling."
@@ -430,7 +432,7 @@ defmodule PlatformWeb.AgentUsageCopy do
   The chat refusal line for `cause`, agent `name`, by role:
   `%{text: String.t(), action: atom() | nil}`. `ctx` carries what the
   notice recorded when it was posted: `limit_millicredits` and
-  `at_ceiling` (for `monthly_cap_reached`), and the guard's numbers for
+  `at_ceiling` (for `monthly_cap_reached`), and the minutes that were left for
   `agent_paused`. Members never see an amount.
   """
   @spec refusal(atom(), String.t(), :admin | :member, map()) :: %{
@@ -503,25 +505,19 @@ defmodule PlatformWeb.AgentUsageCopy do
     do: line("#{name} can't reply: its model isn't available right now.", nil)
 
   def refusal(:agent_paused, name, :admin, ctx) do
-    max = ctx["max_millicredits"] || guard(:max_millicredits)
-    minutes = div(ctx["window_s"] || guard(:window_s), 60)
-
     %{
-      text: "#{name} is paused: it spent more than #{money(max)} in #{minutes} minutes.",
+      text: AgentPause.chat_line(name, ctx),
       action: :resume,
       note: "If it keeps happening, check what #{name} is doing."
     }
   end
 
-  def refusal(:agent_paused, name, :member, _ctx),
-    do: line("#{name} is paused for spending too fast. Ask an admin to resume it.", nil)
+  def refusal(:agent_paused, name, :member, ctx), do: line(AgentPause.chat_line(name, ctx), nil)
 
   def refusal(_cause, name, _role, _ctx),
     do: line("Something went wrong before #{name} could reply.", nil)
 
   defp line(text, action), do: %{text: text, action: action, note: nil}
-
-  defp guard(key), do: Platform.Hosting.AgentGuard.config()[key]
 
   @doc "An action's button label."
   @spec action_label(atom()) :: String.t() | nil

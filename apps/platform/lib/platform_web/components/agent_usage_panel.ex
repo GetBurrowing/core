@@ -48,7 +48,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
   import Ecto.Query, only: [from: 2]
 
   alias Platform.Agents.Agent
-  alias Platform.Hosting.AgentUsage
+  alias Platform.Hosting.{AgentPause, AgentUsage}
   alias Platform.Repo
   alias PlatformWeb.AgentUsageCopy, as: Copy
 
@@ -101,12 +101,12 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
 
   # Metered agents paused by the guard (`Platform.Hosting.AgentGuard`).
   defp paused_agents do
-    Repo.all(
-      from(a in Agent,
-        where: not is_nil(fragment("?->'usage'->>'paused_at'", a.metadata)),
-        order_by: [asc: a.name]
-      )
+    from(a in Agent,
+      where: not is_nil(fragment("?->'usage'->>'paused_at'", a.metadata)),
+      order_by: [asc: a.name]
     )
+    |> Repo.all()
+    |> Enum.filter(&AgentPause.paused?/1)
   end
 
   # `/usage`'s by_agent rows, named from this install's agents. The ref is
@@ -327,7 +327,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
             :for={agent <- @panel.paused}
             class="flex items-center justify-between gap-4 text-sm text-base-content"
           >
-            <span>{Copy.refusal(:agent_paused, agent.name, :admin).text}</span>
+            <span>{AgentPause.admin_line(agent)}</span>
             <button
               type="button"
               phx-click="agent_usage_resume"

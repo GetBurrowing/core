@@ -194,7 +194,7 @@ defmodule PlatformWeb.AdminAgentUsageTest do
     {:ok, view, _html} = live(authed(admin), "/admin")
 
     assert view |> element("[data-role=agent-usage-paused]") |> render() =~
-             "Ada is paused: it spent more than $5 in 10 minutes."
+             "Ada is paused: it did a lot in a short time. It goes on by itself in about 10 minutes."
 
     view |> element("[data-role=agent-usage-paused] button", "Resume") |> render_click()
     refute AgentGuard.paused?(Repo.reload!(ada))

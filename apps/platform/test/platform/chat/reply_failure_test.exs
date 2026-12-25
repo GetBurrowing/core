@@ -522,7 +522,7 @@ defmodule Platform.Chat.ReplyFailureTest do
        "Ada can't reply right now: the model service is down."},
       {:gateway_provider_unavailable, %{"provider_label" => "OpenAI"},
        "Ada can't reply right now: OpenAI's model service is down."},
-      {:agent_paused, %{}, "Ada is paused for spending too fast. Ask an admin to resume it."},
+      {:agent_paused, %{}, "Ada is paused until an admin resumes it."},
       {:agent_usage_off, %{}, "Agent usage is off for this install. Ask an admin."}
     ]
 
