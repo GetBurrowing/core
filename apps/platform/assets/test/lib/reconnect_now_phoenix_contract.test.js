@@ -423,6 +423,40 @@ describe("the Phoenix internals reconnect_now.js relies on", () => {
       expect(String(Socket.prototype.connectWithFallback)).toMatch(/if \(primaryTransport && !established\) \{\s*clearTimeout\(this\.fallbackTimer\);\s*fallback\(reason\)/)
     })
 
+    it("Phoenix's own fallback from an OPEN websocket (no answer to the first ping in time) does not report that close: no onClose, so LiveView is not told to reload", () => {
+      vi.useFakeTimers()
+      try {
+        const built = []
+        class OpenButSilent {
+          constructor() {
+            this.readyState = 0
+            this.bufferedAmount = 0
+            built.push(this)
+          }
+          send() {}
+          close(code) {
+            this.readyState = 3
+            if (typeof this.onclose === "function") this.onclose({code: code || 1000})
+          }
+        }
+        const s = new Socket("ws://app.test/live", {transport: OpenButSilent, longPollFallbackMs: 2500})
+        const closes = []
+        s.onClose((e) => closes.push(e && e.code))
+        s.connect()
+        built[0].readyState = 1
+        built[0].onopen()
+        vi.advanceTimersByTime(2500)
+        expect(s.transport).toBe(LongPoll)
+        expect(built[0].readyState).toBe(3)
+        // The 1.8.5 client reported this close with code 1000, which LiveView
+        // answers by reloading the page (measured on the rig).
+        expect(closes).toEqual([])
+      } finally {
+        vi.clearAllTimers()
+        vi.useRealTimers()
+      }
+    })
+
     it("replaceTransport closes the conn it finds, cancels the retry timer and the fallback timer, and sets the transport (returnToWebSocket detaches the poll first)", () => {
       const s = socket()
       let closed = 0

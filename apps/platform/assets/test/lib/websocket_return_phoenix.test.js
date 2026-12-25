@@ -123,7 +123,7 @@ const env = vi.hoisted(() => {
 })
 
 import {Socket, LongPoll} from "../../../deps/phoenix"
-import {installReconnectNow} from "../../js/lib/reconnect_now.js"
+import {installReconnectNow, PATIENT_FALLBACK_MS} from "../../js/lib/reconnect_now.js"
 import {
   createWebSocketReturn,
   pushInFlight,
@@ -347,6 +347,11 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
     expect(socket.transport).toBe(FakeWebSocket)
     expect(socket.isConnected()).toBe(true)
     expect(chan.isJoined()).toBe(true)
+  }
+
+  function expectOnTheWebSocket() {
+    expect(socket.transport).toBe(FakeWebSocket)
+    expect(socket.isConnected()).toBe(true)
   }
 
   function expectUndisturbedOnLongPoll(conn) {
@@ -1134,6 +1139,113 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
       run(10_000)
       expect(started).toEqual([])
       expect(socket.isConnected()).toBe(false)
+    })
+
+    describe("more patience once a websocket has worked: 10 s before the fallback instead of 2.5 s", () => {
+      let thresholds
+
+      // What Phoenix is given as the fallback threshold at each connect.
+      function watchThresholds() {
+        thresholds = []
+        const original = socket.connectWithFallback
+        socket.connectWithFallback = function watched(transport, ms) {
+          thresholds.push(ms)
+          return original.call(this, transport, ms)
+        }
+      }
+
+      it("the constant is 10,000", () => {
+        expect(PATIENT_FALLBACK_MS).toBe(10_000)
+      })
+
+      it("a page that does not know yet whether websockets work connects with 2,500; once its websocket has passed the health check, with 10,000", () => {
+        build()
+        watchThresholds()
+        socket.connect()
+        expect(thresholds).toEqual([2500])
+        run(100)
+        expect(socket.primaryPassedHealthCheck).toBe(true)
+        socket.conn.die()
+        run(100)
+        expect(thresholds).toEqual([2500, 10_000])
+        expectOnTheWebSocket()
+      })
+
+      it("a just-started server answers the first ping after 5 s: the page stays on the websocket, no poll is started and nothing is closed", () => {
+        pageOnTheWebSocket()
+        let closes = 0
+        socket.onClose(() => (closes += 1))
+        socket.conn.die()
+        closes = 0
+        FakeWebSocket.replyMs = 5000
+        run(9000)
+        expect(started).toEqual(["ws"])
+        expect(closes).toBe(0)
+        expectOnTheWebSocket()
+        expect(longPollOpens).toBe(0)
+      })
+
+      it("the same slow ping on a page whose websocket never worked falls back after 2.5 s, as before", () => {
+        build()
+        FakeWebSocket.replyMs = 5000
+        socket.connect()
+        run(FakeWebSocket.openMs + 2499)
+        expect(started).toEqual(["ws"])
+        run(1)
+        expect(started).toEqual(["ws", "longpoll"])
+      })
+
+      it("the patience has an end: no answer for 10 s after the open, and Phoenix falls back", () => {
+        pageOnTheWebSocket()
+        socket.conn.die()
+        FakeWebSocket.replyMs = 60_000
+        run(10) // Phoenix's retry
+        run(FakeWebSocket.openMs + 9999)
+        expect(started).toEqual(["ws"])
+        run(1)
+        expect(started).toEqual(["ws", "longpoll"])
+      })
+
+      it("an open refusal still falls back at once", () => {
+        pageOnTheWebSocket()
+        FakeWebSocket.plan = () => "blocked"
+        socket.conn.die()
+        run(20)
+        expect(started).toEqual(["ws", "longpoll"])
+      })
+
+      it("it does not stick: a page on LongPoll whose websocket never passed returns with 2,500, and the value follows the health check at every connect", () => {
+        pageOnLongPoll({memorized: true})
+        watchThresholds()
+        sleepThenWake()
+        run(10)
+        run(FakeWebSocket.openMs + FakeWebSocket.replyMs)
+        expect(thresholds).toEqual([2500])
+        run(3000)
+        expectBackOnTheWebSocket()
+        expect(socket.primaryPassedHealthCheck).toBe(true)
+        socket.conn.die()
+        run(100)
+        expect(thresholds).toEqual([2500, 10_000])
+        // Not a state Phoenix reaches by itself; it shows the value is read
+        // from the health check each time and not left on the socket.
+        socket.primaryPassedHealthCheck = false
+        socket.conn.die()
+        run(100)
+        expect(thresholds).toEqual([2500, 10_000, 2500])
+      })
+
+      it("a socket set up without a fallback gets none", () => {
+        socket = new Socket("ws://app.test/live", {transport: FakeWebSocket})
+        reconnectNow = installReconnectNow({socket: () => socket, win, doc, WebSocketClass: FakeWebSocket})
+        back = {dispose() {}}
+        socket.connect()
+        run(100)
+        socket.conn.die()
+        run(100)
+        expect(socket.longPollFallbackMs).toBe(undefined)
+        expect(socket.isConnected()).toBe(true)
+      })
     })
 
     it("a hidden page does not retry at all (Phoenix's rule); the wake makes one websocket try", () => {

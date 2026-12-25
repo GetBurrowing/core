@@ -175,6 +175,17 @@
 //     not connected a moment later. Where Phoenix has scheduled it too this
 //     only sets the same timer again. The 1.8.19 client does not have the
 //     fault; there this is a second belt.
+//   * MORE PATIENCE ONCE A WEBSOCKET HAS WORKED. The fallback threshold of
+//     app.js (longPollFallbackMs, 2.5 s) is the time for a page that does
+//     not know yet whether websockets work at all. A server that has just
+//     come back can take longer than that for its first ping (measured: 4
+//     of 28 restarts), and Phoenix then closed the open websocket with 1000,
+//     which LiveView answers by reloading the page. So at every connect the
+//     threshold is PATIENT_FALLBACK_MS (10 s) if the websocket has passed
+//     its health check on this page, and the configured value otherwise.
+//     Phoenix reads the field anew at each connect. A websocket that is
+//     refused still falls back at once; one that is silently swallowed now
+//     takes 10 s to fall back on such a page.
 //   * Phoenix's backoff is kept. Its replaceTransport resets the retry
 //     timer's count, which would make each of these retries the "first" one
 //     (10 ms); the count is put back around it for as long as such a retry
@@ -185,6 +196,8 @@ export const FRESH_OPEN_MS = 1000
 // The safety net for a `visibilitychange` that never comes (see the note
 // above). Adjustable (`visibilityNetMs`).
 export const VISIBILITY_NET_MS = 1000
+// The fallback threshold for a page whose websocket has already worked.
+export const PATIENT_FALLBACK_MS = 10_000
 
 export function installReconnectNow({
   socket = () => null,
@@ -280,8 +293,10 @@ export function installReconnectNow({
       if (tries !== null) timer.tries = tries
       return result
     }
+    const configuredFallbackMs = s.longPollFallbackMs
     const originalConnect = s.connect
     s.connect = function connectWebSocketFirst(...args) {
+      this.longPollFallbackMs = this.primaryPassedHealthCheck ? PATIENT_FALLBACK_MS : configuredFallbackMs
       if (!this.conn && !longPollOpened && shouldGoBackToWebSocket(this)) {
         webSocketRetry = true
         this.replaceTransport(WebSocketClass)
