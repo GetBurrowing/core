@@ -48,7 +48,11 @@ defmodule PlatformWeb.CreditsBuying do
          Tenancy.root_admin?(socket.assigns[:current_user_record]) do
       if connected?(socket) do
         GatewayRoute.subscribe()
-        if params["credits"] == "returned", do: CloudLink.refresh_after_purchase()
+
+        # Something may have been paid with nobody saying so.
+        if params["credits"] == "returned",
+          do: CloudLink.refresh_after_purchase(),
+          else: CloudLink.refresh_async()
       end
 
       socket

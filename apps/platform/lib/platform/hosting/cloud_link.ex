@@ -47,8 +47,17 @@ defmodule Platform.Hosting.CloudLink do
   `purchase_url/1` is a link that lets its holder buy for this install. It is
   never logged and never stored; the caller redirects to it once.
 
-  `refresh_async/0` and `refresh_after_purchase/0` poll sooner than the
-  interval, under `Platform.TaskSupervisor`.
+  `refresh_async/0` is for a page that opens: one more poll, unless the last one,
+  whoever asked for it, began less than 10 seconds ago. That holds for the whole
+  install. `refresh_after_purchase/0` is for a person who came back or pressed Check
+  again; it always polls, under `Platform.TaskSupervisor`.
+
+  A buyer may close the payment page, or go back in the browser, and then nobody says
+  that something was paid. So after each link of `purchase_url/1` the interval itself is
+  shorter: 10 seconds for 2 minutes, then 30 seconds, for 35 minutes at most, longer than
+  a link lives. A new link starts that time anew. It is over at once when the purchase is
+  credited or failed, or a poll fails. There is one timer, the regular one, set to the
+  shorter time. After a restart the interval is the regular one again.
 
   `recheck/1` is for a page that shows a stop over an unpaid invoice: one more
   poll, now or as soon as the last one is 30 seconds old.
@@ -66,6 +75,9 @@ defmodule Platform.Hosting.CloudLink do
   @default_poll_ms 300_000
   @timeout_ms 10_000
   @recheck_ms 30_000
+  @ask_ms 10_000
+  # After a purchase link: {the pause between polls, until how long after the link}.
+  @pace [{10_000, 120_000}, {30_000, 2_100_000}]
   @refresh_waits_ms [0, 3_000, 5_000, 7_000, 15_000]
 
   # ── Client API ────────────────────────────────────────────────────────
@@ -124,6 +136,7 @@ defmodule Platform.Hosting.CloudLink do
     with {:ok, path} <- ReturnTo.safe(return_to),
          {:ok, %{"url" => url}} when is_binary(url) <-
            purchase_post("/purchase", %{return_to: path}) do
+      :abcast = GenServer.abcast(__MODULE__, :purchase_link)
       {:ok, url}
     else
       :error -> {:error, :invalid_return}
@@ -173,10 +186,16 @@ defmodule Platform.Hosting.CloudLink do
     {:error, :unreachable}
   end
 
-  @doc "`refresh/0` beside the caller: its result arrives by `GatewayRoute.subscribe/0`."
+  @doc """
+  A page opened: poll now, unless the last poll, whatever came of it, began less than 10
+  seconds ago. However many pages ask, the one link process decides, so this holds for
+  the whole install. The caller waits for nothing; news arrives by
+  `GatewayRoute.subscribe/0`.
+  """
   @spec refresh_async() :: :ok
   def refresh_async do
-    beside(fn -> refresh() end)
+    :abcast = GenServer.abcast(__MODULE__, :ask)
+    :ok
   end
 
   @doc """
@@ -246,6 +265,8 @@ defmodule Platform.Hosting.CloudLink do
       |> Map.put(:system_mail_acked, nil)
       |> Map.put(:polled_at, nil)
       |> Map.put(:recheck, nil)
+      |> Map.put(:timer, nil)
+      |> Map.put(:purchase, nil)
 
     {:ok, state}
   end
@@ -268,11 +289,31 @@ defmodule Platform.Hosting.CloudLink do
     end
   end
 
+  def handle_cast(:ask, state) do
+    if state.polled_at && now_ms() - state.polled_at < state.ask_ms do
+      {:noreply, state}
+    else
+      {_reply, state} = poll(state)
+      {:noreply, state}
+    end
+  end
+
+  # Somebody has a link to pay with. Polled first: what the latest purchase is now is
+  # not the one to wait for.
+  def handle_cast(:purchase_link, state) do
+    case poll(%{state | purchase: nil}) do
+      {{:ok, _}, state} ->
+        {:noreply, set_timer(%{state | purchase: %{since: now_ms(), before: purchase()}})}
+
+      {_error, state} ->
+        {:noreply, set_timer(state)}
+    end
+  end
+
   @impl GenServer
   def handle_info(:poll, state) do
     {_reply, state} = poll(state)
-    Process.send_after(self(), :poll, state.poll_ms)
-    {:noreply, state}
+    {:noreply, set_timer(state)}
   end
 
   def handle_info({:recheck, id}, %{recheck: %{id: id}} = state) do
@@ -295,6 +336,49 @@ defmodule Platform.Hosting.CloudLink do
   end
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  # ── The interval ──────────────────────────────────────────────────────
+
+  # The one timer: whatever was set before is gone.
+  defp set_timer(state) do
+    if state.timer && Process.cancel_timer(state.timer) == false do
+      receive do
+        :poll -> :ok
+      after
+        0 -> :ok
+      end
+    end
+
+    %{state | timer: Process.send_after(self(), :poll, pause(state))}
+  end
+
+  defp pause(%{purchase: nil} = state), do: state.poll_ms
+
+  defp pause(%{purchase: %{since: since}} = state) do
+    age = now_ms() - since
+
+    Enum.find_value(state.pace, state.poll_ms, fn {pause, until} ->
+      if age < until, do: pause
+    end)
+  end
+
+  # Whether there is still a purchase to wait for after a poll. That the interval goes
+  # back to the regular one doesn't wait for the next poll.
+  defp follow_purchase(%{purchase: nil} = state, _reply), do: state
+
+  defp follow_purchase(%{purchase: %{since: since, before: before}} = state, reply) do
+    {_pause, until} = List.last(state.pace)
+    now = purchase()
+    over? = now != before and match?({_id, over} when over in [:credited, :failed], now)
+
+    if over? or match?({:error, _}, reply) or now_ms() - since >= until,
+      do: set_timer(%{state | purchase: nil}),
+      else: state
+  end
+
+  defp purchase do
+    with %{id: id, state: state} <- GatewayRoute.credit_purchase(), do: {id, state}
+  end
 
   # ── One poll that waits ───────────────────────────────────────────────
 
@@ -328,6 +412,11 @@ defmodule Platform.Hosting.CloudLink do
   defp now_ms, do: System.monotonic_time(:millisecond)
 
   defp poll(state) do
+    {reply, state} = do_poll(state)
+    {reply, follow_purchase(state, reply)}
+  end
+
+  defp do_poll(state) do
     state = forget_recheck(%{state | polled_at: now_ms()})
 
     case fetch(state) do
@@ -505,7 +594,9 @@ defmodule Platform.Hosting.CloudLink do
         token: token,
         poll_ms:
           Keyword.get(opts, :poll_ms) ||
-            Application.get_env(:platform, :burrow_cloud_link_poll_ms, @default_poll_ms)
+            Application.get_env(:platform, :burrow_cloud_link_poll_ms, @default_poll_ms),
+        ask_ms: Keyword.get(opts, :ask_ms, @ask_ms),
+        pace: Keyword.get(opts, :pace, @pace)
       }
     end
   end
