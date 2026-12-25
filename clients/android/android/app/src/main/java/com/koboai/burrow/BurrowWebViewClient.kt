@@ -3,6 +3,7 @@ package com.koboai.burrow
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import com.getcapacitor.Bridge
 import com.getcapacitor.BridgeWebViewClient
@@ -44,6 +45,15 @@ class BurrowWebViewClient(
         shell.loadFailed(request.url.toString(), request.isForMainFrame, error.errorCode)
     }
 
+    override fun onReceivedHttpError(
+        view: WebView,
+        request: WebResourceRequest,
+        errorResponse: WebResourceResponse,
+    ) {
+        super.onReceivedHttpError(view, request, errorResponse)
+        shell.answeredWithError(request.url.toString(), request.isForMainFrame)
+    }
+
     /**
      * True: the shell handles it, so Android does not kill the app. The
      * WebView is unusable from here on, so nothing touches it again; the
@@ -64,6 +74,7 @@ class BurrowWebViewClient(
         isReload: Boolean,
     ) {
         super.doUpdateVisitedHistory(view, url, isReload)
+        shell.pageSeen(url)
         shell.updateBackState()
     }
 }

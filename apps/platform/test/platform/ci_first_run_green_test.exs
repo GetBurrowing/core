@@ -236,7 +236,7 @@ defmodule Platform.CiFirstRunGreenTest do
   end
 
   describe "the variant jobs have no serial retry" do
-    @variant_jobs ["test-with-play", "test-with-social", "test-with-goals"]
+    @variant_jobs ["test-with-play", "test-with-social-shard", "test-with-goals"]
 
     # The `- name: Run module tests...` step inside one job's body, sliced the
     # same way as `run_tests_step_body/1` but scoped to that job, so another

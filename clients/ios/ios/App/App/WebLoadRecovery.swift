@@ -135,6 +135,12 @@ final class WebLoadRecovery {
         load(request)
     }
 
+    static let handoffPath = "/auth/app/handoff"
+
+    /// The pending load is a one-time handoff URL. Issued again later it is
+    /// used up or expired, so the shell asks for a fresh one instead.
+    var isHandoff: Bool { intended?.url?.path == Self.handoffPath }
+
     /// Forget the pending load: no watchdog, backoff or finish bound that
     /// was armed for it runs, and a failure reported for it is ignored. The
     /// next `shellLoad` or commit starts afresh.
