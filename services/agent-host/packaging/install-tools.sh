@@ -148,10 +148,21 @@ chmod -R a+rX /usr/local/share/burrow
 # from its Dockerfile, so this is for a full_machine host, once. Last and
 # never fatal: agents run without it, and the next run tries again.
 # NEEDRESTART_SUSPEND: installing it restarts none of the host's services.
+#
+# Only the downloads have a time limit. A dpkg that is killed while it unpacks
+# refuses every later installation on the host, so that part has none, and with
+# systemd it runs in a unit of its own: the units this script runs in end after
+# 30 or 60 minutes, whatever took so long, and everything in them with it.
 if ! command -v pdftoppm >/dev/null 2>&1 || ! command -v pdftotext >/dev/null 2>&1; then
-	packages() { DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 timeout 300 apt-get -o DPkg::Lock::Timeout=120 "$@" </dev/null >/dev/null; }
-	{ packages update && packages install -y --no-install-recommends poppler-utils; } ||
-		echo "install-tools: poppler-utils could not be installed; agents cannot read PDFs of more than 10 pages" >&2
+	apart=""
+	[ ! -d /run/systemd/system ] || apart="systemd-run --quiet --wait --collect"
+	download() { timeout 300 apt-get -o DPkg::Lock::Timeout=120 "$@" </dev/null >/dev/null; }
+	{
+		download update &&
+			download install --download-only -y --no-install-recommends poppler-utils &&
+			$apart env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 \
+				apt-get -o DPkg::Lock::Timeout=120 install --no-download -y --no-install-recommends poppler-utils </dev/null >/dev/null
+	} || echo "install-tools: poppler-utils could not be installed; agents cannot read PDFs of more than 10 pages" >&2
 fi
 
 echo "install-tools: node $(/usr/local/bin/node --version) bun $(/usr/local/bin/bun --version)" \

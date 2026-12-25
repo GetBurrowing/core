@@ -89,6 +89,32 @@ final class WebLoadTracingDelegate: NSObject, WKNavigationDelegate {
 
     private func finishOne() { inFlight = max(0, inFlight - 1) }
 
+    /// The install answered the one-time handoff URL with an error. That page
+    /// is never shown: the load is cancelled and the shell asks again.
+    var onHandoffRefused: (() -> Void)?
+    /// A main-frame page finished loading.
+    var onFinish: ((URL?) -> Void)?
+
+    static func isRefusedHandoff(_ response: URLResponse, isMainFrame: Bool) -> Bool {
+        guard isMainFrame, let http = response as? HTTPURLResponse else { return false }
+        return http.url?.path == WebLoadRecovery.handoffPath && http.statusCode >= 400
+    }
+
+    func webView(
+        _ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
+    ) {
+        if let onHandoffRefused, Self.isRefusedHandoff(navigationResponse.response, isMainFrame: navigationResponse.isForMainFrame) {
+            WebLoadLog.logger.notice("handoff refused status=\((navigationResponse.response as? HTTPURLResponse)?.statusCode ?? 0)")
+            decisionHandler(.cancel)
+            onHandoffRefused()
+            return
+        }
+        guard target?.webView?(webView, decidePolicyFor: navigationResponse, decisionHandler: decisionHandler) == nil else { return }
+        // WebKit's own answer when no delegate method exists.
+        decisionHandler(navigationResponse.canShowMIMEType ? .allow : .cancel)
+    }
+
     /// A main-frame server redirect, with the URL it redirected to.
     var onServerRedirect: ((URL?) -> Void)?
 
@@ -149,6 +175,7 @@ final class WebLoadTracingDelegate: NSObject, WKNavigationDelegate {
         finishOne()
         WebLoadLog.logger.notice("didFinish url=\(WebLoadLog.describe(webView.url), privacy: .public) inFlight=\(self.inFlight)")
         recovery.didFinish(url: webView.url)
+        onFinish?(webView.url)
         target?.webView?(webView, didFinish: navigation)
     }
 
