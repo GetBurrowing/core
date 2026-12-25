@@ -182,6 +182,9 @@ defmodule Rig.Model do
 
     block =
       cond do
+        step == "shell" ->
+          use_tool("Bash", %{command: "cat /etc/ssl/openssl.cnf", description: "Read a file"})
+
         step == "work" ->
           use_tool("Read", %{file_path: "/etc/ssl/openssl.cnf"})
 
@@ -510,6 +513,7 @@ defmodule Rig.Real do
 
   defp own_refusals(engine) do
     too_large(engine)
+    if engine == :claude, do: small_enough()
     busy(engine)
   end
 
@@ -583,6 +587,36 @@ defmodule Rig.Real do
       check("it is answered", mine(space, agent, last) == ["On it."], read.(last))
       carried = List.last(for call <- Rig.Cloud.log(agent.id), call.main?, do: call.ids)
       check("with the message that was refused", message.id in carried, carried)
+    end)
+  end
+
+  # Four long tool results before it, so that a summary makes the conversation small
+  # enough and the same turn goes on.
+  defp small_enough do
+    pat = person("Pat")
+
+    with_agent("Ned", :claude, "a summary makes it small enough", fn agent ->
+      Rig.Cloud.script(agent.id, [:real_answer])
+
+      for _ <- 1..4 do
+        {space, message} = dm(pat, agent, "PLAN shell,post")
+        wait(60, fn -> mine(space, agent, message) != [] end)
+        Process.sleep(6_000)
+      end
+
+      limit = Enum.max(for call <- Rig.Cloud.log(agent.id), do: call.bytes) + 6_000
+      say("  the limit is #{limit} bytes from here on")
+      Application.put_env(:platform, :rig_max_body, limit)
+      {space, message} = dm(pat, agent, "PLAN shell,post")
+      wait(90, fn -> told(space) != [] or mine(space, agent, message) != [] end)
+      Process.sleep(20_000)
+      seen(agent, ms(message.inserted_at))
+      Application.delete_env(:platform, :rig_max_body)
+      refused = Enum.count(Rig.Relay.rows(agent.id), &(&1.status == 413))
+      shortened = Enum.count(Rig.Cloud.log(agent.id), & &1.shorten?)
+      check("it was refused once and shortened once", {refused, shortened} == {1, 1}, {refused, shortened})
+      got = {for({id, line} <- told(space), id == message.id, do: line), mine(space, agent, message)}
+      check("the answer, and no line", got == {[], ["On it."]}, got)
     end)
   end
 
