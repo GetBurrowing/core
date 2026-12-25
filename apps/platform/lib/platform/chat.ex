@@ -1906,16 +1906,22 @@ defmodule Platform.Chat do
   # reads to find its activity time (task 01a2abe6 stage 3). The index gives
   # the newest by id; the activity time is the latest `inserted_at`, and for a
   # row written out of order (imported or back-dated history) the two differ.
-  # Counted on the team install, 25 Dec 2026: 1 of 1,912 spaces, one row.
   # Reading only the newest ONE by id would be worse than a wrong time for a
   # while: if the out-of-order row keeps the largest id, the space's activity
-  # time stands still however much is written later. With five rows, up to
-  # four such rows in a space do no harm.
-  # KNOWN LIMIT: a space in which five or more not deleted messages carry a
-  # larger id than the message with the latest `inserted_at` reports the
-  # latest time among those five instead.
+  # time stands still however much is written later.
+  # WHY TEN, two counts of 25 Dec 2026:
+  #   * on the team install, 1 of 1,912 spaces has a message with a larger id
+  #     than its time-newest one, and it has one such row;
+  #   * the measurement seed `priv/measurements/ui_sluggishness/seed.exs`
+  #     back-dates messages and leaves one space (of 1,998 with messages) with
+  #     exactly five such rows, so five was too tight.
+  # Ten rows cost about one millisecond more than five for a person in 956
+  # spaces.
+  # KNOWN LIMIT: up to nine such rows in a space do no harm. A space in which
+  # ten or more not deleted messages carry a larger id than the message with
+  # the latest `inserted_at` reports the latest time among those ten instead.
   # `list_user_conversations_comparison_test.exs` names that case.
-  @activity_probe_rows 5
+  @activity_probe_rows 10
 
   @doc """
   List all non-archived spaces where the user is an active participant,
@@ -1985,7 +1991,7 @@ defmodule Platform.Chat do
 
   # The newest not deleted messages of ONE space, newest by id, correlated on
   # an outer `chat_spaces` binding named `:space`. Deleted rows are filtered
-  # BEFORE the limit, or five deleted messages at the tip would hide the real
+  # BEFORE the limit, or that many deleted messages at the tip would hide the real
   # newest one. Thread replies stay in: the activity time has always counted
   # them (unlike the list excerpt).
   defp newest_messages_for_activity_query do

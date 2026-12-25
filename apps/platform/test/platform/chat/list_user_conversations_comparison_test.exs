@@ -2,7 +2,7 @@ defmodule Platform.Chat.ListUserConversationsComparisonTest do
   @moduledoc """
   Task 01a2abe6 stage 3: `Platform.Chat.list_user_conversations/2` finds each
   space's activity time through `chat_messages_space_idx (space_id, id DESC)`
-  (the newest five not deleted messages by id, the latest `inserted_at` among
+  (the newest ten not deleted messages by id, the latest `inserted_at` among
   them) instead of joining every message of every space.
 
   THE REFERENCE is the query the function ran before this stage
@@ -23,17 +23,17 @@ defmodule Platform.Chat.ListUserConversationsComparisonTest do
   The fixture states the activity time it expects for each space, and the
   reference is checked against those first.
 
-  THE KNOWN LIMIT is named by its own test: a space in which five or more not
+  THE KNOWN LIMIT is named by its own test: a space in which ten or more not
   deleted messages carry a larger id than the message with the latest
   `inserted_at`. There the new list differs from the old on purpose.
 
   WHAT COULD BE RED FIRST. A comparison of the old query against itself is
   green by construction, so against the code before this stage only "the
-  list reads at most five message rows per space" fails: it counts the rows
+  list reads at most ten message rows per space" fails: it counts the rows
   the database reads from `chat_messages`.
 
   NAMED MUTATIONS of the query in `list_user_conversations/2`: read one row
-  instead of five; apply the limit before the deleted filter; leave thread
+  instead of ten; apply the limit before the deleted filter; leave thread
   replies out; drop the fallback to the space's own `inserted_at`.
   """
   use Platform.DataCase, async: true
@@ -237,7 +237,7 @@ defmodule Platform.Chat.ListUserConversationsComparisonTest do
     {marked, marked_writer} = room!(ctx, 20, "channel", %{metadata: %{"surface" => "mail"}})
     msg!(marked, marked_writer, 20_001)
 
-    # Within the newest five by id the times are in another order: the latest
+    # Within the newest ten by id the times are in another order: the latest
     # time is on the fourth newest id.
     {shuffled, shuffled_writer} = room!(ctx, 22)
     msg!(shuffled, shuffled_writer, 22_001)
@@ -261,21 +261,21 @@ defmodule Platform.Chat.ListUserConversationsComparisonTest do
     msg!(one, one_writer, 30_002)
     deleted!(one, one_writer, 30_003)
 
-    {five, five_writer} = room!(ctx, 31)
-    for k <- 1..3, do: msg!(five, five_writer, 31_000 + k)
-    for k <- 4..8, do: deleted!(five, five_writer, 31_000 + k)
+    {ten, ten_writer} = room!(ctx, 31)
+    for k <- 1..3, do: msg!(ten, ten_writer, 31_000 + k)
+    for k <- 4..13, do: deleted!(ten, ten_writer, 31_000 + k)
 
-    {seven, seven_writer} = room!(ctx, 32)
-    for k <- 1..3, do: msg!(seven, seven_writer, 32_000 + k)
-    for k <- 4..10, do: deleted!(seven, seven_writer, 32_000 + k)
+    {twelve, twelve_writer} = room!(ctx, 32)
+    for k <- 1..3, do: msg!(twelve, twelve_writer, 32_000 + k)
+    for k <- 4..15, do: deleted!(twelve, twelve_writer, 32_000 + k)
 
     {all, all_writer} = room!(ctx, 33)
     for k <- 1..3, do: deleted!(all, all_writer, 33_000 + k)
 
     [
       {"newest message deleted", one, at(30_002)},
-      {"the newest five deleted", five, at(31_003)},
-      {"the newest seven deleted", seven, at(32_003)},
+      {"the newest ten deleted", ten, at(31_003)},
+      {"the newest twelve deleted", twelve, at(32_003)},
       {"every message deleted", all, all.inserted_at}
     ]
   end
@@ -319,11 +319,11 @@ defmodule Platform.Chat.ListUserConversationsComparisonTest do
     msg!(one, one_writer, 50_003)
     msg!(one, one_writer, 50_004)
 
-    # Four such rows: the fifth newest by id is still the time-newest.
-    {four, four_writer} = room!(ctx, 51)
-    msg!(four, four_writer, 51_001)
-    for k <- 1..4, do: outlier!(four, four_writer, @far + k, 51_000 - k)
-    msg!(four, four_writer, 51_002)
+    # Nine such rows: the tenth newest by id is still the time-newest.
+    {nine, nine_writer} = room!(ctx, 51)
+    msg!(nine, nine_writer, 51_001)
+    for k <- 1..9, do: outlier!(nine, nine_writer, @far + k, 51_000 - k)
+    msg!(nine, nine_writer, 51_002)
 
     # The out-of-order row is itself deleted.
     {gone, gone_writer} = room!(ctx, 52)
@@ -332,16 +332,16 @@ defmodule Platform.Chat.ListUserConversationsComparisonTest do
     msg!(gone, gone_writer, 52_002)
 
     # The other direction: an old id carries the latest time, under exactly
-    # four newer ids.
+    # nine newer ids.
     {buried, buried_writer} = room!(ctx, 53)
     msg!(buried, buried_writer, 53_001, %{inserted_at: at(53_900)})
-    for k <- 2..5, do: msg!(buried, buried_writer, 53_000 + k)
+    for k <- 2..10, do: msg!(buried, buried_writer, 53_000 + k)
 
     [
       {"case (a): one out-of-order row, then newer messages", one, at(50_004)},
-      {"four out-of-order rows", four, at(51_002)},
+      {"nine out-of-order rows", nine, at(51_002)},
       {"a deleted out-of-order row", gone, at(52_002)},
-      {"the latest time under four newer ids", buried, at(53_900)}
+      {"the latest time under nine newer ids", buried, at(53_900)}
     ]
   end
 
@@ -539,9 +539,9 @@ defmodule Platform.Chat.ListUserConversationsComparisonTest do
 
     defp activity(list, space), do: Enum.find(list, &(&1.id == space.id)).last_activity_at
 
-    test "four out-of-order rows above the time-newest message: old and new agree" do
+    test "nine out-of-order rows above the time-newest message: old and new agree" do
       ctx = %{viewer: user!("viewer"), other: user!("other")}
-      space = space_with_outliers!(ctx, 1, 4)
+      space = space_with_outliers!(ctx, 1, 9)
 
       new = Chat.list_user_conversations(ctx.viewer.id)
       old = reference_list(ctx.viewer.id)
@@ -550,32 +550,34 @@ defmodule Platform.Chat.ListUserConversationsComparisonTest do
       assert DateTime.compare(activity(new, space), at(3)) == :eq
     end
 
-    # THE KNOWN LIMIT, named. With FIVE OR MORE not deleted rows whose ids
-    # are larger than the id of the message with the latest `inserted_at`,
-    # that message is not among the newest five by id. The new list then
-    # reports the latest time among those five; the old one reported the true
-    # latest time. This is the accepted price of reading five rows per space
-    # instead of all of them (counted on the team install, 25 Dec 2026: 1 of
-    # 1,912 spaces has such a row, and it has one).
-    test "five, and six, out-of-order rows: the new list differs from the old, on purpose" do
+    # THE KNOWN LIMIT, named. With TEN OR MORE not deleted rows whose ids are
+    # larger than the id of the message with the latest `inserted_at`, that
+    # message is not among the newest ten by id. The new list then reports
+    # the latest time among those ten; the old one reported the true latest
+    # time. This is the accepted price of reading ten rows per space instead
+    # of all of them. Ten, because of two counts of 25 Dec 2026: on the team
+    # install 1 of 1,912 spaces has such a row, and it has one; the
+    # measurement seed `priv/measurements/ui_sluggishness/seed.exs` back-dates
+    # messages and leaves one space with exactly five.
+    test "ten, and eleven, out-of-order rows: the new list differs from the old, on purpose" do
       ctx = %{viewer: user!("viewer"), other: user!("other")}
-      five = space_with_outliers!(ctx, 1, 5)
-      six = space_with_outliers!(ctx, 2, 6)
+      ten = space_with_outliers!(ctx, 1, 10)
+      eleven = space_with_outliers!(ctx, 2, 11)
 
       new = Chat.list_user_conversations(ctx.viewer.id)
       old = reference_list(ctx.viewer.id)
 
       # The old way: the true latest time, in both spaces.
-      assert DateTime.compare(activity(old, five), at(3)) == :eq
-      assert DateTime.compare(activity(old, six), at(3)) == :eq
+      assert DateTime.compare(activity(old, ten), at(3)) == :eq
+      assert DateTime.compare(activity(old, eleven), at(3)) == :eq
 
-      # The new way: the latest time among the newest five BY ID, which are
+      # The new way: the latest time among the newest ten BY ID, which are
       # all out-of-order rows.
-      assert DateTime.compare(activity(new, five), at(-95)) == :eq
-      assert DateTime.compare(activity(new, six), at(-94)) == :eq
+      assert DateTime.compare(activity(new, ten), at(-90)) == :eq
+      assert DateTime.compare(activity(new, eleven), at(-89)) == :eq
 
-      refute activity(new, five) == activity(old, five)
-      refute activity(new, six) == activity(old, six)
+      refute activity(new, ten) == activity(old, ten)
+      refute activity(new, eleven) == activity(old, eleven)
     end
   end
 
@@ -705,7 +707,7 @@ defmodule Platform.Chat.ListUserConversationsComparisonTest do
     @spaces 3
     @per_space 200
 
-    test "the list reads at most five message rows per space, however many the space holds" do
+    test "the list reads at most ten message rows per space, however many the space holds" do
       ctx = %{viewer: user!("viewer"), other: user!("other")}
 
       for n <- 1..@spaces do
@@ -733,9 +735,9 @@ defmodule Platform.Chat.ListUserConversationsComparisonTest do
 
       new_read = message_rows_read(new_sql, new_params)
 
-      assert new_read <= 5 * @spaces,
+      assert new_read <= 10 * @spaces,
              "the list read #{new_read} message rows for #{@spaces} spaces of #{@per_space} " <>
-               "messages each (the old query read #{old_read}); at most 5 per space are needed"
+               "messages each (the old query read #{old_read}); at most 10 per space are needed"
     end
   end
 end
