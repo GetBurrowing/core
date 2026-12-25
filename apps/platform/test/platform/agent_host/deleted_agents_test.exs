@@ -281,7 +281,7 @@ defmodule Platform.AgentHost.DeletedAgentsTest do
   end
 
   describe "the migration" do
-    @version 20_261_222_150_000
+    @version 20_261_225_150_000
     @migration Platform.Repo.Migrations.CreateDeletedAgents
     @opts [log: false, log_migrations_sql: false, migration_lock: false]
 
