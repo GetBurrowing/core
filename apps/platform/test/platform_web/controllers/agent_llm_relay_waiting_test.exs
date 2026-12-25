@@ -907,10 +907,10 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
       |> Map.put("tools", [%{name: "burrow_reply"}])
       |> Map.update!(key, &(&1 ++ Enum.flat_map(tools, fn tool -> used(route.name, tool) end)))
 
-    raw_call(route, path, Jason.encode!(body))
+    send_raw(route, path, Jason.encode!(body))
   end
 
-  defp raw_call(route, path, raw) do
+  defp send_raw(route, path, raw) do
     build_conn()
     |> put_req_header("authorization", "Bearer " <> route.key)
     |> put_req_header("content-type", "application/json")
@@ -995,6 +995,10 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
   end
 
   test "the whole answer, then a refused end of the turn: no line, one log line", %{owner: owner} do
+    level = Logger.level()
+    on_exit(fn -> Logger.configure(level: level) end)
+    Logger.configure(level: :info)
+
     for route <- routes(owner),
         {answer, kind} <- [{:code, "out_of_credits"}, {own_error(400), "unknown"}],
         # A failed Codex call is burrow-cli's to tell and to log.
@@ -1005,7 +1009,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
       if answer == :code, do: refuse_with("out_of_credits", 402), else: gateway_answers(answer)
 
       log =
-        capture_log([level: :info], fn ->
+        capture_log(fn ->
           for _ <- 1..2, do: turn_call(route, [message], [@reads, replied(space) | after_it])
           settle()
         end)
@@ -1050,6 +1054,51 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     assert told(space) == [b.id]
   end
 
+  test "a waiting agent's refusal after a first post and a tool: it couldn't finish", %{
+    owner: owner
+  } do
+    guard!(max_failed: 1)
+    route = claude(owner)
+    times!(retry_ms: 60_000, decide_ms: 60_000, quiet_ms: 60_000)
+    {space, message} = first_word!(route)
+    # The outage is somebody else's.
+    gateway_answers(provider_error(502))
+    turn_call(route, [], [])
+    # This call is the first that shows the work after the post.
+    turn_call(route, [message], [replied(space), @reads])
+    assert [%{content: @unfinished <> @down}] = notices(space)
+  end
+
+  test "paused in the middle of a turn: told if the call before showed the work", %{owner: owner} do
+    route = claude(owner)
+    level = Logger.level()
+    on_exit(fn -> Logger.configure(level: level) end)
+    Logger.configure(level: :info)
+    {space, message} = first_word!(route)
+    turn_call(route, [message], [replied(space), @reads])
+    {done_space, done} = first_word!(route)
+    turn_call(route, [done], [replied(done_space)])
+    {:ok, _} = AgentGuard.trip(route.agent, "spend")
+
+    log = capture_log(fn -> turn_call(route, [message], [replied(space), @reads, @reads]) end)
+    assert [%{content: @unfinished <> @paused}] = notices(space)
+    # Its turn ended long ago, with the whole answer.
+    assert told(done_space) == []
+    refute log =~ "after the last message"
+  end
+
+  test "work that a post followed is no longer owed", %{owner: owner} do
+    route = claude(owner)
+    times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
+    {space, message} = first_word!(route)
+    turn_call(route, [message], [replied(space), @reads])
+    post!(space, seat!(space, route.agent), "the answer")
+    gateway_answers(own_error(400))
+    turn_call(route, [message], [replied(space), @reads, replied(space)])
+    settle()
+    assert told(space) == []
+  end
+
   test "an earlier message with a finished answer gets nothing from a later turn", %{owner: owner} do
     route = claude(owner)
     times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
@@ -1063,7 +1112,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
         used(:messages, replied(space)) ++
         used(:messages, @reads) ++ [done, %{role: "user", content: channel_tag(later)}]
 
-    raw_call(route, "/v1/messages", Jason.encode!(%{model: "x", tools: [%{name: "x"}], messages: messages}))
+    send_raw(route, "/v1/messages", Jason.encode!(%{model: "x", tools: [%{name: "x"}], messages: messages}))
     assert_eventually(fn -> told(later_space) == [later.id] end)
     settle()
     assert told(space) == []
@@ -1095,7 +1144,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
         ] do
       times!(retry_ms: 0, decide_ms: 50, quiet_ms: 60_000)
       {space, message} = waiting_message!(route.agent)
-      conn = raw_call(route, "/v1/messages", raw.(message))
+      conn = send_raw(route, "/v1/messages", raw.(message))
       assert %{"type" => "error"} = json_response(conn, status)
       refute stopped?(conn)
       assert_eventually(fn -> told(space) == [message.id] end)
@@ -1112,7 +1161,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
 
     for mb <- [33, 70] do
       {space, message} = waiting_message!(route.agent)
-      assert raw_call(route, "/v1/messages", too_large([message], [], mb)).status == 413
+      assert send_raw(route, "/v1/messages", too_large([message], [], mb)).status == 413
       assert main_call(route, [message]).status == 200
       settle()
       assert told(space) == []
@@ -1123,7 +1172,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     route = claude(owner)
     {space, message} = first_word!(route)
     times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
-    raw_call(route, "/v1/messages", too_large([message], [replied(space), @reads], 33))
+    send_raw(route, "/v1/messages", too_large([message], [replied(space), @reads], 33))
     assert_eventually(fn -> told(space) == [message.id] end)
     assert [%{content: @could_not_finish}] = notices(space)
   end
@@ -1132,8 +1181,8 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     route = claude(owner)
     times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
     {space, message} = waiting_message!(route.agent)
-    assert raw_call(route, "/v1/messages", too_large([message], [], 33, %{})).status == 413
-    assert raw_call(route, "/v1/messages/count_tokens", too_large([message], [], 33)).status == 413
+    assert send_raw(route, "/v1/messages", too_large([message], [], 33, %{})).status == 413
+    assert send_raw(route, "/v1/messages/count_tokens", too_large([message], [], 33)).status == 413
     settle()
     assert told(space) == []
   end

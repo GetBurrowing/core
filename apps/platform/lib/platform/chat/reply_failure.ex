@@ -611,10 +611,11 @@ defmodule Platform.Chat.ReplyFailure do
   end
 
   # The contexts for `notify/2`. The records are consumed, answered or not.
-  # When every call is refused (`:all`), no request says anything about a turn.
+  # With `:all` the refused request was not read: an answer that an earlier one
+  # showed as only begun is still owed, but no turn is known to end after a post.
   defp take_unanswered(agent_id, scope, cause) do
     for record <- Dedupe.take_waiting(agent_id, scope),
-        record = if(scope == :all, do: %{record | owed_since: nil, after_last_post?: false}, else: record),
+        record = if(scope == :all, do: %{record | after_last_post?: false}, else: record),
         {agent, message, unfinished?} <- [last_look(agent_id, record, cause)] do
       %{
         agent: agent,

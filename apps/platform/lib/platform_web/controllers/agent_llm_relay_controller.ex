@@ -108,14 +108,19 @@ defmodule PlatformWeb.AgentLlmRelayController do
     * 408, 409, 429, 5xx, an unreachable gateway: give up after a minute;
     * a 200 without its end (`message_stop`, or a JSON answer): the same, but
       with no header left to send;
-    * any other 4xx: the engine changes its request and tries again within a
-      moment, so the line comes some seconds after the last try.
+    * any other 4xx, core's own 413 and 400 among them (`own_refusal/3`): the
+      engine changes its request and tries again within a moment, so the line
+      comes some seconds after the last try.
 
   The line reads as `gateway_provider_unavailable` for `provider_error` (whatever
   its status: a 402 there is OUR account with the provider, never this install's
   credits), for an unreachable gateway and for the statuses in the first two
   groups, else as `unknown`. The provider's text never leaves the answer to the
   engine. Status and body are otherwise what they were.
+
+  A person whose answer was only begun ("I'll read it", then a tool, then this) is
+  told as well, that it couldn't finish: every main call notes what it says of its
+  turn (`ReplyFailure.note_turn/3`, task 01a29e21).
 
   CODEX GETS NO LINE FROM HERE. burrow-cli (0.33.0) posts one itself, as the
   agent, when a Codex turn fails; core's would be the second.
