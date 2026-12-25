@@ -1270,6 +1270,8 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
   } do
     route = codex(owner)
     {space, earlier} = waiting_message!(route.agent)
+    gateway_works()
+    turn_call(route, [earlier], [])
     post!(space, seat!(space, route.agent), "the answer")
     # Not in the thread yet: Codex shortens first.
     waiting = deliver!(route.agent, post!(space, person!(space, "Bob")))
