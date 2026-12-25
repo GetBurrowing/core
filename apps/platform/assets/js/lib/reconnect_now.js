@@ -32,6 +32,10 @@
 //     so its close never reaches Phoenix's onConnClose: that would count one
 //     more failed close, error the channels again and schedule a backoff
 //     retry racing this connect.
+//     Since Phoenix 1.8.19 `conn` is read-only: it returns the transport of
+//     the socket's `connection`, and connect() does nothing while that
+//     connection is there and not `ended`. So the connection is marked
+//     ended and dropped (task 01a2abf4).
 //   * If the page fell back to LongPoll after the websocket had already
 //     worked here (primaryPassedHealthCheck) and the fallback is not
 //     memorized for this session (phx:fallback:LongPoll, which Phoenix sets
@@ -100,7 +104,8 @@ export function installReconnectNow({
         c.close()
       } catch (_e) {}
     }
-    s.conn = null
+    if (s.connection) s.connection.ended = true
+    s.connection = null
   }
 
   function attempt(reason) {

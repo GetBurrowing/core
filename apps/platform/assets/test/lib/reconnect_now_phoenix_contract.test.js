@@ -1,4 +1,4 @@
-import {describe, it, expect, vi, afterEach} from "vitest"
+import {describe, it, expect, vi, afterEach, beforeAll, afterAll} from "vitest"
 // The REAL phoenix package the app bundles. app.js imports bare "phoenix",
 // which esbuild resolves through NODE_PATH (config/config.exs) to
 // apps/platform/deps/phoenix, whose package.json `exports.import` is
@@ -8,14 +8,19 @@ import {installReconnectNow} from "../../js/lib/reconnect_now.js"
 
 /**
  * reconnect_now.js (task 01a296f2) reaches into Phoenix's Socket and LongPoll
- * internals that are not public API. mix.exs allows phoenix ~> 1.8.4, so a
+ * internals that are not public API. mix.exs allows phoenix ~> 1.8.19, so a
  * minor bump that renames one of them must fail here, not silently stop the
  * reconnect. Every member reconnect_now.js touches is listed below; keep the
  * two in step (grep reconnect_now.js for `s.` and `c.`).
+ *
+ * Since 1.8.19 (task 01a2abf4) `conn` is a getter over `connection`, the
+ * socket's wrapper around the transport, and connect() does nothing while a
+ * connection is there that is not `ended`. abandon() therefore marks the
+ * connection ended and sets `connection` to null.
  */
 
 const SOCKET_METHODS = ["connect", "connectionState", "isConnected", "getSession", "replaceTransport", "transportConnect"]
-const SOCKET_FIELDS = ["closeWasClean", "primaryPassedHealthCheck", "transport", "reconnectTimer"]
+const SOCKET_FIELDS = ["closeWasClean", "primaryPassedHealthCheck", "transport", "reconnectTimer", "connection"]
 
 function socket() {
   // An absolute endpoint: a relative one reads window.location.
@@ -44,22 +49,85 @@ describe("the Phoenix internals reconnect_now.js relies on", () => {
     for (const h of ["onopen", "onerror", "onmessage", "onclose"]) expect(typeof s.conn[h]).toBe("function")
   })
 
+  it("`conn` is read-only and returns the transport of `connection`, which starts not `ended`", () => {
+    const s = socket()
+    expect(s.connection).toBe(null)
+    expect(s.conn).toBe(null)
+    const conn = Object.getOwnPropertyDescriptor(Socket.prototype, "conn")
+    expect(typeof conn.get).toBe("function")
+    expect(conn.set).toBe(undefined)
+    class FakeTransport {}
+    s.transport = FakeTransport
+    s.transportConnect()
+    expect(s.connection.transport).toBe(s.conn)
+    expect(s.connection.ended).toBe(false)
+  })
+
+  it("connect() opens nothing while a connection is there and not ended, and opens one once it is dropped", () => {
+    vi.useFakeTimers()
+    try {
+      const built = []
+      class FakeTransport {
+        constructor() {
+          built.push(this)
+        }
+        close() {}
+      }
+      const s = new Socket("ws://app.test/live", {transport: FakeTransport})
+      s.connect()
+      s.connect()
+      expect(built).toHaveLength(1)
+      s.connection.ended = true
+      s.connection = null
+      s.connect()
+      expect(built).toHaveLength(2)
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
+  })
+
   it("the memorized fallback key is phx:fallback:LongPoll", () => {
     expect(socket().transportName(LongPoll)).toBe("LongPoll")
     expect(String(Socket.prototype.connectWithFallback)).toContain("phx:fallback:")
   })
 
+  // A real LongPoll instance; its first poll is a 0 ms timer that never runs here.
+  function longPoll() {
+    const conn = new LongPoll("ws://app.test/live/websocket")
+    conn.errors = []
+    conn.closes = []
+    conn.onerror = (e) => conn.errors.push(e)
+    conn.onclose = (e) => conn.closes.push(e)
+    return conn
+  }
+
   it("LongPoll#closeAndRetry leaves readyState connecting (why 'connecting' is not a fresh open)", () => {
-    const conn = {readyState: 3, close() {}}
-    LongPoll.prototype.closeAndRetry.call(conn, 1011, "internal server error", false)
-    expect(conn.readyState).toBe(0) // SOCKET_STATES.connecting
+    vi.useFakeTimers()
+    try {
+      const conn = longPoll()
+      conn.readyState = 1 // open: a session that was polling
+      conn.closeAndRetry("failed", 1011, "internal server error", false)
+      expect(conn.readyState).toBe(0) // SOCKET_STATES.connecting
+      expect(conn.errors).toEqual(["failed"])
+      expect(conn.closes).toHaveLength(1)
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
   })
 
   it("LongPoll#close reports through the conn's onclose (why abandon() replaces it first)", () => {
-    let calls = 0
-    const conn = {reqs: new Set(), onclose: () => (calls += 1)}
-    LongPoll.prototype.close.call(conn)
-    expect(calls).toBe(1)
+    vi.useFakeTimers()
+    try {
+      const conn = longPoll()
+      conn.close()
+      expect(conn.closes).toHaveLength(1)
+      expect(conn.readyState).toBe(3) // SOCKET_STATES.closed
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
   })
 })
 
@@ -114,5 +182,229 @@ describe("installReconnectNow against the bundled Socket", () => {
       reconnectNow.dispose()
       vi.clearAllTimers()
     }
+  })
+})
+
+/**
+ * One wake, Phoenix's handlers and ours together (task 01a2abf4 stage 2).
+ *
+ * Since 1.8.19 the client reconnects by itself on `visibilitychange` and on
+ * the document's `resume`, beside our three handlers. This case RECORDS how
+ * many transports one wake constructs, in every order of the three events
+ * fired in one tick, and holds two things: the number is not above what the
+ * same wake constructed before the update (Phoenix 1.8.5 with the
+ * reconnect_now.js of that time, measured with this harness on 25 Dec 2026;
+ * MAIN below), and the socket is connected again within 10 seconds.
+ *
+ * It does NOT hold "exactly one": two in one wake is a known fault that the
+ * old client had as well, and its repair belongs to the wake rework, not
+ * here. When that lands, lower MAIN to what it measures.
+ *
+ * Phoenix binds its listeners to the `window` it finds when the module is
+ * loaded, so this block loads its own copy of the client with a fake one.
+ */
+describe("one wake with Phoenix's own handlers beside ours", () => {
+  const MAIN = {
+    "offline 20 s, page hidden": 2,
+    "offline 20 s, page visible": 1,
+    "transport dead without a close, hidden 60 s": 2,
+    "transport dead without a close, visible 2 s": 1,
+  }
+  const ORDERS = [
+    ["visibilitychange", "resume", "online"],
+    ["visibilitychange", "online", "resume"],
+    ["resume", "visibilitychange", "online"],
+    ["resume", "online", "visibilitychange"],
+    ["online", "visibilitychange", "resume"],
+    ["online", "resume", "visibilitychange"],
+  ]
+
+  function target() {
+    const m = new Map()
+    return {
+      addEventListener(t, f) {
+        m.set(t, (m.get(t) || []).concat(f))
+      },
+      removeEventListener(t, f) {
+        m.set(t, (m.get(t) || []).filter((g) => g !== f))
+      },
+      fire(t) {
+        for (const f of m.get(t) || []) f({type: t})
+      },
+      reset() {
+        m.clear()
+      },
+    }
+  }
+  const win = target()
+  const doc = target()
+  win.document = doc
+  const net = {up: true}
+
+  // Long-poll requests: a POST is answered, the first GET hands out a session, later GETs hang.
+  class FakeXHR {
+    open(method, url) {
+      this.method = method
+      this.url = url
+    }
+    setRequestHeader() {}
+    abort() {
+      this.aborted = true
+    }
+    send() {
+      const done = (obj) => {
+        if (this.aborted) return
+        this.readyState = 4
+        this.status = 200
+        this.responseText = JSON.stringify(obj)
+        if (this.onreadystatechange) this.onreadystatechange()
+      }
+      setTimeout(() => {
+        if (this.aborted) return
+        if (!net.up) return this.onerror && this.onerror()
+        if (this.method === "POST") return done({status: 200})
+        if (!/token=[^&]+/.test(this.url)) return done({status: 410, token: "tok", messages: []})
+      }, 20)
+    }
+  }
+
+  // A websocket that opens 50 ms after it is built while the network is up, and fails otherwise.
+  class FakeWS {
+    constructor() {
+      this.readyState = 0
+      this.bufferedAmount = 0
+      setTimeout(() => {
+        if (this.readyState !== 0) return
+        if (net.up) {
+          this.readyState = 1
+          if (this.onopen) this.onopen({})
+        } else this.die()
+      }, 50)
+    }
+    send(data) {
+      const m = JSON.parse(data)
+      if (m[3] !== "heartbeat") return
+      setTimeout(() => {
+        if (this.readyState === 1 && net.up && this.onmessage) {
+          this.onmessage({data: JSON.stringify([null, m[1], "phoenix", "phx_reply", {status: "ok", response: {}}])})
+        }
+      }, 5)
+    }
+    close(code) {
+      if (this.readyState >= 2) return
+      this.readyState = 2
+      setTimeout(() => {
+        this.readyState = 3
+        if (this.onclose) this.onclose({code: code || 1005})
+      }, 1)
+    }
+    // The network going away under the socket.
+    die() {
+      this.readyState = 3
+      if (this.onerror) this.onerror({})
+      if (this.onclose) this.onclose({code: 1006})
+    }
+  }
+
+  const saved = {}
+  let WakeSocket
+
+  beforeAll(async () => {
+    for (const k of ["window", "document", "XMLHttpRequest"]) saved[k] = Object.getOwnPropertyDescriptor(globalThis, k)
+    globalThis.window = win
+    globalThis.document = doc
+    globalThis.XMLHttpRequest = FakeXHR
+    win.XMLHttpRequest = FakeXHR
+    vi.resetModules()
+    WakeSocket = (await import("../../../deps/phoenix")).Socket
+  })
+
+  afterAll(() => {
+    for (const k of Object.keys(saved)) {
+      if (saved[k]) Object.defineProperty(globalThis, k, saved[k])
+      else delete globalThis[k]
+    }
+    vi.resetModules()
+  })
+
+  afterEach(() => {
+    vi.clearAllTimers()
+    vi.useRealTimers()
+  })
+
+  async function wake(state, order) {
+    vi.useFakeTimers({now: 1_000_000})
+    win.reset()
+    doc.reset()
+    doc.visibilityState = "visible"
+    net.up = true
+    const s = new WakeSocket("ws://app.test/live", {transport: FakeWS, longPollFallbackMs: 2500})
+    const reconnectNow = installReconnectNow({socket: () => s, win, doc, WebSocketClass: FakeWS})
+    const built = []
+    const original = s.transportConnect
+    s.transportConnect = function countedTransportConnect(...args) {
+      built.push(this.transport === FakeWS ? "websocket" : "longpoll")
+      return original.apply(this, args)
+    }
+    s.connect()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(s.isConnected()).toBe(true)
+
+    const hidden = state.includes("hidden")
+    const visibility = () => {
+      doc.fire("visibilitychange") // the document first, then it bubbles to the window
+      win.fire("visibilitychange")
+    }
+    if (hidden) {
+      doc.visibilityState = "hidden"
+      visibility()
+    }
+    if (state.startsWith("offline")) {
+      net.up = false
+      s.conn.die()
+      await vi.advanceTimersByTimeAsync(20_000)
+    } else {
+      s.conn.readyState = 3
+      await vi.advanceTimersByTimeAsync(hidden ? 60_000 : 2_000)
+    }
+
+    const before = built.length
+    net.up = true
+    doc.visibilityState = "visible"
+    const wokeAt = Date.now()
+    let openedAfterMs = null
+    s.onOpen(() => {
+      if (openedAfterMs === null) openedAfterMs = Date.now() - wokeAt
+    })
+    for (const event of order) {
+      if (event === "visibilitychange") {
+        if (hidden) visibility()
+      } else if (event === "resume") doc.fire("resume")
+      else win.fire("online")
+    }
+    await vi.advanceTimersByTimeAsync(10_000)
+    const result = {
+      transports: built.slice(before),
+      openedAfterMs,
+      connected: s.isConnected(),
+      onWebSocket: s.transport === FakeWS,
+    }
+    reconnectNow.dispose()
+    s.disconnect()
+    return result
+  }
+
+  const cases = Object.keys(MAIN).flatMap((state) => ORDERS.map((order) => [state, order.join(", ")]))
+
+  it.each(cases)("%s; %s: not more transports than before the update, connected within 10 s", async (state, order) => {
+    const r = await wake(state, order.split(", "))
+    // The record: read it with `npx vitest run <this file> --reporter verbose`.
+    console.log(`wake record | ${state} | ${order} | ${r.transports.length} [${r.transports}] | open after ${r.openedAfterMs} ms`)
+    expect(r.connected).toBe(true)
+    expect(r.openedAfterMs).not.toBe(null)
+    expect(r.openedAfterMs).toBeLessThanOrEqual(10_000)
+    expect(r.onWebSocket).toBe(true)
+    expect(r.transports.length).toBeGreaterThanOrEqual(1)
+    expect(r.transports.length).toBeLessThanOrEqual(MAIN[state])
   })
 })
