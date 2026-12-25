@@ -374,7 +374,8 @@ defmodule Platform.Chat.PausedAgentTest do
 
       call(engine, channel_tag(message))
       assert List.last(lines(chat.space)) =~ "credits left"
-      assert told(chat.space) == [message.id]
+      # The break, and then this.
+      assert told(chat.space) == [message.id, message.id]
     end
   end
 
