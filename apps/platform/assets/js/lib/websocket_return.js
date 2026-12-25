@@ -42,6 +42,21 @@
 // are read before the test and again before the switch; a switch refused for
 // one of them is not a failure, the next wake simply tests again.
 //
+// ONE TRY WHILE VISIBLE. A page can still end on LongPoll with nobody waking
+// it (measured: 1 of 10 server restarts, when the poll got through a moment
+// before the websocket could). `opened()` is called when a LongPoll
+// connection opens (reconnect_now's `onLongPollOpen`). It arms ONE test,
+// `visibleAfterMs` later: 3 to 8 seconds, random, so that the pages of one
+// restart do not all come at once.
+//   * A rejoin can close open panels, and that must not happen in the middle
+//     of work. So if the person has typed, clicked or tapped since the poll
+//     opened, the test waits until `idleMs` (60 seconds) have passed without
+//     any input. Input while the test runs: no switch, and the same wait.
+//   * Everything else is as for a wake: the same gates, the same pauses
+//     after a failure, one switch. If the page is hidden when the time
+//     comes, or goes to the background before, the try is dropped: the next
+//     wake tests.
+//
 // THE BACKGROUND. Timers stand still while the page is hidden, so a test
 // under way when the page goes to the background is cancelled, without
 // counting as a failure. The next wake tests again.
@@ -63,6 +78,11 @@
 export const WS_RETURN_TEST_MS = 2000
 export const WS_RETURN_FIRST_PAUSE_MS = 60_000
 export const WS_RETURN_MAX_PAUSE_MS = 15 * 60_000
+// The one try while visible: this long after LongPoll opened, at random.
+export const WS_RETURN_VISIBLE_AFTER_MS = [3000, 8000]
+// After input, this long without any before that try.
+export const WS_RETURN_IDLE_MS = 60_000
+const INPUT_EVENTS = ["keydown", "pointerdown", "touchstart"]
 
 // A push that still waits for its reply. Phoenix keeps a `chan_reply_<ref>`
 // binding on the channel exactly that long (Push#startTimeout adds it, the
@@ -99,6 +119,9 @@ export function createWebSocketReturn({
   testMs = WS_RETURN_TEST_MS,
   firstPauseMs = WS_RETURN_FIRST_PAUSE_MS,
   maxPauseMs = WS_RETURN_MAX_PAUSE_MS,
+  visibleAfterMs = WS_RETURN_VISIBLE_AFTER_MS,
+  idleMs = WS_RETURN_IDLE_MS,
+  random = () => Math.random(),
   onResult = () => {},
 } = {}) {
   // The test under way: {s, ws, ref, reason, startedAt, timer}.
@@ -107,6 +130,9 @@ export function createWebSocketReturn({
   let notBefore = -Infinity
   let switchedAt = null
   let refs = 0
+  // The try while visible that is waiting: {openedAt, timer}.
+  let armed = null
+  let lastInputAt = -Infinity
 
   const hidden = () => doc.visibilityState === "hidden"
   const offline = () => !!nav && nav.onLine === false
@@ -165,13 +191,18 @@ export function createWebSocketReturn({
     const {s} = f
     const why2 = blocked(s)
     if (why2) return report("not_switched", {reason: f.reason, why: why2})
+    if (f.openedAt !== undefined && lastInputAt >= f.startedAt) {
+      // The person started on something while the test ran.
+      arm(f.openedAt, lastInputAt + idleMs - now())
+      return report("not_switched", {reason: f.reason, why: "input"})
+    }
     if (!switchBack(f.reason)) return report("refused", {reason: f.reason})
     switchedAt = now()
     report("switched", {reason: f.reason})
   }
 
-  function start(s, reason) {
-    const f = {s, reason, ref: `ws-return-${++refs}`, startedAt: now()}
+  function start(s, reason, openedAt) {
+    const f = {s, reason, openedAt, ref: `ws-return-${++refs}`, startedAt: now()}
     try {
       f.ws = new WebSocketClass(testAddress(s))
     } catch (_e) {
@@ -192,7 +223,32 @@ export function createWebSocketReturn({
     report("testing", {reason})
   }
 
-  function wake(reason) {
+  function disarm() {
+    if (armed) cancelDeferred(armed.timer)
+    armed = null
+  }
+
+  function arm(openedAt, ms) {
+    disarm()
+    armed = {openedAt}
+    armed.timer = defer(() => visibleTry(openedAt), ms)
+  }
+
+  // The time of the one try while visible has come.
+  function visibleTry(openedAt) {
+    armed = null
+    if (lastInputAt >= openedAt && now() - lastInputAt < idleMs) return arm(openedAt, lastInputAt + idleMs - now())
+    wake("visible_page", openedAt)
+  }
+
+  // A LongPoll connection has opened.
+  function opened() {
+    if (!visibleAfterMs || hidden()) return
+    const [min, max] = visibleAfterMs
+    arm(now(), min + random() * (max - min))
+  }
+
+  function wake(reason, openedAt) {
     const s = typeof socket === "function" ? socket() : socket
     if (!s || !WebSocketClass) return false
     let why = null
@@ -206,24 +262,33 @@ export function createWebSocketReturn({
       report("skipped", {reason, why})
       return false
     }
-    start(s, reason)
+    start(s, reason, openedAt)
     return true
   }
 
   // Back to the background: timers stand still there.
   const onVisibility = () => {
-    if (!flight || !hidden()) return
+    if (!hidden()) return
+    disarm()
+    if (!flight) return
     const {reason} = flight
     end(flight)
     report("cancelled", {reason, why: "hidden"})
   }
   doc.addEventListener("visibilitychange", onVisibility)
+  const onInput = () => {
+    lastInputAt = now()
+  }
+  for (const type of INPUT_EVENTS) doc.addEventListener(type, onInput, {capture: true, passive: true})
 
   return {
-    wake,
+    wake: (reason) => wake(reason),
+    opened,
     inFlight: () => flight !== null,
     dispose() {
       if (flight) end(flight)
+      disarm()
+      for (const type of INPUT_EVENTS) doc.removeEventListener(type, onInput, {capture: true})
       doc.removeEventListener("visibilitychange", onVisibility)
     },
   }

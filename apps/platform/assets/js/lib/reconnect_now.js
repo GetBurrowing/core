@@ -140,6 +140,8 @@
 // module at three points:
 //   * `onLongPollWake(reason)` is called at the end of a wake's look when
 //     the page is on LongPoll after it, connected or not.
+//   * `onLongPollOpen()` is called when a LongPoll connection opens (the
+//     one try while visible starts from there).
 //   * `forgetFallback()` removes Phoenix's remembered fallback. Called only
 //     after a test that passed.
 //   * `returnToWebSocket(reason)` drops the poll and connects on the
@@ -188,6 +190,7 @@ export function installReconnectNow({
   onConnectedWake = () => {},
   onDeadDrop = () => {},
   onLongPollWake = () => {},
+  onLongPollOpen = () => {},
 } = {}) {
   let lastAttempt = -Infinity
   let openStartedAt = -Infinity
@@ -243,6 +246,10 @@ export function installReconnectNow({
     s.onOpen(() => {
       longPollOpened = onLongPoll(s)
       webSocketRetry = false
+      if (!longPollOpened) return
+      try {
+        onLongPollOpen()
+      } catch (_e) {}
     })
     const originalReplace = s.replaceTransport
     s.replaceTransport = function replaceTransportKeepingBackoff(...args) {

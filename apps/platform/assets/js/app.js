@@ -344,6 +344,7 @@ const reconnectNow = installReconnectNow({
   // For the wake timing readout only (null unless its debug flag is on).
   onNet: () => window.wakeTiming && window.wakeTiming.recorder.netFired(),
   onLongPollWake: (reason) => webSocketReturn.wake(reason),
+  onLongPollOpen: () => webSocketReturn.opened(),
 })
 // A page left on LongPoll tests at a wake, with a separate small websocket,
 // whether websockets work by now, and only then goes back (task 01a2ab9f,
