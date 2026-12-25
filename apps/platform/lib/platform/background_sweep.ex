@@ -16,10 +16,24 @@ defmodule Platform.BackgroundSweep do
     * reschedules a failed sweep after `retry_delay/3`, an exponential,
       jittered, capped backoff, and resets to its normal interval on success.
 
+  ## A timer turn while the database is away (task 01a2aa81)
+
+  A process that works by a timer never ends because the database is away. It
+  runs the body of its timer callback in `turn/2`, arms the timer again whatever
+  came back, and takes new state only from `{:ok, state}`. Any other fault still
+  ends it, or shows as it did. Code inside a turn that handles its own errors
+  hands a missing database on with `pass_on_away/3`: only the turn knows that
+  nothing was read, and "couldn't read" is never "nothing stored".
+
+  Workers with an interval of 5 minutes or more start with `first_delay/2`, so
+  they don't all ask the database in the same second after a boot.
+
   Pure and process-free, so it can be used by any worker in core or in a
   module, and tested without a process. It names no worker.
   """
   require Logger
+
+  alias Platform.DatabaseAway
 
   @default_max_ms 300_000
 
@@ -30,6 +44,17 @@ defmodule Platform.BackgroundSweep do
   @spec boot_delay(non_neg_integer()) :: non_neg_integer()
   def boot_delay(base_ms) when is_integer(base_ms) and base_ms >= 0,
     do: base_ms + jitter(base_ms)
+
+  @doc """
+  The delay before the first turn of a worker that then turns every `interval`:
+  anywhere in the second half of it, so never later than without a draw. `draw`
+  is `:rand.uniform/1`, a number in `1..n`.
+  """
+  @spec first_delay(pos_integer(), (pos_integer() -> pos_integer())) :: pos_integer()
+  def first_delay(interval, draw \\ &:rand.uniform/1) when is_integer(interval) and interval > 0 do
+    half = div(interval, 2)
+    interval - half + draw.(half + 1) - 1
+  end
 
   @doc """
   The delay before retrying after `failures` consecutive failures (1-based):
@@ -47,6 +72,42 @@ defmodule Platform.BackgroundSweep do
     half = div(d, 2)
     half + jitter(d - half)
   end
+
+  @doc """
+  Runs one turn of `worker`: `{:ok, result}`, or `:database_away` when the
+  database went missing on the way (`Platform.DatabaseAway`). That logs one line
+  with the name of the error only, because a message can carry row values.
+  Everything else is raised on with its own stack.
+  """
+  @spec turn(term(), (-> result)) :: {:ok, result} | :database_away when result: term()
+  def turn(worker, fun) when is_function(fun, 0) do
+    {:ok, fun.()}
+  catch
+    kind, reason ->
+      if DatabaseAway.away?(kind, reason) do
+        Logger.warning(
+          "[#{inspect(worker)}] database away, turn skipped " <>
+            "exception=#{inspect(away_name(kind, reason))}"
+        )
+
+        :database_away
+      else
+        :erlang.raise(kind, reason, __STACKTRACE__)
+      end
+  end
+
+  @doc """
+  For a `rescue` or `catch` inside a turn: raises a missing database on to
+  `turn/2`, and answers `:ok` for everything else.
+  """
+  @spec pass_on_away(:error | :exit | :throw, term(), Exception.stacktrace()) :: :ok
+  def pass_on_away(kind \\ :error, reason, stacktrace) do
+    if DatabaseAway.away?(kind, reason), do: :erlang.raise(kind, reason, stacktrace), else: :ok
+  end
+
+  defp away_name(:error, %name{}), do: name
+  # The connection went while the caller waited for one.
+  defp away_name(:exit, _reason), do: DBConnection.ConnectionError
 
   @doc """
   Runs `fun` and returns `{:ok, result}`, or `{:error, exception_module}`
