@@ -12,8 +12,11 @@ defmodule PlatformWeb.RuntimeCatchUpControllerTest do
     * list a message no model call has carried -> "a message that has not
       reached the model yet";
     * say that nothing is open without knowing -> "core started later";
-    * drop the seat check -> "a chat the agent was removed from";
+    * show a queued message as context -> "a message queued behind a long turn";
     * don't ask for the right to read -> "a chat closed to the agent's kind".
+
+  That right also covers a chat the agent was removed from, so a mutant that only
+  makes a seat up survives.
   """
   use PlatformWeb.ConnCase, async: false
 
@@ -192,6 +195,18 @@ defmodule PlatformWeb.RuntimeCatchUpControllerTest do
     refute text =~ late.id
     refute text =~ "Written while it was shortened"
     refute text =~ "Written a moment ago"
+  end
+
+  test "a message queued behind a long turn isn't shown as context either", ctx do
+    {space, _seat, pat, [question]} = chat!(ctx.agent, ["The first"])
+    queued = deliver!(ctx.agent, post!(space, pat, "Queued behind it"))
+    # Another model call of the same turn, with a message from elsewhere.
+    {_, _, _, [_]} = chat!(ctx.agent, ["From another chat"])
+    text = catch_up(ctx.token)
+
+    assert text =~ question.id
+    refute text =~ queued.id
+    refute text =~ "Queued behind it"
   end
 
   test "a message in a thread names the thread, with the thread around it and not the chat",
