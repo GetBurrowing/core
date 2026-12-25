@@ -279,10 +279,13 @@ describe("one wake, one reconnect, with the real Phoenix Socket", () => {
 
   describe("socket closed at the very moment of the wake (the retry timer of that close is still pending)", () => {
     // Phoenix answers an unclean close by scheduling a retry, 10 ms later on
-    // the first try. A wake inside those 10 ms makes Phoenix connect at once;
-    // the retry timer left from the close then tore that new websocket down,
-    // Phoenix read the torn-down websocket as a failed one and the page went
-    // to LongPoll (measured 5 of 5 with the close 0 ms before the wake).
+    // the first try. With the 1.8.5 client a wake inside those 10 ms ended
+    // on LongPoll: the retry timer left from the close tore down the
+    // websocket Phoenix had just started (measured 5 of 5 with the close
+    // 0 ms before the wake), and reconnect_now cancelled that timer. Since
+    // 1.8.19 the client cancels it itself and reconnect_now does nothing
+    // about it, so these tests now hold the CLIENT to it: run against a
+    // client that does not (1.8.5), 25 of them fail with ws, longpoll, ws.
     function dieJustBeforeTheWake(gapMs) {
       hide()
       vi.advanceTimersByTime(5000)
@@ -358,7 +361,10 @@ describe("one wake, one reconnect, with the real Phoenix Socket", () => {
       doc.visibilityState = "visible"
       fire(first)
       vi.advanceTimersByTime(gap) // the timer tasks in between run
-      expect(started).toEqual([])
+      // Since 1.8.19 the client itself reconnects on the document's `resume`
+      // when the page reports visible; `online` it still leaves to us, and we
+      // wait for the visibilitychange.
+      expect(started).toEqual(first === "resume" ? ["ws"] : [])
       fire("visibilitychange")
       settle()
       expectOneWebSocketReconnect()
@@ -466,7 +472,7 @@ describe("one wake, one reconnect, with the real Phoenix Socket", () => {
       expect(socket.isConnected()).toBe(true)
     })
 
-    it("the new websocket failed before the old teardown ended, with a close Phoenix does not retry (code 1000): the old teardown's retry is kept and connects", () => {
+    it("the new websocket failed before the old teardown ended, with code 1000: the client retries that close by itself now, and the old teardown's retry is dropped", () => {
       page()
       sleepIntoHeartbeatTeardown(null)
       wake(["visibilitychange", "resume", "online"])
@@ -474,12 +480,11 @@ describe("one wake, one reconnect, with the real Phoenix Socket", () => {
       expect(started).toEqual(["ws"])
       const failed = socket.conn
       failed.readyState = CLOSED
-      failed.onclose({code: 1000}) // Phoenix's onConnClose schedules no retry for 1000
-      vi.advanceTimersByTime(1400) // the old teardown ends 1500 ms after it began
-      expect(started).toEqual(["ws"])
+      // The 1.8.5 client scheduled no retry for a close with 1000 and the old
+      // teardown's retry had to be kept for this case; since 1.8.19 any close
+      // the client did not ask for is retried.
+      failed.onclose({code: 1000})
       settle()
-      // The retry the old teardown scheduled made the second attempt. Without
-      // it nothing reconnects until the fallback timer moves the page to LongPoll.
       expect(started).toEqual(["ws", "ws"])
       expect(socket.conn).not.toBe(failed)
       expect(socket.transport).toBe(FakeWebSocket)

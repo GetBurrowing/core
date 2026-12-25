@@ -21,6 +21,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 SCRIPT = os.path.join(REPO, "deployment", "release", "promote_stable.py")
+RELEASE_TAGS = os.path.join(REPO, "deployment", "release", "release_tags.py")
 CI_WORKFLOW = os.path.join(REPO, ".github", "workflows", "ci.yml")
 PROMOTE_WORKFLOW = os.path.join(REPO, ".github", "workflows", "promote-stable.yml")
 IMG = "ghcr.io/getburrowing/core"
@@ -443,13 +444,18 @@ class WorkflowTextTest(unittest.TestCase):
         return [s for s in steps if s.startswith("      - name: Derive image tags\n")]
 
     def test_main_publishes_core_edge_and_play_edge(self):
-        core = self.step("Create manifest list (main)")
-        self.assertRegex(core, r"(?m)^\s+-t ghcr\.io/getburrowing/core:core-edge \\$")
-        play = self.step("Tag verified Play (main)")
-        self.assertRegex(play, r"(?m)^\s+-t ghcr\.io/getburrowing/core:play-edge \\$")
+        # They move in release_tags.py, after every image (task 01a2accc).
+        self.step("Move the release tags, latest last")
+        with open(RELEASE_TAGS, encoding="utf-8") as f:
+            script = f.read()
+        self.assertIn('("core:core-edge", "core")', script)
+        self.assertIn('("core:play-edge", "play")', script)
+        self.assertNotRegex(script, r"core:(core-|play-)?stable\b")
 
-    def test_feature_steps_publish_no_channel_tag(self):
+    def test_build_steps_publish_no_channel_tag(self):
         for name in (
+            "Create manifest list (main)",
+            "Tag verified Play (main)",
             "Create manifest list (feature branch)",
             "Tag verified Play (feature branch)",
         ):

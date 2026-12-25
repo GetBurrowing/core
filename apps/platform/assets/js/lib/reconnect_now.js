@@ -32,6 +32,9 @@
 //     so its close never reaches Phoenix's onConnClose: that would count one
 //     more failed close, error the channels again and schedule a backoff
 //     retry racing this connect.
+//     Since Phoenix 1.8.19 `conn` is read-only: it returns the transport of
+//     the socket's `connection`, and connect() does nothing while that
+//     connection is there. So `connection` is set to null (task 01a2abf4).
 //   * If the page fell back to LongPoll after the websocket had already
 //     worked here (primaryPassedHealthCheck) and the fallback is not
 //     memorized for this session (phx:fallback:LongPoll, which Phoenix sets
@@ -74,18 +77,14 @@
 //     and a newer websocket is opening or open, the retry it has just
 //     scheduled is cancelled. Not when the newer one has already failed:
 //     then the retry is needed.
-//   * THE RETRY LEFT FROM THE CLOSE (extension of stage 2). Phoenix answers
-//     an unclean close by scheduling a retry, 10 ms later on the first try.
-//     A wake inside those 10 ms makes Phoenix's own handler connect at once,
-//     and the retry timer still left from the close then tore that new
-//     websocket down; Phoenix read it as a failed websocket and the page
-//     went to LongPoll (measured 5 of 5 with the close 0 ms before the wake,
-//     0 of 5 from 100 ms on, where the retry had already run while hidden
-//     and started nothing). So when the look finds that Phoenix has started
-//     a websocket since the wake began and it is still opening, it cancels
-//     that timer. If the new websocket then fails, its own close schedules
-//     the next retry as usual. A wake between the retry timer and the look
-//     (the last millisecond of the 10) is not covered.
+//   * THE RETRY LEFT FROM THE CLOSE. Phoenix answers an unclean close by
+//     scheduling a retry, 10 ms later on the first try. With the 1.8.5
+//     client a wake inside those 10 ms ended on LongPoll: the leftover timer
+//     tore down the websocket Phoenix had just started (measured 5 of 5).
+//     Since 1.8.19 the client cancels that timer itself (its visibility
+//     handler resets it, and every transportConnect clears it), so nothing
+//     is done about it here; reconnect_now_phoenix_wake.test.js and the
+//     contract test fail if the client stops doing so.
 //   * `resume` and `online` do nothing while the page is hidden; the
 //     `visibilitychange` that follows does the work.
 //   * `resume` or `online` can reach the page in an EARLIER task than the
@@ -176,6 +175,25 @@
 //     not connected a moment later. Where Phoenix has scheduled it too this
 //     only sets the same timer again. The 1.8.19 client does not have the
 //     fault; there this is a second belt.
+//   * RIGHT AFTER A DROP, ONLY THE WEBSOCKET. A server that is going down
+//     can still answer one more poll after it has closed the websockets
+//     (measured: 4 of 18 restarts). LongPoll then opened against a server
+//     about to disappear, and the page ended on LongPoll or was reloaded by
+//     LiveView 30 s later. So for WEBSOCKET_ONLY_MS (15 s) after a
+//     websocket that had worked here was closed without the page asking for
+//     it, with any close code, every connect is made without the fallback:
+//     `longPollFallbackMs` is null for it, so Phoenix goes straight to the
+//     transport, with its own pauses between the tries, and the fallback
+//     timer of the attempt before is stopped (cancelFallback), which could
+//     otherwise still go off if a websocket broke before its first ping
+//     came back. "Had worked": it was open and had passed its health check.
+//     "Without the page asking": `closeWasClean` is false at the close; a
+//     disconnect() by LiveView or by Phoenix's own pagehide handler sets it
+//     first. Refused retries inside the 15 s do not start them again. After
+//     them everything below holds as before. If a websocket is still being
+//     made when they end (a network that swallows it without a word),
+//     Phoenix's retry is scheduled, so the next try has the fallback: such
+//     a network costs up to 15 s more than before.
 //   * MORE PATIENCE ONCE A WEBSOCKET HAS WORKED. The fallback threshold of
 //     app.js (longPollFallbackMs, 2.5 s) is the time for a page that does
 //     not know yet whether websockets work at all. A server that has just
@@ -199,6 +217,8 @@ export const FRESH_OPEN_MS = 1000
 export const VISIBILITY_NET_MS = 1000
 // The fallback threshold for a page whose websocket has already worked.
 export const PATIENT_FALLBACK_MS = 10_000
+// After a drop, this long only the websocket is tried.
+export const WEBSOCKET_ONLY_MS = 15_000
 
 export function installReconnectNow({
   socket = () => null,
@@ -209,6 +229,7 @@ export function installReconnectNow({
   minGapMs = MIN_GAP_MS,
   freshOpenMs = FRESH_OPEN_MS,
   visibilityNetMs = VISIBILITY_NET_MS,
+  webSocketOnlyMs = WEBSOCKET_ONLY_MS,
   WebSocketClass = typeof WebSocket === "undefined" ? null : WebSocket,
   defer = (fn, ms) => setTimeout(fn, ms),
   onNet = () => {},
@@ -231,6 +252,10 @@ export function installReconnectNow({
   let longPollOpened = false
   // A retry this module started on the websocket is under way.
   let webSocketRetry = false
+  // A websocket is open; and when one that was open was last dropped.
+  let webSocketOpen = false
+  let droppedAt = -Infinity
+  let onlyEndQueued = false
 
   // Stamp every transport open Phoenix starts (its own backoff retries
   // included), so "connecting" can be told apart from a stuck retry loop and
@@ -268,8 +293,23 @@ export function installReconnectNow({
   // `tries`, pinned in the contract test.
   function stampRetries(s) {
     if (typeof s.connect !== "function" || typeof s.replaceTransport !== "function" || typeof s.onOpen !== "function") return
+    if (typeof s.onClose === "function") {
+      s.onClose(() => {
+        if (webSocketOpen && !s.closeWasClean) droppedAt = now()
+        webSocketOpen = false
+      })
+    }
+    // The end of the websocket-only time: a websocket still being made by
+    // then is handed to Phoenix's retry. One that opens before that retry
+    // is due cancels it by opening (Phoenix resets the timer at an open).
+    const onlyEnd = () => {
+      onlyEndQueued = false
+      if (s.connectionState() !== "connecting") return
+      if (s.reconnectTimer && typeof s.reconnectTimer.scheduleTimeout === "function") s.reconnectTimer.scheduleTimeout()
+    }
     s.onOpen(() => {
       longPollOpened = onLongPoll(s)
+      webSocketOpen = !longPollOpened
       webSocketRetry = false
       if (!longPollOpened) return
       try {
@@ -297,6 +337,15 @@ export function installReconnectNow({
     const configuredFallbackMs = s.longPollFallbackMs
     const originalConnect = s.connect
     s.connect = function connectWebSocketFirst(...args) {
+      if (this.primaryPassedHealthCheck && now() - droppedAt < webSocketOnlyMs) {
+        if (typeof this.cancelFallback === "function") this.cancelFallback()
+        this.longPollFallbackMs = null
+        if (!onlyEndQueued) {
+          onlyEndQueued = true
+          defer(onlyEnd, droppedAt + webSocketOnlyMs - now())
+        }
+        return originalConnect.apply(this, args)
+      }
       this.longPollFallbackMs = this.primaryPassedHealthCheck ? PATIENT_FALLBACK_MS : configuredFallbackMs
       if (!this.conn && !longPollOpened && shouldGoBackToWebSocket(this)) {
         webSocketRetry = true
@@ -333,7 +382,7 @@ export function installReconnectNow({
         c.close()
       } catch (_e) {}
     }
-    s.conn = null
+    s.connection = null
   }
 
   // The return from LongPoll to the websocket (see LONGPOLL above).
@@ -349,12 +398,6 @@ export function installReconnectNow({
     const longPoll = onLongPoll(s)
     const backToWebSocket = shouldGoBackToWebSocket(s)
     const connecting = typeof s.connectionState === "function" && s.connectionState() === "connecting"
-    // Phoenix has answered this wake with a websocket of its own and it is
-    // still opening: the retry timer left from the old close must not tear
-    // it down (see THE RETRY LEFT FROM THE CLOSE above).
-    if (connecting && !longPoll && openStartedAt >= since && s.reconnectTimer && typeof s.reconnectTimer.reset === "function") {
-      s.reconnectTimer.reset()
-    }
     if (connecting && !longPoll && now() - openStartedAt < freshOpenMs) return false
     if (openStartedAt >= since && !backToWebSocket) return false
     if (s.closeWasClean) return false

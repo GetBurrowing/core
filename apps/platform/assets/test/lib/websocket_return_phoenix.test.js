@@ -123,7 +123,7 @@ const env = vi.hoisted(() => {
 })
 
 import {Socket, LongPoll} from "../../../deps/phoenix"
-import {installReconnectNow, PATIENT_FALLBACK_MS} from "../../js/lib/reconnect_now.js"
+import {installReconnectNow, PATIENT_FALLBACK_MS, WEBSOCKET_ONLY_MS} from "../../js/lib/reconnect_now.js"
 import {
   createWebSocketReturn,
   pushInFlight,
@@ -219,6 +219,9 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
   const startedAt = []
   // When the last LongPoll connection opened.
   let longPollOpenedAt = null
+  // The "websocket only" time after a drop. Off (0) except where a test is
+  // about it, so the other tests show what holds once it is over.
+  let webSocketOnlyMs = 0
   // reconnect_now's own isHeld (a reload held for a running upload).
   let heldForUpload = false
   // True while Phoenix's Socket itself is making a transport (not the test).
@@ -276,6 +279,7 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
       doc,
       WebSocketClass: FakeWebSocket,
       isHeld: () => heldForUpload,
+      webSocketOnlyMs,
       onLongPollWake: (reason) => back.wake(reason),
       onLongPollOpen: () => back.opened(),
     })
@@ -375,6 +379,7 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
     FakeWebSocket.replyMs = 10
     started = []
     results = []
+    webSocketOnlyMs = 0
     held = false
     heldForUpload = false
     busy = false
@@ -1259,6 +1264,230 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
       run(3000)
       expect(started).toEqual(["ws"])
       expectBackOnTheWebSocket()
+    })
+  })
+
+  describe("right after a drop, a page whose websocket has worked uses only the websocket for 15 s", () => {
+    let longPollOpens, dropAt
+
+    function pageOnTheWebSocket(options = {}) {
+      webSocketOnlyMs = WEBSOCKET_ONLY_MS
+      build(options)
+      socket.connect()
+      run(100)
+      expect(socket.primaryPassedHealthCheck).toBe(true)
+      chan = socket.channel("room:1", {})
+      chan.onError(() => (chanErrors += 1))
+      chan.join()
+      run(50)
+      longPollOpens = 0
+      socket.onOpen(() => {
+        if (socket.transport === LongPoll) longPollOpens += 1
+      })
+      started.length = 0
+      startedAt.length = 0
+      results.length = 0
+    }
+
+    // The websocket is closed by the other side; from then on websockets
+    // are refused. `pollsAnswered`: the dying server still answers polls.
+    function drop({code = 1012, pollsAnswered = false} = {}) {
+      FakeWebSocket.plan = () => "blocked"
+      server.down = !pollsAnswered
+      const conn = socket.conn
+      conn.readyState = CLOSED
+      dropAt = Date.now()
+      conn.onclose({code})
+    }
+    const sinceDrop = (ms) => run(dropAt + ms - Date.now())
+    const firstLongPollAt = () => {
+      const first = startedAt.find(([t]) => t === "longpoll")
+      return first ? first[1] - dropAt : null
+    }
+
+    it("the constant is 15,000", () => {
+      expect(WEBSOCKET_ONLY_MS).toBe(15_000)
+    })
+
+    it.each([1012, 1006, 1001, 1011])("closed with %i: for 15 s every retry goes to the websocket only, with Phoenix's own pauses, and no poll is started", (code) => {
+      pageOnTheWebSocket()
+      drop({code})
+      sinceDrop(14_999)
+      expect(started.length).toBeGreaterThan(8)
+      expect(started.every((t) => t === "ws")).toBe(true)
+      const at = startedAt.map(([, t]) => t - dropAt)
+      const gaps = at.slice(1).map((t, i) => t - at[i])
+      // Each refused websocket takes 5 ms here; then Phoenix's step.
+      expect(at[0]).toBe(10)
+      expect(gaps.slice(0, 9)).toEqual([50, 100, 150, 200, 250, 500, 1000, 2000, 5000].map((ms) => ms + 5))
+    })
+
+    it("the dying server goes on answering polls for the whole 15 s: LongPoll does not open, so it cannot catch the page", () => {
+      pageOnTheWebSocket()
+      drop({pollsAnswered: true})
+      sinceDrop(14_999)
+      expect(longPollOpens).toBe(0)
+      expect(server.polls).toBe(0)
+    })
+
+    it("after the 15 s it is as before: the next retry starts with the websocket and tries LongPoll if that fails", () => {
+      pageOnTheWebSocket()
+      drop({pollsAnswered: true})
+      sinceDrop(14_999)
+      expect(firstLongPollAt()).toBe(null)
+      sinceDrop(25_000)
+      // The first retry past the 15 s (they are 5 s apart by then).
+      expect(firstLongPollAt()).toBeGreaterThanOrEqual(15_000)
+      expect(firstLongPollAt()).toBeLessThan(20_100)
+      const i = started.indexOf("longpoll")
+      expect(started[i - 1]).toBe("ws")
+      // A network that blocks websockets: the poll opens there, up to 15 s
+      // (and one pause) later than before.
+      expect(longPollOpens).toBe(1)
+      expect(socket.isConnected()).toBe(true)
+    })
+
+    it("the server is back inside the 15 s: the next retry opens the websocket; no fallback is armed, so a slow first ping changes nothing", () => {
+      pageOnTheWebSocket()
+      drop()
+      sinceDrop(8000)
+      FakeWebSocket.plan = () => "works"
+      FakeWebSocket.replyMs = 60_000
+      server.down = false
+      sinceDrop(45_000)
+      expect(started.every((t) => t === "ws")).toBe(true)
+      expect(socket.transport).toBe(FakeWebSocket)
+      expect(socket.isConnected()).toBe(true)
+      expect(longPollOpens).toBe(0)
+    })
+
+    it("the fallback timer of the attempt before is stopped: a websocket that broke before its first ping came back does not send the page to LongPoll 10 s later", () => {
+      pageOnTheWebSocket()
+      // A long outage first, so that the reconnect is made with the fallback armed.
+      drop()
+      sinceDrop(16_000)
+      FakeWebSocket.plan = () => "works"
+      FakeWebSocket.replyMs = 60_000 // the first ping is not answered
+      server.down = false
+      sinceDrop(22_000)
+      expect(socket.transport).toBe(FakeWebSocket)
+      expect(socket.isConnected()).toBe(true)
+      started.length = 0
+      startedAt.length = 0
+      // It breaks again one second later, ping still unanswered; polls would be answered.
+      run(1000)
+      drop({pollsAnswered: true})
+      sinceDrop(14_999)
+      expect(started.every((t) => t === "ws")).toBe(true)
+      expect(longPollOpens).toBe(0)
+    })
+
+    it("only the close of a websocket that was OPEN starts the 15 s: the refused retries inside them do not start them again", () => {
+      pageOnTheWebSocket()
+      drop()
+      sinceDrop(40_000)
+      expect(firstLongPollAt()).toBeLessThan(20_100)
+    })
+
+    it("a page whose websocket never passed its health check is untouched: a refused retry falls back at once", () => {
+      webSocketOnlyMs = WEBSOCKET_ONLY_MS
+      build()
+      FakeWebSocket.plan = () => "mute" // opens, the first ping is never answered
+      socket.connect()
+      run(500)
+      expect(socket.isConnected()).toBe(true)
+      expect(socket.primaryPassedHealthCheck).toBe(false)
+      started.length = 0
+      FakeWebSocket.plan = () => "blocked"
+      socket.conn.readyState = CLOSED
+      socket.conn.onclose({code: 1012})
+      run(100)
+      expect(started).toEqual(["ws", "longpoll"])
+    })
+
+    it("a disconnect by the page itself does not start the 15 s: the next connect is made with the fallback, as before", () => {
+      pageOnTheWebSocket()
+      socket.disconnect()
+      run(2000)
+      FakeWebSocket.plan = () => "blocked"
+      started.length = 0
+      socket.connect()
+      run(100)
+      expect(started).toEqual(["ws", "longpoll"])
+    })
+
+    it("leaving the page and coming back (pagehide, pageshow: Phoenix disconnects and connects itself) does not start them either", () => {
+      pageOnTheWebSocket()
+      win.fire("pagehide")
+      run(2000)
+      FakeWebSocket.plan = () => "blocked"
+      started.length = 0
+      win.fire("pageshow")
+      run(100)
+      expect(started).toEqual(["ws", "longpoll"])
+    })
+
+    it("a network that swallows websockets without a word: the try still being made when the 15 s end is given up, and the next one falls back after its 10 s", () => {
+      pageOnTheWebSocket()
+      FakeWebSocket.plan = () => "silent"
+      const conn = socket.conn
+      conn.readyState = CLOSED
+      dropAt = Date.now()
+      conn.onclose({code: 1006})
+      sinceDrop(14_999)
+      expect(started).toEqual(["ws"])
+      // Phoenix's retry: its pause, then its teardown of the hanging try.
+      sinceDrop(15_500)
+      expect(started).toEqual(["ws", "ws"])
+      const second = startedAt[1][1]
+      run(second + PATIENT_FALLBACK_MS - 1 - Date.now())
+      expect(started).toEqual(["ws", "ws"])
+      run(1)
+      expect(started).toEqual(["ws", "ws", "longpoll"])
+      run(100)
+      expect(socket.isConnected()).toBe(true)
+    })
+
+    it("a websocket that was started just before the 15 s ended is left to open", () => {
+      pageOnTheWebSocket()
+      drop()
+      sinceDrop(12_000)
+      // The server is back but slow to accept: the retry at about 14.3 s opens at 15.8 s.
+      FakeWebSocket.plan = () => "works"
+      FakeWebSocket.openMs = 1500
+      server.down = false
+      sinceDrop(14_999)
+      const n = started.length
+      const conn = socket.conn
+      expect(socket.connectionState()).toBe("connecting")
+      sinceDrop(20_000)
+      expect(started.length).toBe(n)
+      expect(socket.conn).toBe(conn)
+      expect(socket.isConnected()).toBe(true)
+    })
+
+    it("with the try while visible: where websockets are blocked for 20 s and then work, the page is on LongPoll after the 15 s and back on the websocket 3 to 8 s after the poll opened", () => {
+      pageOnTheWebSocket({returnOptions: {visibleAfterMs: WS_RETURN_VISIBLE_AFTER_MS, random: () => 0}})
+      drop({pollsAnswered: true})
+      sinceDrop(20_000)
+      expect(longPollOpens).toBe(1)
+      FakeWebSocket.plan = () => "works"
+      run(longPollOpenedAt + 2999 - Date.now())
+      expect(onLongPoll()).toBe(true)
+      run(3000)
+      expectBackOnTheWebSocket()
+    })
+
+    it("a poll that breaks after the 15 s is still retried", () => {
+      pageOnTheWebSocket()
+      drop({pollsAnswered: true})
+      sinceDrop(21_000)
+      expect(socket.isConnected()).toBe(true)
+      const before = started.length
+      server.breakPoll()
+      run(5000)
+      expect(started.length).toBeGreaterThan(before)
+      expect(socket.isConnected()).toBe(true)
     })
   })
 

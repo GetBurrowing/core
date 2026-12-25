@@ -15,7 +15,7 @@ defmodule PlatformWeb.SettingsLiveTest do
   import Platform.MaskAssertions
   import Platform.TenancyFixtures
 
-  alias Platform.Access.{Grants, Scope}
+  alias Platform.Access.{Grant, Grants, Scope}
   alias Platform.Accounts
   alias Platform.Accounts.User
   alias Platform.{Repo, Tasks, Tenancy}
@@ -1481,6 +1481,106 @@ defmodule PlatformWeb.SettingsLiveTest do
     {:ok, view, _html} = live(authed(member!()), "/settings")
     assert :sys.get_state(view.pid).socket.assigns.active_module == "Settings"
     assert page_title(view) =~ "Settings"
+  end
+
+  # Task 01a2ab82: both app stores ask for this link inside the app, so it
+  # hangs on nothing: not on a role, and not on feedback being enabled.
+  describe "Privacy policy" do
+    setup do
+      for key <- [:feedback_policy, :privacy_policy_url] do
+        saved = Application.fetch_env(:platform, key)
+
+        on_exit(fn ->
+          case saved do
+            {:ok, value} -> Application.put_env(:platform, key, value)
+            :error -> Application.delete_env(:platform, key)
+          end
+        end)
+      end
+
+      Application.delete_env(:platform, :privacy_policy_url)
+    end
+
+    defp privacy_links(user) do
+      {:ok, view, _html} = live(authed(user), "/settings")
+      view |> render() |> query("a[data-role=settings-privacy-policy]") |> Enum.to_list()
+    end
+
+    test "the row is there for a member and an admin, with feedback on and off" do
+      for policy <- ["disabled", "quarantined"], user <- [member!(), root!()] do
+        Application.put_env(:platform, :feedback_policy, policy)
+
+        assert [link] = privacy_links(user), policy
+        assert LazyHTML.text(link) =~ "Privacy policy"
+        assert LazyHTML.attribute(link, "href") == ["https://getburrow.ing/privacy/"]
+        # A new window: the phone apps hand it to the browser, and on the web
+        # Settings stays open behind it.
+        assert LazyHTML.attribute(link, "target") == ["_blank"]
+        assert LazyHTML.attribute(link, "rel") == ["noopener"]
+        assert LazyHTML.attribute(link, "phx-click") == []
+      end
+    end
+
+    test "the row is there for a guest, who reaches Settings from chat" do
+      {:ok, chat, _} = live(authed(guest!()), "/chat")
+      {:ok, _view, html} = live_redirect(chat, to: "/settings")
+      assert "settings-privacy-policy" in roles(html)
+    end
+
+    # A member whose every lockable area is locked, a superset of any set of
+    # locks an install puts on an account.
+    test "the row is there for an ordinary member with every lockable area locked" do
+      user = member!()
+
+      for module <- Grant.lockable_modules() do
+        {:ok, _} =
+          Grants.deny(%{
+            principal: {:user, user.id},
+            permission: module,
+            resource: {:module, acme_org_id()}
+          })
+      end
+
+      # The locks are in force.
+      for view <- [PlatformWeb.TasksLive, PlatformWeb.FilesLive, PlatformWeb.CalendarLive] do
+        assert ModuleGate.mounts?(scope(member!()), view), inspect(view)
+        refute ModuleGate.mounts?(scope(user), view), inspect(view)
+      end
+
+      for policy <- ["disabled", "quarantined"] do
+        Application.put_env(:platform, :feedback_policy, policy)
+        assert [link] = privacy_links(user), policy
+        assert LazyHTML.attribute(link, "href") == ["https://getburrow.ing/privacy/"]
+      end
+    end
+
+    test "a configured http or https address is used" do
+      for url <- ["https://example.com/privacy", "http://intranet.example.com/policy?lang=en"] do
+        Application.put_env(:platform, :privacy_policy_url, " #{url} ")
+        assert [link] = privacy_links(member!())
+        assert LazyHTML.attribute(link, "href") == [url]
+      end
+    end
+
+    test "an address that is not http or https is ignored" do
+      for bad <- [
+            "",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "ftp://example.com/p",
+            "/privacy",
+            "example.com/privacy",
+            "https://",
+            "https://exa mple.com/"
+          ] do
+        Application.put_env(:platform, :privacy_policy_url, bad)
+        assert Platform.PrivacyPolicy.url() == "https://getburrow.ing/privacy/", inspect(bad)
+      end
+
+      Application.put_env(:platform, :privacy_policy_url, "javascript:alert(1)")
+      assert [link] = privacy_links(member!())
+      assert LazyHTML.attribute(link, "href") == ["https://getburrow.ing/privacy/"]
+    end
   end
 
   describe "Send feedback (task 01a1a6a5 stage 5)" do

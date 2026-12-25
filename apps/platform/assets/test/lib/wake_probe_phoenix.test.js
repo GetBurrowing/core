@@ -59,6 +59,8 @@ const env = vi.hoisted(() => {
   const win = target(null)
   const doc = target(win)
   doc.visibilityState = "visible"
+  // The client reads "hidden" from the window's document (Phoenix 1.8.19).
+  win.document = doc
 
   // The long-poll end of the server. The first GET opens the session (410
   // with a token, as Phoenix's LongPoll expects); later GETs wait for
