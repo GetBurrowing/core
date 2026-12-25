@@ -588,9 +588,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
         :previous_response_id
 
       {:ok, %{} = body} ->
-        body = Map.merge(body, %{"model" => model, "store" => false})
-        body = Map.replace(body, "input", CodexAnswer.drop_lost_reasoning(body["input"]))
-        {:ok, Jason.encode!(body), CutAnswerLimit.last_message(body["input"])}
+        {:ok, CodexAnswer.request(body, model), CutAnswerLimit.last_message(body["input"])}
 
       _ ->
         {:error, :invalid_json}

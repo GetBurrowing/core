@@ -944,7 +944,9 @@ defmodule Rig.Real do
         check_codex_line(space, agent, message)
         not_busy(space, watch)
 
+        cut_calls = calls
         {second, calls} = codex_next(pat, agent, space)
+        check_starts(cut_calls ++ calls)
         check("the next message is answered, in one call and its reply's", mine(space, agent, second) == ["On it."] and length(calls) == 2, {mine(space, agent, second), length(calls)})
         check("no second line", length(lines(space)) == 1, texts(space))
         said = calls |> hd() |> said()
@@ -969,6 +971,7 @@ defmodule Rig.Real do
 
       {space, message, _watch, since} = cut_turn(pat, agent, script)
       calls = timeline(agent, since, %{message.id => "Pat"}, [space])
+      check_starts(calls)
       check("Codex went on after the whole call, and answered: 3 calls", length(calls) == 3, length(calls))
       check("Pat has the answer and no line", {told(space), mine(space, agent, message)} == {[], ["On it."]}, texts(space))
       outputs = calls |> List.last() |> Map.get(:input) |> Enum.count(&(&1["type"] == "function_call_output"))
@@ -1043,6 +1046,12 @@ defmodule Rig.Real do
 
   defp said(call) do
     for %{"role" => "assistant", "content" => [%{"text" => text} | _]} <- call.input, do: text
+  end
+
+  # Else the provider's cache is lost, and all of the conversation is paid again.
+  defp check_starts(calls) do
+    alike? = for [before, now] <- Enum.chunk_every(calls, 2, 1, :discard), do: List.starts_with?(now.input, before.input)
+    check("each request begins with all of the one before it (#{length(calls)} requests)", alike? != [] and Enum.all?(alike?), alike?)
   end
 
   defp went_on?(call), do: Enum.any?(said(call), &(&1 =~ codex_went_on()))

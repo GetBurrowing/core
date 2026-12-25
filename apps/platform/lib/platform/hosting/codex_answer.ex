@@ -37,9 +37,18 @@ defmodule Platform.Hosting.CodexAnswer do
   when that one is missing ("Item 'rs_...' of type 'reasoning' was provided without
   its required following item"). By the time of the cut Codex has the reasoning
   already. So `drop_lost_reasoning/1` takes it out of each later request when nothing
-  but our note follows it. This reads the request alone, so a restart changes nothing.
+  but our note follows it.
+
+  IT COMES OUT THE SAME EVERY TIME. A conversation whose start differs from the last
+  request's is charged at the full price, as the provider's cache is lost. So nothing
+  is remembered: the request alone decides, by the exact words of the note, and a
+  restart of core or a second node changes nothing. The reasoning of a cut answer has
+  never been in a request: the note is there from the first one after it. A compaction
+  keeps neither of them.
   """
 
+  # Conversations hold these words for as long as they live. To change one, keep the
+  # old wording in `note?/1`, or the reasoning before it comes back.
   @stopped "My last answer was cut off at the output limit, so I stopped here. " <>
              "I will not send the same long call again. " <>
              "Long content goes in several smaller parts, one call each."
@@ -116,6 +125,15 @@ defmodule Platform.Hosting.CodexAnswer do
       note(@stopped, 0),
       event("response.completed", %{"response" => response})
     ])
+  end
+
+  @doc "What goes to the gateway for the request `body`: byte for byte the same in every VM."
+  @spec request(map(), String.t() | nil) :: binary()
+  def request(body, model) do
+    body
+    |> Map.merge(%{"model" => model, "store" => false})
+    |> Map.replace("input", drop_lost_reasoning(body["input"]))
+    |> Jason.encode!()
   end
 
   @doc "A request's `input` without the reasoning that only our note follows."

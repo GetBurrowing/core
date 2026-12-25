@@ -12,7 +12,9 @@ defmodule PlatformWeb.AgentLlmRelayCodexCutTest do
     * don't count an answer with a whole call -> "a whole call in each" goes red;
     * one count per agent -> "each space has its own count" goes red;
     * send the lost reasoning on -> "the next message" goes red;
-    * tap what Codex gets instead of what came -> "charged" goes red.
+    * tap what Codex gets instead of what came -> "charged" goes red;
+    * remember which reasoning was lost, instead of reading the request -> "byte for
+      byte" goes red.
   """
   use PlatformWeb.ConnCase, async: false
 
@@ -92,6 +94,7 @@ defmodule PlatformWeb.AgentLlmRelayCodexCutTest do
     Req.Test.stub(@relay, fn conn ->
       {:ok, sent, conn} = Plug.Conn.read_body(conn)
       send(test_pid, {:gateway_call, Jason.decode!(sent)})
+      send(test_pid, {:gateway_bytes, sent})
 
       conn
       |> Plug.Conn.put_resp_content_type("text/event-stream", nil)
@@ -294,12 +297,7 @@ defmodule PlatformWeb.AgentLlmRelayCodexCutTest do
     {_space, first} = waiting_message!(agent, :mention)
     conn = ask(key, [first])
 
-    # What Codex keeps: the items it was given.
-    kept =
-      for "event: response.output_item.done\ndata: " <> json <-
-            String.split(conn.resp_body, "\n\n"),
-          do: Jason.decode!(json)["item"]
-
+    kept = kept(conn)
     assert ["reasoning", "message"] = Enum.map(kept, & &1["type"])
     gateway_answers(stream([], :whole))
     _ = gateway_calls()
@@ -308,6 +306,108 @@ defmodule PlatformWeb.AgentLlmRelayCodexCutTest do
     assert [%{"input" => input}] = gateway_calls()
     assert Enum.map(input, & &1["role"]) == ["user", "assistant", "user"]
     assert told(space) == []
+  end
+
+  test "the start of the conversation stays the same, byte for byte, over a restart of core", %{
+    agent: agent,
+    key: key
+  } do
+    fine = %{type: "message", role: "assistant", content: [%{type: "output_text", text: "Fine."}]}
+
+    # Cut at once, and after a whole call whose result comes last.
+    for {items, result} <- [
+          {[@reasoning, @half], []},
+          {[@reasoning], []},
+          {[@reasoning, @call, @reasoning, @half], [List.last(output())]}
+        ] do
+      gateway_answers(cut(items))
+      {_space, first} = waiting_message!(agent, :mention)
+      kept = kept(ask(key, [first]))
+      gateway_answers(stream([], :whole))
+      [second, third] = for _ <- 1..2, do: agent |> waiting_message!(:mention) |> elem(1)
+      history = kept ++ result ++ [tagged(second)]
+      ask(key, [first], after: history)
+      restart!()
+      history = history ++ [fine, tagged(third)]
+      ask(key, [first], after: history)
+      restart!()
+      ask(key, [first], after: history ++ [fine])
+
+      sent = for body <- gateway_bytes(), do: conversation(body)
+      assert length(sent) == 4
+
+      for [before, now] <- Enum.chunk_every(sent, 2, 1, :discard) do
+        assert byte_size(now) > byte_size(before)
+        assert binary_part(now, 0, byte_size(before)) == before
+      end
+
+      # Never in, so it can't be gone the next time.
+      whole = Enum.count(items, &(&1 == @call))
+      for body <- sent, do: assert(length(String.split(body, ~s("reasoning"))) - 1 <= whole)
+    end
+  end
+
+  test "a freshly started VM sends the same bytes, also of a tool with many parameters" do
+    properties = Map.new(1..60, &{"parameter_#{&1}", %{type: "string", description: "No. #{&1}"}})
+    tool = %{type: "function", name: "big", parameters: %{type: "object", properties: properties}}
+    note = %{type: "message", role: "assistant", content: [%{type: "output_text", text: note()}]}
+    raw = Jason.encode!(%{model: "x", stream: true, tools: [tool], input: [@reasoning, note]})
+    here = Platform.Hosting.CodexAnswer.request(Jason.decode!(raw), "gpt")
+
+    for _ <- 1..2 do
+      paths = Enum.flat_map(:code.get_path(), &[~c"-pa", &1])
+      {:ok, peer, _node} = :peer.start_link(%{connection: :standard_io, args: paths})
+      body = :peer.call(peer, Jason, :decode!, [raw])
+      assert :peer.call(peer, Platform.Hosting.CodexAnswer, :request, [body, "gpt"]) == here
+      :peer.stop(peer)
+    end
+  end
+
+  test "an intended repeat runs again: the same call in two whole answers", %{agent: agent, key: key} do
+    {space, message} = waiting_message!(agent, :mention)
+    body = stream([@reasoning, @call], :whole)
+    gateway_answers(body)
+
+    for last <- [[], output(), output() ++ output()],
+        do: assert(ask(key, [message], after: last).resp_body == body)
+
+    assert told(space) == []
+  end
+
+  defp note do
+    "My last answer was cut off at the output limit, so I stopped here. " <>
+      "I will not send the same long call again. " <>
+      "Long content goes in several smaller parts, one call each."
+  end
+
+  # What a restart of core loses, of all this route knows.
+  defp restart! do
+    for name <- [Platform.Hosting.CutAnswerLimit, FailedCalls] do
+      :ok = Supervisor.terminate_child(Platform.Supervisor, name)
+      {:ok, _pid} = Supervisor.restart_child(Platform.Supervisor, name)
+    end
+  end
+
+  defp gateway_bytes(bytes \\ []) do
+    receive do
+      {:gateway_bytes, sent} -> gateway_bytes([sent | bytes])
+    after
+      0 -> Enum.reverse(bytes)
+    end
+  end
+
+  # The bytes of `input`, without the bracket that closes it.
+  defp conversation(body) do
+    [_, rest] = String.split(body, ~s("input":), parts: 2)
+    [input, _] = String.split(rest, ~s(,"model":), parts: 2)
+    String.trim_trailing(input, "]")
+  end
+
+  # What Codex keeps of an answer: the items it was given.
+  defp kept(conn) do
+    for "event: response.output_item.done\ndata: " <> json <-
+          String.split(conn.resp_body, "\n\n"),
+        do: Jason.decode!(json)["item"]
   end
 
   defp tagged(message),
