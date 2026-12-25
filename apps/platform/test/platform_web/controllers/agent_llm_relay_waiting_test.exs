@@ -57,12 +57,12 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
 
   And an answer that was only begun, in a turn that is then cut off (both tasks):
 
-    * say "couldn't finish replying" -> "begun, then cut off" goes red;
+    * say "couldn't finish replying" -> "begun and then cut off" goes red;
     * let any post answer -> the same test goes red;
     * keep the record of a message that has its line, and its claim -> "it
-      couldn't finish, then cut off" goes red;
-    * owe the rest to everybody in the turn -> "two people in one turn, one with
-      the whole answer" goes red;
+      couldn't finish, and is cut off after that" goes red;
+    * owe the rest to everybody in the turn -> "two people, one with the whole
+      answer" goes red;
     * judge a cut turn by the next turn's request -> "begun and cut off, and then
       somebody else's turn" goes red, both ways;
     * let the logged end of a whole answer keep the failure run -> "a whole
@@ -1486,39 +1486,74 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     assert_cut_told(route)
   end
 
-  # One line per message, and the most precise reason wins (the architect).
-  test "begun, then cut off: exactly the cut-off line", %{owner: owner} do
-    route = claude(owner)
+  # One line for each message, in the words with the most precise reason: of a begun
+  # answer that is then cut off, "ran out of room" and not "couldn't finish".
+  # Such a turn ends when the engine gives up.
+  defp cut_turn_ends(route, messages, tools) do
     cut_after!(500)
-    {space, message} = first_word!(route)
     gateway_cuts()
-    times(4, fn -> turn_call(route, [message], [replied(space), @reads]) end)
-    assert told(space) == []
-    assert_eventually(fn -> told(space) == [message.id] end)
+    for _ <- 1..4, do: turn_call(route, messages, tools)
     settle_cut()
-    assert [%{content: @cut_line} = notice] = notices(space)
-    assert notice.metadata["cause"] == "answer_cut_off"
-    refute Map.has_key?(notice.metadata, "unfinished")
   end
 
-  test "it couldn't finish, then cut off: no second line", %{owner: owner} do
+  test "begun and then cut off: only the line that it ran out of room", %{owner: owner} do
     route = claude(owner)
-    times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50, cut_ms: 500)
     {space, message} = first_word!(route)
-    gateway_answers(own_error(400))
+    cut_turn_ends(route, [message], [replied(space), @reads])
+    assert [notice] = notices(space)
+    assert notice.content == @cut_line
+    assert notice.metadata["cause"] == "answer_cut_off"
+    refute Map.has_key?(notice.metadata, "unfinished")
+
+    # Nor does any later end of that turn bring a second one.
+    refuse_with("out_of_credits", 402)
     turn_call(route, [message], [replied(space), @reads])
-    assert_eventually(fn -> told(space) == [message.id] end)
-    gateway_cuts()
-    times(4, fn -> turn_call(route, [message], [replied(space), @reads]) end)
-    settle_cut()
-    assert [%{content: @could_not_finish}] = notices(space)
+    cut_turn_ends(route, [message], [replied(space), @reads])
+    assert told(space) == [message.id]
+
+    # Control: the same turn, ended for another reason.
+    {space, message} = first_word!(route)
+    refuse_with("out_of_credits", 402)
+    turn_call(route, [message], [replied(space), @reads])
+    assert [%{content: @unfinished <> _}] = notices(space)
+  end
+
+  test "it couldn't finish, and is cut off after that: no second line", %{owner: owner} do
+    route = claude(owner)
+
+    for first <- [:refused, :failed] do
+      {space, message} = first_word!(route)
+      times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
+
+      if first == :refused,
+        do: refuse_with("out_of_credits", 402),
+        else: gateway_answers(own_error(400))
+
+      turn_call(route, [message], [replied(space), @reads])
+      assert_eventually(fn -> told(space) == [message.id] end)
+      cut_turn_ends(route, [message], [replied(space), @reads])
+      assert [%{content: @unfinished <> _}] = notices(space), inspect(first)
+    end
+
     assert_cut_told(route)
   end
 
-  test "two people in one turn, one with the whole answer: only the other reads the cut-off line",
-       %{owner: owner} do
+  test "two people, one with the whole answer, then cut off: only the other reads the line", %{
+    owner: owner
+  } do
     route = claude(owner)
-    cut_after!(500)
+    # Each in a space of their own.
+    {space_a, a} = waiting_message!(route.agent)
+    {space_b, b} = waiting_message!(route.agent)
+    gateway_works()
+    turn_call(route, [a, b], [])
+    post!(space_a, seat!(space_a, route.agent), "the answer")
+    cut_turn_ends(route, [a, b], [replied(space_a), @reads])
+    assert told(space_a) == []
+    assert [%{content: @cut_line}] = notices(space_b)
+    assert told(space_b) == [b.id]
+
+    # Both in one space, where the post names its message.
     space = space!()
 
     [a, b] =
@@ -1529,10 +1564,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     post!(space, seat!(space, route.agent), "the answer for Alice")
     {tool, input} = replied(space)
     to_a = {tool, Map.put(input, :in_reply_to_message_id, a.id)}
-    gateway_cuts()
-    times(4, fn -> turn_call(route, [a, b], [to_a, @reads]) end)
-    assert_eventually(fn -> told(space) != [] end)
-    settle_cut()
+    cut_turn_ends(route, [a, b], [to_a, @reads])
     assert told(space) == [b.id]
     assert [%{content: @cut_line}] = notices(space)
   end

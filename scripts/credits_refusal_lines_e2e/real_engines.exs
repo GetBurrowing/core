@@ -29,10 +29,7 @@ defmodule Rig.Model do
     end
   end
 
-  # No steps of a plan: the engine's search for tools, and a file write that was cut.
-  @no_step ~w(ToolSearch Write)
-
-  # The tools used in these items, step by step.
+  # The tools used in these items, without the engine's search for tools.
   defp calls(items) do
     names =
       Enum.flat_map(items, fn
@@ -41,7 +38,7 @@ defmodule Rig.Model do
         _ -> []
       end)
 
-    Enum.reject(names, &(&1 in @no_step))
+    Enum.reject(names, &(&1 == "ToolSearch"))
   end
 
   # The last one: the channel puts the space's recent messages before the new one.
@@ -51,6 +48,11 @@ defmodule Rig.Model do
       nil -> ["post"]
     end
   end
+
+  # What comes after the tools in `used`. With nothing to do but answer, only the
+  # reply counts: a cut file write before it is no step.
+  defp step(["post"], used), do: unless(Enum.any?(used, &(&1 =~ @reply)), do: "post")
+  defp step(plan, used), do: Enum.at(plan, length(used))
 
   defp words("first"), do: "I'll read it."
   defp words("post"), do: "On it."
@@ -183,7 +185,7 @@ defmodule Rig.Model do
       |> Enum.reverse()
       |> Enum.split_while(&(not is_map(&1) or &1["role"] != "user"))
 
-    step = Enum.at(plan(Enum.take(before, 1)), length(calls(after_message)))
+    step = step(plan(Enum.take(before, 1)), calls(after_message))
     shell = Enum.find(tools, &(&1["name"] in ["exec_command", "shell_command", "shell"]))
     n = System.unique_integer([:positive])
 
@@ -248,7 +250,7 @@ defmodule Rig.Model do
     tools = body["tools"] || []
     tool = Enum.find(tools, &(&1["name"] =~ @reply))
     searched? = "ToolSearch" in used
-    step = if before != [], do: Enum.at(plan(hd(before)), Enum.count(used, &(&1 not in @no_step)))
+    step = if before != [], do: step(plan(hd(before)), Enum.reject(used, &(&1 == "ToolSearch")))
 
     cond do
       step == "work" ->
@@ -329,7 +331,7 @@ defmodule Rig.Model do
 end
 
 defmodule Rig.Real do
-  @moduledoc "Cases 8, 9 and 11. See the header of the script."
+  @moduledoc "Cases 8, 9, 11, 14 and 15. See the header of the script."
   import Rig, except: [wait: 2, wait: 3, agent: 3, pass: 1]
 
   alias Platform.AgentHost

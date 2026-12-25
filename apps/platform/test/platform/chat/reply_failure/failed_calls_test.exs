@@ -97,7 +97,7 @@ defmodule Platform.Chat.ReplyFailure.FailedCallsTest do
       assert start(agent, [ambient]) == nil
       assert start(agent, [others]) == nil
       assert {_, _, said} = start(agent, [ambient, waiting, others])
-    assert [id] = Map.keys(said)
+      assert [id] = Map.keys(said)
       assert id == waiting.id
     end
 
