@@ -1,4 +1,5 @@
-# Cases 8 and 9 of scripts/credits-refusal-lines-e2e.sh (task 01a29c1b): the same
+# Cases 8 and 9 (task 01a29c1b), 14 and 15 (task 01a29e21) of
+# scripts/credits-refusal-lines-e2e.sh: the same
 # relay and stub gateway as rig.exs, with a REAL Claude Code and a REAL Codex. They
 # run in the agent host's own image, started by core as every hosted agent is, so
 # their environment, key and channel are the product's. Core's limits are the
@@ -9,11 +10,46 @@ defmodule Rig.Model do
   The stub gateway's answers to a real engine: it replies "On it." to the newest
   channel message with `burrow_reply`, then ends the turn. The shapes are those of
   scripts/agent_guard_outage_e2e/core_rig.exs.
+
+  A message with `PLAN first,work,post` in it is answered with those steps instead:
+  "I'll read it." as a reply, a tool that reads, "On it." as a reply.
   """
   import Plug.Conn
 
   @reply ~r/(^|_)burrow_reply$/
   @tag ~r/<channel [^>]*space_id=\\?"([0-9a-f-]{36})/
+
+  @doc "How many steps the agent has taken since message `id`, or nil without it."
+  def steps(body, id) do
+    items = body["messages"] || List.wrap(body["input"])
+
+    case Enum.split_while(Enum.reverse(items), &not (&1["role"] == "user" and Jason.encode!(&1) =~ id)) do
+      {_, []} -> nil
+      {since, _} -> length(calls(since))
+    end
+  end
+
+  # The tools used in these items, without the engine's search for tools.
+  defp calls(items) do
+    names =
+      Enum.flat_map(items, fn
+        %{"type" => type} = item when type in ["function_call", "custom_tool_call"] -> [item["name"]]
+        %{"role" => "assistant", "content" => [_ | _] = blocks} -> for %{"type" => "tool_use", "name" => name} <- blocks, do: name
+        _ -> []
+      end)
+
+    Enum.reject(names, &(&1 == "ToolSearch"))
+  end
+
+  defp plan(message) do
+    case Regex.run(~r/PLAN ([a-z,]+)/, Jason.encode!(message)) do
+      [_, steps] -> String.split(steps, ",")
+      nil -> ["post"]
+    end
+  end
+
+  defp words("first"), do: "I'll read it."
+  defp words("post"), do: "On it."
 
   @doc "The first half of an answer, for a stream that breaks off."
   def half("responses") do
@@ -39,30 +75,46 @@ defmodule Rig.Model do
 
     reply = Enum.find(tools, &(&1["name"] == "burrow_reply"))
 
-    {after_message, _} =
+    {after_message, before} =
       (body["input"] || [])
       |> List.wrap()
       |> Enum.reverse()
       |> Enum.split_while(&(not is_map(&1) or &1["role"] != "user"))
 
-    answered? = Enum.any?(after_message, &(&1["type"] == "function_call_output"))
+    step = Enum.at(plan(Enum.take(before, 1)), length(calls(after_message)))
+    shell = Enum.find(tools, &(&1["name"] in ["exec_command", "shell_command", "shell"]))
     n = System.unique_integer([:positive])
 
     call =
-      with false <- answered? or is_nil(reply), space when is_binary(space) <- space(body["input"]) do
+      with false <- step in [nil, "work"] or is_nil(reply), space when is_binary(space) <- space(body["input"]) do
         item = %{
           type: "function_call",
           id: "fc_#{n}",
           call_id: "call_#{n}",
           name: "burrow_reply",
           status: "completed",
-          arguments: Jason.encode!(%{space_id: space, content: "On it."})
+          arguments: Jason.encode!(%{space_id: space, content: words(step)})
         }
 
         item = if reply["ns"], do: Map.put(item, :namespace, reply["ns"]), else: item
         [{"response.output_item.done", %{output_index: 0, item: item}}]
       else
-        _ -> []
+        _ when step == "work" and shell != nil ->
+          command = if shell["name"] == "shell", do: ["cat", "/etc/hostname"], else: "cat /etc/hostname"
+
+          item = %{
+            type: "function_call",
+            id: "fc_#{n}",
+            call_id: "call_#{n}",
+            name: shell["name"],
+            status: "completed",
+            arguments: Jason.encode!(%{cmd: command, command: command})
+          }
+
+          [{"response.output_item.done", %{output_index: 0, item: item}}]
+
+        _ ->
+          []
       end
 
     usage = %{input_tokens: 10, output_tokens: 2, total_tokens: 12}
@@ -88,14 +140,18 @@ defmodule Rig.Model do
     tools = body["tools"] || []
     tool = Enum.find(tools, &(&1["name"] =~ @reply))
     searched? = "ToolSearch" in used
+    step = if before != [], do: Enum.at(plan(hd(before)), Enum.count(used, &(&1 != "ToolSearch")))
 
     block =
       cond do
-        before == [] or Enum.any?(used, &(&1 =~ @reply)) ->
+        step == "work" ->
+          use_tool("Read", %{file_path: "/etc/hostname"})
+
+        step == nil ->
           %{type: "text", text: "Done."}
 
         tool != nil and (searched? or tool["defer_loading"] != true) ->
-          use_tool(tool["name"], %{space_id: space(hd(before)), content: "On it."})
+          use_tool(tool["name"], %{space_id: space(hd(before)), content: words(step)})
 
         not searched? and Enum.any?(tools, &(&1["name"] == "ToolSearch")) ->
           named = Regex.run(~r/mcp__[A-Za-z0-9_-]+__burrow_reply/, Jason.encode!(body))
@@ -281,6 +337,140 @@ defmodule Rig.Real do
       check("core closed each connection", closed(agent, since) == length(calls), closed(agent, since))
       check("Pat has exactly one line, the bridge's", {told(space), mine(space, agent, message)} == {[], [Rig.Engine.bridge()]}, texts(space))
     end)
+  end
+
+  # ── Task 01a29e21 ───────────────────────────────────────────────────────
+
+  @own_400 {:raw, 400, %{type: "error", error: %{type: "invalid_request_error", message: Rig.Cloud.marker()}}}
+  @no_credits {:refuse, 402, "out_of_credits", %{}}
+
+  def pass("14"), do: middle(:claude)
+  def pass("14-codex"), do: middle(:codex)
+  def pass("15"), do: kinds(:claude)
+  def pass("15-codex"), do: kinds(:codex)
+
+  defp middle(engine) do
+    say("Case 14. Refused in the middle of a turn. Real #{engine}.")
+    begin()
+    [pat, robin] = for name <- ["Pat", "Robin"], do: person(name)
+    finish = &"#{&1} couldn't finish replying to this message.\n"
+    wrong = &(finish.(&1) <> "Something went wrong before #{&1} could finish.")
+    broke = &(finish.(&1) <> "#{&1} can't reply: this install has no agent credits left. Ask an admin.")
+
+    with_agent("Ada", engine, "one agent for all", fn agent ->
+      # What a person has read under a message: the lines, and the agent's posts.
+      run = fn title, text, refuse?, mode ->
+        say()
+        say("- #{title}")
+        {space, message} = dm(pat, agent, text)
+        since = ms(message.inserted_at)
+        Rig.Cloud.script(agent.id, [fn body -> if refuse?.(body, message.id), do: mode, else: :real_answer end])
+        wait(60, fn -> Enum.any?(Rig.Relay.rows(agent.id), &(&1.at >= since and &1.status not in [200, nil])) or told(space) != [] end)
+        Process.sleep(75_000)
+        timeline(agent, since, %{message.id => "Pat"}, [space])
+        got = {for({id, line} <- told(space), id == message.id, do: line), mine(space, agent, message)}
+        still_answers(agent, pat, title)
+        got
+      end
+
+      after_steps = fn n -> fn body, id -> (Rig.Model.steps(body, id) || 0) >= n end end
+
+      got = run.("1. first post, a tool, refused for good (no credits)", "PLAN first,work,post", after_steps.(2), @no_credits)
+      check("one line", got == {[broke.(agent.name)], ["I'll read it."]}, got)
+
+      got = run.("1. first post, a tool, refused for good (400)", "PLAN first,work,post", after_steps.(2), @own_400)
+      # A failed Codex turn is told by burrow-cli, as the agent.
+      one = if engine == :codex, do: {[], ["I'll read it.", Rig.Engine.bridge()]}, else: {[wrong.(agent.name)], ["I'll read it."]}
+      check("one line", got == one, got)
+
+      tries = :counters.new(1, [])
+      twice = fn body, id ->
+        after_steps.(2).(body, id) and (:counters.add(tries, 1, 1) == :ok and :counters.get(tries, 1) <= 2)
+      end
+
+      mode = if engine == :codex, do: {:own_error, 500}, else: @own_400
+      got = run.("2. the same, but the third try succeeds", "PLAN first,work,post", twice, mode)
+      check("the third try went through", :counters.get(tries, 1) >= 3, :counters.get(tries, 1))
+      check("the answer and no line", got == {[], ["I'll read it.", "On it."]}, got)
+
+      got = run.("3. the whole answer, then refused (no credits)", "PLAN work,post", after_steps.(2), @no_credits)
+      check("the answer and no line", got == {[], ["On it."]}, got)
+
+      got = run.("3. the whole answer, then refused (400)", "PLAN work,post", after_steps.(2), @own_400)
+
+      if engine == :codex,
+        do: say("  note (not a check): burrow-cli posts for every failed turn: #{inspect(got)}"),
+        else: check("the answer and no line", got == {[], ["On it."]}, got)
+
+      say()
+      say("- 4. two people wait, one has the answer")
+      {space_p, first} = dm(pat, agent, "PLAN post")
+      since = ms(first.inserted_at)
+      {space_r, second} = dm(robin, agent, "Question from Robin")
+
+      Rig.Cloud.script(agent.id, [
+        fn body ->
+          theirs? = Rig.Model.steps(body, second.id) != nil
+          if theirs? or after_steps.(1).(body, first.id), do: @no_credits, else: :real_answer
+        end
+      ])
+
+      wait(60, fn -> told(space_r) != [] end)
+      Process.sleep(30_000)
+      timeline(agent, since, %{first.id => "Pat", second.id => "Robin"}, [space_p, space_r])
+      theirs = for {id, _} <- told(space_p) ++ told(space_r), id in [first.id, second.id], do: id
+      check("Pat has the answer", mine(space_p, agent, first) == ["On it."], mine(space_p, agent, first))
+      check("one line, under Robin's message", theirs == [second.id], theirs)
+      still_answers(agent, pat, "4")
+      if engine == :claude, do: pane(agent)
+    end)
+  end
+
+  defp kinds(engine) do
+    say("Case 15. Every kind of refusal, one message each. Real #{engine}.")
+    begin()
+    pat = person("Pat")
+    theirs = fn status, type -> {:raw, status, %{type: "error", error: %{type: type, message: Rig.Cloud.marker()}}} end
+    ours = fn status, code -> {:refuse, status, code, %{}} end
+
+    kinds = [
+      {"the provider's 400", theirs.(400, "invalid_request_error")},
+      {"the gateway's 400", ours.(400, "invalid_request")},
+      {"the provider's 401", theirs.(401, "authentication_error")},
+      {"the provider's 403", theirs.(403, "permission_error")},
+      {"the provider's 404", theirs.(404, "not_found_error")},
+      {"the provider's 413", theirs.(413, "request_too_large")},
+      {"the provider's 429", theirs.(429, "rate_limit_error")},
+      {"the gateway's 429", ours.(429, "gateway_busy")},
+      {"the provider's 500", theirs.(500, "api_error")},
+      {"the gateway's 502", ours.(502, "provider_error")},
+      {"the provider's 529", theirs.(529, "overloaded_error")},
+      {"a broken answer", :cut}
+    ] ++ for({code, status} <- [{"out_of_credits", 402}, {"monthly_cap_reached", 402}, {"ai_usage_suspended", 402}, {"price_not_configured", 503}, {"gateway_provider_unavailable", 503}], do: {code, ours.(status, code)})
+
+    with_agent("Ada", engine, "one agent for all", fn agent ->
+      for {what, mode} <- kinds do
+        say()
+        say("- #{what}")
+        Rig.Cloud.script(agent.id, [mode])
+        {space, message, _watch, since} = ask(pat, agent)
+        got = fn -> for({id, line} <- told(space), id == message.id, do: line) ++ mine(space, agent, message) end
+        wait(300, fn -> got.() != [] end)
+        Process.sleep(10_000)
+        timeline(agent, since, %{message.id => "Pat"}, [space])
+        check("#{what}: exactly one sentence", length(got.()) == 1, got.())
+        still_answers(agent, pat, what)
+      end
+    end)
+  end
+
+  defp still_answers(agent, person, what) do
+    Rig.Cloud.script(agent.id, [:real_answer])
+    {space, message} = dm(person, agent, "And now?")
+    wait(90, fn -> mine(space, agent, message) != [] end)
+    check("#{what}: the next message is answered", mine(space, agent, message) == ["On it."], mine(space, agent, message))
+    # The turn goes on after the answer.
+    wait(60, fn -> now() - List.last(Rig.Cloud.log(agent.id)).at > 5_000 end)
   end
 
   # ── The agents ──────────────────────────────────────────────────────────
