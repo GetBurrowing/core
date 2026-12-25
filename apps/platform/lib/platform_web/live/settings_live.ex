@@ -150,14 +150,8 @@ defmodule PlatformWeb.SettingsLive do
   # tile titles in sentence case, so the hub and Settings agree. `:sign_in`
   # marks the row that also needs the sign-in admin switch. `:desktop_only`
   # marks a row hidden below lg (the theme editor is desktop only).
-  #
-  # Experiments is the one row whose page is not an admin page: a member
-  # holding experiments.read may read it (writes stay admin-gated inside the
-  # LiveView). It has no navigation row of its own, so this row is its way
-  # in, and like every row here it is shown by the page's own gate
-  # (`ModuleGate.mounts?/2` in `visible_admin_rows/1`), not by an admin
-  # check: hiding it from such a member would make a page they may read
-  # unreachable.
+  # Why Experiments is a row here although a member may read it: see
+  # `PlatformWeb.SettingsLive.AdminEntry`.
   @admin_rows [
     %{label: "Access", path: "/access", view: PlatformWeb.AccessLive},
     %{

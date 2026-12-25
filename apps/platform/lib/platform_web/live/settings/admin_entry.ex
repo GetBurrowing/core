@@ -13,6 +13,13 @@ defmodule PlatformWeb.SettingsLive.AdminEntry do
       directly. A member who may read experiments sees "Experiments", not
       an "Admin" heading with one line behind it.
     * two or more: "Admin", which opens the sheet listing them.
+
+  Experiments is the one row whose page is not an admin page: a member
+  holding experiments.read may read it (writes stay admin-gated inside the
+  LiveView). It has no navigation row of its own, so this row is its way in,
+  and like every row it is shown by the page's own gate
+  (`ModuleGate.mounts?/2` in `visible_admin_rows/1`), not by an admin check:
+  hiding it from such a member would make a page they may read unreachable.
   """
   use Phoenix.Component
 
