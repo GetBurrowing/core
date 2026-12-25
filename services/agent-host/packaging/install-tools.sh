@@ -130,5 +130,16 @@ retry "burrow-cli's installer" env PATH="/usr/local/bin:$PATH" BURROW_CLI_REF="$
 	sh "$tmp/burrow-install.sh" >/dev/null
 chmod -R a+rX /usr/local/share/burrow
 
+# pdftoppm and pdftotext: Claude Code reads a PDF of more than 10 pages with the
+# first, and falls back on the second when a PDF is refused. The image has them
+# from its Dockerfile, so this is for a full_machine host, once. Last and
+# never fatal: agents run without it, and the next run tries again.
+# NEEDRESTART_SUSPEND: installing it restarts none of the host's services.
+if ! command -v pdftoppm >/dev/null 2>&1 || ! command -v pdftotext >/dev/null 2>&1; then
+	packages() { DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 timeout 300 apt-get -o DPkg::Lock::Timeout=120 "$@" </dev/null >/dev/null; }
+	{ packages update && packages install -y --no-install-recommends poppler-utils; } ||
+		echo "install-tools: poppler-utils could not be installed; agents cannot read PDFs of more than 10 pages" >&2
+fi
+
 echo "install-tools: node $(/usr/local/bin/node --version) bun $(/usr/local/bin/bun --version)" \
 	"claude $CLAUDE_CODE_VERSION codex $CODEX_VERSION pi ${pi_version:-none} burrow $(/usr/local/bin/burrow --version)"

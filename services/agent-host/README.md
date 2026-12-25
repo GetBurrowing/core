@@ -132,6 +132,14 @@ Do not make the line go away by allowing user namespaces for bwrap. That opens
 them to every local user, and the host does it only while an
 `openai_compatible` agent is enabled (below).
 
+## PDFs
+
+Claude Code reads a PDF of more than 10 pages a few pages at a time, and turns the pages
+into pictures with `pdftoppm`. When a PDF is refused, it falls back on `pdftotext`. Both are
+in Debian's and Ubuntu's `poppler-utils`; the image build checks for each. On a full_machine
+host, which gets only this directory out of the image, `packaging/install-tools.sh`
+installs the package when it's missing, at first boot and at a refresh of the agent host.
+
 ## The sandboxed harness: `openai_compatible` (core task 01a2337d)
 
 An `openai_compatible` agent runs the pi coding agent (pinned in

@@ -1421,3 +1421,33 @@ describe("a subscription login's expiry, read from the pane (task 01a27560)", ()
     expect(seen.flat().some((a) => a === "send-keys")).toBe(false);
   });
 });
+
+describe("pdftoppm and pdftotext, for PDFs (task 01a2ad90)", () => {
+  const read = (p: string) => readFileSync(resolve(import.meta.dir, "..", p), "utf8");
+
+  test("the image has them from its packages, and its build checks for each", () => {
+    const dockerfile = read("Dockerfile");
+    expect(dockerfile).toMatch(/apt-get install -y --no-install-recommends(?: \\\n| [a-z-]+| )+ poppler-utils /);
+    expect(dockerfile).toContain("\nRUN command -v pdftoppm && command -v pdftotext\n");
+  });
+
+  test("a full_machine host gets them from install-tools.sh: only when one is missing, and a failure stops nothing", () => {
+    const block = /^if ! command -v pdftoppm [\s\S]*?^fi$/m.exec(read("packaging/install-tools.sh"))![0];
+    const run = (has: string[], failing: string) => {
+      const bin = mkdtempSync(join(tmpdir(), "poppler-"));
+      const stub = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      stub("timeout", 'shift; exec "$@"');
+      stub("apt-get", `echo "$DEBIAN_FRONTEND $NEEDRESTART_SUSPEND $*" >> ${bin}/calls\ncase "$*" in *" ${failing} "*|*" ${failing}") exit 100;; esac`);
+      for (const name of has) stub(name, "");
+      const r = Bun.spawnSync(["/bin/sh", "-c", `set -eu\n${block}\necho after`], { env: { PATH: bin } });
+      const calls = existsSync(join(bin, "calls")) ? readFileSync(join(bin, "calls"), "utf8").trim().split("\n") : [];
+      return { code: r.exitCode, out: r.stdout.toString(), warned: r.stderr.toString().includes("poppler-utils could not be installed"), calls };
+    };
+    const lock = "noninteractive 1 -o DPkg::Lock::Timeout=120";
+    const both = [`${lock} update`, `${lock} install -y --no-install-recommends poppler-utils`];
+    expect(run(["pdftoppm", "pdftotext"], "-")).toEqual({ code: 0, out: "after\n", warned: false, calls: [] });
+    for (const has of [[], ["pdftoppm"], ["pdftotext"]]) expect(run(has, "-")).toEqual({ code: 0, out: "after\n", warned: false, calls: both });
+    expect(run([], "install")).toEqual({ code: 0, out: "after\n", warned: true, calls: both });
+    expect(run([], "update")).toEqual({ code: 0, out: "after\n", warned: true, calls: both.slice(0, 1) });
+  });
+});
