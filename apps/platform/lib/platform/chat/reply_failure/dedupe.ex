@@ -157,13 +157,17 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
 
   @typedoc """
   One waiting message. `reason` is the routing reason it was delivered with;
-  `seen_at` is when a model call first carried it, nil until then.
+  `seen_at` is when a model call first carried it, nil until then. The last two
+  are what the agent's newest call says of its turn (`note_turn/5`): since when
+  the rest of an answer is owed, and whether a post was the last thing it did.
   """
   @type waiting :: %{
           message_id: binary(),
           agent_participant_id: binary() | nil,
           reason: atom() | nil,
-          seen_at: DateTime.t() | nil
+          seen_at: DateTime.t() | nil,
+          owed_since: DateTime.t() | nil,
+          after_last_post?: boolean()
         }
 
   @doc """
@@ -193,7 +197,9 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
       message_id: message_id,
       agent_participant_id: info[:agent_participant_id],
       reason: info[:reason],
-      seen_at: nil
+      seen_at: nil,
+      owed_since: nil,
+      after_last_post?: false
     }
 
     row = {key, now_ms + waiting_ttl_ms(), info}
@@ -223,6 +229,37 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
           # Compare and swap: a record taken since the lookup must not come
           # back, and a concurrent call's earlier stamp must not move.
           :ets.select_replace(@table, [{row, [], [{:const, seen}]}])
+
+        _ ->
+          0
+      end
+    end
+
+    :ok
+  end
+
+  @doc """
+  Note what a model call that carries `message_ids` says of its turn
+  (`Platform.Chat.ReplyFailure.UnfinishedTurn`): the messages in `owed` are owed
+  the rest of their answer from now on, `last` had a post as the agent's last act.
+  For the others both end. The newest call decides, so a record that changes at
+  the same moment keeps what the other call wrote.
+  """
+  @spec note_turn(binary(), [binary()], [binary()], binary() | nil, integer()) :: :ok
+  def note_turn(agent_id, message_ids, owed, last, now_ms \\ System.monotonic_time(:millisecond)) do
+    now = DateTime.utc_now()
+
+    for message_id <- message_ids do
+      case :ets.lookup(@table, {:waiting, agent_id, message_id}) do
+        [{key, expires_at, info} = row] when expires_at > now_ms ->
+          noted = %{
+            info
+            | owed_since: if(message_id in owed, do: now),
+              after_last_post?: message_id == last
+          }
+
+          # As in `mark_seen/3`: a record taken since the lookup stays gone.
+          :ets.select_replace(@table, [{row, [], [{:const, {key, expires_at, noted}}]}])
 
         _ ->
           0
