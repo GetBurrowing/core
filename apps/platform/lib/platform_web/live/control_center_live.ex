@@ -362,6 +362,7 @@ defmodule PlatformWeb.ControlCenterLive do
      |> assign_create_permission(scope)
      |> assign_start_rows()
      |> update(:hosting_news, &(&1 + 1))
+     |> NativeAgentEvents.refresh_metered_picker()
      |> refresh_connect()}
   end
 

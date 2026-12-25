@@ -87,7 +87,14 @@ defmodule Platform.Hosting.CreditPurchases do
     do: buyer?(user, store_app) and not refused_over_invoice?()
 
   defp buyer?(user, store_app),
-    do: place?(store_app) and not view().suspended? and may_buy?(user)
+    do: not view().suspended? and ever_offered?(user, store_app)
+
+  @doc """
+  Whether `offer_buy?/2` can become true for `user` on this page while it is open. The
+  rest of that rule changes with Burrow Cloud's news.
+  """
+  @spec ever_offered?(term(), boolean() | nil) :: boolean()
+  def ever_offered?(user, store_app), do: place?(store_app) and may_buy?(user)
 
   @doc "Whether the standing refusal is one over an unpaid invoice."
   @spec refused_over_invoice?() :: boolean()

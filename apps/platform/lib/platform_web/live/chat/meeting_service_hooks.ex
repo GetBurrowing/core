@@ -35,13 +35,13 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
   import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView, only: [attach_hook: 4, detach_hook: 3, push_event: 3, connected?: 1]
 
-  alias Platform.Hosting.CreditPurchases
   alias Platform.Meetings
   alias Platform.Meetings.PubSub, as: MeetingsPubSub
   alias Platform.Meetings.Room
   alias Platform.Meetings.ServiceState
   alias Platform.Meetings.Transcript
   alias PlatformWeb.Components.Meetings.ServiceNotice
+  alias PlatformWeb.CreditsOffer
 
   @doc "Defaults only (the guest surface renders the strap slot but never joins)."
   def assign_defaults(socket) do
@@ -75,6 +75,8 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
         else: assign_defaults(socket)
 
     socket
+    # First: its hook has the new value before the one here reads it.
+    |> CreditsOffer.attach()
     |> detach_hook(:meeting_service_events, :handle_event)
     |> detach_hook(:meeting_service_info, :handle_info)
     |> attach_hook(:meeting_service_events, :handle_event, &handle_event/3)
@@ -153,6 +155,14 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
       else: {:halt, socket}
   end
 
+  # Credits, a payment or an invoice changed (`PlatformWeb.CreditsOffer`): the notice may
+  # have to offer credits, or not any more. `:cont`: the page may listen too.
+  defp handle_info(:hosting_entitlement, socket) do
+    if is_binary(socket.assigns[:meeting_service_room_id]),
+      do: {:cont, refresh(socket)},
+      else: {:cont, socket}
+  end
+
   # A text-backup reply in the call's own chat space is spoken with the
   # system voice. `:cont`: the host LiveView still renders the message.
   defp handle_info(
@@ -214,7 +224,7 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
       ServiceNotice.notices(socket.assigns[:meeting_service],
         recording: socket.assigns[:meeting_service_recording?],
         role: role,
-        offer_credits: role == :admin and offer_credits?(socket)
+        offer_credits: role == :admin and socket.assigns[:offer_credits] == true
       )
 
     all =
@@ -228,11 +238,6 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
       :meeting_service_notices,
       ServiceNotice.visible(all, socket.assigns[:meeting_service_dismissed])
     )
-  end
-
-  defp offer_credits?(socket) do
-    user = socket.assigns[:current_user_record] || socket.assigns[:current_user]
-    CreditPurchases.offer_buy?(user, socket.assigns[:store_app])
   end
 
   @doc """

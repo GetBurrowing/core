@@ -269,7 +269,12 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
   @spec reread(map(), map()) :: map()
   def reread(new, %{status: :ready} = old) do
     if new.status == :failed,
-      do: %{old | usage: new.usage, refused?: new.refused?},
+      do: %{
+        old
+        | usage: new.usage,
+          refused?: new.refused?,
+          offer_credits?: new.offer_credits?
+      },
       else:
         change(%{new | expanded: old.expanded}, %{"model" => old.selected, "name" => old.name})
   end
@@ -407,13 +412,12 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
       |> assign(:blocked, blocked_reason(picker))
       |> assign(:stopped?, stop(picker) != nil)
       |> assign(:stop_action, stop_action(picker))
-      |> assign(:grouped?, grouped?(picker))
 
     ~H"""
     <form
       id="native-agent-form"
       phx-submit="submit_native"
-      phx-change={@grouped? && "metered_change"}
+      phx-change="metered_change"
       class="mt-6 space-y-4"
       data-role="metered-picker"
     >

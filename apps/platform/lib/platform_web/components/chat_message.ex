@@ -71,8 +71,9 @@ defmodule PlatformWeb.Components.ChatMessage do
   # Task 01a10322 stage 4: the viewing user, for the reply-failure row's
   # manager-only action.
   attr(:viewer_user_id, :string, default: nil)
-  # Task 01a29583 stage 4: whether it may offer to add credits.
-  attr(:store_app, :boolean, default: nil)
+  # Task 01a29583: for the line about credits, see `ReplyFailureRow`.
+  attr(:viewer_admin?, :boolean, default: nil)
+  attr(:offer_credits, :boolean, default: nil)
 
   # A reply-failure notice is a system row, not a chat bubble: no avatar
   # column, no hover toolbar, no reactions. The day separator still renders,
@@ -83,7 +84,12 @@ defmodule PlatformWeb.Components.ChatMessage do
     ~H"""
     <div id={@dom_id} data-message-id={@msg.id} data-participant-id={@msg.participant_id}>
       <.day_separator :if={Map.get(@msg, :day_label)} day_label={@msg.day_label} />
-      <ReplyFailureRow.row msg={@msg} viewer_user_id={@viewer_user_id} store_app={@store_app} />
+      <ReplyFailureRow.row
+        msg={@msg}
+        viewer_user_id={@viewer_user_id}
+        viewer_admin?={@viewer_admin?}
+        offer_credits={@offer_credits}
+      />
     </div>
     """
   end

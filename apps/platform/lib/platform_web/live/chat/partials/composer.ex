@@ -181,7 +181,8 @@ defmodule PlatformWeb.ChatLive.Partials.Composer do
   # Task 01a10322 stage 4: who is reading, for the reply-failure row.
   attr(:viewer_user_id, :string, default: nil)
   # Task 01a29583 stage 4: whether that row may offer to add credits.
-  attr(:store_app, :boolean, default: nil)
+  attr(:viewer_admin?, :boolean, default: nil)
+  attr(:offer_credits, :boolean, default: nil)
 
   attr(:refused_summons, :map,
     default: %{},
@@ -258,6 +259,7 @@ defmodule PlatformWeb.ChatLive.Partials.Composer do
     <div
       id="chat-message-scroller"
       data-scroll-container
+      data-offer-credits={to_string(@offer_credits == true)}
       class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain bg-base-100 [overflow-anchor:none]"
     >
       <%!-- Top sentinel: fires `load_older_messages` when visible AND
@@ -322,7 +324,8 @@ defmodule PlatformWeb.ChatLive.Partials.Composer do
           refused_summons={@refused_summons}
           space_kind={@active_space && @active_space.kind}
           viewer_user_id={@viewer_user_id}
-          store_app={@store_app}
+          viewer_admin?={@viewer_admin?}
+          offer_credits={@offer_credits}
           mounted_inline_canvas_ids={@mounted_inline_canvas_ids}
         />
       </div>
