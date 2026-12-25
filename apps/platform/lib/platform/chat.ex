@@ -1902,6 +1902,27 @@ defmodule Platform.Chat do
   def promote_to_channel(%Space{kind: "channel"}, _attrs), do: {:error, :not_promotable}
   def promote_to_channel(_, _), do: {:error, :not_promotable}
 
+  # How many of a space's newest messages BY ID `list_user_conversations/2`
+  # reads to find its activity time (task 01a2abe6 stage 3). The index gives
+  # the newest by id; the activity time is the latest `inserted_at`, and for a
+  # row written out of order (imported or back-dated history) the two differ.
+  # Reading only the newest ONE by id would be worse than a wrong time for a
+  # while: if the out-of-order row keeps the largest id, the space's activity
+  # time stands still however much is written later.
+  # WHY TEN, two counts of 25 Dec 2026:
+  #   * on the team install, 1 of 1,912 spaces has a message with a larger id
+  #     than its time-newest one, and it has one such row;
+  #   * the measurement seed `priv/measurements/ui_sluggishness/seed.exs`
+  #     back-dates messages and leaves one space (of 1,998 with messages) with
+  #     exactly five such rows, so five was too tight.
+  # Ten rows cost about one millisecond more than five for a person in 956
+  # spaces.
+  # KNOWN LIMIT: up to nine such rows in a space do no harm. A space in which
+  # ten or more not deleted messages carry a larger id than the message with
+  # the latest `inserted_at` reports the latest time among those ten instead.
+  # `list_user_conversations_comparison_test.exs` names that case.
+  @activity_probe_rows 10
+
   @doc """
   List all non-archived spaces where the user is an active participant,
   ordered by most recent message (or inserted_at).
@@ -1917,6 +1938,16 @@ defmodule Platform.Chat do
   against the user's stored close timestamp to decide whether a closed DM has
   earned its way back onto the rail. This is the only read path that populates
   it; everywhere else it stays nil, which ClosedDms treats as visible.
+
+  THE ACTIVITY TIME (task 01a2abe6 stage 3) is the latest `inserted_at` among
+  the space's #{@activity_probe_rows} newest not deleted messages BY ID (thread
+  replies count), or the space's own `inserted_at` when it has none. It is
+  read per space through `chat_messages_space_idx (space_id, id DESC)`; it was
+  `MAX(inserted_at)` over a join of every message of every space. The two
+  agree unless more than #{@activity_probe_rows - 1} not deleted messages of a
+  space carry a larger id than its message with the latest `inserted_at`; see
+  `@activity_probe_rows`. Spaces with the same activity time come back by
+  descending id (their order was not defined before).
   """
   @spec list_user_conversations(binary(), keyword()) :: [Space.t()]
   def list_user_conversations(user_id, opts \\ []) do
@@ -1927,21 +1958,26 @@ defmodule Platform.Chat do
     # ordering and the return rule drift apart on a later edit.
     last_activity =
       dynamic(
-        [s, _p, m],
-        type(fragment("COALESCE(MAX(?), ?)", m.inserted_at, s.inserted_at), :utc_datetime_usec)
+        [space: s, activity: a],
+        type(coalesce(a.newest_at, s.inserted_at), :utc_datetime_usec)
+      )
+
+    activity =
+      from(n in subquery(newest_messages_for_activity_query()),
+        select: %{newest_at: max(n.inserted_at)}
       )
 
     from(s in Space,
       as: :space,
       join: p in Participant,
       on: p.space_id == s.id,
-      left_join: m in Message,
-      on: m.space_id == s.id and is_nil(m.deleted_at),
+      left_lateral_join: a in subquery(activity),
+      as: :activity,
+      on: true,
       where:
         p.participant_type == "user" and p.participant_id == ^user_id and
           is_nil(s.archived_at),
-      group_by: s.id,
-      order_by: ^[desc: last_activity],
+      order_by: ^[desc: last_activity, desc: dynamic([space: s], s.id)],
       select: s,
       select_merge: ^%{last_activity_at: last_activity}
     )
@@ -1951,6 +1987,20 @@ defmodule Platform.Chat do
     |> PeopleVisible.scope(kinds: PeopleVisible.reachable_kinds(), marker: false)
     |> ExternalScope.scope_spaces(scope)
     |> Repo.all()
+  end
+
+  # The newest not deleted messages of ONE space, newest by id, correlated on
+  # an outer `chat_spaces` binding named `:space`. Deleted rows are filtered
+  # BEFORE the limit, or that many deleted messages at the tip would hide the real
+  # newest one. Thread replies stay in: the activity time has always counted
+  # them (unlike the list excerpt).
+  defp newest_messages_for_activity_query do
+    from(m in Message,
+      where: m.space_id == parent_as(:space).id and is_nil(m.deleted_at),
+      order_by: [desc: m.id],
+      limit: @activity_probe_rows,
+      select: %{inserted_at: m.inserted_at}
+    )
   end
 
   @doc """
@@ -2886,7 +2936,7 @@ defmodule Platform.Chat do
   # `post_message/2`'s `:mark_read_for`: forward-only, scoped to the message's
   # own space so a participant id from another space moves nothing, and held
   # back when the rows it would pass include an unread non-voice message (the
-  # same rows `count_unread/3` counts), so that message's badge survives.
+  # same rows `unread_counts_for_user/1` counts), so that message's badge survives.
   defp mark_read_on_post(%Message{} = msg, participant_pk) when is_binary(participant_pk) do
     passed_non_voice =
       from(m in Message,
@@ -9054,7 +9104,7 @@ defmodule Platform.Chat do
 
   Derived, never stored: we load the message's space, load that user's
   participant row for the space, and compare UUIDv7 ids against the
-  `last_read_message_id` watermark — the same ordering `count_unread/3` uses,
+  `last_read_message_id` watermark — the same ordering `unread_counts_for_user/1` uses,
   and the same instinct as ADR 0023. A stored `read_at` would be a second
   source of truth that could disagree with the watermark.
 
@@ -9086,29 +9136,96 @@ defmodule Platform.Chat do
 
   def message_read_by_user?(_message_id, _user_id), do: false
 
+  # A space the reader has never opened shows at most this many unread
+  # (the cap `count_unread/4` applied with `min/2` before task 01a2abe6).
+  @never_opened_unread_cap 10
+
   @doc """
   Return `%{space_id => unread_count}` for every space the user participates in.
 
   Uses UUIDv7 ordering (`id > last_read_message_id`) to count newer messages.
+
+  THE SINGLE DEFINITION OF "UNREAD", per space of the person's own
+  `participant_type: "user"` rows (every kind a person reaches, archived
+  spaces and spaces set to Off included):
+
+    * top-level only (`thread_id` nil), not deleted, not the person's own
+      (`participant_id` is not their row in that space), newer than the read
+      cursor;
+    * never opened (no cursor): all such messages, capped at
+      #{@never_opened_unread_cap};
+    * minus what the reader blocked, muted or reported
+      (`Platform.Chat.Moderation.exclude_hidden/2`): it never renders for
+      them, so a badge counting it could not be cleared by reading (task
+      01a1934d stage 7);
+    * a space with nothing unread is absent from the map.
+
+  ONE QUERY for all spaces (task 01a2abe6 stage 2; it was one count per
+  space): a lateral subquery per participant row, see
+  `unread_messages_query/1`.
   """
   @spec unread_counts_for_user(binary()) :: %{binary() => non_neg_integer()}
   def unread_counts_for_user(user_id) do
+    unread = from(u in subquery(unread_messages_query(user_id)), select: %{count: count(u.id)})
+
     from(p in Participant,
+      as: :participant,
       join: s in Space,
       as: :space,
       on: s.id == p.space_id,
+      inner_lateral_join: c in subquery(unread),
+      on: true,
       where: p.participant_id == ^user_id and p.participant_type == "user",
-      select: {p.space_id, p.last_read_message_id, p.id}
+      where: c.count > 0,
+      select: {p.space_id, c.count}
     )
     # A hidden kind never shows an unread pill (`PeopleVisible`, task 01a246e2
     # stage 2); every kind a person reaches keeps its count.
     |> PeopleVisible.scope(kinds: PeopleVisible.reachable_kinds(), marker: false)
     |> Repo.all()
-    |> Enum.map(fn {space_id, last_read_id, participant_pk} ->
-      {space_id, count_unread(space_id, last_read_id, participant_pk, user_id)}
-    end)
-    |> Enum.filter(fn {_, count} -> count > 0 end)
     |> Map.new()
+  end
+
+  # The unread messages of ONE participant row, correlated on an outer
+  # `chat_participants` binding named `:participant`.
+  #
+  #   * `Message` is the ROOT of this query and stays its first binding:
+  #     `Moderation.exclude_hidden/2` filters the first binding of the query
+  #     it is given, so with participants first it would address the wrong
+  #     table.
+  #   * The cursor is one comparison for both cases. A row with no cursor
+  #     compares against the nil UUID, which every message id is greater
+  #     than, so "never opened" reads the whole space through the same
+  #     `chat_messages_space_idx (space_id, id DESC)` range as a row with a
+  #     cursor. An `is_nil(cursor) or m.id > cursor` would keep the id out of
+  #     the index condition.
+  #   * THE CAP IS A LIMIT INSIDE THE SUBQUERY, AFTER EVERY FILTER (the
+  #     moderation `where`s are added to this same query, so they come before
+  #     it too). That gives the number `min(count, cap)` gave without reading
+  #     a whole never-opened space. A row with a cursor has no limit
+  #     (`LIMIT NULL`): its count is not capped.
+  defp unread_messages_query(user_id) do
+    from(m in Message,
+      where: m.space_id == parent_as(:participant).space_id,
+      where:
+        m.id >
+          fragment(
+            "coalesce(?, '00000000-0000-0000-0000-000000000000'::uuid)",
+            parent_as(:participant).last_read_message_id
+          ),
+      where: is_nil(m.thread_id) and is_nil(m.deleted_at),
+      # participant.id is the internal chat_participants.id (PK), which is
+      # what chat_messages.participant_id references via foreign key.
+      where: m.participant_id != parent_as(:participant).id,
+      limit:
+        fragment(
+          "CASE WHEN ? IS NULL THEN ?::integer END",
+          parent_as(:participant).last_read_message_id,
+          ^@never_opened_unread_cap
+        ),
+      select: %{id: m.id}
+    )
+    |> Platform.Chat.Moderation.exclude_hidden(user_id)
   end
 
   # The space kinds the Chat surface actually renders as conversations, and so
@@ -9234,7 +9351,7 @@ defmodule Platform.Chat do
   function exists to close, so do not give either one its own membership query.
 
   Each space is stamped with ITS OWN newest top-level, non-deleted message id.
-  Never one shared "latest" id: message ids are UUIDv7, `count_unread/3`
+  Never one shared "latest" id: message ids are UUIDv7, the unread count
   compares `m.id > last_read`, and an id borrowed from a busier space carries a
   later timestamp, which would suppress genuinely new messages in a quiet space
   until wall clock caught up.
@@ -9246,7 +9363,7 @@ defmodule Platform.Chat do
   the same hazard), so the guard lives in the `where` clause here.
 
   A cosmetic mismatch, written down so it is not filed as a bug: the no-cursor
-  clause of `count_unread/3` is capped at `min(10)`, so a conversation the
+  clause of `unread_counts_for_user/1` is capped at 10, so a conversation the
   viewer has never opened contributes at most 10 to the badge however many
   messages it holds. This function clears all of them, so it can clear more
   messages than the badge displayed. Harmless, and confusing if undocumented.
@@ -9400,11 +9517,10 @@ defmodule Platform.Chat do
   end
 
   # `%{space_id => newest top-level, non-deleted message id}`, one row per
-  # space via `DISTINCT ON`, so each space gets its own tip out of a single
-  # query rather than N.
+  # space, so each space gets its own tip out of a single query rather than N.
   #
   # Thread replies and soft-deleted rows are excluded on purpose: they are the
-  # same rows `count_unread/3` refuses to count, so stamping the cursor past
+  # same rows `unread_counts_for_user/1` refuses to count, so stamping the cursor past
   # one would move the watermark over a message that was never unread and
   # change what the next genuine post reports.
   defp newest_top_level_message_ids([]), do: %{}
@@ -9417,18 +9533,41 @@ defmodule Platform.Chat do
     |> Map.new()
   end
 
-  # THE NEWEST-MESSAGE QUERY, defined once. One row per space (`DISTINCT ON
-  # space_id`): its newest top-level, non-deleted message, newest by the
-  # UUIDv7 id. Both the read-cursor tip (`newest_top_level_message_ids/1`) and
-  # the list excerpt (`last_message_excerpts/2`) read it, so the unread
-  # watermark and the excerpt cannot name different messages. Do not give
-  # either one its own predicate or its own ordering.
+  # THE NEWEST-MESSAGE QUERY, defined once. One row per space: its newest
+  # top-level, non-deleted message, newest by the UUIDv7 id. Both the
+  # read-cursor tip (`newest_top_level_message_ids/1`) and the list excerpt
+  # (`last_message_excerpts/2`) read it, so the unread watermark and the
+  # excerpt cannot name different messages. Do not give either one its own
+  # predicate or its own ordering.
+  #
+  # The shape (task 01a2abe6 stage 3; it was `DISTINCT ON (space_id)` over
+  # every top-level message of the spaces): per space a lateral `LIMIT 1` on
+  # `chat_messages_space_idx (space_id, id DESC)` picks the tip's id, and the
+  # message is then read by that id. `Message` stays the ROOT, the first
+  # binding of the returned query, because both readers pipe a `select([m],
+  # ...)` onto it and `ExternalScope.scope_by_space_id/2` filters the first
+  # binding's `space_id`.
   defp newest_top_level_messages_query(space_ids) do
-    from(m in Message,
-      where: m.space_id in ^space_ids and is_nil(m.thread_id) and is_nil(m.deleted_at),
-      distinct: [asc: m.space_id],
-      order_by: [asc: m.space_id, desc: m.id]
-    )
+    tip =
+      from(t in Message,
+        where:
+          t.space_id == parent_as(:tip_space).id and is_nil(t.thread_id) and
+            is_nil(t.deleted_at),
+        order_by: [desc: t.id],
+        limit: 1,
+        select: %{id: t.id}
+      )
+
+    tip_ids =
+      from(s in Space,
+        as: :tip_space,
+        inner_lateral_join: t in subquery(tip),
+        on: true,
+        where: s.id in ^space_ids,
+        select: %{id: t.id}
+      )
+
+    from(m in Message, join: t in subquery(tip_ids), on: t.id == m.id)
   end
 
   # Forward-only cursor write. The clause below skips the space entirely when
@@ -9449,35 +9588,6 @@ defmodule Platform.Chat do
       |> Repo.update_all(set: [last_read_message_id: tip_id])
 
     updated > 0
-  end
-
-  # participant_pk is the internal chat_participants.id (PK), which is what
-  # chat_messages.participant_id references via foreign key.
-  # What the reader blocked, muted or reported is not unread: it never
-  # renders for them, so a badge counting it could not be cleared by reading
-  # (task 01a1934d stage 7; `Platform.Chat.Moderation.exclude_hidden/2`, the
-  # same filter `messages_query/2` applies under `:hide_blocked_for`).
-  defp count_unread(space_id, nil, participant_pk, user_id) do
-    from(m in Message,
-      where:
-        m.space_id == ^space_id and is_nil(m.thread_id) and is_nil(m.deleted_at) and
-          m.participant_id != ^participant_pk,
-      select: count(m.id)
-    )
-    |> Platform.Chat.Moderation.exclude_hidden(user_id)
-    |> Repo.one()
-    |> min(10)
-  end
-
-  defp count_unread(space_id, last_read_id, participant_pk, user_id) do
-    from(m in Message,
-      where:
-        m.space_id == ^space_id and m.id > ^last_read_id and is_nil(m.thread_id) and
-          is_nil(m.deleted_at) and m.participant_id != ^participant_pk,
-      select: count(m.id)
-    )
-    |> Platform.Chat.Moderation.exclude_hidden(user_id)
-    |> Repo.one()
   end
 
   defp publish_message_posted(msg, opts \\ []) do
