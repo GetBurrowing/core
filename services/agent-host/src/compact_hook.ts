@@ -40,9 +40,10 @@ export const LOOK_UP =
   "Look up the chats you were working in with space_get_messages before you go on, and answer what is still open there, once.";
 
 /**
- * The first line for Codex. Codex 0.162.0 does not run the hook when a helper's
- * history is shortened, but a helper can start with a copy of the agent's
- * history, and what this hook printed earlier is in it.
+ * The first line of the text. No helper gets it by itself: the hook stops for
+ * one, and Codex 0.162.0 doesn't even run it. But a helper can start with the
+ * agent's whole history (Claude Code's fork, Codex's by default with some
+ * models), and an earlier text is in it.
  */
 export const NOT_FOR_HELPERS = "If you are a helper of another agent, ignore this.";
 
@@ -161,7 +162,7 @@ if (import.meta.main) {
   const paths = hookPaths(home, work);
   if (verb === "session-start") {
     worked(paths);
-    console.log(await catchUp(paths, { fetch, sleep: (ms) => Bun.sleep(ms), now: Date.now }));
+    console.log(`${NOT_FOR_HELPERS}\n${await catchUp(paths, { fetch, sleep: (ms) => Bun.sleep(ms), now: Date.now })}`);
   } else if (verb === "pre-compact" && !mayTry(paths, Date.now())) {
     console.error("Burrow: the last try to shorten this conversation failed; the next one is in a quarter of an hour.");
     process.exit(2);
