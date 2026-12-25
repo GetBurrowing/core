@@ -39,6 +39,8 @@ import {installInAppLinks} from "./lib/in_app_links"
 import {installNavPending} from "./lib/nav_pending"
 import {installOfflineNav} from "./lib/offline_nav"
 import {installReconnectNow} from "./lib/reconnect_now"
+import {createWebSocketReturn} from "./lib/websocket_return"
+import {installWakeTiming} from "./lib/wake_timing"
 import {installOfflineGuard} from "./lib/offline_guard"
 import {installCatchUp} from "./lib/catch_up"
 import {installTopBar} from "./lib/top_bar"
@@ -334,15 +336,36 @@ window.addEventListener("online", () => {
   const connected = liveSocket.isConnected() && document.querySelector("[data-phx-main].phx-connected") !== null
   escalation.online({connected})
 })
+// Wake timing readout (task 01a2ab9f stage 1, ./lib/wake_timing.js). Off
+// unless the debug flag is set (open a page with ?wake_timing=on). Installed
+// before reconnect_now so it reads the socket state before anything reacts.
+// window.wakeTiming is null when the flag is off; with it on, the rows are at
+// window.wakeTiming.recorder.rows() for a web inspector.
+window.wakeTiming = installWakeTiming({socket: () => liveSocket.getSocket()})
 // Reconnect at once when the network returns or the app comes back to the
 // foreground, instead of waiting for the next backoff tick (up to 5 s).
 // Installed after the escalation listeners above, so the indicator has
 // already been told about the resume when the attempt starts (task 01a296f2
 // stage 2, ./lib/reconnect_now.js). Skipped while reload_guard holds a reload
 // for a running upload: its own nudge owns the socket then.
-installReconnectNow({
+const reconnectNow = installReconnectNow({
   socket: () => liveSocket.getSocket(),
   isHeld: () => reloadGuard.pending() && uploadManager.isBusy(),
+  // For the wake timing readout only (null unless its debug flag is on).
+  onNet: () => window.wakeTiming && window.wakeTiming.recorder.netFired(),
+  onLongPollWake: (reason) => webSocketReturn.wake(reason),
+  onLongPollOpen: () => webSocketReturn.opened(),
+})
+// A page left on LongPoll tests at a wake, with a separate small websocket,
+// whether websockets work by now, and only then goes back (task 01a2ab9f,
+// extension of stage 2, ./lib/websocket_return.js). Not during an upload, a
+// held reload or while a push waits for its reply.
+const webSocketReturn = createWebSocketReturn({
+  socket: () => liveSocket.getSocket(),
+  switchBack: (reason) => reconnectNow.returnToWebSocket(reason),
+  forgetFallback: () => reconnectNow.forgetFallback(),
+  isHeld: () => reloadGuard.pending(),
+  isBusy: () => uploadManager.isBusy(),
 })
 
 // #connection-status is phx-update="ignore", but LiveView still merges data-*
