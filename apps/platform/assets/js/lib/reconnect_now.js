@@ -87,7 +87,8 @@
 //     with no wake costs nothing. At install the note is what the page
 //     reports: a page that loads visible has received no event yet and
 //     counts as visible. Safety net: if no `visibilitychange` has come
-//     VISIBILITY_NET_MS after such an event, look anyway.
+//     VISIBILITY_NET_MS after such an event, look anyway. `onNet` is told
+//     each time the net was needed (the wake timing readout shows it).
 
 export const MIN_GAP_MS = 1000
 export const FRESH_OPEN_MS = 1000
@@ -106,6 +107,7 @@ export function installReconnectNow({
   visibilityNetMs = VISIBILITY_NET_MS,
   WebSocketClass = typeof WebSocket === "undefined" ? null : WebSocket,
   defer = (fn, ms) => setTimeout(fn, ms),
+  onNet = () => {},
 } = {}) {
   let lastAttempt = -Infinity
   let openStartedAt = -Infinity
@@ -226,6 +228,12 @@ export function installReconnectNow({
       netQueued = true
       defer(() => {
         netQueued = false
+        // Needed only if the wake is still waiting for its visibilitychange.
+        if (wake && !notedVisible && !hidden()) {
+          try {
+            onNet()
+          } catch (_e) {}
+        }
         look()
       }, visibilityNetMs)
       return

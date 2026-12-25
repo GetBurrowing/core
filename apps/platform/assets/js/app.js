@@ -340,6 +340,8 @@ window.wakeTiming = installWakeTiming({socket: () => liveSocket.getSocket()})
 installReconnectNow({
   socket: () => liveSocket.getSocket(),
   isHeld: () => reloadGuard.pending() && uploadManager.isBusy(),
+  // For the wake timing readout only (null unless its debug flag is on).
+  onNet: () => window.wakeTiming && window.wakeTiming.recorder.netFired(),
 })
 
 // #connection-status is phx-update="ignore", but LiveView still merges data-*

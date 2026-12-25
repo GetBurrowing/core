@@ -423,7 +423,7 @@ describe("reconnect_now", () => {
     })
 
     describe("installed while the page is hidden (a page loaded in the background): the note starts as hidden", () => {
-      let bgWin, bgDoc, bgSocket, bgQueued
+      let bgWin, bgDoc, bgSocket, bgQueued, nets
       const run = () => {
         while (bgQueued.length) bgQueued.shift().fn()
       }
@@ -433,6 +433,7 @@ describe("reconnect_now", () => {
         bgDoc.visibilityState = "hidden"
         bgSocket = fakeSocket(clock)
         bgQueued = []
+        nets = 0
         installReconnectNow({
           socket: () => bgSocket,
           win: bgWin,
@@ -440,6 +441,7 @@ describe("reconnect_now", () => {
           now: () => clock.t,
           WebSocketClass: FakeWebSocket,
           defer: (fn, ms) => bgQueued.push({fn, ms}),
+          onNet: () => (nets += 1),
         })
         bgDoc.visibilityState = "visible" // reported visible; no visibilitychange received yet
       })
@@ -456,14 +458,17 @@ describe("reconnect_now", () => {
         expect(bgSocket.connects).toBe(1)
         run() // the safety net, later: nothing left to do
         expect(bgSocket.connects).toBe(1)
+        expect(nets).toBe(0) // the visibilitychange came: the net was not needed
       })
 
       it("no visibilitychange comes: the safety net looks after VISIBILITY_NET_MS", () => {
         bgWin.fire("online")
         expect(bgSocket.connects).toBe(0)
+        expect(nets).toBe(0)
         clock.t += VISIBILITY_NET_MS
         run()
         expect(bgSocket.connects).toBe(1)
+        expect(nets).toBe(1) // reported to the hook, once
       })
     })
 
