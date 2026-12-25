@@ -72,8 +72,9 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
       `Platform.Hosting.CutAnswerLimit` ends such a turn (task 01a29e24). The
       relay then gives that call the verdict `ended/1` and posts this same line
       itself. Whichever of the two comes first, a message has one line;
-    * an agent that first posts "On it" and then runs out of room has replied,
-      by the one rule for ANSWERED (`Platform.Chat.ReplyFailure`): no line;
+    * an agent whose last act was a post, also a short "On it", and that then runs
+      out of room has replied: no line. After a tool that followed the post, it
+      has not, and the line is this one (`ReplyFailure.UnfinishedTurn`);
     * when a turn gives up while a background sub-agent still runs, Claude Code
       wakes up when that one ends, and may answer after the line;
     * when compaction loses the tag, the message is left to the watchdog;
@@ -99,7 +100,8 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
   and only those that carry a message somebody ADDRESSED to the agent and that
   still waits (`Dedupe.waiting/3`). A failed call whose messages were all
   answered meanwhile is the agent's own work: it keeps every retry and tells
-  nobody. A call that a refusal ended (`ended/1`) is not a failure: the refusal
+  nobody. A message whose answer was only begun still waits
+  (`ReplyFailure.UnfinishedTurn`). A call that a refusal ended (`ended/1`) is not a failure: the refusal
   posts its own line.
 
   CODEX IS NOT TRACKED. burrow-cli (0.33.0) posts one line itself, as the agent,
@@ -125,7 +127,7 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
   @call_timeout_ms 1_000
 
   @typedoc "One tracked call: whose, which, and the messages it carries."
-  @opaque call :: {agent_id :: binary(), reference(), message_ids :: [binary()]}
+  @opaque call :: {agent_id :: binary(), reference(), ReplyFailure.said()}
   @type class :: :stop | :retry | :broken | :decide | :cut_off
 
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -145,13 +147,14 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
   """
   @spec started(binary(), [binary()]) :: call() | nil
   def started(agent_id, message_ids) when is_binary(agent_id) and is_list(message_ids) do
-    addressed =
-      for %{message_id: id, reason: reason} <- Dedupe.waiting(agent_id, message_ids),
+    said =
+      for %{message_id: id, reason: reason} = record <- Dedupe.waiting(agent_id, message_ids),
           ReplyFailure.addressed_reason?(reason),
-          do: id
+          into: %{},
+          do: {id, Map.take(record, [:owed_since, :after_last_post?])}
 
-    if addressed != [] do
-      call = {agent_id, make_ref(), addressed}
+    if said != %{} do
+      call = {agent_id, make_ref(), said}
       _ = request({:started, call, message_ids, self()})
       call
     end
@@ -164,7 +167,7 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
   @spec succeeded(call() | nil) :: :ok
   def succeeded(nil), do: :ok
 
-  def succeeded({_agent_id, ref, _ids}) do
+  def succeeded({_agent_id, ref, _said}) do
     _ = request({:succeeded, ref})
     :ok
   end
@@ -173,7 +176,7 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
   @spec ended(call() | nil) :: :ok
   def ended(nil), do: :ok
 
-  def ended({_agent_id, ref, _ids}) do
+  def ended({_agent_id, ref, _said}) do
     _ = request({:ended, ref})
     :ok
   end
@@ -185,8 +188,12 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
   @spec failed(call() | nil, class(), ReplyFailure.cause(), map()) :: :give_up | :wait
   def failed(nil, _class, _cause, _details), do: :wait
 
-  def failed({agent_id, ref, ids} = call, class, cause, details) do
-    with [_ | _] = waiting <- ReplyFailure.still_waiting_ids(agent_id, ids),
+  def failed({agent_id, ref, said} = call, class, cause, details) do
+    ids = Map.keys(said)
+    # A cut answer's new turn may have written over what this request said.
+    said = if class == :cut_off, do: said, else: %{}
+
+    with [_ | _] = waiting <- ReplyFailure.still_waiting_ids(agent_id, ids, said),
          {:give_up, due} <- request({:failed, ref, class, {cause, details}, waiting}) do
       told = ReplyFailure.notify_failed_call(agent_id, cause, details, due)
 
@@ -197,9 +204,20 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
 
       :give_up
     else
-      # Everybody has an answer: the agent's own work.
+      # Everybody has an answer: the agent's own work. If it ends right after a
+      # post, that is logged once no further try comes.
       [] ->
-        if class == :cut_off, do: succeeded(call), else: ended(call)
+        cond do
+          ReplyFailure.after_last_post?(agent_id, ids, said) ->
+            request({:watch, ref, class, {cause, details}})
+
+          class == :cut_off ->
+            succeeded(call)
+
+          true ->
+            ended(call)
+        end
+
         :wait
 
       _wait ->
@@ -223,21 +241,25 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
 
   # ── Server ────────────────────────────────────────────────────────────
 
-  # calls:    ref => %{agent_id, ids, carried, n, monitor}, the calls in
-  #           progress. `ids` wait, `carried` are all the request had, `n` orders
+  # calls:    ref => %{agent_id, ids, said, carried, n, monitor}, the calls in
+  #           progress. `ids` wait, `said` is what the request said of each,
+  #           `carried` are all it had, `n` orders
   # runs:     agent_id => %{since, last}, the failure runs
-  # failures: {agent_id, message_id} => %{why, cut, timer, token}. `cut` is what
-  #           the cut call carried, nil for every other class
+  # failures: {agent_id, message_id} => %{why, cut, timer, token}. `cut` is the
+  #           cut call's `carried` and `said`, nil for every other class
   @empty %{calls: %{}, runs: %{}, failures: %{}}
 
   @impl true
   def init(_opts), do: {:ok, @empty}
 
   @impl true
-  def handle_call({:started, {agent_id, ref, ids}, carried, pid}, _from, state) do
+  def handle_call({:started, {agent_id, ref, said}, carried, pid}, _from, state) do
+    ids = Map.keys(said)
+
     call = %{
       agent_id: agent_id,
       ids: ids,
+      said: said,
       carried: carried,
       n: System.unique_integer([:monotonic]),
       monitor: Process.monitor(pid)
@@ -282,7 +304,7 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
           |> note_failure(agent_id, class)
 
         due = due(class, state, agent_id, waiting)
-        cut = if class == :cut_off, do: call.carried
+        cut = if class == :cut_off, do: Map.take(call, [:carried, :said])
 
         state =
           state
@@ -294,6 +316,20 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
         state = if next, do: tell_cut(state, next, waiting), else: state
 
         {:reply, if(due == [], do: :wait, else: {:give_up, due}), state}
+    end
+  end
+
+  # No line can come of it, so it is no part of the failure run either. A cut
+  # answer did come: it ends that run.
+  def handle_call({:watch, ref, class, why}, _from, state) do
+    case pop_call(state, ref) do
+      {nil, state} ->
+        {:reply, :ok, state}
+
+      {call, state} ->
+        state = if class == :cut_off, do: note_failure(state, call.agent_id, class), else: state
+        cut = if class == :cut_off, do: Map.take(call, [:carried, :said])
+        {:reply, :ok, remember(state, call.agent_id, call.ids, why, wait_ms(class), cut)}
     end
   end
 
@@ -333,8 +369,8 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
   # Only the timer that is still set: one cancelled too late has another token.
   def handle_info({:quiet, {agent_id, id} = key, token}, state) do
     case state.failures[key] do
-      %{token: ^token, why: {cause, details}} ->
-        post(agent_id, id, cause, details)
+      %{token: ^token, why: why, cut: cut} ->
+        post(agent_id, id, why, cut)
         {:noreply, forget(state, agent_id, [id])}
 
       _ ->
@@ -365,20 +401,23 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
   defp tell_cut(state, %{agent_id: agent_id, carried: carried}, ids) do
     over =
       for id <- ids,
-          %{cut: [_ | _] = cut, why: {cause, details}} <- [state.failures[{agent_id, id}]],
-          carried -- cut != [] do
-        post(agent_id, id, cause, details)
+          %{cut: %{} = cut, why: why} <- [state.failures[{agent_id, id}]],
+          carried -- cut.carried != [] do
+        post(agent_id, id, why, cut)
         id
       end
 
     forget(state, agent_id, over)
   end
 
-  # The DB work never runs in this server.
-  defp post(agent_id, id, cause, details) do
+  # The DB work never runs in this server. A cut turn goes by what its own request
+  # said: the new turn's request says nothing more of a turn that is over.
+  defp post(agent_id, id, {cause, details}, cut) do
+    said = if cut, do: cut.said, else: %{}
+
     Task.Supervisor.start_child(Platform.TaskSupervisor, fn ->
       try do
-        ReplyFailure.notify_failed_call(agent_id, cause, details, [id])
+        ReplyFailure.notify_failed_call(agent_id, cause, details, [id], said)
       rescue
         # A test's sandbox owner can be gone by the time a timer fires.
         DBConnection.OwnershipError -> :ok
