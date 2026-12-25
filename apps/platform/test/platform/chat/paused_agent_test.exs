@@ -341,6 +341,43 @@ defmodule Platform.Chat.PausedAgentTest do
     end
   end
 
+  test "nor is one whose answer was still on its way when the pause began", %{owner: owner} do
+    for engine <- engines(owner) do
+      guard!()
+      chat = chat!(engine)
+      message = write!(chat, "quick one")
+      given(engine)
+      trip!(engine)
+      refused!(engine, channel_tag(message))
+      post!(chat.space, chat.seat, "done")
+
+      move_clock!(10 * 60)
+      AgentPause.sweep()
+      assert [%{signal: %{prompt: prompt}}] = given(engine)
+      refute prompt =~ message.id
+    end
+  end
+
+  test "who waited for a cut-short turn is told when it fails afterwards", %{owner: owner} do
+    for engine <- engines(owner) do
+      guard!()
+      chat = chat!(engine)
+      message = write!(chat, "the big job")
+      trip!(engine)
+      refused!(engine, channel_tag(message))
+      move_clock!(10 * 60)
+      AgentPause.sweep()
+
+      Req.Test.stub(PlatformWeb.AgentLlmRelayController, fn conn ->
+        conn |> Plug.Conn.put_status(402) |> Req.Test.json(%{error: %{code: "out_of_credits"}})
+      end)
+
+      call(engine, channel_tag(message))
+      assert List.last(lines(chat.space)) =~ "credits left"
+      assert told(chat.space) == [message.id]
+    end
+  end
+
   test "the no-reply watchdog says nothing during a pause", %{owner: owner} do
     [engine | _] = engines(owner)
     chat = chat!(engine)
@@ -381,6 +418,24 @@ defmodule Platform.Chat.PausedAgentTest do
 
     :ok = AgentResponder.respond(signal)
     assert length(lines(chat.space)) == 2
+  end
+
+  test "the turn is about the last message in the conversation, not an older one", %{
+    owner: owner
+  } do
+    for engine <- engines(owner) do
+      guard!()
+      [older, current] = [chat!(engine), chat!(engine)]
+      tag = fn chat -> ~s(<channel space_id="#{chat.space.id}" task_id="t">do it</channel>) end
+      trip!(engine)
+      refused!(engine, tag.(older) <> tag.(current))
+      assert lines(older.space) == []
+      assert lines(current.space) == [line(engine, 10)]
+      move_clock!(10 * 60)
+      AgentPause.sweep()
+      assert [%{signal: signal}] = given(engine)
+      assert signal.metadata.space_id == current.space.id
+    end
   end
 
   test "a space the agent isn't in is neither told nor gone back to", %{owner: owner} do
