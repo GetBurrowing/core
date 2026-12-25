@@ -68,12 +68,13 @@ defmodule PlatformWeb.ChatLiveMountQueryBudgetTest do
   @render_stop [:phoenix, :live_view, :render, :stop]
   @span {__MODULE__, :span}
 
-  # Measured on this branch (task 01a2abe6 stage 5) with the fixture below,
-  # the same for the person in 10 and the person in 500 spaces. Lower them
-  # when a change removes queries; a change that needs to raise one says in
-  # its comment here which query it added and why it is not per space.
-  @not_connected_queries 0
-  @connected_queries 0
+  # Measured on this branch (task 01a2abe6 stage 5, head 6d80e75ed) with the
+  # fixture below: 180 and 177 for the person in 10 spaces and the same for
+  # the person in 500. Lower them when a change removes queries; a change
+  # that has to raise one says here which query it added and why that query
+  # does not run once per space, per row or per inbox item.
+  @not_connected_queries 180
+  @connected_queries 177
 
   @few 10
   @many 500
