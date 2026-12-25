@@ -29,6 +29,9 @@ defmodule PlatformWeb.Components.Sidebar do
   that relation. Experiments is not a row: it is under Settings > Admin,
   and Settings is the current row on it.
 
+  Beside the "More" label sits "Customize", a link to the screen where the
+  person arranges all of this (`PlatformWeb.SettingsLive.Navigation`).
+
   The current row is `IconRail.more_sheet_current_key/2` over every row, so
   the longest-prefix rule decides (`/control/usage` is Settings, not
   Agents), and Settings is current on `IconRail.settings_paths/0`.
@@ -192,14 +195,29 @@ defmodule PlatformWeb.Components.Sidebar do
           />
         </div>
 
-        <%!-- The divider between the four and the rest is this label's top
-             border. --%>
+        <%!-- The divider between the four and the rest is this line's top
+             border. "Customize" opens the screen where the person arranges
+             their own navigation (`SettingsLive.Navigation`); it is there
+             even when nothing is left for More. --%>
         <div
-          :if={@more != [] && !@gaming}
-          class="mt-2 border-t border-edge px-2 pt-3 pb-1 text-xs font-[650] uppercase tracking-[.08em] text-subtle"
-          data-role="sidebar-more-label"
+          :if={!@gaming}
+          class="mt-2 flex shrink-0 items-center border-t border-edge px-2 pt-3 pb-1 text-xs text-subtle"
+          data-role="sidebar-more-head"
         >
-          More
+          <span
+            :if={@more != []}
+            class="font-[650] uppercase tracking-[.08em]"
+            data-role="sidebar-more-label"
+          >
+            More
+          </span>
+          <.link
+            navigate={PlatformWeb.SettingsLive.Navigation.path()}
+            class="ml-auto rounded-box px-1 lg:hover:text-base-content focus-visible-ring"
+            data-role="sidebar-customize"
+          >
+            Customize
+          </.link>
         </div>
 
         <.nav_row

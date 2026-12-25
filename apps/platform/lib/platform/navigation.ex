@@ -46,9 +46,14 @@ defmodule Platform.Navigation do
   `put/2` and `change/3` write the `"nav"` key alone, with the person's row
   locked (`Platform.Accounts.update_nav_preference/2`), so two writes at the
   same moment are applied one after the other and neither is lost. A change
-  (`{:move, ...}`, `{:hide, key}`, `{:show, key}`) is applied to the value
-  STORED at that moment, not to what an open page happens to show: two
-  windows that each move one item both keep their move.
+  (`{:move, ...}`, `{:hide, key}`, `{:show, key}`, `{:restore, key}`) is
+  applied to the value STORED at that moment, not to what an open page
+  happens to show: two windows that each move one item both keep their move.
+
+  After a write the person's other open pages are told
+  (`{:navigation_changed, user_id}` on their own `Platform.Access.Live`
+  topic, the one every shell already listens on), and each re-reads the
+  person's record, so the phone and the computer redraw without a reload.
 
   A whole-map write of `users.preferences` elsewhere
   (`Platform.Accounts.update_user_preference/3`, which reads the map and
@@ -97,6 +102,7 @@ defmodule Platform.Navigation do
           {:move, key :: term(), {:before, term()} | :last}
           | {:hide, term()}
           | {:show, term()}
+          | {:restore, term()}
           | :reset
 
   @doc "The `users.preferences` key the navigation order is stored under."
@@ -207,7 +213,7 @@ defmodule Platform.Navigation do
   @spec put(binary(), term()) :: {:ok, User.t()} | {:error, :invalid | :not_found}
   def put(user_id, value) do
     with {:ok, nav} <- validate(value) do
-      Accounts.update_nav_preference(user_id, fn _stored -> {:ok, nav} end)
+      user_id |> Accounts.update_nav_preference(fn _stored -> {:ok, nav} end) |> announce()
     end
   end
 
@@ -222,6 +228,7 @@ defmodule Platform.Navigation do
     * `{:move, key, {:before, other_key}}` or `{:move, key, :last}`
     * `{:hide, key}` — the item leaves every navigation list
     * `{:show, key}` — undo a hide; turns a default-off item on
+    * `{:restore, key}` — undo a hide and put the item at the end
     * `:reset` — back to the default; clears everything stored
 
   A stored key with no visible destination is kept where it was (after the
@@ -234,9 +241,23 @@ defmodule Platform.Navigation do
   @spec change(binary(), [map()], change()) ::
           {:ok, User.t()} | {:error, :invalid | :not_found}
   def change(user_id, visible, change) when is_list(visible) do
-    Accounts.update_nav_preference(user_id, fn stored ->
-      apply_change(visible, stored, change)
-    end)
+    user_id
+    |> Accounts.update_nav_preference(fn stored -> apply_change(visible, stored, change) end)
+    |> announce()
+  end
+
+  @doc """
+  Tell a person's open pages that their stored navigation changed. `put/2`
+  and `change/3` call this after a successful write; the shell's clause for
+  the message re-reads the person's record.
+  """
+  @spec broadcast_changed(binary()) :: :ok
+  def broadcast_changed(user_id) when is_binary(user_id) do
+    Phoenix.PubSub.broadcast(
+      Platform.PubSub,
+      Platform.Access.Live.topic(user_id),
+      {:navigation_changed, user_id}
+    )
   end
 
   @doc """
@@ -284,11 +305,24 @@ defmodule Platform.Navigation do
     end
   end
 
+  def apply_change(visible, stored, {:restore, key}) do
+    with {:ok, nav} <- apply_change(visible, stored, {:show, key}) do
+      apply_change(visible, nav, {:move, key, :last})
+    end
+  end
+
   def apply_change(_visible, _stored, _change), do: {:error, :invalid}
 
   # ── internals ────────────────────────────────────────────────────────────
 
   defp empty, do: %{"order" => [], "hidden" => [], "shown" => []}
+
+  defp announce({:ok, %User{id: user_id}} = saved) do
+    broadcast_changed(user_id)
+    saved
+  end
+
+  defp announce(other), do: other
 
   defp add(list, name), do: if(name in list, do: list, else: list ++ [name])
 

@@ -27,7 +27,13 @@ defmodule PlatformWeb.Components.MoreSheet do
   rendered here, first, as a `data-native-fallback` row. app.css hides
   those rows everywhere except under
   `html[data-native-tab-bar]:not([data-native-tab-catalog~="2"])`; an app
-  build that can draw any key sets that attribute and they stay hidden. There is no Canvases row: the Files
+  build that can draw any key sets that attribute and they stay hidden.
+
+  The list ends with "Customize", on the sheet and on the page: a link to
+  the screen where the person arranges their own navigation
+  (`PlatformWeb.SettingsLive.Navigation`). It is not a destination. The
+  game dock's list has no such row.
+  There is no Canvases row: the Files
   browser's Canvases filter lists them. A module the actor
   may not open, or one switched off (Email with Mail off), is absent and
   leaves no gap. Every row is one component, built-in or extension:
@@ -226,17 +232,7 @@ defmodule PlatformWeb.Components.MoreSheet do
         <span class={["min-w-0", @label_class]}>{dest.label}</span>
       </.link>
       <%= for {dest, index} <- Enum.with_index(@rows) do %>
-        <%!-- The scroll cue sits just before the last row, which covers it
-             once it is in view (app.css `.more-sheet-cue`). The page has
-             none: it is sheet chrome. --%>
-        <div
-          :if={@variant == :sheet and index == @last_index}
-          class="more-sheet-cue flex items-end justify-center bg-gradient-to-t from-base-100 pb-1 text-subtle"
-          data-role="more-sheet-cue"
-          aria-hidden="true"
-        >
-          <.icon name="hero-chevron-down" class="size-4" />
-        </div>
+        <.more_cue :if={@variant == :sheet and not @customize? and index == @last_index} />
         <.link
           navigate={dest.path}
           class={[
@@ -271,7 +267,37 @@ defmodule PlatformWeb.Components.MoreSheet do
           />
         </.link>
       <% end %>
+      <%!-- The last row: the way to the screen where the person arranges
+           their own navigation (`SettingsLive.Navigation`). It is not a
+           destination, so it carries no `data-destination`. The game dock's
+           list has none and ends with its last destination, as before. --%>
+      <.more_cue :if={@variant == :sheet and @customize?} />
+      <.link
+        :if={@customize?}
+        navigate={PlatformWeb.SettingsLive.Navigation.path()}
+        class="more-sheet-row focus-visible-ring text-subtle"
+        data-role="more-customize"
+        data-nav-label="Customize"
+      >
+        <.icon name="hero-adjustments-horizontal" class="more-sheet-icon size-5" />
+        <span class={["min-w-0", @label_class]}>Customize</span>
+      </.link>
     </nav>
+    """
+  end
+
+  # The scroll cue sits just before the list's last row, which covers it
+  # once it is in view (app.css `.more-sheet-cue`). The page has none: it is
+  # sheet chrome.
+  defp more_cue(assigns) do
+    ~H"""
+    <div
+      class="more-sheet-cue flex items-end justify-center bg-gradient-to-t from-base-100 pb-1 text-subtle"
+      data-role="more-sheet-cue"
+      aria-hidden="true"
+    >
+      <.icon name="hero-chevron-down" class="size-4" />
+    </div>
     """
   end
 
@@ -339,6 +365,7 @@ defmodule PlatformWeb.Components.MoreSheet do
       inbox_count: assigns[:inbox_unread_count] || 0,
       child_keys: IconRail.child_keys(rows),
       last_index: length(rows) - 1,
+      customize?: assigns[:gaming] != true,
       current_key:
         IconRail.more_sheet_current_key(rows, IconRail.nav_path(assigns[:current_path])),
       name: display_name(assigns[:current_user], assigns[:user]),

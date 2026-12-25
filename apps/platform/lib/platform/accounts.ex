@@ -944,7 +944,9 @@ defmodule Platform.Accounts do
 
   `fun` receives the value stored at this moment (nil when none) and
   returns `{:ok, map}` to store or `{:error, reason}` to store nothing. The
-  row is locked for the read and the write, so two calls at the same moment
+  row is locked for the read and the write (`FOR NO KEY UPDATE`: the lock an
+  ordinary update takes, so a new row that references this person, a
+  message for example, is not held up), so two calls at the same moment
   run one after the other and the second sees the first's result. Only the
   one key is written (`jsonb_set`), never the whole map, so a sibling key
   written by another session survives.
@@ -963,7 +965,7 @@ defmodule Platform.Accounts do
           Repo.one(
             from(u in User,
               where: u.id == ^user_id,
-              lock: "FOR UPDATE",
+              lock: "FOR NO KEY UPDATE",
               select: {u.id, fragment("?->'nav'", u.preferences)}
             )
           )

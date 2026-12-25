@@ -298,8 +298,9 @@ defmodule PlatformWeb.Components.MoreSheetTest do
 
       links = html |> doc() |> LazyHTML.query("[data-phx-link]")
       # Positive control: the query sees every row, the one fallback copy of
-      # a bar item (Tasks, task 01a2522a stage 3) and the Settings link.
-      assert Enum.count(links) == length(row_keys(html)) + 2
+      # a bar item (Tasks, task 01a2522a stage 3), the Customize row (stage
+      # 4) and the Settings link.
+      assert Enum.count(links) == length(row_keys(html)) + 3
 
       bare =
         for link <- Enum.to_list(links),
@@ -501,13 +502,38 @@ defmodule PlatformWeb.Components.MoreSheetTest do
       assert Enum.count(cue) == 1
       assert LazyHTML.attribute(cue, "aria-hidden") == ["true"]
 
-      # Its next sibling is the last row, the one that covers it at the end.
+      # Its next sibling is the last row, the one that covers it at the end:
+      # "Customize" since task 01a2522a stage 4, directly after Changelog.
+      last =
+        html
+        |> doc()
+        |> LazyHTML.query(
+          ~s(.more-sheet-list > [data-role="more-sheet-cue"] + .more-sheet-row:last-child)
+        )
+
+      assert LazyHTML.attribute(last, "data-role") == ["more-customize"]
+      assert LazyHTML.attribute(last, "href") == ["/settings?sheet=navigation"]
+
       assert html
+             |> doc()
+             |> LazyHTML.query(
+               ~s(.more-sheet-list > .more-sheet-row[data-destination="changelog"] + [data-role="more-sheet-cue"])
+             )
+             |> Enum.count() == 1
+
+      # The game dock's list has no Customize row: its cue stays before its
+      # last destination.
+      gaming = render_component(&more_sheet/1, %{open: true, root_user: true, gaming: true})
+
+      assert gaming
              |> doc()
              |> LazyHTML.query(
                ~s(.more-sheet-list > [data-role="more-sheet-cue"] + .more-sheet-row:last-child)
              )
              |> LazyHTML.attribute("data-destination") == ["changelog"]
+
+      assert gaming |> doc() |> LazyHTML.query(~s([data-role="more-customize"])) |> Enum.count() ==
+               0
 
       # It is not a row: the row list is unchanged by it.
       refute "more-sheet-cue" in row_keys(html)
@@ -710,7 +736,7 @@ defmodule PlatformWeb.Components.MoreSheetTest.Legacy do
           <%!-- The scroll cue sits just before the last row, which covers it
                once it is in view (app.css `.more-sheet-cue`). --%>
           <div
-            :if={index == @last_index}
+            :if={@gaming and index == @last_index}
             class="more-sheet-cue flex items-end justify-center bg-gradient-to-t from-base-100 pb-1 text-subtle"
             data-role="more-sheet-cue"
             aria-hidden="true"
@@ -748,6 +774,27 @@ defmodule PlatformWeb.Components.MoreSheetTest.Legacy do
             />
           </.link>
         <% end %>
+        <%!-- Task 01a2522a stage 4, pinned by hand: outside the game dock
+             the list ends with the Customize row, and the cue sits before
+             it. --%>
+        <div
+          :if={!@gaming}
+          class="more-sheet-cue flex items-end justify-center bg-gradient-to-t from-base-100 pb-1 text-subtle"
+          data-role="more-sheet-cue"
+          aria-hidden="true"
+        >
+          <.icon name="hero-chevron-down" class="size-4" />
+        </div>
+        <.link
+          :if={!@gaming}
+          navigate="/settings?sheet=navigation"
+          class="more-sheet-row focus-visible-ring text-subtle"
+          data-role="more-customize"
+          data-nav-label="Customize"
+        >
+          <.icon name="hero-adjustments-horizontal" class="more-sheet-icon size-5" />
+          <span class="min-w-0 truncate">Customize</span>
+        </.link>
       </nav>
 
       <:actions>

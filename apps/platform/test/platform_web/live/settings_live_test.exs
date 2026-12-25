@@ -11,6 +11,7 @@ defmodule PlatformWeb.SettingsLiveTest do
   use PlatformWeb.ConnCase, async: false
 
   import Ecto.Query
+  import Phoenix.Component, only: [sigil_H: 2]
   import Phoenix.LiveViewTest
   import Platform.MaskAssertions
   import Platform.TenancyFixtures
@@ -137,6 +138,24 @@ defmodule PlatformWeb.SettingsLiveTest do
   end
 
   defp open_admin(view), do: view |> element("[data-role=settings-admin]") |> render_click()
+
+  # The admin pages Settings offers a person, however it offers them: the
+  # sheet's rows behind "Admin", or the one page named directly (task
+  # 01a2522a stage 4: with exactly one visible page there is no "Admin").
+  defp offered_admin_labels(view) do
+    cond do
+      has_element?(view, "[data-role=settings-admin]") ->
+        view |> open_admin() |> admin_labels()
+
+      has_element?(view, "[data-role=settings-admin-page]") ->
+        [view |> element("[data-role=settings-admin-page]") |> render() |> text_of()]
+
+      true ->
+        []
+    end
+  end
+
+  defp text_of(html), do: html |> LazyHTML.from_fragment() |> LazyHTML.text() |> String.trim()
 
   describe "layout" do
     test "#settings is on base-200 with one h1 'Settings', a back button and an xl avatar" do
@@ -568,10 +587,7 @@ defmodule PlatformWeb.SettingsLiveTest do
           {:ok, view, html} = settings(user)
           usage? = "settings-usage" in roles(html)
 
-          labels =
-            if has_element?(view, "[data-role=settings-admin]"),
-              do: view |> open_admin() |> admin_labels(),
-              else: []
+          labels = offered_admin_labels(view)
 
           for {label, path} <- checked do
             shown? = if label == "Usage", do: usage?, else: label in labels
@@ -629,10 +645,10 @@ defmodule PlatformWeb.SettingsLiveTest do
       {:ok, view, _html} = live(authed(root), "/settings")
       assert "Users" in (view |> open_admin() |> admin_labels())
 
-      # A member's Admin sheet holds only the page a member may read.
+      # A member is offered only the page a member may read.
       member = member!()
       {:ok, mview, _} = live(authed(member), "/settings")
-      assert mview |> open_admin() |> admin_labels() == ["Experiments"]
+      assert offered_admin_labels(mview) == ["Experiments"]
     end
 
     test "Themes is a desktop-only admin row for a root admin and absent for a member" do
@@ -670,35 +686,94 @@ defmodule PlatformWeb.SettingsLiveTest do
       assert SettingsLive.visible_admin_rows(scope(member)) == []
       {:ok, _view, html} = live(authed(member), "/settings")
       refute "settings-admin" in roles(html)
+      refute "settings-admin-page" in roles(html)
       refute mounts?(member, "/admin/orgs")
     end
 
-    # Task 01a2522a stage 2: Experiments left the navigation lists for this
-    # sheet. The page is member-readable, so the row follows the page's own
-    # gate, never an admin check.
+    # Task 01a2522a stage 2: Experiments left the navigation lists for
+    # Settings. The page is member-readable, so the row follows the page's
+    # own gate, never an admin check. Stage 4: what the entry is called
+    # follows the NUMBER of pages the person may open there. A member has
+    # exactly one, so Settings names it and opens it directly.
     test "a member who may read experiments finds the row in Settings" do
       member = member!()
       refute Tenancy.root_admin?(Accounts.get_user(member.id))
       assert ModuleGate.mounts?(scope(member), PlatformWeb.ExperimentsLive)
+      assert [%{label: "Experiments"}] = SettingsLive.visible_admin_rows(scope(member))
 
       {:ok, view, html} = live(authed(member), "/settings")
-      assert "settings-admin" in roles(html)
-
-      sheet = open_admin(view)
-      assert admin_labels(sheet) == ["Experiments"]
-
-      assert sheet
-             |> query(
-               ~s(#settings-admin-sheet [data-role=settings-admin-row][href="/control/experiments"])
-             )
-             |> Enum.count() == 1
+      assert "settings-admin-page" in roles(html)
+      assert offered_admin_labels(view) == ["Experiments"]
 
       # The row leads somewhere: following it mounts the page.
       assert {:ok, _experiments, _} =
                view
-               |> element(~s([data-role=settings-admin-row][data-path="/control/experiments"]))
+               |> element(~s([data-role=settings-admin-page][data-path="/control/experiments"]))
                |> render_click()
                |> follow_redirect(authed(member), "/control/experiments")
+    end
+
+    test ~s(a member sees "Experiments" and no "Admin") do
+      {:ok, view, html} = live(authed(member!()), "/settings")
+
+      assert view |> element("[data-role=settings-admin-page]") |> render() |> text_of() ==
+               "Experiments"
+
+      assert html
+             |> query(~s(a[data-role=settings-admin-page][href="/control/experiments"]))
+             |> Enum.count() == 1
+
+      # No "Admin" entry, and nothing on the page's rows reads "Admin".
+      refute "settings-admin" in roles(html)
+      refute has_element?(view, "#settings button", "Admin")
+    end
+
+    test ~s(an admin sees "Admin") do
+      root = root!()
+      assert length(SettingsLive.visible_admin_rows(scope(root))) >= 2
+
+      {:ok, view, html} = live(authed(root), "/settings")
+      assert "settings-admin" in roles(html)
+      refute "settings-admin-page" in roles(html)
+      assert view |> element("[data-role=settings-admin]") |> render() =~ "Admin"
+      # The sheet, as before, with Experiments among its rows.
+      assert "Experiments" in (view |> open_admin() |> admin_labels())
+    end
+
+    test "a member without that permission sees neither" do
+      member = without_experiments!()
+      assert SettingsLive.visible_admin_rows(scope(member)) == []
+
+      {:ok, view, html} = live(authed(member), "/settings")
+      refute "settings-admin" in roles(html)
+      refute "settings-admin-page" in roles(html)
+      refute html =~ ~s(href="/control/experiments")
+      refute has_element?(view, "#settings button", "Admin")
+    end
+
+    test "the entry is decided by the number of visible rows, not by who the person is" do
+      one = [%{label: "Experiments", path: "/control/experiments"}]
+      two = one ++ [%{label: "Orgs", path: "/admin/orgs"}]
+
+      render = fn rows ->
+        assigns = %{rows: rows}
+
+        Phoenix.LiveViewTest.rendered_to_string(~H"""
+        <PlatformWeb.SettingsLive.AdminEntry.row
+          rows={@rows}
+          summary="s"
+          class="c"
+          value_class="v"
+        />
+        """)
+      end
+
+      assert render.([]) |> String.trim() == ""
+      assert render.(one) =~ ~s(data-role="settings-admin-page")
+      refute render.(one) =~ "Admin"
+      assert render.(two) =~ ~s(data-role="settings-admin")
+      refute render.(two) =~ ~s(data-role="settings-admin-page")
+      assert render.(two) =~ "Admin"
     end
 
     test "a person without experiments.read sees no Experiments row" do
