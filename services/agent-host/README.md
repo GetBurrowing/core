@@ -137,7 +137,7 @@ them to every local user, and the host does it only while an
 Codex describes to itself what each model can do. For a model that isn't in its
 built-in list it uses a general description, and then sends every tool with every
 request. The pinned 0.162.0 knows one of the four models Burrow sells. So the image
-carries OpenAI's own entries for all four, less one tool that reaches nobody in Burrow, in
+carries OpenAI's own entries for all four, less the tools whose messages reach nobody in Burrow, in
 `/opt/burrow/agent-host/codex-models/` (`src/codex_models.ts` says from which Codex
 release each is), with OpenAI's Apache 2.0 licence and notice. The build fetches them by
 commit, checks them, and asks the image's own Codex what it sends with them

@@ -7,7 +7,7 @@
  * `codex exec` with the config an agent on credits gets, a made-up key and a
  * stand-in for the model service on 127.0.0.1; nothing leaves the machine. Fails
  * the build when Codex refuses the file, when tools aren't loaded on demand, when a
- * tool is back that can't work here, or when another effort is sent.
+ * tool is there that can't work here, or when another effort is sent.
  */
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -64,7 +64,7 @@ for (const model of Object.keys(MODELS)) {
   const { names, onDemand } = offered(seen);
   const effort = (seen as Request).reasoning?.effort;
   if (!onDemand) bad.push(`${model}: tools are not loaded on demand`);
-  for (const tool of [WITHOUT, "web", "web__run", "web_search"]) if (names.includes(tool)) bad.push(`${model}: offers ${tool}`);
+  for (const tool of [...WITHOUT, "web", "web__run", "web_search"]) if (names.includes(tool)) bad.push(`${model}: offers ${tool}`);
   if (effort !== EFFORT) bad.push(`${model}: sends effort ${effort}`);
   console.error(`check-codex-models: ${model}: effort ${effort}; ${names.join(" ")}`);
 }

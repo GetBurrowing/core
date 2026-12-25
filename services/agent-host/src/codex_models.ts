@@ -8,8 +8,8 @@
  * 0.162.0 knows GPT-6 Luna, and not Sol, Terra and Astra below.
  *
  * THE FIX. The image carries a list with OpenAI's OWN entries for our models,
- * taken from Codex's source ({@link SOURCES}) and unchanged but for one tool
- * ({@link WITHOUT}), and an agent on
+ * taken from Codex's source ({@link SOURCES}) and unchanged but for three
+ * names of tools ({@link WITHOUT}), and an agent on
  * credits gets `model_catalog_json`, a documented key, in its `config.toml`.
  * It is never a `[model_providers.openai]` entry and never a retry key.
  *
@@ -50,7 +50,7 @@ export const SOURCES = {
 const LICENSE_SHA = "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc";
 const NOTICE_SHA = "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915";
 /** The list the build must arrive at. */
-const MODELS_FILE_SHA = "e4a0f6ab426246cb8a092b8a14c74d3f14dadf70278e9c84b829fe8b43029255";
+const MODELS_FILE_SHA = "e9e6471fe8ed867706f10336bb565086c27fb3f0c66648f672cf99dfb261075e";
 
 /**
  * Every GPT model on sale on credits, and the Codex release its entry is from.
@@ -102,12 +102,16 @@ export function modelsFileProblem(model: string, path: string = MODELS_FILE): st
 }
 
 /**
- * The one thing taken out of the entries: Codex's own tool for a message to its
- * user, which Sol and Astra have. It names no chat, so such a message reaches
- * nobody in Burrow while the agent believes it has answered. No setting of 0.162.0
- * switches it off: its feature flag only adds it for models without it.
+ * What is taken out of the entries: Codex's own tools for a message or a question
+ * to its user. They name no chat, so what is sent that way reaches nobody in Burrow
+ * while the agent believes it has spoken. No setting of 0.162.0 switches them off:
+ * the feature flag for the second only adds it for models without it. The third is
+ * an older name, which Luna's and Terra's entries have; Codex offers the first for it.
+ *
+ * `request_user_input` stays. It is not from the entries, and it sends nothing: it
+ * works in Plan mode only, which Burrow never uses, and tells the model so.
  */
-export const WITHOUT = "send_message_to_user_async";
+export const WITHOUT: readonly string[] = ["request_user_input_async", "send_message_to_user_async", "send_user_message_async"];
 
 /** At the end of the lines an owner may also write: this one is Burrow's. */
 const MARK = "# set by Burrow while on credits";
@@ -188,7 +192,7 @@ export function assembleModels(sources: Record<Release, string>): string {
     const entry = (JSON.parse(sources[release]) as { models: { slug: string; experimental_supported_tools?: string[] }[] }).models.find((m) => m.slug === slug);
     if (entry === undefined) throw new Error(`${release} has no ${slug}`);
     const tools = entry.experimental_supported_tools;
-    return tools === undefined ? entry : { ...entry, experimental_supported_tools: tools.filter((t) => t !== WITHOUT) };
+    return tools === undefined ? entry : { ...entry, experimental_supported_tools: tools.filter((t) => !WITHOUT.includes(t)) };
   });
   return JSON.stringify({ models });
 }
@@ -229,7 +233,7 @@ async function build(dir: string): Promise<void> {
   writeFileSync(join(dir, "NOTICE"), notice);
   writeFileSync(
     join(dir, "SOURCE"),
-    `codex-models.json: entries of codex-rs/models-manager/models.json of https://github.com/openai/codex,\nCopyright 2025 OpenAI, Apache License 2.0 (LICENSE, NOTICE).\nCHANGED by Burrow: these entries only, and "${WITHOUT}" is taken out of their\nexperimental_supported_tools. Everything else is as OpenAI published it.\n${from.join("\n")}\n`,
+    `codex-models.json: entries of codex-rs/models-manager/models.json of https://github.com/openai/codex,\nCopyright 2025 OpenAI, Apache License 2.0 (LICENSE, NOTICE).\nCHANGED by Burrow: these entries only, and these names are taken out of their\nexperimental_supported_tools: ${WITHOUT.join(", ")}.\nEverything else is as OpenAI published it.\n${from.join("\n")}\n`,
   );
   console.error(`codex-models: ${Object.keys(MODELS).join(", ")} in ${dir}`);
 }
