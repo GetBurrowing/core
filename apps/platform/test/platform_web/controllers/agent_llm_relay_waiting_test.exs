@@ -1110,6 +1110,8 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     route = claude(owner)
     times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
     {space, message} = first_word!(route)
+    # Owed the rest once, but the turn then ended without another post.
+    turn_call(route, [message], [replied(space), @reads])
     {later_space, later} = waiting_message!(route.agent)
     gateway_answers(own_error(400))
     done = %{role: "assistant", content: [%{type: "text", text: "Done."}]}
