@@ -363,12 +363,22 @@ final class DuoShellController: UITabBarController {
     /// phone's look, because the page reads it (`prefers-color-scheme`) for
     /// "System".
     func setWebStyle(_ style: UIUserInterfaceStyle) {
-        observePhoneStyle()
-        guard style != webStyle else { return }
         webStyle = style
-        // The content first, so the page never sees the shell's look.
+        applyWebStyle()
+    }
+
+    /// Waits for the window: only its scene knows the phone's look, and the
+    /// page must never see the shell's instead.
+    private func applyWebStyle() {
+        guard view.window?.windowScene != nil else { return }
+        observePhoneStyle()
         keepPhoneStyle(in: content)
-        overrideUserInterfaceStyle = style
+        if overrideUserInterfaceStyle != webStyle { overrideUserInterfaceStyle = webStyle }
+    }
+
+    override func viewIsAppearing(_ animated: Bool) {
+        super.viewIsAppearing(animated)
+        applyWebStyle()
     }
 
     private func keepPhoneStyle(in content: UIViewController) {
