@@ -450,6 +450,26 @@ defmodule PlatformWeb.CreditsBuyingTest do
       refute Platform.Hosting.CreditPurchases.offer_buy?(admin.id, false)
     end
 
+    # Mutant: offer_buy? without the payment under way -> red for chat, and for what the
+    # model pickers and the meeting notice ask.
+    test "while a payment is under way nothing offers to buy or add, credits on or off",
+         %{admin: admin} do
+      for on <- [%{}, %{agent_credits: false, token: nil}],
+          payment <- [purchase(:confirming), purchase(:confirming, 60), purchase(:unresolved)] do
+        prepaid!(Map.put(on, :credit_purchase, payment))
+        assert {_said, buttons} = card(open!(admin, "/admin"))
+        assert buttons -- ["Check again"] == []
+        refute refused_row(admin, false) =~ "Add credits"
+        refute Platform.Hosting.CreditPurchases.offer_buy?(admin, false)
+        refute Platform.Hosting.CreditPurchases.offer_buy?(admin.id, false)
+      end
+
+      for state <- [:open, :credited, :failed, :closed] do
+        prepaid!(%{credit_purchase: purchase(state)})
+        assert Platform.Hosting.CreditPurchases.offer_buy?(admin, false), inspect(state)
+      end
+    end
+
     test "an unpaid invoice comes first on the usage page too", %{admin: admin} do
       prepaid!(%{ai_usage_suspended: true})
       assert card(open!(admin, "/control/usage")) == {"", []}

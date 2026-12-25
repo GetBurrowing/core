@@ -979,6 +979,61 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       refute_receive {:cloud, _}, 200
     end
 
+    # Mutants: the old line; the old button; only the first of the states -> red.
+    test "while a payment is under way, the last step offers nothing to buy", %{admin: a} do
+      other = Platform.TenancyFixtures.root_admin!()
+      dont = "We don't know yet if your payment went through. Don't pay again. "
+
+      for {payment, contact, said} <- [
+            {purchase(:confirming), nil, "Confirming your payment. This page updates by itself."},
+            {purchase(:confirming, 60), nil,
+             "Your payment is taking longer than usual. Don't pay again."},
+            {purchase(:unresolved), nil, dont <> "Check back in a few minutes."},
+            # There is no "Contact support" here, so the line doesn't ask for it.
+            {purchase(:unresolved), "mailto:help@example.test",
+             dont <> "Check back in a few minutes."}
+          ],
+          admin <- [a, other] do
+        link!(Map.merge(@off, %{credit_purchase: payment, support_contact: contact}), %{})
+        n = name()
+        view = built(admin, n)
+        assert ways(view) == ["credits", "install"]
+
+        assert text(view, "#ba-ways-credits + label span.font-medium") ==
+                 "Run it on Burrow credits"
+
+        assert text(view, "#ba-ways-credits-line") == said
+        assert text(view, "#ba-life") == "Save #{n} for later"
+        assert has_element?(view, ~s(#ba-life[phx-disable-with="Save #{n} for later"]))
+        refute text(view, "#ba-life-form") =~ ~r/buy/i
+
+        # The other way is still there, with its own button.
+        view |> form("#ba-life-form", %{"way" => "install"}) |> render_change()
+        assert text(view, "#ba-life") == "Next: sign in"
+      end
+    end
+
+    # Mutant: the builder isn't told of the payment's state -> red.
+    test "the last step follows the payment by itself", %{admin: a} do
+      link!(Map.put(@off, :credit_purchase, purchase(:confirming, 28)), %{})
+      n = name()
+      view = built(a, n)
+      line = fn -> text(view, "#ba-ways-credits-line") end
+      assert line.() =~ "Confirming your payment."
+      assert_eventually(fn -> line.() =~ "taking longer than usual" end, 5_000)
+
+      news!(%{credit_purchase: purchase(:failed)})
+      assert line.() == "Buy credits next, then pick a model for #{n}."
+      assert text(view, "#ba-life") == "Next: buy credits"
+
+      news!(%{credit_purchase: purchase(:confirming)})
+      assert text(view, "#ba-life") == "Save #{n} for later"
+
+      news!(Map.put(@on, :credit_purchase, purchase(:credited)))
+      assert text(view, "#ba-ways-metered-line") =~ "Pick a model next."
+      assert text(view, "#ba-life") == "Next: pick a model"
+    end
+
     # T8. Mutant: always off to buy -> red.
     test "a settling payment shows its state instead of a second trip to buy", %{admin: a} do
       for {state, said} <- [
