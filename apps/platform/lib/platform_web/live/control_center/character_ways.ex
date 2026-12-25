@@ -57,9 +57,10 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   @doc """
   The ways open to `scope` on this install: `%{ways: [way], stopped:
   nil | %{name: text, line: text, action: nil | %{label, href}}, admin?: boolean,
-  may_add?: boolean, linked?: boolean}`. `admin?` is
+  may_add?: boolean, linked?: boolean, payment: state | nil}`. `admin?` is
   `Access.Agents.may_create_ownerless?/1` (who may "Save for later"); `linked?`
-  picks the names of the ways. `store_app`: where the page runs, as for
+  picks the names of the ways. `payment` is the state of a payment under way where the
+  `credits` way is open: it then says that, and offers nothing to buy. `store_app`: where the page runs, as for
   `CreditPurchases.offer_buy?/2`.
   """
   @spec options(Scope.t(), Platform.Agents.Agent.t() | nil, boolean() | nil) :: map()
@@ -72,10 +73,11 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
     host? = AgentHost.connected?()
     off? = kind in [:credits_off, :pending]
     user_id = scope.actor && scope.actor.id
-    buy? = off? and host? and CreditPurchases.offer_buy?(user_id, store_app)
+    buy? = off? and host? and CreditPurchases.buys_here?(user_id, store_app)
+    purchase = CreditPurchases.view()
 
     invoice? =
-      off? and host? and CreditPurchases.view().suspended? and
+      off? and host? and purchase.suspended? and
         CreditPurchases.may_buy?(user_id)
 
     {ways, stopped?} = ways_for(kind, host?, buy?)
@@ -86,7 +88,8 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
       stopped: if(may_add? and stopped?, do: stopped_line(kind, admin?), else: nil),
       admin?: admin?,
       may_add?: may_add?,
-      linked?: kind != :self_hosted
+      linked?: kind != :self_hosted,
+      payment: if(buy? and CreditPurchases.settling?(purchase.state), do: purchase.state)
     }
   end
 
@@ -131,7 +134,7 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
 
   @doc """
   The ways an install kind offers, and whether its install-run way is stopped.
-  `buy?`: whether credits may be bought here.
+  `buy?`: whether credits are bought here (`CreditPurchases.buys_here?/2`).
   """
   @spec ways_for(atom(), boolean(), boolean()) :: {[way()], boolean()}
   def ways_for(:on, true, _buy?), do: {["metered", "install", "federate"], false}
@@ -185,21 +188,30 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   def way_name("install", false), do: "Run it on this install"
   def way_name("federate", _linked?), do: "Connect an agent you run"
 
-  @doc "The line under a way."
-  def way_line("install", name), do: "Sign in with Claude next. #{name} uses your subscription."
+  @doc "The line under a way. `payment`: the state of a payment under way (`options/3`)."
+  def way_line(way, name, payment \\ nil)
 
-  def way_line("credits", name), do: "Buy credits next, then pick a model for #{name}."
+  def way_line("credits", _name, payment) when not is_nil(payment),
+    do: CreditsCard.payment_line(payment)
 
-  def way_line("metered", name), do: "Pick a model next. " <> credits_line(name)
+  def way_line("install", name, _payment),
+    do: "Sign in with Claude next. #{name} uses your subscription."
 
-  def way_line("federate", name),
+  def way_line("credits", name, _payment), do: "Buy credits next, then pick a model for #{name}."
+
+  def way_line("metered", name, _payment), do: "Pick a model next. " <> credits_line(name)
+
+  def way_line("federate", name, _payment),
     do:
       "For an agent already running on your computer or server. It takes #{name}'s name and face."
 
   @doc "Who pays for an agent on credits; the agent's page says it too."
   def credits_line(name), do: "#{name} uses Burrow credits."
 
-  @doc "The final button's label for the selected way (nil: Save for later)."
+  @doc """
+  The final button's label for the selected way (nil: Save for later, and so for credits
+  while a payment is under way).
+  """
   def button_label("install", _name), do: "Next: sign in"
   def button_label("credits", _name), do: "Next: buy credits"
   def button_label("metered", _name), do: "Next: pick a model"
@@ -281,6 +293,7 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   attr :selected, :string, default: nil
   attr :stopped, :map, default: nil
   attr :linked?, :boolean, default: false
+  attr :payment, :atom, default: nil, doc: "`options/3`"
 
   def fieldset(assigns) do
     ~H"""
@@ -298,7 +311,9 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
         />
         <label for={"#{@id}-#{w}"} class="min-w-0 flex-1 cursor-pointer">
           <span class="block font-medium">{way_name(w, @linked?)}</span>
-          <span id={"#{@id}-#{w}-line"} class="block text-sm">{way_line(w, @name)}</span>
+          <span id={"#{@id}-#{w}-line"} class="block text-sm">
+            {way_line(w, @name, @payment)}
+          </span>
         </label>
       </div>
       <div :if={@stopped} class="flex flex-wrap items-start gap-3 py-1.5" data-way="stopped">

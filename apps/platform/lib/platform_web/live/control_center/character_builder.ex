@@ -35,7 +35,9 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
   purchase; the agent's chooser is where it comes back to.
 
   `news` is a counter of the parent: when it changes, the ways are read again, and
-  everything typed and chosen stays.
+  everything typed and chosen stays. `payment` is the state of a payment as the parent
+  shows it; a change of it reads them again too. While one is under way, the credits
+  way says how it is going and only saves.
 
   Events here target the component, so the Control Center's event policy
   never sees them. "life" therefore asks the one gate itself,
@@ -454,6 +456,13 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
     end
   end
 
+  # Nothing to buy while a payment is under way: the character is saved, and its way
+  # chooser goes on from there.
+  defp final_label("credits", name, payment) when not is_nil(payment),
+    do: CharacterWays.button_label(nil, name)
+
+  defp final_label(way, name, _payment), do: CharacterWays.button_label(way, name)
+
   defp way_id_path(way) when way in ["none", "credits"], do: :none
   defp way_id_path(_runtime_way), do: :runtime
 
@@ -691,6 +700,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
                     selected={@way}
                     stopped={@opts.stopped}
                     linked?={@opts.linked?}
+                    payment={@opts.payment}
                   />
                   <%= cond do %>
                     <% !@can_create? -> %>
@@ -710,9 +720,9 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
                         id="ba-life"
                         type="submit"
                         class="ba-btn pri full md:self-end"
-                        phx-disable-with={CharacterWays.button_label(@way, @b.n)}
+                        phx-disable-with={final_label(@way, @b.n, @opts.payment)}
                       >
-                        {CharacterWays.button_label(@way, @b.n)}
+                        {final_label(@way, @b.n, @opts.payment)}
                       </button>
                     <% @opts.admin? -> %>
                       <p :if={is_nil(@opts.stopped)} id="ba-ways-none" class="ba-sub">

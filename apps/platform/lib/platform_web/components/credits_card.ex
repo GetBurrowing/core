@@ -159,15 +159,21 @@ defmodule PlatformWeb.Components.CreditsCard do
   # on the button stands alone, and without a button there is nothing to say.
   defp line(:buy, %{offer?: true, credits_on?: false}), do: "Buy credits, then pick a model."
 
-  defp line(:no_answer, %{support_contact: nil}),
-    do:
-      "We don't know yet if your payment went through. Don't pay again. " <>
-        "Check back in a few minutes."
+  defp line(:no_answer, %{support_contact: nil}), do: payment_line(:no_answer)
 
   defp line(:no_answer, _buying),
     do: "We can't confirm this payment. Contact support before you pay again."
 
   defp line(state, _buying), do: @lines[state]
+
+  @doc "How a payment under way is going, for a place without the card's buttons."
+  @spec payment_line(:waiting | :still_waiting | :no_answer) :: String.t()
+  def payment_line(:no_answer),
+    do:
+      "We don't know yet if your payment went through. Don't pay again. " <>
+        "Check back in a few minutes."
+
+  def payment_line(state) when state in [:waiting, :still_waiting], do: @lines[state]
 
   defp buy_label(%{credits_on?: true}), do: "Add credits"
   defp buy_label(_buying), do: "Buy Burrow credits"

@@ -1534,6 +1534,7 @@ defmodule PlatformWeb.ControlCenterLive do
         current_user_id={@current_user_id}
         store_app={@store_app}
         news={@hosting_news}
+        payment={@buying && @buying.state}
         agents={@agents}
         step={@builder.step}
         cls={@builder.cls}

@@ -66,10 +66,18 @@ defmodule Platform.Hosting.CreditPurchases do
   Whether to show `user` a link to buy or add credits. `store_app` is true in the
   iPhone and Android apps, false in a browser and the Mac app, nil until the
   page has connected. Never while the install is stopped over an unpaid invoice,
-  which is settled first.
+  which is settled first, nor while a payment is under way.
   """
   @spec offer_buy?(term(), boolean() | nil) :: boolean()
   def offer_buy?(user, store_app),
+    do: buys_here?(user, store_app) and not settling?(view().state)
+
+  @doc """
+  Whether `user` buys credits here at all: `offer_buy?/2`, or a payment is under way.
+  For a place that says how it is going.
+  """
+  @spec buys_here?(term(), boolean() | nil) :: boolean()
+  def buys_here?(user, store_app),
     do: offer_unless_refused?(user, store_app) and not refused_over_invoice?()
 
   @doc "`offer_buy?/2` for a page that weighs a refusal over the invoice itself."
