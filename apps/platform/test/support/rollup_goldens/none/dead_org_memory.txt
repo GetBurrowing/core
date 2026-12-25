@@ -453,39 +453,22 @@ status: 200
   
 
   <nav aria-label="Main navigation" class="-mx-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2" id="sidebar-nav">
-    <a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="chat" data-module-id="chat" data-nav-label="Chat" data-phx-link-state="push" data-phx-link="redirect" href="/chat">
+    
+    <div aria-label="Your four" class="flex shrink-0 flex-col gap-0.5 -mx-[5px] rounded-box border border-edge p-1" data-role="sidebar-four" role="group">
+      <div aria-hidden="true" class="px-2 pt-0.5 text-xs text-subtle" data-role="sidebar-four-label">
+        Your four
+      </div>
+      <a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="chat" data-module-id="chat" data-nav-label="Chat" data-phx-link-state="push" data-phx-link="redirect" href="/chat">
   <span class="icon-badge-anchor">
     <span class="hero-chat-bubble-oval-left-ellipsis size-[18px] shrink-0"></span>
     
   </span>
   <span class="min-w-0 truncate">Chat</span>
   
-      
-      
-      
-    
-</a><a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="voice" data-module-id="voice" data-nav-label="Voice" data-phx-link-state="push" data-phx-link="redirect" href="/voice">
-  <span class="icon-badge-anchor">
-    <span class="hero-microphone size-[18px] shrink-0"></span>
-    
-  </span>
-  <span class="min-w-0 truncate">Voice</span>
   
-      
-      
-      
-    
-</a><a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="tasks" data-module-id="tasks" data-nav-label="Tasks" data-phx-link-state="push" data-phx-link="redirect" href="/tasks">
-  <span class="icon-badge-anchor">
-    <span class="hero-list-bullet size-[18px] shrink-0"></span>
-    
-  </span>
-  <span class="min-w-0 truncate">Tasks</span>
   
-      
-      
-      
-    
+  
+
 </a><a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="calendar" data-module-id="calendar" data-nav-label="Calendar" data-phx-link-state="push" data-phx-link="redirect" href="/calendar">
   <span class="icon-badge-anchor">
     <span class="hero-calendar size-[18px] shrink-0"></span>
@@ -493,23 +476,51 @@ status: 200
   </span>
   <span class="min-w-0 truncate">Calendar</span>
   
-      
-      
-      
-    
-</a>
+  
+  
+  
 
-    <div class="px-2 pt-3 pb-1 text-xs font-[650] uppercase tracking-[.08em] text-subtle" data-role="sidebar-more-label">
-      More
-    </div>
-
-    <a aria-label="Inbox" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="inbox" data-module-id="inbox" data-nav-label="Inbox" data-phx-link-state="push" data-phx-link="redirect" href="/inbox">
+</a><a aria-label="Inbox" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="inbox" data-module-id="inbox" data-nav-label="Inbox" data-phx-link-state="push" data-phx-link="redirect" href="/inbox">
   <span class="icon-badge-anchor">
     <span class="hero-inbox size-[18px] shrink-0"></span>
     
   </span>
   <span class="min-w-0 truncate">Inbox</span>
   
+  
+  
+  
+
+</a><a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="tasks" data-module-id="tasks" data-nav-label="Tasks" data-phx-link-state="push" data-phx-link="redirect" href="/tasks">
+  <span class="icon-badge-anchor">
+    <span class="hero-list-bullet size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Tasks</span>
+  
+  
+  
+  
+
+</a>
+    </div>
+
+    
+    <div class="mt-2 border-t border-edge px-2 pt-3 pb-1 text-xs font-[650] uppercase tracking-[.08em] text-subtle" data-role="sidebar-more-label">
+      More
+    </div>
+
+    <a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="voice" data-module-id="voice" data-nav-label="Voice" data-phx-link-state="push" data-phx-link="redirect" href="/voice">
+  <span class="icon-badge-anchor">
+    <span class="hero-microphone size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Voice</span>
+  
+  
+  
+  
+
 </a><a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="files" data-module-id="files" data-nav-label="Files" data-phx-link-state="push" data-phx-link="redirect" href="/files">
   <span class="icon-badge-anchor">
     <span class="hero-document-text size-[18px] shrink-0"></span>
@@ -517,13 +528,10 @@ status: 200
   </span>
   <span class="min-w-0 truncate">Files</span>
   
-</a><a aria-current="page" class="sidebar-row focus-visible-ring sidebar-row--current bg-base-300 text-base-content" data-destination="context" data-module-id="context" data-nav-label="Org memory" data-phx-link-state="push" data-phx-link="redirect" href="/org_memory">
-  <span class="icon-badge-anchor">
-    <span class="hero-building-library size-[18px] shrink-0"></span>
-    
-  </span>
-  <span class="min-w-0 truncate">Org memory</span>
   
+  
+  
+
 </a><a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="agents" data-module-id="agents" data-nav-label="Agents" data-phx-link-state="push" data-phx-link="redirect" href="/control">
   <span class="icon-badge-anchor">
     <span class="hero-cpu-chip size-[18px] shrink-0"></span>
@@ -531,6 +539,10 @@ status: 200
   </span>
   <span class="min-w-0 truncate">Agents</span>
   
+  
+  
+  
+
 </a><a class="sidebar-row focus-visible-ring sidebar-row--child text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="skills" data-module-id="skills" data-nav-child="true" data-nav-label="Skills" data-phx-link-state="push" data-phx-link="redirect" href="/skills">
   <span class="icon-badge-anchor">
     <span class="hero-book-open size-[14px] shrink-0"></span>
@@ -538,6 +550,21 @@ status: 200
   </span>
   <span class="min-w-0 truncate">Skills</span>
   
+  
+  
+  
+
+</a><a aria-current="page" class="sidebar-row focus-visible-ring sidebar-row--current bg-base-300 text-base-content" data-destination="context" data-module-id="context" data-nav-label="Org memory" data-phx-link-state="push" data-phx-link="redirect" href="/org_memory">
+  <span class="icon-badge-anchor">
+    <span class="hero-building-library size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Org memory</span>
+  
+  
+  
+  
+
 </a><a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="changelog" data-module-id="changelog" data-nav-label="Changelog" data-phx-link-state="push" data-phx-link="redirect" href="/changelog">
   <span class="icon-badge-anchor">
     <span class="hero-newspaper size-[18px] shrink-0"></span>
@@ -545,6 +572,10 @@ status: 200
   </span>
   <span class="min-w-0 truncate">Changelog</span>
   
+  
+  
+  
+
 </a>
     
   </nav>
@@ -1058,31 +1089,44 @@ status: 200
   <a aria-label="Chat" class="bottom-nav-tab" data-destination="chat" data-module-id="chat" data-nav-label="Chat" data-phx-link-state="push" data-phx-link="redirect" href="/chat">
     <span class="icon-badge-anchor">
       <span class="hero-chat-bubble-oval-left-ellipsis bottom-nav-icon size-5"></span>
+
       
     </span>
     <span class="bottom-nav-label">Chat</span>
   </a><a aria-label="Calendar" class="bottom-nav-tab" data-destination="calendar" data-module-id="calendar" data-nav-label="Calendar" data-phx-link-state="push" data-phx-link="redirect" href="/calendar">
     <span class="icon-badge-anchor">
       <span class="hero-calendar bottom-nav-icon size-5"></span>
+
       
     </span>
     <span class="bottom-nav-label">Calendar</span>
   </a><a aria-label="Inbox" class="bottom-nav-tab" data-destination="inbox" data-module-id="inbox" data-nav-label="Inbox" data-phx-link-state="push" data-phx-link="redirect" href="/inbox">
     <span class="icon-badge-anchor">
       <span class="hero-inbox bottom-nav-icon size-5"></span>
+
       
     </span>
     <span class="bottom-nav-label">Inbox</span>
+  </a><a aria-label="Tasks" class="bottom-nav-tab" data-destination="tasks" data-module-id="tasks" data-nav-label="Tasks" data-phx-link-state="push" data-phx-link="redirect" href="/tasks">
+    <span class="icon-badge-anchor">
+      <span class="hero-list-bullet bottom-nav-icon size-5"></span>
+
+      
+    </span>
+    <span class="bottom-nav-label">Tasks</span>
   </a>
 
   
   <button aria-expanded="false" aria-haspopup="dialog" aria-label="More" class="bottom-nav-tab press-hold bottom-nav-tab--active" data-destination="more" phx-click="open_more_sheet" type="button">
-    <span class="hero-ellipsis-horizontal-solid bottom-nav-icon size-5"></span>
+    <span class="icon-badge-anchor">
+      <span class="hero-ellipsis-horizontal-solid bottom-nav-icon size-5"></span>
+      
+    </span>
     <span class="bottom-nav-label">More</span>
   </button>
 
   
-  <span data-active-key="more" data-inbox-unread="false" data-items="chat,calendar,inbox,more" data-more-open="false" hidden id="native-tab-bridge" phx-hook="NativeTabBar">
+  <span data-active-key-any="more" data-active-key="more" data-inbox-unread="false" data-items="chat,calendar,inbox,tasks,more" data-more-open="false" hidden id="native-tab-bridge" phx-hook="NativeTabBar">
     <span data-native-ink="selected"></span>
     <span data-native-ink="unselected"></span>
   </span>
@@ -1108,9 +1152,15 @@ status: 200
       
   <nav aria-label="More destinations" class="more-sheet-list">
   
+  <a aria-label="Tasks" class="more-sheet-row focus-visible-ring" data-destination="tasks" data-native-fallback data-nav-label="Tasks" data-phx-link-state="push" data-phx-link="redirect" href="/tasks">
+    <span class="hero-rectangle-stack more-sheet-icon size-5"></span>
+    <span class="min-w-0 truncate">Tasks</span>
+  </a>
+  
     
     
     <a aria-label="Voice" class="more-sheet-row focus-visible-ring" data-destination="voice" data-nav-label="Voice" data-phx-link-state="push" data-phx-link="redirect" href="/voice">
+      
       <span class="hero-microphone more-sheet-icon size-5"></span>
       <span class="min-w-0 truncate">Voice</span>
       
@@ -1118,15 +1168,8 @@ status: 200
   
     
     
-    <a aria-label="Tasks" class="more-sheet-row focus-visible-ring" data-destination="tasks" data-nav-label="Tasks" data-phx-link-state="push" data-phx-link="redirect" href="/tasks">
-      <span class="hero-rectangle-stack more-sheet-icon size-5"></span>
-      <span class="min-w-0 truncate">Tasks</span>
-      
-    </a>
-  
-    
-    
     <a aria-label="Files" class="more-sheet-row focus-visible-ring" data-destination="files" data-nav-label="Files" data-phx-link-state="push" data-phx-link="redirect" href="/files">
+      
       <span class="hero-document-text more-sheet-icon size-5"></span>
       <span class="min-w-0 truncate">Files</span>
       
@@ -1134,15 +1177,8 @@ status: 200
   
     
     
-    <a aria-current="page" aria-label="Org memory" class="more-sheet-row focus-visible-ring more-sheet-row--current" data-destination="context" data-nav-label="Org memory" data-phx-link-state="push" data-phx-link="redirect" href="/org_memory">
-      <span class="hero-building-library more-sheet-icon size-5"></span>
-      <span class="min-w-0 truncate">Org memory</span>
-      <span class="hero-check more-sheet-check ml-auto size-5 shrink-0"></span>
-    </a>
-  
-    
-    
     <a aria-label="Agents" class="more-sheet-row focus-visible-ring" data-destination="agents" data-nav-label="Agents" data-phx-link-state="push" data-phx-link="redirect" href="/control">
+      
       <span class="hero-cpu-chip more-sheet-icon size-5"></span>
       <span class="min-w-0 truncate">Agents</span>
       
@@ -1151,9 +1187,19 @@ status: 200
     
     
     <a aria-label="Skills" class="more-sheet-row focus-visible-ring more-sheet-row--child" data-destination="skills" data-nav-child="true" data-nav-label="Skills" data-phx-link-state="push" data-phx-link="redirect" href="/skills">
+      
       <span class="hero-book-open more-sheet-icon size-5"></span>
       <span class="min-w-0 truncate">Skills</span>
       
+    </a>
+  
+    
+    
+    <a aria-current="page" aria-label="Org memory" class="more-sheet-row focus-visible-ring more-sheet-row--current" data-destination="context" data-nav-label="Org memory" data-phx-link-state="push" data-phx-link="redirect" href="/org_memory">
+      
+      <span class="hero-building-library more-sheet-icon size-5"></span>
+      <span class="min-w-0 truncate">Org memory</span>
+      <span class="hero-check more-sheet-check ml-auto size-5 shrink-0"></span>
     </a>
   
     
@@ -1161,6 +1207,7 @@ status: 200
       <span class="hero-chevron-down size-4"></span>
     </div>
     <a aria-label="Changelog" class="more-sheet-row focus-visible-ring" data-destination="changelog" data-nav-label="Changelog" data-phx-link-state="push" data-phx-link="redirect" href="/changelog">
+      
       <span class="hero-newspaper more-sheet-icon size-5"></span>
       <span class="min-w-0 truncate">Changelog</span>
       
