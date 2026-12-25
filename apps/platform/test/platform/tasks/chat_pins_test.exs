@@ -508,6 +508,25 @@ defmodule Platform.Tasks.ChatPinsTest do
                {%{keyless.id => "task-exec-none"}, 0}
     end
 
+    test "the single form and the list form agree: one rule for a task's name", %{task: task} do
+      viewer = %{kind: "user", id: "agree-viewer@example.com"}
+      {:ok, %{space: task_space}} = ChatPins.pin(task.id, viewer, viewer.id)
+
+      cases = [
+        {task_space, task.title},
+        {%Space{id: Ecto.UUID.generate(), kind: "channel", name: "A channel", metadata: %{}},
+         "A channel"},
+        {task_space("task-exec-no-uuid", %{"task_id" => "not-a-uuid"}), "task-exec-no-uuid"},
+        {task_space("task-exec-deleted", %{"task_id" => Ecto.UUID.generate()}),
+         "task-exec-deleted"}
+      ]
+
+      for {space, expected} <- cases do
+        assert ChatPins.display_names_for_spaces([space]) == %{space.id => expected}
+        assert ChatPins.display_name_for_space(space) == expected
+      end
+    end
+
     test "the one named difference: an id that is no UUID answers the space's name" do
       space = task_space("task-exec-malformed", %{"task_id" => "not-a-uuid"})
 
