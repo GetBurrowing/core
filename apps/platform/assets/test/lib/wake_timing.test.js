@@ -16,6 +16,13 @@ import {
   FLAG_KEY,
   ROWS_KEY,
   READOUT_ID,
+  BOX_WAKES,
+  SETTLE_MS,
+  DEFAULT_META,
+  boxText,
+  readyToShow,
+  serverDefault,
+  wakeTimingEnabled,
   MAX_ROWS,
   MAX_ORD,
 } from "../../js/lib/wake_timing.js"
@@ -456,8 +463,27 @@ function fakePage(search = "") {
     visibilityState: "visible",
     body,
     notice: "idle",
-    createElement: () => ({style: {}, attrs: {}, isConnected: false, setAttribute(k, v) { this.attrs[k] = v }, addEventListener() {}}),
+    created: 0,
+    createElement: () => {
+      doc.created += 1
+      const el = {
+        style: {},
+        attrs: {},
+        children: [],
+        handlers: {},
+        isConnected: false,
+        textContent: "",
+        setAttribute(k, v) { this.attrs[k] = v },
+        addEventListener(type, fn) { this.handlers[type] = fn },
+        appendChild(child) { child.parentNode = el; this.children.push(child) },
+        click() { this.handlers.click && this.handlers.click({type: "click"}) },
+      }
+      return el
+    },
     getElementById: (id) => (id === "connection-status" ? {getAttribute: () => doc.notice} : null),
+    // The server's yes: <meta name="wake-timing-default" content="yes">.
+    serverSaysYes: false,
+    querySelector: (sel) => (sel === 'meta[name="wake-timing-default"]' && doc.serverSaysYes ? {getAttribute: () => "yes"} : null),
   })
   class FakeWS {}
   const win = Object.assign(target(), {
@@ -483,6 +509,11 @@ function fakePage(search = "") {
   }
   return {c, doc, win, socket}
 }
+
+// The box on the page, or null; and its text.
+const box = (doc) => doc.body.children.find((el) => el.id === READOUT_ID) || null
+const boxLines = (doc) => (box(doc) ? box(doc).textNode.textContent : null)
+const closeButton = (doc) => box(doc).children.find((el) => "data-wake-timing-close" in el.attrs)
 
 describe("installWakeTiming", () => {
   it("is off by default: no listener, no readout, nothing stored", () => {
@@ -514,13 +545,12 @@ describe("installWakeTiming", () => {
     expect(doc.body.children).toEqual([])
   })
 
-  it("reads the socket at the wake, sends one ping, and draws the readout", () => {
+  it("reads the socket at the wake, sends one ping, and draws the box once the ping is back", () => {
     const state = fakeState({[`${NAMESPACE}:${FLAG_KEY}`]: true})
     const {c, doc, win, socket} = fakePage()
     const handle = installWakeTiming({socket: () => socket, win, doc, state, now: c.now, wall: c.wall})
-    const readout = doc.body.children[0]
-    expect(readout.id).toBe(READOUT_ID)
-    expect(readout.textContent).toContain("page load (navigate)")
+    // No wake yet: nothing is drawn, the page is usable.
+    expect(box(doc)).toBe(null)
 
     doc.visibilityState = "hidden"
     doc.fire("visibilitychange")
@@ -536,7 +566,8 @@ describe("installWakeTiming", () => {
     const row = handle.recorder.rows().at(-1)
     expect(row).toMatchObject({trigger: "visible+resume+online", bg_ms: 10000, claimed: true, state: "open", tr: "ws", ping_ms: 42, notice_at_wake: "idle"})
     expect(aliveVerdict(row)).toBe("yes")
-    expect(readout.textContent).toContain("open=yes alive=yes ping=42")
+    expect(box(doc).id).toBe(READOUT_ID)
+    expect(boxLines(doc)).toContain("open=yes alive=yes ping=42")
     expect(formatVisAt(row)).toBe("vis@resume=yes vis@online=yes")
     expect(state.get(NAMESPACE, ROWS_KEY).at(-1).ping_ms).toBe(42)
   })
@@ -555,7 +586,8 @@ describe("installWakeTiming", () => {
     const row = handle.recorder.rows().at(-1)
     expect(formatOrd(row)).toBe("ord=resume+0,vis+9")
     expect(formatVisAt(row)).toBe("vis@resume=no")
-    expect(doc.body.children[0].textContent).toContain("ord=resume+0,vis+9 vis@resume=no net=no")
+    socket.pong(12)
+    expect(boxLines(doc)).toContain("ord=resume+0,vis+9 vis@resume=no net=no")
   })
 
   it("times connect attempts, the open and the rejoin of a socket that was closed at the wake", () => {
@@ -593,9 +625,227 @@ describe("installWakeTiming", () => {
     const state = fakeState({[`${NAMESPACE}:${FLAG_KEY}`]: true})
     const {doc, win, socket} = fakePage()
     const handle = installWakeTiming({socket: () => socket, win, doc, state})
+    doc.fire("resume")
+    socket.pong(5)
+    expect(box(doc)).not.toBe(null)
     handle.dispose()
     expect(doc.body.children).toEqual([])
+    const before = handle.recorder.rows().length
     doc.fire("resume")
-    expect(handle.recorder.rows().filter((r) => r.trigger !== "document")).toEqual([])
+    expect(handle.recorder.rows()).toHaveLength(before)
+  })
+})
+
+// ── The preview-trial addition (branch exp/01a2ab9f-readout) ────────────────
+
+describe("on by default from the server", () => {
+  it("without the server's yes and without the flag, nothing is installed", () => {
+    const {doc, win, socket} = fakePage()
+    const state = fakeState()
+    expect(serverDefault(doc)).toBe(false)
+    expect(installWakeTiming({socket: () => socket, win, doc, state})).toBe(null)
+    expect(doc.added).toEqual([])
+    expect(win.added).toEqual([])
+    expect(doc.created).toBe(0)
+    expect(doc.body.children).toEqual([])
+    expect(state.m.size).toBe(0)
+  })
+
+  it("the server's yes switches it on without any address or stored flag", () => {
+    const {doc, win, socket} = fakePage()
+    doc.serverSaysYes = true
+    const state = fakeState()
+    expect(serverDefault(doc)).toBe(true)
+    expect(installWakeTiming({socket: () => socket, win, doc, state})).not.toBe(null)
+    // On by the server's word only: the person's own flag is not written.
+    expect(state.get(NAMESPACE, FLAG_KEY)).toBe(null)
+  })
+
+  it("?wake_timing=off beats the server's yes, on this page and on later ones", () => {
+    const state = fakeState()
+    const a = fakePage("?wake_timing=off")
+    a.doc.serverSaysYes = true
+    expect(installWakeTiming({socket: () => a.socket, win: a.win, doc: a.doc, state})).toBe(null)
+    expect(state.get(NAMESPACE, FLAG_KEY)).toBe(false)
+    const b = fakePage("")
+    b.doc.serverSaysYes = true
+    expect(installWakeTiming({socket: () => b.socket, win: b.win, doc: b.doc, state})).toBe(null)
+    // And on again by the address.
+    const d = fakePage("?wake_timing=on")
+    d.doc.serverSaysYes = true
+    expect(installWakeTiming({socket: () => d.socket, win: d.win, doc: d.doc, state})).not.toBe(null)
+  })
+
+  it("reads only a content of yes from that one meta tag", () => {
+    const meta = (content) => ({querySelector: (sel) => (sel === `meta[name="${DEFAULT_META}"]` ? {getAttribute: () => content} : null)})
+    expect(serverDefault(meta("yes"))).toBe(true)
+    expect(serverDefault(meta("true"))).toBe(false)
+    expect(serverDefault(meta(""))).toBe(false)
+    expect(serverDefault({querySelector: () => null})).toBe(false)
+    expect(serverDefault({})).toBe(false)
+    expect(wakeTimingEnabled(fakeState(), false)).toBe(false)
+    expect(wakeTimingEnabled(fakeState(), true)).toBe(true)
+  })
+})
+
+describe("the box: eight wakes, numbered", () => {
+  const at = new Date(2026, 0, 2, 3, 4, 5).getTime()
+  const wakeRow = (i) => ({
+    at: at + i * 60000,
+    trigger: "visible",
+    bg_ms: i * 1000,
+    claimed: true,
+    state: "open",
+    tr: "ws",
+    tr_after: null,
+    ping_ms: 10 + i,
+    closed_ms: null,
+    tries: [],
+    open_ms: null,
+    join_start_ms: null,
+    joined_ms: null,
+    notice_at_wake: "idle",
+    notice: [],
+    msg_ms: null,
+    reloaded: false,
+    ord: [{ev: "visible", at_ms: 0}],
+    net: false,
+    ping_before_open: true,
+  })
+
+  it("shows the newest eight wakes, numbered by their place, and no page loads", () => {
+    const rows = []
+    for (let i = 1; i <= 11; i++) {
+      rows.push(wakeRow(i))
+      rows.push({at: at + i * 60000 + 1, trigger: "document", nav: "navigate", after_wake_ms: null})
+    }
+    const text = boxText(rows)
+    expect(BOX_WAKES).toBe(8)
+    expect(text).not.toContain("page load")
+    const numbered = text.split("\n").filter((l) => /^\d+\. /.test(l))
+    expect(numbered.map((l) => l.split(".")[0])).toEqual(["4", "5", "6", "7", "8", "9", "10", "11"])
+    expect(numbered[7]).toContain("ping=21")
+    expect(text.split("\n")[0]).toBe("Wake timing: last 8 wakes, newest last. Times in ms after the wake.")
+  })
+
+  it("keeps the fields as they are in each wake", () => {
+    const text = boxText([wakeRow(1)])
+    expect(text).toContain(`1. ${formatRow(wakeRow(1))}`)
+    expect(text).toContain("tr=ws")
+    expect(text).toContain("tries=0")
+    expect(text).toContain("notice=none")
+    expect(text).toContain("ping=11")
+  })
+
+  it("says so when there is no wake yet", () => {
+    expect(boxText([{at, trigger: "document", nav: "navigate", after_wake_ms: null}])).toBe(
+      "Wake timing: last 0 wakes, newest last. Times in ms after the wake.\nNo wake yet.",
+    )
+  })
+})
+
+describe("readyToShow: the box waits until the page is back and the notice is gone", () => {
+  const alive = {claimed: true, ping_ms: null, closed_ms: null, open_ms: null, joined_ms: null, tries: []}
+  const lost = {claimed: false, ping_ms: null, closed_ms: 3, open_ms: null, joined_ms: null, tries: [{at_ms: 1}]}
+  const ok = {connected: true, notice: "idle"}
+
+  it("a socket that stayed: after its ping, or after the settle time", () => {
+    expect(readyToShow(alive, {...ok, elapsedMs: 100})).toBe(false)
+    expect(readyToShow({...alive, ping_ms: 40}, {...ok, elapsedMs: 100})).toBe(true)
+    expect(readyToShow(alive, {...ok, elapsedMs: SETTLE_MS})).toBe(true)
+  })
+
+  it("a socket that was lost: only after the new socket is open AND the page has rejoined", () => {
+    expect(readyToShow(lost, {...ok, elapsedMs: 60000})).toBe(false)
+    expect(readyToShow({...lost, open_ms: 250}, {...ok, elapsedMs: 60000})).toBe(false)
+    expect(readyToShow({...lost, open_ms: 250, joined_ms: 1000}, {...ok, elapsedMs: 1100})).toBe(true)
+    // Claimed open, then closed after the wake: the same rule.
+    expect(readyToShow({...alive, ping_ms: 30, closed_ms: 12}, {...ok, elapsedMs: 5000})).toBe(false)
+  })
+
+  it("never while the notice is on screen or waiting, and never while the socket is down", () => {
+    const back = {...lost, open_ms: 250, joined_ms: 1000}
+    for (const notice of ["pending", "reconnecting", "up_to_date", "escalated"]) {
+      expect(readyToShow(back, {connected: true, notice, elapsedMs: 5000})).toBe(false)
+    }
+    expect(readyToShow(back, {connected: false, notice: "idle", elapsedMs: 5000})).toBe(false)
+    expect(readyToShow(null, ok)).toBe(false)
+  })
+})
+
+describe("the box on the page", () => {
+  function started() {
+    const state = fakeState({[`${NAMESPACE}:${FLAG_KEY}`]: true})
+    const page = fakePage()
+    const handle = installWakeTiming({socket: () => page.socket, win: page.win, doc: page.doc, state, now: page.c.now, wall: page.c.wall})
+    return {...page, handle, state}
+  }
+
+  it("is not drawn while a lost socket is coming back, nor while the notice is up", () => {
+    const {c, doc, win, socket, handle} = started()
+    socket.open = false
+    doc.fire("resume")
+    expect(box(doc)).toBe(null)
+    c.tick(10)
+    socket.transportConnect()
+    doc.notice = "reconnecting"
+    handle.check()
+    c.tick(400)
+    socket.open = true
+    socket.opens.forEach((cb) => cb())
+    expect(box(doc)).toBe(null)
+    c.tick(600)
+    doc.notice = "up_to_date"
+    win.fire("phx:page-loading-stop")
+    // The page is back, the "Up to date" pill is still on screen.
+    expect(box(doc)).toBe(null)
+    c.tick(1500)
+    doc.notice = "idle"
+    handle.check()
+    expect(box(doc)).not.toBe(null)
+    expect(boxLines(doc)).toContain("sock=410")
+    expect(boxLines(doc)).toContain("join=-..1010")
+  })
+
+  it("goes away at the next wake and comes back when that wake has settled", () => {
+    const {c, doc, socket} = started()
+    doc.fire("resume")
+    socket.pong(20)
+    expect(box(doc)).not.toBe(null)
+    c.tick(5000)
+    doc.fire("resume")
+    expect(box(doc)).toBe(null)
+    socket.pong(30)
+    expect(box(doc)).not.toBe(null)
+    expect(boxLines(doc)).toContain("2. ")
+  })
+
+  it("the x closes it until the next wake", () => {
+    const {c, doc, socket, handle} = started()
+    doc.fire("resume")
+    socket.pong(20)
+    expect(closeButton(doc).attrs["aria-label"]).toBe("Close wake timing")
+    closeButton(doc).click()
+    expect(box(doc)).toBe(null)
+    // A late field of the same wake does not bring it back.
+    handle.recorder.messageArrived()
+    handle.check()
+    expect(box(doc)).toBe(null)
+    c.tick(5000)
+    doc.fire("resume")
+    socket.pong(20)
+    expect(box(doc)).not.toBe(null)
+  })
+
+  it("covers the page below the status bar and writes nothing but the wake lines", () => {
+    const {doc, socket} = started()
+    doc.fire("resume")
+    socket.pong(20)
+    const css = box(doc).style.cssText
+    expect(css).toContain("position:fixed")
+    expect(css).toContain("top:env(safe-area-inset-top, 0px)")
+    expect(css).toContain("left:0;right:0;bottom:0")
+    expect(css).toContain("background:#000")
+    expect(boxLines(doc).split("\n")[0]).toBe("Wake timing: last 1 wake, newest last. Times in ms after the wake.")
   })
 })

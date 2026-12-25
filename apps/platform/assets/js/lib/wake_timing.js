@@ -367,8 +367,51 @@ export function flagFromSearch(search) {
   return m[1] === "on" || m[1] === "1"
 }
 
-export function wakeTimingEnabled(state = ClientState) {
-  return state.get(NAMESPACE, FLAG_KEY, false) === true
+// On when the person switched it on, or when the server says "on by default"
+// and the person has not switched it off (`?wake_timing=off` stores false).
+export function wakeTimingEnabled(state = ClientState, serverDefault = false) {
+  const stored = state.get(NAMESPACE, FLAG_KEY, null)
+  if (stored === true) return true
+  return serverDefault === true && stored !== false
+}
+
+// The server's yes or no: <meta name="wake-timing-default" content="yes">,
+// rendered only when the install was started with WAKE_TIMING_DEFAULT set.
+// The page gets nothing else from it.
+export const DEFAULT_META = "wake-timing-default"
+export function serverDefault(doc) {
+  try {
+    const meta = doc && typeof doc.querySelector === "function" ? doc.querySelector(`meta[name="${DEFAULT_META}"]`) : null
+    return !!meta && meta.getAttribute("content") === "yes"
+  } catch (_e) {
+    return false
+  }
+}
+
+export const BOX_WAKES = 8
+export const SETTLE_MS = 3000
+
+// The wakes the box shows: the newest `limit`, numbered, page loads left out.
+export function boxText(rows, limit = BOX_WAKES) {
+  const wakes = (rows || []).filter((r) => r && r.trigger !== "document")
+  const shown = wakes.slice(-limit)
+  const first = wakes.length - shown.length + 1
+  const head = `Wake timing: last ${shown.length} wake${shown.length === 1 ? "" : "s"}, newest last. Times in ms after the wake.`
+  if (shown.length === 0) return `${head}\nNo wake yet.`
+  return [head].concat(shown.map((r, i) => `${first + i}. ${formatRow(r)}`)).join("\n")
+}
+
+// May the box be drawn for this wake? Only once the page is back and the
+// notice is gone, so drawing it cannot disturb what is being measured:
+//   * the socket is connected and the notice is not showing;
+//   * a wake that lost the socket has rejoined the page;
+//   * a wake whose socket stayed has its ping back, or SETTLE_MS have passed.
+export function readyToShow(row, {connected = false, notice = null, elapsedMs = 0, settleMs = SETTLE_MS} = {}) {
+  if (!row || !connected) return false
+  if (notice != null && notice !== "idle") return false
+  const lost = !row.claimed || row.closed_ms != null || row.open_ms != null || (row.tries || []).length > 0
+  if (lost) return row.open_ms != null && row.joined_ms != null
+  return row.ping_ms != null || elapsedMs >= settleMs
 }
 
 // Glue to the page. Returns null (and touches nothing) when the flag is off.
@@ -382,35 +425,93 @@ export function installWakeTiming({
   messageListId = "message-list",
   noticeId = "connection-status",
 } = {}) {
+  const byDefault = serverDefault(doc)
   const fromUrl = flagFromSearch(win.location && win.location.search)
   if (fromUrl === true) state.set(NAMESPACE, FLAG_KEY, true)
   if (fromUrl === false) {
-    state.remove(NAMESPACE, FLAG_KEY)
+    // With the server default on, "off" has to be remembered; without it,
+    // nothing is kept, as before.
+    if (byDefault) state.set(NAMESPACE, FLAG_KEY, false)
+    else state.remove(NAMESPACE, FLAG_KEY)
     state.remove(NAMESPACE, ROWS_KEY)
   }
-  if (!wakeTimingEnabled(state)) return null
+  if (!wakeTimingEnabled(state, byDefault)) return null
 
+  // THE BOX. It covers the page below the status bar, so a screenshot shows
+  // the wakes and no chat. It is not on screen while a wake is being
+  // measured: a wake removes it, and it is drawn again only when
+  // readyToShow says the page is back and the notice is gone. The x closes
+  // it until the next wake.
   let readout = null
-  let collapsed = false
-  function draw(rows) {
+  let pending = null // {row, at}: a wake whose box has not been drawn yet
+  let pollTimer = null
+  function hide() {
+    if (readout && readout.parentNode) readout.parentNode.removeChild(readout)
+  }
+  function show() {
     if (!doc.body) return
     if (!readout) {
-      readout = doc.createElement("pre")
+      readout = doc.createElement("div")
       readout.id = READOUT_ID
       readout.setAttribute("data-wake-timing", "")
       readout.style.cssText =
-        "position:fixed;left:4px;right:4px;top:calc(env(safe-area-inset-top, 0px) + 4px);z-index:1000;" +
-        "margin:0;padding:4px 6px;font:10px/1.35 ui-monospace,Menlo,monospace;white-space:pre-wrap;" +
-        "background:rgba(0,0,0,.82);color:#fff;border-radius:6px;max-height:40vh;overflow:auto;"
-      readout.addEventListener("click", () => {
-        collapsed = !collapsed
-        draw(recorder.rows())
-      })
+        "position:fixed;left:0;right:0;bottom:0;top:env(safe-area-inset-top, 0px);z-index:1000;" +
+        "box-sizing:border-box;padding:6px 8px calc(env(safe-area-inset-bottom, 0px) + 6px);" +
+        "background:#000;color:#fff;overflow:auto;-webkit-overflow-scrolling:touch;"
+      const close = doc.createElement("button")
+      close.setAttribute("type", "button")
+      close.setAttribute("aria-label", "Close wake timing")
+      close.setAttribute("data-wake-timing-close", "")
+      close.textContent = "\u00d7"
+      close.style.cssText =
+        "position:sticky;top:0;float:right;width:36px;height:36px;margin:0 0 4px 8px;border:1px solid #888;" +
+        "border-radius:6px;background:#222;color:#fff;font:20px/1 system-ui,sans-serif;"
+      // Closed until the next wake: nothing draws the box again before then.
+      close.addEventListener("click", () => hide())
+      const text = doc.createElement("pre")
+      text.setAttribute("data-wake-timing-text", "")
+      text.style.cssText =
+        "margin:0;font:10px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;"
+      readout.appendChild(close)
+      readout.appendChild(text)
+      readout.textNode = text
     }
+    // Written only when it changed: the page observer sees every write here.
+    const text = boxText(recorder.rows())
+    if (readout.textNode.textContent !== text) readout.textNode.textContent = text
     if (!readout.isConnected) doc.body.appendChild(readout)
-    readout.textContent = collapsed
-      ? "wake timing (tap)"
-      : "wake timing, ms after wake (tap to fold)\n" + (formatRows(rows) || "no wake yet")
+  }
+  // Draw the box for the pending wake if the page is back; called on every
+  // recorder change, on notice changes and on a slow timer.
+  function check() {
+    if (!pending) {
+      // No wake under way: keep an open box current (a late field).
+      if (readout && readout.isConnected) show()
+      return false
+    }
+    const s = getSocket()
+    const ready = readyToShow(pending.row, {
+      connected: !!(s && typeof s.isConnected === "function" && s.isConnected()),
+      notice: noticeState(),
+      elapsedMs: now() - pending.at,
+    })
+    if (!ready) return false
+    pending = null
+    stopPolling()
+    show()
+    return true
+  }
+  function stopPolling() {
+    if (pollTimer != null && typeof win.clearInterval === "function") win.clearInterval(pollTimer)
+    pollTimer = null
+  }
+  function startPolling() {
+    stopPolling()
+    if (typeof win.setInterval !== "function") return
+    pollTimer = win.setInterval(() => {
+      if (!pending || now() - pending.at > WINDOW_MS) return stopPolling()
+      check()
+    }, 500)
   }
 
   const recorder = createWakeRecorder({
@@ -418,7 +519,7 @@ export function installWakeTiming({
     wall,
     load: () => state.get(NAMESPACE, ROWS_KEY, []),
     save: (rows) => state.set(NAMESPACE, ROWS_KEY, rows),
-    onChange: draw,
+    onChange: () => check(),
   })
 
   let navType = "navigate"
@@ -487,6 +588,11 @@ export function installWakeTiming({
       visible: doc.visibilityState === "visible",
     })
     if (!row) return
+    // A new wake: the box goes away at once and comes back when this wake
+    // has settled.
+    hide()
+    pending = {row, at: now()}
+    startPolling()
     known = messageIds()
     if (connected && typeof s.ping === "function") {
       try {
@@ -517,6 +623,7 @@ export function installWakeTiming({
     observer = new win.MutationObserver(() => {
       const notice = noticeState()
       if (notice != null) recorder.noticeChanged(notice)
+      check()
       if (!known) return
       for (const id of messageIds()) {
         if (!known.has(id)) {
@@ -532,11 +639,12 @@ export function installWakeTiming({
   }
 
   hook(getSocket())
-  draw(recorder.rows())
 
   return {
     recorder,
+    check,
     dispose() {
+      stopPolling()
       doc.removeEventListener("visibilitychange", onVisibility, true)
       doc.removeEventListener("resume", onResume, true)
       win.removeEventListener("online", onOnline, true)

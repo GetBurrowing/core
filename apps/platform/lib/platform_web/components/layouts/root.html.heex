@@ -74,6 +74,14 @@
       name="webmcp-enabled"
       content={to_string(Application.get_env(:platform, :webmcp_enabled, false))}
     />
+    <%!-- Wake timing readout on by default (task 01a2ab9f, preview trial):
+         rendered only when the install was started with WAKE_TIMING_DEFAULT.
+         Without the setting the page carries nothing. --%>
+    <meta
+      :if={Application.get_env(:platform, :wake_timing_default, false) == true}
+      name="wake-timing-default"
+      content="yes"
+    />
     <%!-- Reconnect escalation thresholds (task 01a12b10). Read once at boot by
          app.js; the root layout is outside the LiveView, so a changed value
          reaches the client on the next full page load. --%>

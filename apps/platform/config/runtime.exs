@@ -1139,6 +1139,13 @@ webmcp_enabled =
 
 config :platform, :webmcp_enabled, webmcp_enabled
 
+# ── Wake timing readout by default (task 01a2ab9f, preview trial only) ───────
+# WAKE_TIMING_DEFAULT=true|1 switches the wake timing readout
+# (assets/js/lib/wake_timing.js) on for every page of this install without
+# the `?wake_timing=on` address. Off unless set. The page gets a yes or
+# nothing: one meta tag in the root layout.
+config :platform, :wake_timing_default, System.get_env("WAKE_TIMING_DEFAULT") in ["true", "1"]
+
 # ── Reconnect escalation thresholds (task 01a12b10) ──────────────────────────
 # A dropped LiveView connection shows a quiet "Reconnecting…" state; the red
 # toast waits for RECONNECT_ESCALATE_ATTEMPTS failed attempts or
