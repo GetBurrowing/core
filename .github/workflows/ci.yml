@@ -31,9 +31,14 @@ env:
   # The same crash detector for the `Test (with Play)` job's module suite
   # (apps/game_stream's own `mix test`): 196 tests at that tip.
   MIN_PLAY_TEST_COUNT: 150
-  # The same crash detector for the `Test (with Social)` job's module suite
-  # (apps/social's own `mix test`): 47 tests at task 01a140a8's tip.
-  MIN_SOCIAL_TEST_COUNT: 35
+  # Social's module suite (apps/social's own `mix test`) is sharded like the
+  # main pass (task 01a2ad40): `Test (with Social)` checks MIN_SOCIAL_TEST_COUNT
+  # against the SUM of the shards, each shard its own crash detector. The suite
+  # ran 3227 tests when it was split; the floor sits close enough below that
+  # two thirds of it can never pass for the whole.
+  SOCIAL_TEST_PARTITIONS: 3
+  MIN_SOCIAL_TEST_COUNT: 3000
+  MIN_SOCIAL_SHARD_TEST_COUNT: 500
   # The same crash detector for the `Test (with Goals)` job's module suite
   # (apps/goals' own `mix test`). Provisional: Goals 1/8 stage 4 sets it to
   # about three quarters of the final count; Goals 7/8 stage 4 raised it
@@ -1258,39 +1263,23 @@ jobs:
   # migrates core's path AND the module's, as Platform.Release.migrate/0 does).
   # The release host and its asset/bundle guards are proven once, in
   # `Test (with Play)`, whose host config registers both modules.
-  test-with-social:
-    name: Test (with Social)
+  #
+  # THREE JOBS, as for `Test` (task 01a2ad40): one job took 17 minutes, 11 of
+  # them the suite, and ended minutes after every other test. `-checks`
+  # compiles in dev and test with --force and warnings as errors, checks the
+  # formatting and runs the JS tests; `-shard` runs the suite, split; and
+  # `test-with-social`, the required check, needs all of them.
+  test-with-social-checks:
+    name: Test (with Social, checks)
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 25
     container:
       image: ghcr.io/getburrowing/elixir:1.20.4-otp-28-slim@sha256:a61672ebbafaf93ec6baeee14657fa73407e4f7fe57e92b2e3f063d25d0d3244
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-    services:
-      postgres:
-        image: ghcr.io/getburrowing/postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
-        credentials:
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          # Lock-wait logging; the rationale is on the `test` job's service.
-          POSTGRES_INITDB_ARGS: >-
-            -c log_lock_waits=on -c deadlock_timeout=1s
-            -c logging_collector=on -c log_filename=postgresql.log
-            -c log_rotation_age=0 -c log_rotation_size=0
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 5
     env:
       MIX_ENV: test
-      PGHOST: postgres
-      PGUSER: postgres
-      PGPASSWORD: postgres
     defaults:
       run:
         working-directory: apps/social
@@ -1301,25 +1290,8 @@ jobs:
       - name: Install system packages (with Social)
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential ca-certificates curl git postgresql-client python3 ffmpeg procps
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git
           update-ca-certificates
-          python3 --version
-          ffmpeg -version
-          ffprobe -version
-          test -x /usr/bin/kill
-          dpkg-query -S /usr/bin/kill
-
-      # The guard for the service's POSTGRES_INITDB_ARGS: fails unless the
-      # running server reports every setting the lock-wait log depends on.
-      - name: Check Postgres lock-wait logging (with Social)
-        working-directory: ${{ github.workspace }}
-        run: |
-          got=$(psql -Atc "SELECT current_setting('log_lock_waits') || ' ' || current_setting('deadlock_timeout') || ' ' || current_setting('logging_collector') || ' ' || coalesce(pg_current_logfile(), '-')")
-          echo "log_lock_waits deadlock_timeout logging_collector logfile: $got"
-          if [ "$got" != "on 1s on log/postgresql.log" ]; then
-            echo "::error::Postgres service is not logging lock waits: got '$got', expected 'on 1s on log/postgresql.log'. See POSTGRES_INITDB_ARGS on this job's postgres service."
-            exit 1
-          fi
 
       - name: Install Hex and Rebar (with Social)
         run: |
@@ -1377,45 +1349,6 @@ jobs:
       - name: Check module formatting (with Social)
         run: mix format --check-formatted
 
-      # Task 01a15cfd: the runner host's load and PSI around mix test (the job
-      # container sees the host's /proc), so a first-pass failure can be read
-      # against the runner host's load from this run alone. Never fails the job;
-      # the body is .github/scripts/host-pressure.sh.
-      - name: Host pressure (before mix test) (with Social)
-        continue-on-error: true
-        working-directory: ${{ github.workspace }}
-        run: .github/scripts/host-pressure.sh "before mix test" || true
-
-      # Same crash-detector shape as `Run module tests` in `Test (with Play)`.
-      - name: Run module tests (with Social)
-        run: |
-          set -o pipefail
-          log="${RUNNER_TEMP:-.}/mix-test-with-social.log"
-          mix test 2>&1 | tee "$log"
-          summary=$(grep -oE 'Result: [0-9]+(/[0-9]+)? (passed|tests)' "$log" | tail -n1 || true)
-          if [ -z "$summary" ]; then
-            echo
-            echo "::error::apps/social mix test printed no ExUnit summary line (Result: N passed) — the suite did not run to completion"
-            exit 1
-          fi
-          count=$(printf '%s' "$summary" | grep -oE '[0-9]+' | tail -n1)
-          if [ "$count" -lt "$MIN_SOCIAL_TEST_COUNT" ]; then
-            echo
-            echo "::error::apps/social mix test ran $count tests, below MIN_SOCIAL_TEST_COUNT=$MIN_SOCIAL_TEST_COUNT"
-            exit 1
-          fi
-          echo "apps/social mix test ran $count tests (floor MIN_SOCIAL_TEST_COUNT=$MIN_SOCIAL_TEST_COUNT)"
-
-      # Task 01a15cfd: the runner host's load and PSI around mix test (the job
-      # container sees the host's /proc), so a first-pass failure can be read
-      # against the runner host's load from this run alone. Never fails the job;
-      # the body is .github/scripts/host-pressure.sh.
-      - name: Host pressure (after mix test) (with Social)
-        if: always()
-        continue-on-error: true
-        working-directory: ${{ github.workspace }}
-        run: .github/scripts/host-pressure.sh "after mix test" || true
-
       # Task 01a165ec stage 4: Social's CoverPicker hook, tested as Play's
       # hooks are in `Test (with Play)`.
       - name: Set up Node (with Social)
@@ -1433,6 +1366,168 @@ jobs:
             echo "::error::vitest failed in apps/social/assets."
             exit 1
           fi
+
+  test-with-social-shard:
+    name: Test (with Social, shard ${{ matrix.partition }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # One leg per partition; the list must be 1..SOCIAL_TEST_PARTITIONS
+    # (Platform.CiTestShardsTest), and `Test (with Social)` refuses a run with
+    # any shard missing.
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2, 3]
+    container:
+      image: ghcr.io/getburrowing/elixir:1.20.4-otp-28-slim@sha256:a61672ebbafaf93ec6baeee14657fa73407e4f7fe57e92b2e3f063d25d0d3244
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    services:
+      postgres:
+        image: ghcr.io/getburrowing/postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          # Lock-wait logging; the rationale is on the `test` job's service.
+          POSTGRES_INITDB_ARGS: >-
+            -c log_lock_waits=on -c deadlock_timeout=1s
+            -c logging_collector=on -c log_filename=postgresql.log
+            -c log_rotation_age=0 -c log_rotation_size=0
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      MIX_ENV: test
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      MIX_TEST_PARTITION: ${{ matrix.partition }}
+      PLATFORM_TEST_DATABASE: platform_test_social_p${{ matrix.partition }}
+    defaults:
+      run:
+        working-directory: apps/social
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install system packages (with Social)
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git postgresql-client python3 ffmpeg procps
+          update-ca-certificates
+          python3 --version
+          ffmpeg -version
+          ffprobe -version
+          test -x /usr/bin/kill
+          dpkg-query -S /usr/bin/kill
+
+      # The guard for the service's POSTGRES_INITDB_ARGS: fails unless the
+      # running server reports every setting the lock-wait log depends on.
+      - name: Check Postgres lock-wait logging (with Social)
+        working-directory: ${{ github.workspace }}
+        run: |
+          got=$(psql -Atc "SELECT current_setting('log_lock_waits') || ' ' || current_setting('deadlock_timeout') || ' ' || current_setting('logging_collector') || ' ' || coalesce(pg_current_logfile(), '-')")
+          echo "log_lock_waits deadlock_timeout logging_collector logfile: $got"
+          if [ "$got" != "on 1s on log/postgresql.log" ]; then
+            echo "::error::Postgres service is not logging lock waits: got '$got', expected 'on 1s on log/postgresql.log'. See POSTGRES_INITDB_ARGS on this job's postgres service."
+            exit 1
+          fi
+
+      - name: Install Hex and Rebar (with Social)
+        run: |
+          mix local.hex --force
+          mix local.rebar --force
+
+      # Toolchain in the cache keys, as in `test-checks`.
+      - name: Toolchain version (cache key) (with Social)
+        id: toolchain
+        run: |
+          key=$(elixir -e 'IO.write("elixir-" <> System.version() <> "-otp-" <> String.trim(File.read!(Path.join([to_string(:code.root_dir()), "releases", System.otp_release(), "OTP_VERSION"]))))')
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "toolchain cache key: $key"
+
+      - name: Cache module deps (with Social)
+        uses: actions/cache@v5
+        with:
+          path: |
+            apps/social/deps
+            apps/platform/deps
+          key: deps-with-social-${{ steps.toolchain.outputs.key }}-test-${{ hashFiles('apps/social/mix.lock', 'apps/platform/mix.lock') }}
+          restore-keys: deps-with-social-${{ steps.toolchain.outputs.key }}-test-
+
+      # Compiled deps, test only: this job compiles nothing for dev.
+      - name: Cache module _build (with Social)
+        uses: actions/cache@v5
+        with:
+          path: apps/social/_build
+          key: build-with-social-${{ steps.toolchain.outputs.key }}-test-${{ hashFiles('apps/social/mix.lock', 'apps/platform/mix.lock') }}
+          restore-keys: build-with-social-${{ steps.toolchain.outputs.key }}-test-
+
+      - name: Install module dependencies (with Social)
+        run: mix deps.get
+
+      # The NIF tarballs, restored from the cache or fetched, as in `test-checks`.
+      - name: Fetch precompiled NIFs (cached) (with Social)
+        uses: ./.github/actions/nif-tarball-cache
+        with:
+          working-directory: apps/social
+
+      # Task 01a15cfd: the runner host's load and PSI around mix test (the job
+      # container sees the host's /proc), so a first-pass failure can be read
+      # against the runner host's load from this run alone. Never fails the job;
+      # the body is .github/scripts/host-pressure.sh.
+      - name: Host pressure (before mix test) (with Social)
+        continue-on-error: true
+        working-directory: ${{ github.workspace }}
+        run: .github/scripts/host-pressure.sh "before mix test" || true
+
+      # Same crash-detector shape as `Run module tests` in `Test (with Play)`.
+      - name: Run module tests (with Social)
+        run: |
+          set -o pipefail
+          log="${RUNNER_TEMP:-.}/mix-test-with-social.log"
+          mix test --partitions "$SOCIAL_TEST_PARTITIONS" 2>&1 | tee "$log"
+          summary=$(grep -oE 'Result: [0-9]+(/[0-9]+)? (passed|tests)' "$log" | tail -n1 || true)
+          if [ -z "$summary" ]; then
+            echo
+            echo "::error::apps/social mix test printed no ExUnit summary line (Result: N passed) — the suite did not run to completion"
+            exit 1
+          fi
+          count=$(printf '%s' "$summary" | grep -oE '[0-9]+' | tail -n1)
+          if [ "$count" -lt "$MIN_SOCIAL_SHARD_TEST_COUNT" ]; then
+            echo
+            echo "::error::apps/social mix test (partition $MIX_TEST_PARTITION/$SOCIAL_TEST_PARTITIONS) ran $count tests, below MIN_SOCIAL_SHARD_TEST_COUNT=$MIN_SOCIAL_SHARD_TEST_COUNT"
+            exit 1
+          fi
+          echo "apps/social mix test (partition $MIX_TEST_PARTITION/$SOCIAL_TEST_PARTITIONS) ran $count tests (floor MIN_SOCIAL_SHARD_TEST_COUNT=$MIN_SOCIAL_SHARD_TEST_COUNT)"
+          mkdir -p "$GITHUB_WORKSPACE/social-shard-outcome"
+          echo "$count" > "$GITHUB_WORKSPACE/social-shard-outcome/partition-$MIX_TEST_PARTITION"
+
+      # This shard's test count, for `Test (with Social)`. Only reached when the
+      # tests passed.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: social-shard-outcome-${{ matrix.partition }}
+          path: social-shard-outcome/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+      # Task 01a15cfd: the runner host's load and PSI around mix test (the job
+      # container sees the host's /proc), so a first-pass failure can be read
+      # against the runner host's load from this run alone. Never fails the job;
+      # the body is .github/scripts/host-pressure.sh.
+      - name: Host pressure (after mix test) (with Social)
+        if: always()
+        continue-on-error: true
+        working-directory: ${{ github.workspace }}
+        run: .github/scripts/host-pressure.sh "after mix test" || true
 
       # This job has no serial retry, so a lock-wait timeout here fails it.
       # pg_read_file is the only way to the log from here (see the
@@ -1452,10 +1547,62 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: postgres-log-${{ github.job }}-attempt-${{ github.run_attempt }}
+          name: postgres-log-${{ github.job }}-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
           path: postgres-${{ github.job }}.log
           if-no-files-found: warn
           retention-days: 14
+
+  test-with-social:
+    name: Test (with Social)
+    needs: [test-with-social-checks, test-with-social-shard]
+    # always(), as on `Test`: a skipped required check counts as passing.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download the shards' test counts
+        if: needs.test-with-social-shard.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          path: social-shard-outcome
+          pattern: social-shard-outcome-*
+          merge-multiple: true
+
+      - name: Checks and every shard green, test count over the floor
+        env:
+          CHECKS_RESULT: ${{ needs.test-with-social-checks.result }}
+          SHARDS_RESULT: ${{ needs.test-with-social-shard.result }}
+        run: |
+          if [ "$CHECKS_RESULT" != success ]; then
+            echo "::error::Test (with Social, checks) concluded '$CHECKS_RESULT'."
+            exit 1
+          fi
+          if [ "$SHARDS_RESULT" != success ]; then
+            echo "::error::at least one Test (with Social, shard N) job concluded '$SHARDS_RESULT'; see the shard jobs."
+            exit 1
+          fi
+          total=0
+          for p in $(seq 1 "$SOCIAL_TEST_PARTITIONS"); do
+            f="social-shard-outcome/partition-$p"
+            if [ ! -f "$f" ]; then
+              echo "::error::no outcome for partition $p of $SOCIAL_TEST_PARTITIONS; every partition must run."
+              exit 1
+            fi
+            count=$(cat "$f")
+            case "$count" in
+              ''|*[!0-9]*)
+                echo "::error::partition $p recorded '$count', not a number."
+                exit 1
+                ;;
+            esac
+            echo "partition $p: $count tests"
+            total=$((total + count))
+          done
+          if [ "$total" -lt "$MIN_SOCIAL_TEST_COUNT" ]; then
+            echo "::error::the shards ran $total Social tests in total, below MIN_SOCIAL_TEST_COUNT=$MIN_SOCIAL_TEST_COUNT (lower the floor in ci.yml env: only if the suite legitimately shrank)"
+            exit 1
+          fi
+          echo "the shards ran $total Social tests in total (floor MIN_SOCIAL_TEST_COUNT=$MIN_SOCIAL_TEST_COUNT)"
 
   # `Test (with Goals)` is meant to be a required check too; it must never gain
   # an `if:` or a paths filter, because a skipped required check never reports.
@@ -1643,6 +1790,11 @@ jobs:
   # arm64 image has to be built on arm64: GitHub-hosted `ubuntu-24.04-arm`
   # (free on public repositories), and amd64 on `ubuntu-latest`.
   #
+  # NO `needs`, on purpose (task 01a2ad40): it starts beside the tests, because
+  # what it pushes is an untagged digest nobody can pull by name. EVERY tag, the
+  # fixed ones too, waits for all the tests: `core-<sha>` means "tested"
+  # (promote_stable.py relies on it). Platform.CiBuildIdentityTest pins that.
+  #
   # Each leg pushes an untagged image BY DIGEST and uploads that digest as an
   # artifact; `publish-manifest` below stitches the two into one manifest list
   # and applies the tags. No tag exists until both legs (and the arm64 NIF
@@ -1651,7 +1803,6 @@ jobs:
   build-and-push:
     name: Build and push image (${{ matrix.arch }})
     if: github.event_name == 'push'
-    needs: [test, test-with-play, test-with-social, test-with-goals]
     strategy:
       fail-fast: true
       matrix:
@@ -1780,7 +1931,7 @@ jobs:
   publish-manifest:
     name: Publish multi-arch manifest
     if: github.event_name == 'push'
-    needs: build-and-push
+    needs: [test, test-with-play, test-with-social, test-with-goals, build-and-push]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1887,34 +2038,16 @@ jobs:
   build-and-push-play:
     name: Build and push image (play)
     if: github.event_name == 'push'
-    needs: publish-manifest
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.play-build.outputs.digest }}
 
     steps:
       - uses: actions/checkout@v5
-
-      - name: Derive image tags
-        id: vars
-        run: |
-          echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-          # Derive a docker-safe branch tag: refs/heads/feat/reskin → feat-reskin
-          BRANCH_TAG="${GITHUB_REF#refs/heads/}"
-          BRANCH_TAG="${BRANCH_TAG//\//-}"
-          # Release-channel names are reserved (task 01a1b7b6 stage 2): only
-          # main tags core-edge/play-edge, and only promote-stable.yml tags
-          # core-stable/play-stable. A branch whose tag would land on a
-          # channel name (bare, core- or play-prefixed) fails here. The push
-          # triggers already exclude such branches; this is belt and braces.
-          if [[ "$BRANCH_TAG" =~ ^(core-|play-)?(stable|edge|candidate)$ ]] \
-            || [[ "$BRANCH_TAG" =~ ^(core-|play-)?(soak-|stable-) ]]; then
-            echo "::error::branch tag '${BRANCH_TAG}' collides with a reserved release-channel tag"
-            exit 1
-          fi
-          echo "branch_tag=${BRANCH_TAG}" >> "$GITHUB_OUTPUT"
 
       # Every image this job pulls (the buildkit builder below, the
       # Dockerfiles' FROM bases) comes from the ghcr.io/getburrowing mirrors
@@ -1961,11 +2094,57 @@ jobs:
           IMAGE: ghcr.io/getburrowing/core@${{ steps.play-build.outputs.digest }}
         run: python3 deployment/release/boot_check.py "$IMAGE" "$GITHUB_SHA"
 
+  # The Play image's fixed tags, once every test is green (task 01a2ad40). The
+  # build above ran beside the tests and left an untagged digest.
+  tag-play:
+    name: Tag Play image
+    if: github.event_name == 'push'
+    needs: [test, test-with-play, test-with-social, test-with-goals, build-and-push-play]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Derive image tags
+        id: vars
+        run: |
+          echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          # Derive a docker-safe branch tag: refs/heads/feat/reskin → feat-reskin
+          BRANCH_TAG="${GITHUB_REF#refs/heads/}"
+          BRANCH_TAG="${BRANCH_TAG//\//-}"
+          # Release-channel names are reserved (task 01a1b7b6 stage 2): only
+          # main tags core-edge/play-edge, and only promote-stable.yml tags
+          # core-stable/play-stable. A branch whose tag would land on a
+          # channel name (bare, core- or play-prefixed) fails here. The push
+          # triggers already exclude such branches; this is belt and braces.
+          if [[ "$BRANCH_TAG" =~ ^(core-|play-)?(stable|edge|candidate)$ ]] \
+            || [[ "$BRANCH_TAG" =~ ^(core-|play-)?(soak-|stable-) ]]; then
+            echo "::error::branch tag '${BRANCH_TAG}' collides with a reserved release-channel tag"
+            exit 1
+          fi
+          echo "branch_tag=${BRANCH_TAG}" >> "$GITHUB_OUTPUT"
+
+      # Every image this job pulls (the buildkit builder below, the
+      # Dockerfiles' FROM bases) comes from the ghcr.io/getburrowing mirrors
+      # (.github/workflows/mirror-images.yml), so the GHCR login is the only one.
+      # Nothing is pulled from or pushed to Docker Hub.
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=ghcr.io/getburrowing/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
       # Fixed tags only. play, play-edge and latest move in `release-tags`.
       - name: Tag verified Play (main)
         if: github.ref == 'refs/heads/main'
         env:
-          IMAGE: ghcr.io/getburrowing/core@${{ steps.play-build.outputs.digest }}
+          IMAGE: ghcr.io/getburrowing/core@${{ needs.build-and-push-play.outputs.digest }}
         run: |
           docker buildx imagetools create \
             -t ghcr.io/getburrowing/core:play-${{ github.sha }} \
@@ -1977,7 +2156,7 @@ jobs:
       - name: Tag verified Play (feature branch)
         if: github.ref != 'refs/heads/main'
         env:
-          IMAGE: ghcr.io/getburrowing/core@${{ steps.play-build.outputs.digest }}
+          IMAGE: ghcr.io/getburrowing/core@${{ needs.build-and-push-play.outputs.digest }}
         run: |
           docker buildx imagetools create \
             -t ghcr.io/getburrowing/core:play-${{ steps.vars.outputs.branch_tag }} \
@@ -1988,14 +2167,14 @@ jobs:
             -t ghcr.io/getburrowing/core:${{ steps.vars.outputs.short_sha }} \
             "$IMAGE"
 
-
   build-and-push-agent-host:
     # Native agents' host image, `contained` profile (task 01a10322 stage 3):
     # ghcr.io/getburrowing/burrow-agent-host, from services/agent-host/Dockerfile.
-    # This job gives it FIXED tags only: :tree-<tree id of services/agent-host>
-    # (task 01a27828), which core's label names, and :<sha>. `latest`, and the
-    # pre-rename suite-agent-host:latest that older hosts pull (task 01a14dd8),
-    # move in `release-tags`.
+    # This job gives it ONE tag, :tree-<tree id of services/agent-host> (task
+    # 01a27828), which core's label names. It may come before core's tests: it
+    # names a content, not a tested commit (release_tags.py says why). :<sha>,
+    # `latest`, and both under the pre-rename name suite-agent-host that older
+    # hosts pull (task 01a14dd8), come in `release-tags`, after everything.
     #
     # Built when the image of THIS tree is missing, whatever the push changed
     # (task 01a2accc): so a push whose build failed is repaired by the next one.
@@ -2073,14 +2252,14 @@ jobs:
             AGENT_HOST_TREE=${{ steps.tree.outputs.tree }}
           outputs: type=image,"name=ghcr.io/getburrowing/burrow-agent-host",push-by-digest=true,name-canonical=true,push=true
 
-      - name: Tag agent-host with its tree and commit
+      - name: Tag agent-host with its tree
         if: steps.image.outputs.needed == 'true'
         env:
           TREE: ${{ steps.tree.outputs.tree }}
           DIGEST: ${{ steps.agent-host-build.outputs.digest }}
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 deployment/release/release_tags.py agent-host-tag "$TREE" "$DIGEST" "$GITHUB_SHA"
+        run: python3 deployment/release/release_tags.py agent-host-tag "$TREE" "$DIGEST"
 
   # THE ONLY JOB THAT MOVES A TAG INSTALLS FOLLOW (task 01a2accc): the agent
   # host's latest (both names), core, core-edge, play, play-edge and, last,
@@ -2098,11 +2277,14 @@ jobs:
     needs:
       - test
       - test-with-play
+      - test-with-social-checks
+      - test-with-social-shard
       - test-with-social
       - test-with-goals
       - build-and-push
       - publish-manifest
       - build-and-push-play
+      - tag-play
       - build-and-push-agent-host
     concurrency:
       group: release-tags

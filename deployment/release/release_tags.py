@@ -11,10 +11,14 @@ tags, which installs follow, move at the very end and only here:
       that image restarts agents, so an existing one is never pushed again.
       "Missing" is a 404 and nothing else.
 
-  agent-host-tag TREE DIGEST SHA
-      Give an agent-host image that was pushed without a tag its fixed tags,
-      tree-<TREE> last. Another run may have been faster with the same tree:
-      its image stays.
+  agent-host-tag TREE DIGEST
+      Give an agent-host image that was pushed without a tag its tree-<TREE>
+      tag. Another run may have been faster with the same tree: its image stays.
+      This is the one tag set before core's tests are done (task 01a2ad40). It
+      says "the image of this content exists", nothing about a commit; nobody
+      pulls it unless a tagged core names it in its label; and the image's own
+      tests ran before it was built. Waiting would make every red test run
+      build the same image again.
 
   move SHA
       Move every tag of MOVES, in that order, `latest` last.
@@ -22,6 +26,8 @@ tags, which installs follow, move at the very end and only here:
           and nothing moves.
         * core-<SHA> and play-<SHA> must exist, be built from SHA, and name an
           agent-host image that exists.
+        * burrow-agent-host:<SHA>, under both names, is set first: like
+          core-<SHA> it is a fixed tag that says "tested".
         * Only forward: a tag moves when the commit it carries is an ancestor
           of SHA. It stays when that commit is SHA (done) or newer than SHA
           (this run is the older one). A commit that is on another line, or
@@ -274,18 +280,15 @@ def agent_host_needed(tree):
     print(f"needed={'true' if digest is None else 'false'}")
 
 
-def agent_host_tag(tree, digest, sha):
+def agent_host_tag(tree, digest):
     ref = f"{AGENT_HOST}:tree-{hex40(tree, 'the tree')}"
-    hex40(sha, "the commit")
     if not DIGEST.fullmatch(digest):
         raise ReleaseError(f"{digest!r} is not a digest")
     registry = Registry()
     if registry.digest(ref) not in (None, digest):
         log(f"::notice::{ref} was published by another run in the meantime; it stays")
         return
-    # The tree tag last: it is what says that this image is published.
-    tags = [f"{AGENT_HOST}:{sha}", f"{LEGACY_AGENT_HOST}:{sha}", ref]
-    point(registry, tags, f"{AGENT_HOST}@{digest}", digest)
+    point(registry, [ref], f"{AGENT_HOST}@{digest}", digest)
     log(f"published {ref}")
 
 
@@ -325,6 +328,12 @@ def plan(registry, sha):
     if len(trees) != 1:
         raise ReleaseError(f"the flavours name different agent hosts: {sorted(trees)}")
 
+    host = source["agent-host"]
+    fixed = [
+        (tag, *host)
+        for tag in (f"{AGENT_HOST}:{sha}", f"{LEGACY_AGENT_HOST}:{sha}")
+        if registry.digest(tag) != host[1]
+    ]
     todo, overtaken = [], False
     for tag, kind in MOVES:
         if kind == "agent-host":
@@ -342,14 +351,14 @@ def plan(registry, sha):
         todo.append((tag, *source[kind]))
     if overtaken:
         log(f"::notice::a newer commit's release is already out; {sha} moves no tag back")
-        return todo
+        return fixed + todo
     # The agent host's image carries no commit of its own: it goes with core.
     hosts = [
-        (tag, *source[kind])
+        (tag, *host)
         for tag, kind in MOVES
-        if kind == "agent-host" and registry.digest(tag) != source[kind][1]
+        if kind == "agent-host" and registry.digest(tag) != host[1]
     ]
-    return hosts + todo
+    return fixed + hosts + todo
 
 
 def move(sha):
@@ -372,7 +381,7 @@ def move(sha):
 
 COMMANDS = {
     "agent-host-needed": (agent_host_needed, 1),
-    "agent-host-tag": (agent_host_tag, 3),
+    "agent-host-tag": (agent_host_tag, 2),
     "move": (move, 1),
 }
 
@@ -380,9 +389,7 @@ COMMANDS = {
 def main(argv):
     command, count = COMMANDS.get(argv[0] if argv else "", (None, 0))
     if command is None or len(argv) != count + 1:
-        log(
-            "usage: release_tags.py agent-host-needed TREE | agent-host-tag TREE DIGEST SHA | move SHA"
-        )
+        log("usage: release_tags.py agent-host-needed TREE | agent-host-tag TREE DIGEST | move SHA")
         return 2
     try:
         command(*argv[1:])

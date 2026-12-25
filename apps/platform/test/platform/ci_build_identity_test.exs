@@ -21,7 +21,9 @@ defmodule Platform.CiBuildIdentityTest do
   architecture, each pushing an untagged image by digest, and
   `publish-manifest` applies the fixed `core-*` tags with `docker buildx
   imagetools create`. The `play` flavour (ADR 0055) is built by
-  `build-and-push-play`, amd64 only. The tags installs follow (`core-edge`,
+  `build-and-push-play`, amd64 only, and tagged by `tag-play`. The builds run
+  beside the tests and no tag exists before all of them are green (task
+  01a2ad40). The tags installs follow (`core-edge`,
   `play-edge`, `latest` and the rest) move in `release-tags`, after every
   image (task 01a2accc; scripts/test/release_tags_test.py). The tag sets are asserted as raw literals, one per
   expression, rather than as a set derived from the file: a derived set would
@@ -49,11 +51,13 @@ defmodule Platform.CiBuildIdentityTest do
     job = job_body(lines, "build-and-push")
     publish = job_body(lines, "publish-manifest")
     play = job_body(lines, "build-and-push-play")
+    tag_play = job_body(lines, "tag-play")
 
     {:ok,
      job: job,
      publish: publish,
      play: play,
+     tag_play: tag_play,
      build_steps: build_steps(job),
      play_steps: build_steps(play)}
   end
@@ -174,10 +178,12 @@ defmodule Platform.CiBuildIdentityTest do
   end
 
   describe "the publish-manifest job" do
-    test "is push-only and needs build-and-push", %{publish: job} do
+    test "is push-only and needs every test and build-and-push", %{publish: job} do
       code = code_only(job)
       assert code =~ ~r/^    if: github\.event_name == 'push'\s*$/m
-      assert code =~ ~r/^    needs: build-and-push\s*$/m
+
+      assert code =~
+               "    needs: [test, test-with-play, test-with-social, test-with-goals, build-and-push]\n"
     end
 
     # Raw literals, one per tag expression: the `core` flavour's tag sets
@@ -272,26 +278,35 @@ defmodule Platform.CiBuildIdentityTest do
         end
       end
 
-      steps = step_bodies(play)
-      boot_index = Enum.find_index(steps, &String.contains?(&1, "Boot packaged Play"))
+      refute core =~ "imagetools create"
+      refute play =~ "imagetools create"
+    end
+
+    # Task 01a2ad40: the builds start beside the tests, and no tag, fixed or
+    # moving, exists before every test is green. release_tags_test.py checks
+    # the same for every job that writes a tag.
+    test "the builds wait for nothing, the Play tags for every test and the booted digest",
+         %{job: core, play: play, tag_play: tag} do
+      for job <- [core, play] do
+        assert code_only(job) =~ ~r/^    if: github\.event_name == 'push'\s*$/m
+        refute code_only(job) =~ ~r/^    needs:/m
+      end
+
+      assert code_only(tag) =~ ~r/^    if: github\.event_name == 'push'\s*$/m
+
+      assert code_only(tag) =~
+               "    needs: [test, test-with-play, test-with-social, test-with-goals, build-and-push-play]\n"
+
+      assert play =~ "      digest: ${{ steps.play-build.outputs.digest }}\n"
 
       for name <- ["Tag verified Play (main)", "Tag verified Play (feature branch)"] do
-        tag_index = Enum.find_index(steps, &String.contains?(&1, name))
-        assert boot_index < tag_index
-        refute named_step(play, name) =~ "always()"
+        step = named_step(tag, name)
+        assert step =~ "core@${{ needs.build-and-push-play.outputs.digest }}"
+        refute step =~ "always()"
       end
     end
 
-    test "is push-only and runs after publish-manifest", %{play: job} do
-      code = code_only(job)
-      assert code =~ ~r/^    if: github\.event_name == 'push'\s*$/m
-
-      assert code =~ ~r/^    needs: publish-manifest\s*$/m,
-             "`build-and-push-play` no longer waits for publish-manifest."
-    end
-
-    test "builds one untagged Play digest before either tag step",
-         %{play_steps: steps} do
+    test "builds one untagged Play digest", %{play_steps: steps} do
       assert length(steps) == 1,
              "expected exactly 1 `docker/build-push-action` step in `build-and-push-play`, " <>
                "found #{length(steps)}. A new build step must carry the GIT_SHA build-arg " <>
@@ -316,7 +331,7 @@ defmodule Platform.CiBuildIdentityTest do
     # play, play-edge and latest move in `release-tags`; the script's own test
     # (scripts/test/release_tags_test.py) pins that latest is the play image.
     test "main puts the full sha and the short sha on the play image, no moving tag",
-         %{play: job} do
+         %{tag_play: job} do
       step = named_step(job, "Tag verified Play (main)")
       assert code_only(step) =~ ~r/^\s+if: github\.ref == 'refs\/heads\/main'\s*$/m
 
@@ -330,7 +345,7 @@ defmodule Platform.CiBuildIdentityTest do
     end
 
     test "feature branches tag the play image with the branch, sha and short sha",
-         %{play: job} do
+         %{tag_play: job} do
       step = named_step(job, "Tag verified Play (feature branch)")
       assert code_only(step) =~ ~r/^\s+if: github\.ref != 'refs\/heads\/main'\s*$/m
 
@@ -351,8 +366,8 @@ defmodule Platform.CiBuildIdentityTest do
   # burrow tag, and so does any tag on another registry.
   describe "the build-and-push-agent-host job" do
     # Since task 01a2accc the build pushes by digest and release_tags.py gives
-    # the image its tags (tree-<tree id of services/agent-host>, <sha>) and moves
-    # `latest`; scripts/test/release_tags_test.py runs it and pins the names.
+    # the image its tag, tree-<tree id of services/agent-host>, and in
+    # `release-tags` the rest; scripts/test/release_tags_test.py runs it and pins the names.
     setup do
       job =
         @ci_workflow
@@ -371,8 +386,8 @@ defmodule Platform.CiBuildIdentityTest do
       refute code_only(job) =~ ~r/^\s+tags:/m
       refute code_only(job) =~ "imagetools create"
 
-      tag = job |> named_step("Tag agent-host with its tree and commit") |> code_only()
-      assert tag =~ ~s|release_tags.py agent-host-tag "$TREE" "$DIGEST" "$GITHUB_SHA"|
+      tag = job |> named_step("Tag agent-host with its tree") |> code_only()
+      assert tag =~ ~s|release_tags.py agent-host-tag "$TREE" "$DIGEST"|
     end
 
     test "builds whenever this tree's image is missing, whatever the push changed",
@@ -387,7 +402,7 @@ defmodule Platform.CiBuildIdentityTest do
       for name <- [
             "Typecheck and unit-test the agent host",
             "Build and push agent-host by digest",
-            "Tag agent-host with its tree and commit"
+            "Tag agent-host with its tree"
           ] do
         assert job |> named_step(name) |> code_only() =~
                  ~r/^\s+if: steps\.image\.outputs\.needed == 'true'\s*$/m
