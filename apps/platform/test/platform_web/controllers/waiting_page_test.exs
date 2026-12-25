@@ -40,6 +40,8 @@ defmodule PlatformWeb.WaitingPageTest do
         assert html =~ ~r/\A\s*<!DOCTYPE html>/
         assert doc |> LazyHTML.query("body") |> LazyHTML.text() |> String.trim() == @text
         assert doc |> LazyHTML.query(~s(head script[src="/page_retry.js"])) |> Enum.count() == 1
+        dark = ~s(head meta[name="color-scheme"][content="light dark"])
+        assert doc |> LazyHTML.query(dark) |> Enum.count() == 1
         assert doc |> LazyHTML.query("meta[name=viewport]") |> Enum.count() == 1
         refute html =~ @plain
         refute html =~ "secret"
