@@ -217,16 +217,7 @@ const ASSETS = resolve(HERE, "..");
 // First-party code, no new dependency. One 1 KB step covers the overage;
 // one more leaves room for main's next merge. 1169 KB still catches the
 // ~8.2 MB leak.
-//
-// Raised from 1169 KB to 1173 KB by task 01a2abf4 (Phoenix 1.8.5 to the
-// current 1.8 maintenance release): the newer client library is larger.
-// Measured in CI, the with-Play bundle went from 1,195,381 bytes on main to
-// 1,199,137, +3,756, which is 2,081 over 1169 KB; without modules it went
-// from 1,130,020 to 1,133,776, the same +3,756. No new dependency and no
-// island in the bundle: the growth is the library's own client code. Three
-// 1 KB steps cover the overage; one more leaves room for main's next merge.
-// 1173 KB still catches the ~8.2 MB leak.
-const MAX_BYTES = 1173 * 1024;
+const MAX_BYTES = 1169 * 1024;
 
 // The profile also sets `env: %{"NODE_PATH" => [.../deps, build_path]}`, and
 // that half was missing here until this commit. js/app.js has exactly three

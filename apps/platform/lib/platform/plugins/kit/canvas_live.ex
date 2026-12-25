@@ -73,13 +73,8 @@ defmodule Platform.Plugins.Kit.CanvasLive do
       |> assign(:class, if(is_binary(session["class"]), do: session["class"]))
       |> assign(:canvas, nil)
       |> assign(:state, :loading)
-      # The block's own id, so that the same canvas in two blocks of one page
-      # does not draw two elements with one id.
-      |> assign(:dom_id, socket.id)
 
     if connected?(socket) do
-      # The page counts its live blocks (`Platform.Plugins.Kit.CanvasPlaces`).
-      Platform.Plugins.Kit.CanvasPlaces.started(socket)
       {:ok, fetch(socket, first_mount?(socket))}
     else
       {:ok, socket}
@@ -198,7 +193,7 @@ defmodule Platform.Plugins.Kit.CanvasLive do
   def render(%{state: :ready} = assigns) do
     ~H"""
     <div class={["pk-canvas pk-canvas-ready", @class]} style={"min-height:#{@min_height}px"}>
-      <CanvasRenderer.canvas_document canvas={@canvas} inline={false} dom_id_base={@dom_id} />
+      <CanvasRenderer.canvas_document canvas={@canvas} inline={false} dom_id_base="pk-canvas" />
     </div>
     """
   end
