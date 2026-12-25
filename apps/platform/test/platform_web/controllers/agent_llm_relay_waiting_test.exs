@@ -601,9 +601,8 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
 
   defp unreachable, do: &Req.Test.transport_error(&1, :econnrefused)
 
-  # EVERY way a call can fail on the Claude route, but two: core's own 413 (a body
-  # over its limit) and its own 400 (a body it can't read), which never reach the
-  # gateway. Those tell nobody yet; that comes with the change after #538.
+  # Every way a call can fail on the Claude route. Requests core does not pass on
+  # have tests of their own below.
   # Refusals are in `@codes`.
   # {what the gateway does, class, line 2, the engine's status}
   defp failures do
@@ -1141,6 +1140,174 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
 
     assert_eventually(fn -> told(later_space) == [later.id] end)
     settle()
+    assert told(space) == []
+  end
+
+  # ── A request core does not pass on ──────────────────────────────────
+
+  @mb 1024 * 1024
+  @elsewhere "This conversation has become too large for Ada. Write to Ada in another channel or a new group."
+
+  # `parts` of a main request's body, with its length as a real engine states it.
+  defp send_body(route, raw, path \\ nil, headers \\ []) do
+    {route_path, _} = body(route.name, [], [])
+
+    build_conn()
+    |> put_req_header("content-length", "#{byte_size(raw)}")
+    |> then(&Enum.reduce(headers, &1, fn {k, v}, conn -> put_req_header(conn, k, v) end))
+    |> put_req_header("authorization", "Bearer " <> route.key)
+    |> put_req_header("content-type", "application/json")
+    |> post(@root <> (path || route_path), raw)
+  end
+
+  # A conversation of `megabytes`, the message at its end.
+  defp large(route, messages, megabytes) do
+    {_, body} = body(route.name, Enum.map(messages, &channel_tag/1), [])
+    ~s({"filler":"#{String.duplicate("a", megabytes * @mb)}",) <> binary_part(body, 1, byte_size(body) - 1)
+  end
+
+  defp codex_metadata(kind),
+    do: [{"x-codex-turn-metadata", Jason.encode!(%{request_kind: kind, thread_id: "t"})}]
+
+  test "core's own 413 and 400 on the Claude route: a line, and none if the agent goes on", %{
+    owner: owner
+  } do
+    route = claude(owner)
+    gateway_works()
+
+    for {raw, status} <- [
+          {&large(route, [&1], 61), 413},
+          {&("{ not json " <> channel_tag(&1)), 400}
+        ] do
+      times!(retry_ms: 0, decide_ms: 300, quiet_ms: 60_000)
+      {space, message} = waiting_message!(route.agent)
+      conn = send_body(route, raw.(message))
+      assert %{"type" => "error"} = json_response(conn, status)
+      refute stopped?(conn)
+      assert told(space) == []
+      assert_eventually(fn -> told(space) == [message.id] end)
+      assert [%{content: @headline <> @unknown}] = notices(space)
+
+      # The agent shortens its history and goes on.
+      {space, message} = waiting_message!(route.agent)
+      assert send_body(route, raw.(message)).status == status
+      assert main_call(route, [message]).status == 200
+      settle()
+      assert told(space) == []
+    end
+
+    # A count is no try.
+    {space, message} = waiting_message!(route.agent)
+    raw = large(route, [message], 61)
+    assert send_body(route, raw, "/v1/messages/count_tokens").status == 413
+    settle()
+    assert told(space) == []
+  end
+
+  test "another large request is on its way: a line with the last try only", %{owner: owner} do
+    Application.put_env(:platform, :agent_llm_relay_large_tries, 0)
+    on_exit(fn -> Application.delete_env(:platform, :agent_llm_relay_large_tries) end)
+    route = claude(owner)
+    gateway_works()
+    {space, message} = waiting_message!(route.agent)
+    raw = large(route, [message], 26)
+
+    busy = fn ->
+      lock = {{@relay, :large}, :another_call}
+      :global.trans(lock, fn -> send_body(route, raw) end, [node()])
+    end
+
+    limit!(:ahead)
+    conn = busy.()
+    assert {conn.status, stopped?(conn)} == {529, false}
+    assert told(space) == []
+
+    limit!(:passed)
+    conn = busy.()
+    assert {conn.status, stopped?(conn)} == {529, true}
+    assert told(space) == [message.id]
+    # The service is not down.
+    assert [%{content: @headline <> @unknown}] = notices(space)
+  end
+
+  test "a Codex thread above the limit: what helps, and no second sentence", %{owner: owner} do
+    route = codex(owner)
+    gateway_works()
+
+    for {headers, empty?} <- [
+          {codex_metadata("turn"), true},
+          {codex_metadata("compaction"), false},
+          {[{"x-codex-turn-metadata", "no json"}], false},
+          {[], false}
+        ] do
+      {space, message} = waiting_message!(route.agent)
+      # In another thread, which is not too large.
+      {other_space, _other} = waiting_message!(route.agent)
+      conn = send_body(route, large(route, [message], 61), nil, headers)
+      assert conn.status == 200
+
+      if empty? do
+        assert_refused(route, conn, 200)
+      else
+        assert conn.resp_body =~ "context_length_exceeded"
+        assert conn.resp_body =~ "response.failed"
+      end
+
+      assert told(space) == [message.id]
+      assert [%{content: content, metadata: metadata}] = notices(space)
+      assert content == @headline <> @elsewhere
+      assert metadata["cause"] == "conversation_too_large"
+      assert told(other_space) == []
+    end
+
+    assert gateway_calls() == 0
+  end
+
+  test "the end of a body that is far too large is not read: nobody is told by core", %{
+    owner: owner
+  } do
+    route = codex(owner)
+    {space, message} = waiting_message!(route.agent)
+    # Its tag is at the start, so core has seen it, but not whose turn it is.
+    raw = channel_tag(message) <> String.duplicate("a", 125 * @mb)
+    conn = send_body(route, raw, nil, codex_metadata("turn"))
+    assert conn.resp_body =~ "context_length_exceeded"
+    settle()
+    assert told(space) == []
+  end
+
+  # Core reads such a body in pieces of 1,000,000 bytes and keeps none.
+  test "an id that lies across two pieces is found, wherever it is cut", %{owner: owner} do
+    route = codex(owner)
+
+    for cut <- [1, 12, 14, 30, 49, 50] do
+      {space, message} = waiting_message!(route.agent)
+      tag = Jason.encode!(channel_tag(message))
+      {at, _} = :binary.match(tag, "message_id=")
+      before = 63_000_000 - at - cut
+      raw = String.duplicate("a", before) <> tag <> String.duplicate("a", 500)
+      assert binary_part(raw, 63_000_000 - cut, 11) == "message_id="
+      assert send_body(route, raw, nil, codex_metadata("turn")).status == 200
+      assert told(space) == [message.id], "cut #{cut}"
+    end
+  end
+
+  test "a text that only looks like a message's id tells nobody", %{owner: owner} do
+    route = codex(owner)
+    {space, message} = waiting_message!(route.agent)
+
+    lookalikes =
+      [
+        ~s(in_reply_to_message_id="#{message.id}"),
+        ~s( message_id=#{message.id} ),
+        ~s( message_id="#{String.slice(message.id, 0, 35)}"),
+        ~s("message_id": "#{message.id}"),
+        message.id
+      ]
+      |> Enum.map_join(" ", &Jason.encode!/1)
+
+    raw = String.duplicate("a", 61 * @mb) <> lookalikes
+    assert send_body(route, raw, nil, codex_metadata("turn")).status == 200
     assert told(space) == []
   end
 

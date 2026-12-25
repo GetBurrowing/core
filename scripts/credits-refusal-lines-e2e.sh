@@ -8,7 +8,7 @@
 #       [--elixir-image IMAGE] [--mix-cache DIR] [--out DIR]
 #       [--subnet A.B.C] [--calm PERCENT]
 #
-#   --case N              1 to 9, 14 and 15, repeatable; default 1 to 7
+#   --case N              1 to 9 and 14 to 16, repeatable; default 1 to 7
 #   --ref REF             test core at this commit instead of HEAD, with this
 #                         checkout's copy of the rig (for the control on main)
 #   --elixir-image IMAGE  Elixir 1.20 / OTP 28 with git, CA certificates and a C
@@ -80,10 +80,14 @@
 #        scripts/credits-refusal-lines-e2e.sh --case 14
 #  15. The same two engines and EVERY kind of refusal, one message each: exactly
 #      one sentence, and the next message is answered. Core's
-#      own 413 and 400 are not in it: they tell nobody until the change after #538:
+#      own are in case 16:
 #        scripts/credits-refusal-lines-e2e.sh --case 15
+#  16. A request above core's own limit, with both engines: one sentence, and what
+#      the agent does with the next message there and in another channel. The rig
+#      lowers the limit of 60 MB for a moment, in this run's copy of core only:
+#        scripts/credits-refusal-lines-e2e.sh --case 16
 #
-# RUN 8, 9, 14 AND 15 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF in
+# RUN 8, 9 AND 14 TO 16 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF in
 # services/agent-host/versions.env changes. When core's line comes rests on how
 # Claude Code retries and on it obeying `x-should-retry: false`.
 #
@@ -98,7 +102,7 @@
 # gateway (a stub on 127.0.0.1 that counts calls and answers what the case says)
 # and the engines (a stand-in that renders the channel tag from the broadcast the
 # way burrow-cli's bridge does and calls the relay on the Claude or Codex route).
-# In cases 8, 9, 14 and 15 the engines are real too: the agent host's own image, with the
+# In cases 8, 9 and 14 to 16 the engines are real too: the agent host's own image, with the
 # pinned burrow-cli, Claude Code and Codex, started by core. There the providers'
 # names lead to 127.0.0.1, where a small stand-in tells Claude Code that channels
 # are switched on (scripts/agent_guard_outage_e2e/anthropic_flags.ts).
@@ -110,7 +114,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
-REF="HEAD" MIX_CACHE="" OUT="" REAL="" SUBNET="" CALM=""
+REF="HEAD" MIX_CACHE="" OUT="" REAL="" LIMIT="" SUBNET="" CALM=""
 ELIXIR_IMAGE="docker.io/library/elixir:1.20.4-otp-28"
 PG_IMAGE="docker.io/pgvector/pgvector:pg16"
 CASES=()
@@ -137,9 +141,11 @@ for c in "${CASES[@]}"; do
     8|9) PASSES+=("$c"); REAL=1 ;;
     14) PASSES+=(14 14-codex); REAL=1 ;;
     15) PASSES+=(15 15-codex); REAL=1 ;;
+    16) PASSES+=(16 16-codex); REAL=1 LIMIT=1 ;;
+    16-codex) PASSES+=("$c"); REAL=1 LIMIT=1 ;;
     14-codex) PASSES+=("$c"); REAL=1 ;;
     15-codex) PASSES+=("$c"); REAL=1 ;;
-    *) echo "--case is 1 to 9, 14 or 15" >&2; exit 2 ;;
+    *) echo "--case is 1 to 9 or 14 to 16" >&2; exit 2 ;;
   esac
 done
 command -v podman >/dev/null || { echo "podman is required" >&2; exit 2; }
@@ -170,6 +176,12 @@ say "core under test: $SHA ($REF)"
 say "the rig itself:  $(git -C "$ROOT" rev-parse HEAD)$([ -z "$(git -C "$ROOT" status --porcelain -- scripts)" ] || echo ' plus uncommitted changes')"
 say "cases: ${CASES[*]}; compiling core first"
 git -C "$ROOT" archive "$SHA" | tar -x -C "$WORK/core"
+if [ -n "$LIMIT" ]; then
+  relay="$WORK/core/apps/platform/lib/platform_web/controllers/agent_llm_relay_controller.ex"
+  sed -i.orig 's/defp max_body(conn), do: /defp max_body(conn), do: Application.get_env(:platform, :rig_max_body) || /' "$relay"
+  if cmp -s "$relay" "$relay.orig"; then say "RESULT: FAIL (the relay has no limit to lower)"; exit 1; fi
+  say "note: in this copy of core the rig can lower the relay's limit on a request's size"
+fi
 cp "$ROOT"/scripts/credits_refusal_lines_e2e/{rig,real_engines}.exs "$WORK/rig/"
 if [ -n "$MIX_CACHE" ]; then cp -a "$MIX_CACHE/mix/." "$WORK/mix/"; cp -a "$MIX_CACHE/hex/." "$WORK/hex/"; fi
 

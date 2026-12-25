@@ -1,4 +1,4 @@
-# Cases 8 and 9 (task 01a29c1b), 14 and 15 (task 01a29e21) of
+# Cases 8 and 9 (task 01a29c1b), 14 to 16 (task 01a29e21) of
 # scripts/credits-refusal-lines-e2e.sh: the same
 # relay and stub gateway as rig.exs, with a REAL Claude Code and a REAL Codex. They
 # run in the agent host's own image, started by core as every hosted agent is, so
@@ -485,7 +485,69 @@ defmodule Rig.Real do
       end
     end)
 
-    say("  not covered: core's own 413 and 400 on the Claude route. Their line comes with the change after #538.")
+  end
+
+  def pass("16"), do: too_large(:claude)
+  def pass("16-codex"), do: too_large(:codex)
+
+  defp too_large(engine) do
+    say("Case 16. A request above core's own limit. Real #{engine}.")
+    begin()
+    pat = person("Pat")
+    name = if engine == :codex, do: "Kim", else: "Jo"
+
+    with_agent(name, engine, "a tool's result makes the conversation too large", fn agent ->
+      biggest = fn -> Enum.max(for call <- Rig.Cloud.log(agent.id), do: call.bytes) end
+      limit = biggest.() + 6_000
+      say("  the limit is #{limit} bytes from here on")
+      Application.put_env(:platform, :rig_max_body, limit)
+      Rig.Cloud.script(agent.id, [:real_answer])
+      {space, message} = dm(pat, agent, "PLAN work,post")
+      since = ms(message.inserted_at)
+      read = fn message -> {for({id, line} <- told(space), id == message.id, do: line), mine(space, agent, message)} end
+      wait(90, fn -> read.(message) != {[], []} end)
+      Process.sleep(20_000)
+      sentence = headline(name) <> "This conversation has become too large for #{name}. Write to #{name} in another channel or a new group."
+      wrong = headline(name) <> "Something went wrong before #{name} could reply."
+      expected = if engine == :codex, do: sentence, else: wrong
+      seen(agent, since)
+      check("one sentence", read.(message) == {[expected], []}, read.(message))
+
+      say()
+      say("- the next message, in the same conversation")
+      {_, next} = dm(pat, agent, "And now? PLAN post")
+      wait(90, fn -> read.(next) != {[], []} end)
+      Process.sleep(20_000)
+      seen(agent, ms(next.inserted_at))
+      say("  note (not a check): #{inspect(read.(next))}")
+
+      say()
+      say("- a message in another conversation")
+      {other, elsewhere} = dm(person("Robin"), agent, "Question from Robin")
+      wait(90, fn -> told(other) != [] or mine(other, agent, elsewhere) != [] end)
+      Process.sleep(8_000)
+      seen(agent, ms(elsewhere.inserted_at))
+      answer = {Enum.map(told(other), &elem(&1, 1)), mine(other, agent, elsewhere)}
+
+      if engine == :codex,
+        do: check("it is answered", answer == {[], ["On it."]}, answer),
+        else: say("  note (not a check): #{inspect(answer)}")
+
+      Application.delete_env(:platform, :rig_max_body)
+      say()
+      say("- the limit is back at 60 MB: the first conversation still has what was said")
+      {_, last} = dm(pat, agent, "And now? PLAN post")
+      wait(120, fn -> mine(space, agent, last) != [] end)
+      check("it is answered", mine(space, agent, last) == ["On it."], read.(last))
+      carried = List.last(for call <- Rig.Cloud.log(agent.id), call.main?, do: call.ids)
+      check("with the message that was refused", message.id in carried, carried)
+    end)
+  end
+
+  # Every request core got since, with what Codex says it is for.
+  defp seen(agent, since) do
+    for row <- Rig.Relay.rows(agent.id), row.at >= since,
+        do: say("  +#{secs(row.at - since)}  request, kind #{inspect(row.kind)}: #{row.status}")
   end
 
   defp still_answers(agent, person, what) do
@@ -659,12 +721,16 @@ defmodule Rig.Relay do
         at: over - System.convert_time_unit(duration, :native, :millisecond) - 1,
         over: over,
         status: if(last == :exception, do: "broken off, connection closed", else: conn.status),
-        should_retry: List.first(Plug.Conn.get_resp_header(conn, "x-should-retry"))
+        should_retry: List.first(Plug.Conn.get_resp_header(conn, "x-should-retry")),
+        kind: kind(Plug.Conn.get_req_header(conn, "x-codex-turn-metadata"))
       }
 
       Agent.update(__MODULE__, &[row | &1])
     end
   end
+
+  defp kind([metadata | _]), do: Jason.decode!(metadata)["request_kind"]
+  defp kind([]), do: nil
 
   def rows(agent_id), do: for(row <- Agent.get(__MODULE__, &Enum.reverse/1), row.agent in [agent_id, nil], do: row)
 end

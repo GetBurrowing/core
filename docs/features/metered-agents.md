@@ -229,6 +229,29 @@ Core reads the refused request itself
   goes by the request before it: if the agent had posted and used its first tool
   only since then, nobody is told.
 
+### A request core does not pass on (task 01a29e21)
+
+Core itself refuses a body over 60 MB, one it cannot read, and a second large one
+that waited too long for the first. On the Claude route each counts as a failed
+call: "Something went wrong before <Agent> could reply." comes 5 s after the last
+try, or, for the third, by the rule for a 529. If the agent goes on, nobody is told.
+
+A Codex thread over 60 MB does not come back, whatever Codex does. Every channel has
+a thread of its own, so its people read:
+
+> <Agent> couldn't reply to this message.
+> This conversation has become too large for <Agent>. Write to <Agent> in another
+> channel or a new group.
+
+If Codex calls the request a turn (`x-codex-turn-metadata`), the turn then ends
+empty, so that burrow-cli does not add "try again in a few minutes". Any other
+request, such as one to shorten the thread, gets `context_length_exceeded`: Codex
+would take an empty answer for the summary of everything.
+
+Core reads the message ids from such a body piece by piece and keeps nothing else.
+It reads at most 60 MB more, for at most 30 s. A Codex body without its end does not
+say whose turn it is, so nobody reads the sentence above.
+
 ## Limit notices
 
 `Platform.Hosting.UsageNotices` reads `/balance` `used_pct` at most once a

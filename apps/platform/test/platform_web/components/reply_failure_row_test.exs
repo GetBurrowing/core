@@ -206,6 +206,24 @@ defmodule PlatformWeb.Components.ReplyFailureRowTest do
     end
   end
 
+  test "a conversation that is too large: the row says what helps, with no action", %{
+    owner: owner,
+    agent: agent
+  } do
+    msg = notice(agent, "conversation_too_large")
+
+    for viewer <- [owner, user!("bystander", "member"), nil] do
+      doc = msg |> row_html(viewer) |> LazyHTML.from_fragment()
+
+      assert LazyHTML.text(doc) =~
+               "This conversation has become too large for Ada. " <>
+                 "Write to Ada in another channel or a new group."
+
+      assert doc |> LazyHTML.query(~s([data-role="reply-failure-action"])) |> Enum.empty?()
+      assert doc |> LazyHTML.query(~s([data-role="reply-failure-handoff"])) |> Enum.empty?()
+    end
+  end
+
   test "the row is the canvas's system row: dimmed avatar, error icon, error tint", %{
     owner: owner,
     agent: agent

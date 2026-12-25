@@ -104,9 +104,14 @@ defmodule PlatformWeb.AgentLlmRelayController do
   thread too and Codex drops nothing from it by itself, so a thread that gets
   past `@max_body` in one step does not come back. Claude Code gets a 413.
 
+  WHO IS TOLD (task 01a29e21). On Codex's route the people of that thread read that
+  they can write to the agent elsewhere (`responses_not_sent/3`), and a request that
+  Codex calls a turn then ends empty instead. On Claude's, a 413, an unreadable body
+  and "overloaded" count as failed calls (below).
+
   Memory: such a call is held here about three times over, and an install can have
   4 GB for everything. So a body above `@large` waits for the one that is on its
-  way, half a minute or so, before its first byte is read (`one_large/4`). Then the
+  way, half a minute or so, before its first byte is read (`one_large/5`). Then the
   answer is that the service is overloaded, which both engines try again by
   themselves. A body whose length nobody said may not grow beyond `@large`.
 
@@ -241,6 +246,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
   @agent :agent_llm_relay_agent
   @carried :agent_llm_relay_carried
   @tracked :agent_llm_relay_tracked
+  # Whether a body that was not kept was read to its end.
+  @whole :agent_llm_relay_whole
 
   plug(:verify_key)
 
@@ -301,7 +308,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
     with :ok <- not_paused(agent),
          :ok <- available(),
          {:ok, call} <- admit(agent) do
-      one_large(conn, call, :anthropic, fn -> relay_admitted(conn, agent, call, path, kind) end)
+      one_large(conn, agent, call, kind, fn -> relay_admitted(conn, agent, call, path, kind) end)
     else
       {:waiting, code} -> refuse_waiting(conn, agent, code, :anthropic)
       {:refuse, code} -> refuse(conn, agent, code)
@@ -309,7 +316,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   end
 
   # One large body at a time, see the moduledoc. The lock goes with its process.
-  defp one_large(conn, call, dialect, fun) do
+  defp one_large(conn, agent, call, kind, fun) do
     if (content_length(conn) || 0) <= @large do
       fun.()
     else
@@ -319,7 +326,11 @@ defmodule PlatformWeb.AgentLlmRelayController do
         :aborted ->
           AgentGuard.failed(call)
           Logger.warning("[agent_llm_relay] another large request is on its way")
-          conn |> drop_body(@max_body) |> overloaded(dialect)
+
+          conn
+          |> drop_body([], @max_body)
+          |> own_failure(agent, kind, :retry)
+          |> overloaded(if(kind == :responses, do: :openai, else: :anthropic))
 
         conn ->
           # The web server keeps this process for the connection's next request.
@@ -336,13 +347,40 @@ defmodule PlatformWeb.AgentLlmRelayController do
          else: (_ -> nil)
   end
 
-  # An engine sends all of its body before it reads the answer. Nothing is kept.
-  defp drop_body(conn, left) do
-    case left > 0 and Plug.Conn.read_body(conn, length: 1_000_000) do
-      {:more, chunk, conn} -> drop_body(conn, left - byte_size(chunk))
-      {:ok, _chunk, conn} -> conn
-      _ -> conn
+  # An engine sends all of its body before it reads the answer. Nothing is kept
+  # but the ids of the messages it carries, also of the pieces `read` already. The
+  # rest may have `left` bytes and half a minute; `@whole` says that it had an end.
+  defp drop_body(conn, read, left) do
+    until = System.monotonic_time(:millisecond) + 30_000
+    {conn, {ids, _tail}, whole?} = drop_rest(conn, Enum.reduce(read, {[], ""}, &ids_in/2), left, until)
+    conn |> note_ids(Enum.uniq(ids)) |> put_private(@whole, whole?)
+  end
+
+  defp drop_rest(conn, found, left, until) do
+    time = until - System.monotonic_time(:millisecond)
+
+    case left > 0 and time > 0 and
+           Plug.Conn.read_body(conn, length: 1_000_000, read_timeout: min(time, 15_000)) do
+      {:more, chunk, conn} ->
+        drop_rest(conn, ids_in(chunk, found), left - byte_size(chunk), until)
+
+      {:ok, chunk, conn} ->
+        {conn, ids_in(chunk, found), true}
+
+      _ ->
+        {conn, found, false}
     end
+  end
+
+  # An id can lie across two pieces, so each is read with the end of the last one.
+  @overlap 200
+
+  defp ids_in(chunk, {ids, tail}) do
+    piece = tail <> chunk
+    size = min(byte_size(piece), @overlap)
+
+    {ids ++ carried_message_ids(piece),
+     :binary.copy(binary_part(piece, byte_size(piece) - size, size))}
   end
 
   defp overloaded(conn, dialect) do
@@ -365,23 +403,41 @@ defmodule PlatformWeb.AgentLlmRelayController do
     else
       not_sent ->
         AgentGuard.failed(call)
-        relay_not_sent(conn, agent, not_sent)
+        relay_not_sent(conn, agent, kind, not_sent)
     end
   end
 
   defp track(conn, agent),
     do: put_private(conn, @tracked, FailedCalls.started(agent.id, conn.private[@carried] || []))
 
-  defp relay_not_sent(conn, agent, {:refuse, code}), do: refuse(conn, agent, code)
+  defp relay_not_sent(conn, agent, _kind, {:refuse, code}), do: refuse(conn, agent, code)
 
-  defp relay_not_sent(_conn, _agent, {:error, :too_large, conn}),
-    do: too_large(conn, :anthropic)
+  defp relay_not_sent(_conn, agent, kind, {:error, :too_large, conn}) do
+    conn
+    |> own_failure(agent, kind, :decide)
+    |> too_large(:anthropic)
+  end
 
-  defp relay_not_sent(_conn, _agent, {:error, :read_failed, conn}),
-    do: anthropic_error(conn, 400, "invalid_request_error", "Request body is unreadable.")
+  defp relay_not_sent(_conn, agent, kind, {:error, :read_failed, conn}) do
+    conn
+    |> own_failure(agent, kind, :decide)
+    |> anthropic_error(400, "invalid_request_error", "Request body is unreadable.")
+  end
 
-  defp relay_not_sent(conn, _agent, {:error, :invalid_json}),
-    do: anthropic_error(conn, 400, "invalid_request_error", "Request body must be a JSON object.")
+  defp relay_not_sent(conn, agent, kind, {:error, :invalid_json}) do
+    conn
+    |> own_failure(agent, kind, :decide)
+    |> anthropic_error(400, "invalid_request_error", "Request body must be a JSON object.")
+  end
+
+  # Core's own word on a request it does not pass on is a failed call like the
+  # provider's: the engine may shorten its conversation, or try again, and only if
+  # that ends are the people told whose messages core has seen in it. The service is
+  # not at fault, so it is `unknown`. burrow-cli tells Codex's people itself.
+  defp own_failure(conn, agent, :messages, class),
+    do: conn |> track(agent) |> track_failure(class, :unknown, "")
+
+  defp own_failure(conn, _agent, _kind, _class), do: conn
 
   # Codex's route: the same order as `relay_for/4`, plus the harness check
   # and the stateless body rules, before ANY gateway call.
@@ -390,7 +446,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
          :ok <- not_paused(agent),
          :ok <- available(),
          {:ok, call} <- admit(agent) do
-      one_large(conn, call, :openai, fn -> responses_admitted(conn, agent, call) end)
+      one_large(conn, agent, call, :responses, fn -> responses_admitted(conn, agent, call) end)
     else
       {:waiting, code} ->
         refuse_waiting(conn, agent, code, :openai)
@@ -434,8 +490,26 @@ defmodule PlatformWeb.AgentLlmRelayController do
     )
   end
 
-  defp responses_not_sent(_conn, _agent, {:error, :too_large, conn}),
+  # The thread does not come back from this (see the moduledoc), so its people read
+  # what helps: another channel is another thread. The turn then ends empty, or
+  # burrow-cli would add "try again in a few minutes". Only a turn: of a request to
+  # shorten Codex would take the empty answer for the summary of everything. The
+  # newest messages come last, so a body without its end does not say whose it was.
+  defp responses_not_sent(_conn, _agent, {:error, :too_large, %{private: %{@whole => false}} = conn}),
     do: too_large(conn, :openai)
+
+  defp responses_not_sent(_conn, agent, {:error, :too_large, conn}) do
+    ids = conn.private[@carried]
+    told = ReplyFailure.notify_failed_call(agent.id, :conversation_too_large, %{}, ids)
+    turn? = codex_turn?(conn)
+
+    Logger.warning(
+      "[agent_llm_relay] thread too large agent=#{agent.id} turn=#{turn?} " <>
+        "lines=#{Enum.count(told, &match?({:ok, _}, &1))}"
+    )
+
+    if turn?, do: empty_turn(conn, "request_too_large"), else: too_large(conn, :openai)
+  end
 
   defp responses_not_sent(_conn, _agent, {:error, :read_failed, conn}) do
     openai_error(
@@ -455,6 +529,16 @@ defmodule PlatformWeb.AgentLlmRelayController do
       "invalid_json",
       "Request body must be a JSON object."
     )
+  end
+
+  # What Codex says the request is for: a turn, or its own work such as shortening.
+  defp codex_turn?(conn) do
+    with metadata when is_binary(metadata) <- header(conn, "x-codex-turn-metadata"),
+         {:ok, %{"request_kind" => "turn"}} <- Jason.decode(metadata) do
+      true
+    else
+      _ -> false
+    end
   end
 
   # See the moduledoc, "A conversation that is too large".
@@ -540,7 +624,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
     case dialect do
       :anthropic -> conn |> no_retry() |> anthropic_error(status, type, message)
-      :openai -> responses_refusal(conn, code)
+      :openai -> empty_turn(conn, Atom.to_string(code))
     end
   end
 
@@ -576,7 +660,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   # Codex's refusal answer: a well-formed, empty, completed turn (see the
   # moduledoc). The refusal itself reaches the person as the system line.
-  defp responses_refusal(conn, code) do
+  defp empty_turn(conn, code) do
     id = "resp_refused_" <> Ecto.UUID.generate()
 
     response = %{
@@ -591,7 +675,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
         "output_tokens_details" => %{"reasoning_tokens" => 0},
         "total_tokens" => 0
       },
-      "metadata" => %{"burrow_refusal" => Atom.to_string(code)}
+      "metadata" => %{"burrow_refusal" => code}
     }
 
     created = %{response | "status" => "in_progress", "usage" => nil}
@@ -1156,19 +1240,20 @@ defmodule PlatformWeb.AgentLlmRelayController do
     case Plug.Conn.read_body(conn, length: 1_000_000) do
       {:ok, chunk, conn} -> finish(conn, [acc, chunk])
       {:more, chunk, conn} -> continue(conn, [acc, chunk])
-      {:error, _} -> {:error, :read_failed, conn}
+      {:error, _} -> {:error, :read_failed, drop_body(conn, List.flatten(acc), 0)}
     end
   end
 
   defp continue(conn, acc) do
     if IO.iodata_length(acc) > max_body(conn),
-      do: {:error, :too_large, conn},
+      do: {:error, :too_large, drop_body(conn, List.flatten(acc), @max_body)},
       else: read_all(conn, acc)
   end
 
   defp finish(conn, acc) do
     if IO.iodata_length(acc) > max_body(conn) do
-      {:error, :too_large, conn}
+      # Nothing more comes: this only takes the ids.
+      {:error, :too_large, drop_body(conn, List.flatten(acc), @max_body)}
     else
       raw = IO.iodata_to_binary(acc)
       {:ok, raw, note_carried(conn, raw)}
@@ -1179,9 +1264,9 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   # Remember which chat messages this call carries, for `refuse/5`, and that
   # the model has now been given them.
-  defp note_carried(conn, raw) do
-    ids = carried_message_ids(raw)
+  defp note_carried(conn, raw), do: note_ids(conn, carried_message_ids(raw))
 
+  defp note_ids(conn, ids) do
     with {:ok, agent} <- authenticate(conn),
          do: ReplyFailure.note_carried(agent.id, ids)
 

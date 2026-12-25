@@ -102,6 +102,8 @@ defmodule Rig.Cloud do
         agent: agent_id,
         at: System.os_time(:millisecond),
         main?: match?([_ | _], body["tools"]),
+        bytes: byte_size(raw),
+        shorten?: match?(%{"type" => "compaction_trigger"}, List.last(List.wrap(body["input"]))),
         ids:
           ~r/<channel [^>]*message_id=\\*"([0-9a-f-]{36})/
           |> Regex.scan(raw)
@@ -1328,7 +1330,7 @@ true = Platform.Hosting.AgentUsage.metered_available?()
 Rig.say("")
 Rig.say("notice window: #{Platform.Chat.ReplyFailure.dedupe_window_ms()} ms")
 case System.fetch_env!("E2E_PASS") do
-  pass when pass in ~w(8 9 14 14-codex 15 15-codex) -> Rig.Real.pass(pass)
+  pass when pass in ~w(8 9 14 14-codex 15 15-codex 16 16-codex) -> Rig.Real.pass(pass)
   pass -> Rig.pass(pass)
 end
 

@@ -220,7 +220,7 @@ defmodule Platform.Chat.ReplyFailure do
   # read as `agent_usage_off`.
   @usage_causes ~w(monthly_cap_reached out_of_credits price_not_configured
                    gateway_provider_unavailable agent_paused agent_usage_off)a
-  @causes ~w(needs_login stopped crashed unknown)a ++ @usage_causes
+  @causes ~w(needs_login stopped crashed unknown conversation_too_large)a ++ @usage_causes
   @default_dedupe_s 300
   @default_auth_recheck_s 300
 
@@ -229,6 +229,7 @@ defmodule Platform.Chat.ReplyFailure do
           | :stopped
           | :crashed
           | :unknown
+          | :conversation_too_large
           | :monthly_cap_reached
           | :out_of_credits
           | :price_not_configured
@@ -1090,6 +1091,12 @@ defmodule Platform.Chat.ReplyFailure do
 
   def cause_line(:agent_usage_off, _name),
     do: "Agent usage is off for this install. Ask an admin."
+
+  # A Codex thread per channel, and this one does not come back (task 01a2adac).
+  def cause_line(:conversation_too_large, name) do
+    "This conversation has become too large for #{name}. " <>
+      "Write to #{name} in another channel or a new group."
+  end
 
   def cause_line(_unknown, name), do: "Something went wrong before #{name} could reply."
 
