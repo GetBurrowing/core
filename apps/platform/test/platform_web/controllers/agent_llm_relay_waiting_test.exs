@@ -1034,7 +1034,11 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     {path, body} = body(route.name, [channel_tag(message)], [])
 
     body =
-      body |> Jason.decode!() |> Map.put("tools", [%{name: "t"}]) |> Map.merge(extra) |> Jason.encode!()
+      body
+      |> Jason.decode!()
+      |> Map.put("tools", [%{name: "t"}])
+      |> Map.merge(extra)
+      |> Jason.encode!()
     {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
 
     :ok =
