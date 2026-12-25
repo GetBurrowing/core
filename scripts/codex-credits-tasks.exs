@@ -26,6 +26,9 @@
 # count for the agent, for the whole conversation: with the list Codex keeps about four
 # times as much of a tool's output, which a first request's size does not show.
 #
+# `models = ["gpt-6.2-sol"]; ` before the rest runs one model only. A run the install's
+# spend guard paused does not count; an admin resumes the agent, or it is deleted.
+#
 # One run per side is one sample: a difference of a task may be chance.
 import Ecto.Query
 alias Platform.{AgentHost, Chat, Repo}
@@ -118,7 +121,7 @@ credits = fn agent ->
 end
 
 results =
-  for model <- ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.3-astra"] do
+  for model <- given[:models] || ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.3-astra"] do
     name = "Check #{model} #{label} #{n}"
     {:ok, agent, _} = NativeAgents.create(owner.id, %{name: name, usage: :metered, model: model})
     :ok = AgentHost.start_agent(agent)
@@ -162,22 +165,35 @@ results =
       AgentHost.stop_agent(agent)
       cost = if used, do: "#{used} millicredits", else: "credits not known"
       IO.puts("TOTAL #{label} #{model} #{solved} of #{length(passed)}, #{cost}")
-      {model, {solved, used}}
+
+      if Repo.reload!(agent).metadata["usage"]["paused_at"] do
+        IO.puts("TOTAL #{label} #{model} DOES NOT COUNT: the spend guard paused the agent")
+        {model, nil}
+      else
+        {model, {solved, used}}
+      end
     else
       AgentHost.stop_agent(agent)
       IO.puts("TOTAL #{label} #{model} NOT RUN: the agent did not start")
-      {model, {0, nil}}
+      {model, nil}
     end
   end
 
-for {model, {solved, used}} <- results, {solved_before, used_before} <- [given[:before][model]] do
-  cost =
-    if is_integer(used) and is_integer(used_before) and used_before > 0,
-      do: "#{round(100 * used / used_before)} % of the credits",
-      else: "credits NOT COMPARED"
+for {model, now} <- results, given[:before] do
+  case {now, given[:before][model]} do
+    {{solved, used}, {solved_before, used_before}} ->
+      cost =
+        if is_integer(used) and is_integer(used_before) and used_before > 0,
+          do: "#{round(100 * used / used_before)} % of the credits",
+          else: "credits NOT COMPARED"
 
-  verdict = if solved >= solved_before, do: "ok  ", else: "FAIL"
-  IO.puts("COMPARED #{model} #{verdict} solved #{solved}, before #{solved_before}; #{cost}")
+      verdict = if solved >= solved_before, do: "ok  ", else: "FAIL"
+
+      IO.puts("COMPARED #{model} #{verdict} solved #{solved}, before #{solved_before}; #{cost}")
+
+    _ ->
+      IO.puts("COMPARED #{model} NOT COMPARED: one of the two runs is missing or doesn't count")
+  end
 end
 
 IO.puts("RESULT #{label}: before = #{inspect(Map.new(results))}")
