@@ -10,8 +10,8 @@ defmodule PlatformWeb.MountTiming do
   was the database. This handler logs both:
 
       [lv-mount] view=chat connected=true mount_ms=41.2 params_ms=310.5
-      render_ms=96.0 total_ms=455.1 db_ms=212.4 queue_ms=1.3 queries=37
-      top=chat_messages:6:120.3,chat_spaces:9:40.1
+      render_ms=96.0 total_ms=455.1 ext_ms=0.0 ext_calls=0 db_ms=212.4
+      queue_ms=1.3 queries=37 top=chat_messages:6:120.3,chat_spaces:9:40.1
 
   (one line; wrapped here). The fields:
 
@@ -23,8 +23,27 @@ defmodule PlatformWeb.MountTiming do
     * `db_ms`, `queue_ms`, `queries` - time inside the database, time spent
       waiting for a database connection, and the number of queries, all
       between mount start and the end of the line's span.
+    * `ext_ms`, `ext_calls` - time in, and number of, HTTP calls to
+      somewhere outside the app made by the mounting process itself (Finch
+      requests, which is what `Req` sends through). Task 01a2abe6 stage 1.
     * `top` - the six tables with the most database time, as
       `table:queries:ms`.
+
+  ## By caller (off by default)
+
+  With `MOUNT_TIMING_CALLERS=1` in the environment a second line follows,
+  naming the functions that ran the queries, slowest first, as
+  `function:queries:ms`:
+
+      [lv-mount-callers] view=chat connected=true callers=24
+      top=Platform.Chat.count_unread/4<PlatformWeb.ShellLive.on_mount/4:84:31.0,...
+
+  The name before `<` is the nearest function of this app above the Repo
+  call, the name after it the nearest web-layer function above that (left
+  out when there is none in the stacktrace). It needs the Repo's
+  `stacktrace: true`, which only the dev config sets; without a stacktrace
+  every query is counted under `unknown`. Function names only: no query
+  text, no ids. Task 01a2abe6 stage 1.
 
   ## No content
 
@@ -51,6 +70,8 @@ defmodule PlatformWeb.MountTiming do
   @key {__MODULE__, :acc}
   @view PlatformWeb.ChatLive
   @top 6
+  @top_callers 30
+  @callers_env "MOUNT_TIMING_CALLERS"
 
   @events [
     [:phoenix, :live_view, :mount, :start],
@@ -58,7 +79,8 @@ defmodule PlatformWeb.MountTiming do
     [:phoenix, :live_view, :handle_params, :stop],
     [:phoenix, :live_view, :render, :stop],
     [:phoenix, :endpoint, :stop],
-    [:platform, :repo, :query]
+    [:platform, :repo, :query],
+    [:finch, :request, :stop]
   ]
 
   @doc "Attach the handler. Idempotent."
@@ -97,7 +119,10 @@ defmodule PlatformWeb.MountTiming do
       db: 0,
       queue: 0,
       queries: 0,
-      sources: %{}
+      sources: %{},
+      ext: 0,
+      ext_calls: 0,
+      callers: if(System.get_env(@callers_env) == "1", do: %{})
     })
   end
 
@@ -147,9 +172,16 @@ defmodule PlatformWeb.MountTiming do
           | db: acc.db + db,
             queue: acc.queue + (measurements[:queue_time] || 0),
             queries: acc.queries + 1,
-            sources: sources
+            sources: sources,
+            callers: count_caller(acc.callers, metadata, db)
         })
     end
+  end
+
+  # A call outside the app, made by the mounting process. Finch runs the
+  # request in the calling process, so its stop event lands here.
+  defp handle([:finch, :request, :stop], %{duration: d}, _metadata) do
+    update(&%{&1 | ext: &1.ext + d, ext_calls: &1.ext_calls + 1})
   end
 
   defp handle(_event, _measurements, _metadata), do: :ok
@@ -164,6 +196,60 @@ defmodule PlatformWeb.MountTiming do
   defp finish(acc) do
     Process.delete(@key)
     Logger.info(line(acc, System.monotonic_time() - acc.started))
+    if is_map(acc.callers), do: Logger.info(callers_line(acc))
+  end
+
+  defp count_caller(nil, _metadata, _db), do: nil
+
+  defp count_caller(callers, metadata, db) do
+    Map.update(callers, caller(metadata[:stacktrace]), {1, db}, fn {n, t} -> {n + 1, t + db} end)
+  end
+
+  # The nearest function of this app above the Repo call, and the nearest
+  # web-layer function above that.
+  defp caller(stacktrace) when is_list(stacktrace) do
+    frames =
+      for {module, function, arity, _location} <- stacktrace,
+          name = Atom.to_string(module),
+          String.starts_with?(name, ["Elixir.Platform.", "Elixir.PlatformWeb."]),
+          module not in [Platform.Repo, __MODULE__],
+          do: {name, function, arity}
+
+    case frames do
+      [] ->
+        "unknown"
+
+      [inner | outer] ->
+        web =
+          Enum.find(outer, fn {name, _f, _a} ->
+            String.starts_with?(name, "Elixir.PlatformWeb.")
+          end)
+
+        if web, do: mfa(inner) <> "<" <> mfa(web), else: mfa(inner)
+    end
+  end
+
+  defp caller(_stacktrace), do: "unknown"
+
+  defp mfa({"Elixir." <> module, function, arity}) do
+    arity = if is_list(arity), do: length(arity), else: arity
+    "#{module}.#{function}/#{arity}"
+  end
+
+  @doc """
+  The by-caller line for one timed mount: at most #{@top_callers} callers, the
+  slowest first, as `function:queries:ms`. Function names only.
+  """
+  @spec callers_line(map()) :: String.t()
+  def callers_line(acc) do
+    top =
+      acc.callers
+      |> Enum.sort_by(fn {caller, {_n, t}} -> {-t, caller} end)
+      |> Enum.take(@top_callers)
+      |> Enum.map_join(",", fn {caller, {n, t}} -> "#{caller}:#{n}:#{ms(t)}" end)
+
+    "[lv-mount-callers] view=chat connected=#{acc.connected} " <>
+      "callers=#{map_size(acc.callers)} top=#{top}"
   end
 
   @doc """
@@ -183,8 +269,9 @@ defmodule PlatformWeb.MountTiming do
 
     "[lv-mount] view=chat connected=#{acc.connected} mount_ms=#{ms(mount)} " <>
       "params_ms=#{ms(params)} render_ms=#{ms(max(total - mount - params, 0))} " <>
-      "total_ms=#{ms(total)} db_ms=#{ms(acc.db)} queue_ms=#{ms(acc.queue)} " <>
-      "queries=#{acc.queries} top=#{top}"
+      "total_ms=#{ms(total)} ext_ms=#{ms(Map.get(acc, :ext, 0))} " <>
+      "ext_calls=#{Map.get(acc, :ext_calls, 0)} db_ms=#{ms(acc.db)} " <>
+      "queue_ms=#{ms(acc.queue)} queries=#{acc.queries} top=#{top}"
   end
 
   defp ms(native) do
