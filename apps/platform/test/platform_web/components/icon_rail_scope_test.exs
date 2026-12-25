@@ -164,7 +164,8 @@ defmodule PlatformWeb.Components.IconRailScopeTest do
       # working modules.
       member = scope_of(ctx.internal[:sub_member])
       assert Enum.all?([:tasks, :files, :context], &(&1 in desktop_keys(%{access_scope: member})))
-      assert :tasks in more_sheet_keys(%{access_scope: member})
+      # Tasks is one of the member's four tabs (task 01a2522a stage 3).
+      assert :tasks in mobile_keys(%{access_scope: member})
       assert Enum.all?([:files, :context], &(&1 in more_sheet_keys(%{access_scope: member})))
 
       diffs =
@@ -208,7 +209,7 @@ defmodule PlatformWeb.Components.IconRailScopeTest do
       # since task 01a1b8a5 stage 4 retired it.
       member = scope_of(ctx.internal[:sub_member])
       assert Access.module_access?(member, :meetings)
-      assert mobile_keys(%{access_scope: member}) == [:chat, :calendar, :inbox]
+      assert mobile_keys(%{access_scope: member}) == [:chat, :calendar, :inbox, :tasks]
 
       for {row, user} <- ctx.guests do
         scope = scope_of(user)
@@ -348,10 +349,11 @@ defmodule PlatformWeb.Components.IconRailScopeTest do
       # viewer who holds it; the module itself stays open (`scope_destination_keys`).
       assert Enum.sort(desktop_keys(%{access_scope: locked})) == [:chat, :tasks, :voice]
 
-      # Task 01a18d9f stage 5: the bar is Chat, Calendar, Inbox (Calendar and
-      # Inbox are locked here); Voice and Tasks lead the sheet.
-      assert mobile_keys(%{access_scope: locked}) == [:chat]
-      assert more_sheet_keys(%{access_scope: locked}) == [:voice, :tasks]
+      # Task 01a2522a stage 3: the bar is the first four of what the person
+      # may see, in the default order. Calendar and Inbox are locked here, so
+      # Voice moves up and nothing is left for the sheet: fewer tabs, no gap.
+      assert mobile_keys(%{access_scope: locked}) == [:chat, :tasks, :voice]
+      assert more_sheet_keys(%{access_scope: locked}) == []
 
       sheet = more_sheet_html(%{access_scope: locked})
       refute sheet =~ ">Admin</p>"
@@ -363,12 +365,12 @@ defmodule PlatformWeb.Components.IconRailScopeTest do
 
     # Since task 01a1b8a5 stage 4 Meetings is not a tab, so a meetings lock
     # leaves the bar exactly as it was: Calendar does not depend on calls.
-    test "a meetings lock leaves three link tabs plus More (task 01a18d9f stage 5)", ctx do
-      assert ctx.before.mobile == [:chat, :calendar, :inbox]
+    test "a meetings lock leaves four link tabs plus More (task 01a18d9f stage 5)", ctx do
+      assert ctx.before.mobile == [:chat, :calendar, :inbox, :tasks]
       lock_all_but!(ctx.locked, ctx.org, Grant.lockable_modules() -- ["meetings"])
       locked = surfaces(scope_of(ctx.locked))
 
-      assert locked.mobile == [:chat, :calendar, :inbox]
+      assert locked.mobile == [:chat, :calendar, :inbox, :tasks]
 
       assigns = %{scope: scope_of(ctx.locked)}
 
@@ -379,7 +381,7 @@ defmodule PlatformWeb.Components.IconRailScopeTest do
         |> rendered_to_string()
         |> LazyHTML.from_fragment()
 
-      assert doc |> LazyHTML.query("[data-bottom-rail] a.bottom-nav-tab") |> Enum.count() == 3
+      assert doc |> LazyHTML.query("[data-bottom-rail] a.bottom-nav-tab") |> Enum.count() == 4
 
       assert doc
              |> LazyHTML.query(~s([data-bottom-rail] button[data-destination="more"]))
@@ -391,11 +393,77 @@ defmodule PlatformWeb.Components.IconRailScopeTest do
       locked = surfaces(scope_of(ctx.locked))
 
       assert :files in ctx.before.destinations
-      # Canvases (task 01a1557a-b5f9 stage 3) opens the Files browser and is
-      # gated by the same files.read, so the files lock drops it too.
-      assert locked.destinations == ctx.before.destinations -- [:files, :canvases]
-      assert locked.more == ctx.before.more -- [:files, :canvases]
+      # Files is the only files-gated tile while no game_stream kind is
+      # registered (the Canvases tile left with task 01a2522a stage 1).
+      refute :canvases in ctx.before.destinations
+      assert locked.destinations == ctx.before.destinations -- [:files]
+      assert locked.more == ctx.before.more -- [:files]
       assert locked.mobile == ctx.before.mobile
+    end
+  end
+
+  # Task 01a2522a stage 2: Skills is drawn under Agents only when the row
+  # directly before it is Agents.
+  describe "Skills and Agents (task 01a2522a stage 2)" do
+    setup ctx do
+      org = ctx.w.org_a.id
+      locked = human!(fn u -> member!(u, org, "member") end)
+      %{org: org, locked: locked}
+    end
+
+    defp child_rows(html, selector) do
+      html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query(selector <> ~s([data-nav-child="true"]))
+      |> LazyHTML.attribute("data-destination")
+    end
+
+    defp row_class(html, selector) do
+      html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query(selector)
+      |> LazyHTML.attribute("class")
+      |> Enum.flat_map(&String.split/1)
+    end
+
+    test "Skills without Agents is an ordinary row", ctx do
+      # Positive control: before the lock this person sees both, and Skills
+      # is drawn as the child on both lists.
+      before = scope_of(ctx.locked)
+      assert :agents in desktop_keys(%{access_scope: before})
+      assert child_rows(desktop_html(%{access_scope: before}), ".sidebar-row") == ["skills"]
+
+      assert child_rows(more_sheet_html(%{access_scope: before}), ".more-sheet-row") ==
+               ["skills"]
+
+      lock_all_but!(ctx.locked, ctx.org, Grant.lockable_modules() -- ["agents"])
+      locked = scope_of(ctx.locked)
+
+      for {html, selector, child_class} <- [
+            {desktop_html(%{access_scope: locked}), ".sidebar-row", "sidebar-row--child"},
+            {more_sheet_html(%{access_scope: locked}), ".more-sheet-row", "more-sheet-row--child"}
+          ] do
+        keys = keys(html, selector <> "[data-destination]")
+        refute :agents in keys
+        # Nobody loses the way in: Skills is still a row.
+        assert :skills in keys
+        # And it is an ordinary one: no child mark, no child class.
+        assert child_rows(html, selector) == []
+        skills = selector <> ~s([data-destination="skills"])
+        refute child_class in row_class(html, skills)
+        assert row_class(html, skills) != []
+      end
+
+      # The sidebar's Skills icon is the full size again.
+      icon =
+        desktop_html(%{access_scope: locked})
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query(~s(.sidebar-row[data-destination="skills"] .icon-badge-anchor > span))
+        |> LazyHTML.attribute("class")
+        |> Enum.flat_map(&String.split/1)
+
+      assert "size-[18px]" in icon
+      refute "size-[14px]" in icon
     end
   end
 
@@ -461,7 +529,10 @@ defmodule PlatformWeb.Components.IconRailScopeTest do
   end
 
   defp more_sheet_keys(assigns),
-    do: assigns |> more_sheet_html() |> keys(".more-sheet-row[data-destination]")
+    do:
+      assigns
+      |> more_sheet_html()
+      |> keys(".more-sheet-row[data-destination]:not([data-native-fallback])")
 
   defp more_sheet_html(assigns) do
     assigns = Map.merge(%{root_user: false, access_scope: nil}, assigns)
