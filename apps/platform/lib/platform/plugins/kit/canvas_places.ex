@@ -145,8 +145,13 @@ defmodule Platform.Plugins.Kit.CanvasPlaces do
   defp ended?(id, {:waiting, since}, now),
     do: now - since > @start_grace_ms and not running?(id)
 
-  defp running?(id),
-    do: Registry.lookup(Platform.Chat.Registry, {:kit_canvas, self(), "pk-canvas-" <> id}) != []
+  # The registry forgets a view a moment after it ends, so ask the process too.
+  defp running?(id) do
+    case Registry.lookup(Platform.Chat.Registry, {:kit_canvas, self(), "pk-canvas-" <> id}) do
+      [{view, _value}] -> Process.alive?(view)
+      [] -> false
+    end
+  end
 
   # One line per page load, a moment after the first card, so that it can say
   # how many blocks the page has.

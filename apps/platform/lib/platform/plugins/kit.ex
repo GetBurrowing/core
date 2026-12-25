@@ -179,12 +179,8 @@ defmodule Platform.Plugins.Kit do
   # open the canvas, or a canvas that is gone, it is the same element with
   # the same one line as the live block in that case
   # (`CanvasLive`'s unavailable state), so a card reveals nothing more.
-  attr :id, :string, required: true
-  attr :canvas_id, :string, required: true
-  attr :title, :string, default: nil
-  attr :min_height, :integer, default: 240
-  attr :class, :string, default: nil
-
+  # Deliberately without `attr` declarations: those would list it among the
+  # kit's components, and it is not one a plugin can place.
   defp canvas_card(%{title: nil} = assigns) do
     ~H"""
     <div class={["pk-canvas pk-canvas-empty", @class]} style={"min-height:#{@min_height}px"}>
