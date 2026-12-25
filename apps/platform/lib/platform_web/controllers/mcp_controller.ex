@@ -21,6 +21,7 @@ defmodule PlatformWeb.MCPController do
 
   use PlatformWeb, :controller
 
+  alias Platform.Agents.CreditsWeb
   alias Platform.Federation.Jsonable
   alias Platform.Federation.McpContent
   alias Platform.Federation.ResultBound
@@ -67,13 +68,17 @@ defmodule PlatformWeb.MCPController do
 
   # ── JSON-RPC method dispatch ────────────────────────────────────────
 
-  defp dispatch("initialize", _params, _runtime) do
-    {:ok,
-     %{
-       protocolVersion: @protocol_version,
-       serverInfo: %{name: @server_name, version: @server_version},
-       capabilities: %{tools: %{listChanged: false}}
-     }}
+  defp dispatch("initialize", _params, runtime) do
+    result = %{
+      protocolVersion: @protocol_version,
+      serverInfo: %{name: @server_name, version: @server_version},
+      capabilities: %{tools: %{listChanged: false}}
+    }
+
+    case CreditsWeb.server_instructions(runtime.agent_id) do
+      nil -> {:ok, result}
+      text -> {:ok, Map.put(result, :instructions, text)}
+    end
   end
 
   defp dispatch("notifications/initialized", _params, _runtime), do: {:ok, nil}
