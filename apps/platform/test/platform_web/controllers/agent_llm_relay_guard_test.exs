@@ -422,6 +422,35 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
            }
   end
 
+  # Its owner rests after a fault, and its table is gone. Mutant: that lets a call
+  # through -> red.
+  test "no call reaches the gateway while it can't be counted, and then they do again", %{
+    owner: owner
+  } do
+    gateway_works()
+    guard = Process.whereis(AgentGuard)
+    :ets.delete(AgentGuard)
+
+    for route <- routes(owner) do
+      assert_waiting_answer(route, call(route))
+      refute Map.has_key?(usage(route), "paused_at")
+    end
+
+    assert gateway_calls() == 0
+    GenServer.stop(AgentGuard)
+
+    Platform.AsyncAssertions.assert_eventually(fn ->
+      Process.whereis(AgentGuard) not in [nil, guard] and :ets.whereis(AgentGuard) != :undefined
+    end)
+
+    for route <- routes(owner) do
+      assert call(route).status == 200
+      assert guard_count(route.agent) == 1
+    end
+
+    assert gateway_calls() == 2
+  end
+
   test "a loop of failing calls stops at the limit and goes on by itself", %{owner: owner} do
     for route <- routes(owner) do
       guard!(max_failed: 5)

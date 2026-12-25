@@ -245,6 +245,7 @@ defmodule Platform.Orchestration.TaskRouter do
             stageless_dispatch_at: DateTime.t() | nil,
             stageless_dispatch_token: integer(),
             stageless_dispatch_delivered_online: boolean() | nil,
+            alarm_for: String.t() | nil,
             last_dispatch_at: DateTime.t() | nil,
             dispatch_timer: reference() | nil,
             task_status: String.t() | nil,
@@ -279,6 +280,9 @@ defmodule Platform.Orchestration.TaskRouter do
       # dispatch against a delivery failure needs both in one row, and the
       # timer message deliberately carries nothing but the token.
       :stageless_dispatch_delivered_online,
+      # The stage this router has an alarm running for: a time for the
+      # acknowledgement, and the safety net.
+      :alarm_for,
       :last_dispatch_at,
       # Task 01a00587. The pending debounce timer ref, or `nil` when no
       # `:dispatch_now` is scheduled. Deliberately NOT surfaced through
@@ -2870,11 +2874,11 @@ defmodule Platform.Orchestration.TaskRouter do
             # dispatch in LeaseManager and arm one-shot ack + safety-net timers
             # for this stage-instance. `arm_liveness_timers/2` no-ops on
             # manual_approval stage kinds (no timers armed at all).
-            stage_kind = current_stage_type(%{state | current_stage_id: stage && stage.id})
-
-            arm_liveness_timers(state.task_id, stage, stage_kind, state.assignee.id,
-              first?: is_nil(state.last_dispatch_at)
-            )
+            #
+            # `first?`: this router has neither sent the stage nor taken over the
+            # alarm of an earlier sending (`suppress_redispatch_backoff/4`).
+            first? = is_nil(state.last_dispatch_at) and is_nil(state.alarm_for)
+            state = arm_alarm(state, stage, first?: first?)
 
             state =
               state
@@ -2911,8 +2915,7 @@ defmodule Platform.Orchestration.TaskRouter do
 
           {:error, :dispatch_in_flight} ->
             # A reconnect is not permission to send a second worker prompt.
-            stage_kind = current_stage_type(%{state | current_stage_id: stage && stage.id})
-            arm_liveness_timers(state.task_id, stage, stage_kind, state.assignee.id)
+            state = arm_alarm(state, stage)
             emit_dispatch_suppressed_telemetry(state.task_id, :dispatch_in_flight)
             {:noreply, state |> Map.put(:status, :running) |> maybe_set_stage(stage)}
 
@@ -3157,8 +3160,7 @@ defmodule Platform.Orchestration.TaskRouter do
   # erase an ack (task 019fa469 stage 6) and cannot invent one. The no-ack alarm
   # reads Postgres via `last_stage_ack_at/3` regardless, per ADR 0051.
   defp suppress_live_acked_executor(state, task, stage) do
-    stage_kind = current_stage_type(%{state | current_stage_id: stage.id})
-    arm_liveness_timers(state.task_id, stage, stage_kind, state.assignee.id)
+    state = arm_alarm(state, stage)
 
     ack = Platform.Orchestration.last_stage_ack(state.task_id, stage.id, state.assignee.id)
     ack_identity = live_ack_identity(ack, state.assignee.id)
@@ -3269,9 +3271,10 @@ defmodule Platform.Orchestration.TaskRouter do
   # deliveries to THIS runtime for THIS stage since the runtime last showed any
   # sign of life. With `count >= cap` the dispatch is dead-lettered and the
   # task blocked. With `count >= 1` and the last delivery younger than
-  # `base_ms * 2^(count - 1)` the dispatch is throttled: no chat row, no
-  # liveness arm, NO retry timer. The router must not become a retrier, so an
-  # injector that goes quiet ends the stream.
+  # `base_ms * 2^(count - 1)` the dispatch is throttled: no chat row and NO retry
+  # timer. The router must not become a retrier, so an injector that goes quiet
+  # ends the stream. A router that replaced one that ended takes over the alarm of
+  # that last delivery, once: nobody else would notice that nothing came of it.
   #
   # Both clauses fail OPEN like their siblings: a raising read logs, emits
   # telemetry and delivers.
@@ -3361,7 +3364,15 @@ defmodule Platform.Orchestration.TaskRouter do
 
     emit_dispatch_suppressed_telemetry(state.task_id, :redispatch_backoff)
 
-    {:noreply, %{state | task_status: task.status}}
+    # Once only: arming moves the safety net on, and one that is moved by every
+    # throttled `:dispatch` never goes off.
+    state =
+      if stage && state.alarm_for != stage.id,
+        do: arm_alarm(state, stage, sent_at: streak.last_delivered_at),
+        else: state
+
+    {:noreply,
+     %{state | task_status: task.status} |> Map.put(:status, :running) |> maybe_set_stage(stage)}
   end
 
   @dead_letter_kind "execution.dispatch_dead_lettered"
@@ -3683,8 +3694,18 @@ defmodule Platform.Orchestration.TaskRouter do
   # `owner_runtime_id` is the runtime this dispatch was addressed to
   # (`state.assignee.id`); the lease only accepts acks from it (task
   # 01a0c762).
-  defp arm_liveness_timers(task_id, stage, stage_kind, owner_runtime_id, opts \\ [])
-  defp arm_liveness_timers(_task_id, nil, _stage_kind, _owner_runtime_id, _opts), do: :ok
+  #
+  # Options: `first?: true` begins the wait for the acknowledgement anew.
+  # `sent_at:` is for a stage that is NOT sent now: its alarm counts from that
+  # earlier delivery, and a lease that is still there keeps its times.
+  defp arm_alarm(state, stage, opts \\ [])
+  defp arm_alarm(state, nil, _opts), do: state
+
+  defp arm_alarm(state, stage, opts) do
+    stage_kind = current_stage_type(%{state | current_stage_id: stage.id})
+    arm_liveness_timers(state.task_id, stage, stage_kind, state.assignee.id, opts)
+    %{state | alarm_for: stage.id}
+  end
 
   defp arm_liveness_timers(task_id, %Stage{} = stage, stage_kind, owner_runtime_id, opts) do
     existing = LeaseManager.get(task_id)
@@ -3695,17 +3716,21 @@ defmodule Platform.Orchestration.TaskRouter do
 
     dispatch_time =
       if restore?,
-        do: RuntimeSupervision.dispatch_started_at(task_id, stage.id, owner_runtime_id),
+        do:
+          opts[:sent_at] ||
+            RuntimeSupervision.dispatch_started_at(task_id, stage.id, owner_runtime_id),
         else: nil
 
-    :ok =
-      LeaseManager.record_dispatch(
-        task_id,
-        stage.id,
-        stage_kind,
-        dispatch_time || DateTime.utc_now(),
-        owner_runtime_id
-      )
+    if restore? or is_nil(opts[:sent_at]) do
+      :ok =
+        LeaseManager.record_dispatch(
+          task_id,
+          stage.id,
+          stage_kind,
+          dispatch_time || DateTime.utc_now(),
+          owner_runtime_id
+        )
+    end
 
     if restore? and not is_nil(dispatch_time) do
       {acked_at, progress_at} =
@@ -3770,7 +3795,7 @@ defmodule Platform.Orchestration.TaskRouter do
   # lease owner can end its own liveness (task 01a0dd2c).
   defp clear_liveness(%State{task_id: task_id} = state) do
     LeaseManager.clear(task_id)
-    state
+    %{state | alarm_for: nil}
   end
 
   # Task 01a0dd2c stage 2. A terminal event from a runtime that does not own

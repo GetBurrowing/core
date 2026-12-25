@@ -20,11 +20,12 @@ defmodule Platform.BackgroundWorkers do
   says who had to rest. The release's boot check asks it
   (`deployment/release/boot_check.py`): a worker that can't start is a failed release.
 
-  Every id in `Platform.Role.background_ids/0` is either in `ids/0` or in `stays/0`,
-  which gives the reason (`test/platform/background_workers_test.exs`). A web node has
-  no background children, so no keepers either. The processes of module apps and of
-  plugins don't hang under `Platform.Supervisor` at all; `places/1` lists them from
-  what runs.
+  Every child of the main supervisor is either in `ids/0` or in `stays/0`, which gives
+  the reason (`test/platform/background_workers_test.exs`), on both lists of
+  `Platform.Role`. So a web node has keepers too, for the few workers it runs: the ones
+  of its list whose timer does more than prune their own memory. The processes of module
+  apps and of plugins don't hang under `Platform.Supervisor` at all; `places/1` lists
+  them from what runs.
   """
 
   alias Platform.BackgroundWorkers.Keeper
@@ -88,10 +89,22 @@ defmodule Platform.BackgroundWorkers do
     # fault.
     :meetings_sender_seed,
     :default_space_seed,
-    :cohost_profile_import
+    :cohost_profile_import,
+    # On `Platform.Role`'s web list: their timers do work of their own.
+    Platform.Role.PeerLink,
+    Platform.Chat.ActiveAgentStore,
+    Platform.Meetings.PressWindow,
+    Platform.Meetings.AskFloor,
+    Platform.Meetings.Readiness.Cache,
+    Platform.Meetings.ServiceState,
+    Platform.Meetings.TranscriberRedispatcher,
+    Platform.Hosting.AgentGuard,
+    Platform.ModuleAppWatch
   ]
 
-  @memory "holds memory only, reads and writes no database"
+  @memory "holds memory only, and a timer at most prunes that"
+  @pages "no page works without it"
+  @empty "a registry or a parent that is empty at the start and does nothing by itself"
   @parent "only a parent, its children are :temporary and never count as restarts"
   @boot_task "a one-shot boot task that catches everything"
 
@@ -107,7 +120,55 @@ defmodule Platform.BackgroundWorkers do
     :canvas_search_backfill => @boot_task,
     :burrow_docs_seed => @boot_task,
     :pocket_id_email_login_code => @boot_task,
-    :feedback_installation_label_log => @boot_task
+    :feedback_installation_label_log => @boot_task,
+    Platform.Chat.AttachmentStorage.BootCheck => "checks once at the start and may stop it",
+    Platform.Role.BootGate => "checks once at the start and may stop it",
+    Platform.Vault.Encryption => @pages,
+    Platform.Repo => @pages,
+    Phoenix.PubSub.Supervisor => @pages,
+    Platform.Chat.Presence => @pages,
+    Platform.Push.APNsFinch => "a library's connection pool",
+    PlatformWeb.Endpoint => @pages,
+    PlatformWeb.Telemetry => "a library's poller, with nothing of ours to measure",
+    Platform.Plugins.Supervisor => @parent,
+    Platform.Plugins.Loader => "loads the plugins at the start, and then only when it is asked",
+    Platform.Agents.ContextBroker => "works only when it is asked",
+    Platform.CodeMode.Slots => "works only when it is asked",
+    Platform.CodeMode.Permits => "works only when it is asked",
+    Platform.Canvas.ScriptEngine.Slots => "works only when it is asked",
+    Platform.Agents.Registry => @empty,
+    Platform.Terminal.Registry => @empty,
+    Platform.Execution.Registry => @empty,
+    Platform.Orchestration.Registry => @empty,
+    Platform.Chat.Registry => @empty,
+    Platform.Meetings.Registry => @empty,
+    Platform.Federation.Peers.Registry => @empty,
+    Platform.Federation.RuntimeHostRegistry => @empty,
+    Platform.Agents.RuntimeSupervisor => @empty,
+    Platform.Chat.CanvasSupervisor => @empty,
+    Platform.Meetings.VoiceAsk.Supervisor => @empty,
+    Platform.Meetings.VoiceFrontDoor.TaskSupervisor => @empty,
+    Platform.TaskSupervisor => @empty,
+    Platform.Context.Supervisor => @memory,
+    Platform.Artifacts.Store => @memory,
+    Platform.Federation.NodeContext => @memory,
+    Platform.Federation.RuntimePresence => @memory,
+    Platform.Federation.Peers.NonceCache => @memory,
+    Platform.Federation.JoinGate => @memory,
+    Platform.CodeMode.Store => @memory,
+    Platform.Push.RelayRateLimit => @memory,
+    Platform.Calendar.BookingRateLimit => @memory,
+    Platform.SignIn.EmailSetupRateLimit => @memory,
+    Platform.Feedback.BrokerRateLimit => @memory,
+    Platform.SupportAccess.JunkLimit => @memory,
+    Platform.Chat.ContextSummaryCache => @memory,
+    Platform.Chat.ReplyFailure.Dedupe => @memory,
+    Platform.ExternalAgents.EphemeralCredentials => @memory,
+    Platform.Meetings.State => @memory,
+    Platform.Meetings.SayRegistry => @memory,
+    Platform.Meetings.VoiceSeatCache => @memory,
+    Platform.Meetings.AgentActivity.Store => @memory,
+    Platform.Lifecycle.StepRegistry => @memory
   }
 
   @rests :background_worker_rests
@@ -117,7 +178,7 @@ defmodule Platform.BackgroundWorkers do
   @spec ids() :: [term()]
   def ids, do: @ids
 
-  @doc "The background child ids that stay under the main supervisor, with the reason."
+  @doc "The child ids that stay directly under the main supervisor, with the reason."
   @spec stays() :: %{term() => String.t()}
   def stays, do: @stays
 
@@ -198,7 +259,7 @@ defmodule Platform.BackgroundWorkers do
   def forget_rests, do: :ets.delete_all_objects(@rests)
 
   @doc """
-  Where every background process hangs, read from what runs: `{app, child id, place}`.
+  Where every process hangs, read from what runs: `{app, child id, place}`.
   `place` is `:keeper` or the reason why there is none. Core names no module app and no
   plugin: a module's processes are the children of its own application's supervisor.
   """
