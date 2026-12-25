@@ -1318,7 +1318,8 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
 
     for cut <- [1, 12, 14, 30, 45, 48, 49, 50] do
       {space, message} = waiting_message!(route.agent)
-      tag = Jason.encode!(channel_tag(message))
+      # Without its space, which would tell core as well.
+      tag = message |> channel_tag() |> String.replace(~r/space_id="[^"]*" /, "") |> Jason.encode!()
       {at, _} = :binary.match(tag, "message_id=")
       before = 63_000_000 - at - cut
       raw = String.duplicate("a", before) <> tag <> String.duplicate("a", 500)
