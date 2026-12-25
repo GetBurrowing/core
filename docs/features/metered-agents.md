@@ -28,6 +28,13 @@ Claude Code (agent, ANTHROPIC_BASE_URL=<core>/api/agents/llm, brk_ key)
   each of `OPUS`, `SONNET`, `HAIKU` and `FABLE`, and nothing else.
 * The relay rewrites the request's `model` to the agent's chosen model, so
   cost is pinned to what the picker showed.
+* A metered agent can't search the web: the providers' search is billed per
+  search, which credits do not cover. Its instructions file and the connection to
+  Burrow's tools tell it so, and Claude Code's WebSearch is denied
+  (`Platform.Agents.CreditsWeb`). None of this is stored, so it is gone at the
+  next start after the agent leaves credits. Opening a page by its address works:
+  the agent's own machine fetches it (WebFetch, or `curl`), and WebFetch's summary
+  is an ordinary model call through the relay.
 
 ## Token rule
 
@@ -207,10 +214,10 @@ Core reads the refused request itself
 
 ### Core's own 413 and 400
 
-A request over 32 MB, unreadable, or not JSON never reaches the gateway. On the
+A request over 60 MB, unreadable, or not JSON never reaches the gateway. On the
 Claude route it counts as a failed call like a provider's 400: if the agent
 shortens its conversation and goes on, nobody is told; if nothing newer comes
-within 5 s, the waiting people read the line. Up to 64 MB core reads whose request
+within 5 s, the waiting people read the line. Up to 76 MB core reads whose request
 it was. Beyond that, or when it can't be read, it may be about any message that
 waits for the agent, and a newer call that carries one decides about that one.
 Codex's bridge posts its own line here too.

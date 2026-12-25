@@ -229,6 +229,64 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
       assert [_] = calls()
     end
 
+    # Task 01a2adac. Above the gateway's 25 MB the gateway answers, and its answer makes
+    # Codex shorten the thread; above this relay's own limit the relay says the same.
+    # Tried with the real Codex 0.162.0: a 413 silences it for good.
+    test "a thread that is too large: Codex is told that its context is full", %{
+      agent: agent,
+      key: key
+    } do
+      thread = fn megabytes ->
+        content = String.duplicate("a", megabytes * 1024 * 1024)
+        codex_body(%{"input" => [%{"type" => "message", "role" => "user", "content" => content}]})
+      end
+
+      told = ~s(event: response.failed\ndata: {"type":"response.failed"}\n\n)
+
+      # `Req.Test` parses what it is sent, and refuses to above 8 MB.
+      options = Application.get_env(:platform, :agent_llm_relay_req_options)
+      on_exit(fn -> Application.put_env(:platform, :agent_llm_relay_req_options, options) end)
+
+      Application.put_env(:platform, :agent_llm_relay_req_options,
+        adapter: fn request ->
+          send(self(), {:sent, byte_size(request.body)})
+
+          response =
+            Req.Response.new(status: 200, headers: [{"content-type", "text/event-stream"}])
+
+          {:cont, result} = request.into.({:data, told}, {request, response})
+          result
+        end
+      )
+
+      conn = post_responses(build_conn(), key, thread.(33))
+      assert {conn.status, conn.resp_body} == {200, told}
+      assert_received {:sent, bytes} when bytes > 33 * 1024 * 1024
+
+      conn = post_responses(build_conn(), key, thread.(61))
+      assert conn.status == 200
+      assert ["text/event-stream" <> _] = get_resp_header(conn, "content-type")
+
+      assert [
+               {"response.created", %{"status" => "in_progress", "id" => id}},
+               {"response.failed",
+                %{
+                  "status" => "failed",
+                  "id" => id,
+                  "error" => %{"code" => "context_length_exceeded", "message" => _}
+                }}
+             ] =
+               for(
+                 event <- String.split(conn.resp_body, "\n\n", trim: true),
+                 ["event: " <> type, "data: " <> data] = String.split(event, "\n"),
+                 %{"type" => ^type, "response" => response} = Jason.decode!(data),
+                 do: {type, response}
+               )
+
+      refute_received {:sent, _}
+      assert AgentGuard.window_spend(agent.id) == 0
+    end
+
     test "a non-streamed answer's usage is tapped too", %{conn: conn, agent: agent, key: key} do
       gateway_answers(fn conn ->
         Req.Test.json(conn, %{

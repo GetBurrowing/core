@@ -330,7 +330,10 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
       end
 
       free.(post_raw(route, "[]"), 400)
-      free.(post_raw(route, String.duplicate("x", 33 * 1024 * 1024)), 413)
+
+      # Codex is told in a stream, see the relay's "A conversation that is too large".
+      too_large = if route.name == :responses, do: 200, else: 413
+      free.(post_raw(route, String.duplicate("x", 61 * 1024 * 1024)), too_large)
 
       free.(call_unreadable(route), 400)
 

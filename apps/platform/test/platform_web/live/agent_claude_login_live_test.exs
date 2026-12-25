@@ -138,6 +138,56 @@ defmodule PlatformWeb.AgentClaudeLoginLiveTest do
     refute render(view) =~ code
   end
 
+  # legacypie, 2026-12-22: a Team account signed in, Burrow accepted it and
+  # restarted Dough, and Claude Code came straight back `auth_error`. The page
+  # showed "starting..." for good. Now it says what the host saw.
+  test "a sign-in that Claude then refuses is explained, not left starting", %{
+    conn: conn,
+    owner: owner,
+    agent: agent
+  } do
+    {:ok, view, _html} = live(as(conn, owner), ~p"/control/#{agent.slug}/claude-login")
+    assert_eventually(fn -> has_element?(view, "a#connect-ai-claude-open") end, 3_000)
+    view |> element("a#connect-ai-claude-open") |> render_click()
+
+    view
+    |> form("#connect-ai-claude-form", %{"code" => FakeHost.claude_login_code()})
+    |> render_submit()
+
+    assert_eventually(fn -> has_element?(view, "#connect-ai-claude-connected") end, 3_000)
+
+    # The host restarted the agent and it came up refusing the account.
+    :ok =
+      Reconciler.agent_state(Reconciler.host_pid(), %{
+        "agent_id" => agent.id,
+        "state" => "needs_login",
+        "detail" => "auth_error"
+      })
+
+    assert_eventually(
+      fn -> has_element?(view, "#agent-claude-login-reason", "Claude refused the account") end,
+      3_000
+    )
+
+    refute has_element?(view, "#agent-claude-login-starting")
+  end
+
+  test "an agent waiting at its sign-in screen says so before anyone signs in", %{
+    conn: conn,
+    owner: owner,
+    agent: agent
+  } do
+    :ok =
+      Reconciler.agent_state(Reconciler.host_pid(), %{
+        "agent_id" => agent.id,
+        "state" => "needs_login",
+        "detail" => "login_method"
+      })
+
+    {:ok, view, _html} = live(as(conn, owner), ~p"/control/#{agent.slug}/claude-login")
+    assert has_element?(view, "#agent-claude-login-reason", "sign-in screen")
+  end
+
   test "a bad code says so in plain words and offers a fresh link", %{
     conn: conn,
     owner: owner,

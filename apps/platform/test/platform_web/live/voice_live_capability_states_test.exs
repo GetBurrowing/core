@@ -389,7 +389,7 @@ defmodule PlatformWeb.VoiceLiveCapabilityStatesTest do
         name: Keyword.get(opts, :name, "Voice #{role} #{n}"),
         email: "voice-states-#{role}-#{n}@example.com",
         oidc_sub: "oidc-voice-states-#{role}-#{n}",
-        preferences: %{"ai_disclosure_acknowledged_at" => "2026-01-01T00:00:00Z"}
+        preferences: %{Platform.Chat.AiDisclosure.preference_key() => "2026-01-01T00:00:00Z"}
       })
 
     root = Tenancy.get_org_by_slug!(Tenancy.root_org_slug())

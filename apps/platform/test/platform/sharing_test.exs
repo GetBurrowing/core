@@ -67,7 +67,7 @@ defmodule Platform.SharingTest do
       assert %{
                title: "Feedback you send",
                description:
-                 "When you or an agent use Send feedback, it becomes an issue Burrow's team can see."
+                 "When you or an agent use Send feedback, it becomes a public issue on GitHub. Emails and secrets are removed first."
              } = Sharing.entry(:feedback)
 
       assert %{
@@ -79,11 +79,11 @@ defmodule Platform.SharingTest do
       assert %{
                title: "Agent friction reports",
                description:
-                 "If an agent hits the same problem 3 or more times in a week, it reports it for you."
+                 "If an agent hits the same problem 3 or more times in a week, it reports it for you publicly on GitHub."
              } = Sharing.entry(:friction_reports)
 
       assert Sharing.entry(:help_channel_reports).description ==
-               "Bug reports you post in Help & feedback are sent to Burrow"
+               "Bug reports you post in Help & feedback are published on GitHub, where anyone can read them."
     end
 
     test "owner-facing copy never says telemetry or analytics" do

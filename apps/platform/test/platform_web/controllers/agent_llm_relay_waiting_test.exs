@@ -1120,7 +1120,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
 
   # ── Core's own 413 and 400 ────────────────────────────────────────────
 
-  # Over the limit of 32 MB; `mb` also decides whether core reads it to its end.
+  # Over the limit of 60 MB; `mb` also decides whether core reads it to its end.
   defp too_large(messages, tools, mb, extra \\ %{tools: [%{name: "x"}]}) do
     filler = %{role: "user", content: String.duplicate("x", mb * 1024 * 1024)}
     turns = for message <- messages, do: %{role: "user", content: channel_tag(message)}
@@ -1137,9 +1137,9 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     gateway_works()
 
     for {raw, status} <- [
-          {fn message -> too_large([message], [], 33) end, 413},
+          {fn message -> too_large([message], [], 61) end, 413},
           # Too large to be read at all: every waiting message.
-          {fn message -> too_large([message], [], 70) end, 413},
+          {fn message -> too_large([message], [], 80) end, 413},
           {fn message -> "{ not json " <> channel_tag(message) end, 400}
         ] do
       times!(retry_ms: 0, decide_ms: 50, quiet_ms: 60_000)
@@ -1159,7 +1159,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     times!(retry_ms: 0, decide_ms: 300, quiet_ms: 300)
     gateway_works()
 
-    for mb <- [33, 70] do
+    for mb <- [61, 80] do
       {space, message} = waiting_message!(route.agent)
       assert send_raw(route, "/v1/messages", too_large([message], [], mb)).status == 413
       assert main_call(route, [message]).status == 200
@@ -1172,7 +1172,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     route = claude(owner)
     {space, message} = first_word!(route)
     times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
-    send_raw(route, "/v1/messages", too_large([message], [replied(space), @reads], 33))
+    send_raw(route, "/v1/messages", too_large([message], [replied(space), @reads], 61))
     assert_eventually(fn -> told(space) == [message.id] end)
     assert [%{content: @could_not_finish}] = notices(space)
   end
@@ -1181,8 +1181,8 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     route = claude(owner)
     times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
     {space, message} = waiting_message!(route.agent)
-    assert send_raw(route, "/v1/messages", too_large([message], [], 33, %{})).status == 413
-    assert send_raw(route, "/v1/messages/count_tokens", too_large([message], [], 33)).status == 413
+    assert send_raw(route, "/v1/messages", too_large([message], [], 61, %{})).status == 413
+    assert send_raw(route, "/v1/messages/count_tokens", too_large([message], [], 61)).status == 413
     settle()
     assert told(space) == []
   end

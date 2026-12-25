@@ -22,6 +22,53 @@ defmodule Platform.BackgroundSweepTest do
     end
   end
 
+  describe "first_delay/2" do
+    # Mutant: the interval itself -> red.
+    test "is the second half of the interval, from the lowest draw to the highest" do
+      assert BackgroundSweep.first_delay(300_000, fn _n -> 1 end) == 150_000
+      assert BackgroundSweep.first_delay(300_000, fn n -> n end) == 300_000
+      assert BackgroundSweep.first_delay(301, fn _n -> 1 end) == 151
+      assert BackgroundSweep.first_delay(301, fn n -> n end) == 301
+      assert BackgroundSweep.first_delay(1, fn n -> n end) == 1
+    end
+  end
+
+  describe "turn/2" do
+    test "returns the result, or :database_away with one line that names only the error" do
+      assert BackgroundSweep.turn(:worker, fn -> :worked end) == {:ok, :worked}
+
+      log =
+        capture_log(fn ->
+          assert :database_away =
+                   BackgroundSweep.turn(__MODULE__, fn ->
+                     raise DBConnection.ConnectionError, "secret"
+                   end)
+        end)
+
+      assert log =~
+               "[#{inspect(__MODULE__)}] database away, turn skipped " <>
+                 "exception=DBConnection.ConnectionError"
+
+      refute log =~ "secret"
+    end
+
+    test "raises everything else on with its own stack" do
+      try do
+        BackgroundSweep.turn(:worker, fn -> String.to_integer("x") end)
+        flunk("nothing raised")
+      rescue
+        ArgumentError -> assert [{:erlang, :binary_to_integer, _, _} | _] = __STACKTRACE__
+      end
+    end
+
+    test "hands a missing database out of a rescue, and nothing else" do
+      away = %DBConnection.ConnectionError{message: "x"}
+      assert catch_error(BackgroundSweep.pass_on_away(away, [])) == away
+      assert BackgroundSweep.pass_on_away(%RuntimeError{}, []) == :ok
+      assert BackgroundSweep.pass_on_away(:exit, :shutdown, []) == :ok
+    end
+  end
+
   describe "retry_delay/3" do
     test "stays within [d / 2, d] for d = base * 2^(failures - 1) over #{@draws} draws" do
       for failures <- 1..6 do

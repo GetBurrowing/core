@@ -235,7 +235,7 @@ defmodule PlatformWeb.VoiceLiveFrontDoorTest do
       email: "voice_front_door_tab_#{n}@example.com",
       oidc_sub: "oidc-voice-front-door-tab-#{n}",
       # Past the AI disclosure (task 01a1934d): this file is not about it.
-      preferences: %{"ai_disclosure_acknowledged_at" => "2026-01-01T00:00:00Z"}
+      preferences: %{Platform.Chat.AiDisclosure.preference_key() => "2026-01-01T00:00:00Z"}
     })
   end
 
