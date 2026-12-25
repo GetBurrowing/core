@@ -160,7 +160,7 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
   `Platform.Hosting.GatewayRoute.refusal_codes/0`), with the refusal's
   `details` (`limit`, `raised_by`, `action`, `notice`, `cap_millicredits`),
   for `role`. Its action, when there is one, is a link to the Agent usage
-  panel.
+  panel; "Contact support" gets its address, or goes, in `notices/2`.
   """
   @spec refusal_notice(atom(), map(), :admin | :member | :guest, boolean(), DateTime.t() | nil) ::
           notice()
@@ -238,9 +238,7 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
        "Pay invoice"}
 
   defp do_refusal_line(:price_not_configured, _details, :admin, c),
-    do:
-      {"Transcription isn't set up for this install yet. #{c} Contact " <>
-         "#{PlatformWeb.AgentUsageCopy.provider()} to finish setting it up.", nil}
+    do: {"Transcription isn't set up for this install yet. #{c}", "Contact support"}
 
   # ── Members: who to ask, never an amount ──
 
@@ -294,6 +292,7 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
     |> Enum.reject(&is_nil/1)
     |> Enum.uniq_by(& &1.id)
     |> Enum.map(&buying(&1, Keyword.get(opts, :offer_credits, false)))
+    |> Enum.map(&contact/1)
     |> order()
   end
 
@@ -301,6 +300,16 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
     do: %{notice | action: nil, action_value: nil, href: nil}
 
   defp buying(notice, _offered?), do: notice
+
+  # Only with an address from Burrow Cloud is there a button.
+  defp contact(%{action: "Contact support"} = notice) do
+    case PlatformWeb.AgentUsageCopy.support_contact() do
+      nil -> %{notice | action: nil, action_value: nil, href: nil}
+      address -> %{notice | action_value: "contact_support", href: address}
+    end
+  end
+
+  defp contact(notice), do: notice
 
   # A usage gateway refusal: stopped, with the reason by role.
   defp transcription_notice(%{tier: :down, reason: reason} = t, rec, role)

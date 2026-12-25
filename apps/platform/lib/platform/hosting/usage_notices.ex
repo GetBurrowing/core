@@ -135,12 +135,16 @@ defmodule Platform.Hosting.UsageNotices do
 
   defp ceiling_tail(%{"monthly_limit_millicredits" => limit, "ceiling_millicredits" => ceiling})
        when is_integer(ceiling) and limit >= ceiling do
-    " Your limit is at the ceiling of #{credits(ceiling)} set by the install's owner. Ask the owner " <>
-      "to raise it on the install-status page; the link is in the email they got when the " <>
-      "install was set up."
+    " Your limit is at the ceiling of #{credits(ceiling)} set by the install's owner. " <>
+      owner_raises()
   end
 
   defp ceiling_tail(_answer), do: ""
+
+  @doc "How a limit is raised that only the owner can raise. The one place that says it."
+  @spec owner_raises() :: String.t()
+  def owner_raises,
+    do: "The owner can raise it with the link in the newest email about this Burrow."
 
   @doc """
   Millicredits as people read them: `50 credits`, `1 credit`, `12.40 credits`,

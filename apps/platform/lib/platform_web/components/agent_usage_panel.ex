@@ -155,8 +155,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
   attr :buying, :map, default: nil, doc: "the :buying assign of PlatformWeb.CreditsBuying"
 
   def panel(%{panel: %{status: :credits_off}} = assigns) do
-    offered? = match?(%{offer?: true}, assigns.buying)
-    assigns = assign(assigns, :lines, Copy.credits_off_lines(offered?))
+    assigns = assign(assigns, :lines, Copy.credits_off_lines())
 
     ~H"""
     <section
@@ -370,7 +369,7 @@ defmodule PlatformWeb.Components.AgentUsagePanel do
   attr :action, :atom, default: nil, doc: "of `PlatformWeb.AgentUsageCopy.panel_stop/3`"
   attr :class, :any, default: nil
 
-  @doc "Why usage stopped, and whom to ask when only the hosting provider can help."
+  @doc "Why usage stopped, and what ends it when nothing on the page can."
   def stop_line(assigns) do
     ~H"""
     <div class={@class}>

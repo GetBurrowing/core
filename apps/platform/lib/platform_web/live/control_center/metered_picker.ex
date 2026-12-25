@@ -55,6 +55,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
       admin?: admin?,
       offer_credits?: offer_credits?,
       refused?: false,
+      support_contact: nil,
       name: "",
       name_error: nil,
       default: nil,
@@ -67,7 +68,11 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
   @spec load(boolean(), boolean()) :: map()
   def load(admin?, offer_credits? \\ false) do
     # Before the balance is asked for: the balance is the newer of the two.
-    base = %{loading(admin?, offer_credits?) | refused?: CreditPurchases.refused_over_invoice?()}
+    base = %{
+      loading(admin?, offer_credits?)
+      | refused?: CreditPurchases.refused_over_invoice?(),
+        support_contact: Copy.support_contact()
+    }
 
     usage =
       case AgentUsage.balance() do
@@ -105,8 +110,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
   def blocked_reason(%{status: :failed}), do: "Couldn't load models."
 
   def blocked_reason(%{status: :none, admin?: true}),
-    do:
-      "No models are available on this install yet. Contact #{PlatformWeb.AgentUsageCopy.provider()}."
+    do: "No models are available on this install yet."
 
   def blocked_reason(%{status: :none}), do: "No models are available yet."
 
@@ -137,6 +141,22 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
       class="link inline-flex min-h-11 items-center font-medium"
     >
       {Copy.action_label(:add_credits)}
+    </a>
+    """
+  end
+
+  attr :picker, :map, required: true
+
+  @doc "Beside \"No models are available on this install yet.\", for an admin."
+  def contact_support(assigns) do
+    ~H"""
+    <a
+      :if={@picker.status == :none && @picker.admin? && @picker.support_contact}
+      href={@picker.support_contact}
+      data-role="picker-contact-support"
+      class="link inline-flex min-h-11 items-center font-medium"
+    >
+      {Copy.action_label(:contact_support)}
     </a>
     """
   end
@@ -439,6 +459,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
         </p>
         <p :if={@picker.status == :none} data-role="models-none" class="text-sm text-base-content">
           {blocked_reason(@picker)}
+          <.contact_support picker={@picker} />
         </p>
       </.model_list>
 

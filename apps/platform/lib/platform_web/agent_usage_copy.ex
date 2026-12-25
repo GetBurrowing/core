@@ -32,27 +32,13 @@ defmodule PlatformWeb.AgentUsageCopy do
   is `:unavailable`, and no figure is ever shown for it.
   """
 
-  alias Platform.Hosting.AgentGuard
+  alias Platform.Hosting.{AgentGuard, CreditPurchases, UsageNotices}
 
   @ceiling_ask "Ask the install's owner to raise the ceiling."
 
-  @doc """
-  The hosting provider's display name for "Contact <provider>" lines, from
-  `config :platform, :agent_usage_provider` (the canvases name the hosting
-  company there). Install and company identity live in config, never in the
-  tree, so the default is generic.
-  """
-  @spec provider() :: String.t()
-  def provider do
-    case Application.get_env(:platform, :agent_usage_provider) do
-      name when is_binary(name) and name != "" -> name
-      _ -> "your hosting provider"
-    end
-  end
-
   @doc "Millicredits as credits: `50 credits`, `12.40 credits`, `1 credit`."
   @spec credits(integer()) :: String.t()
-  defdelegate credits(millicredits), to: Platform.Hosting.UsageNotices
+  defdelegate credits(millicredits), to: UsageNotices
 
   @doc """
   The panel's line when the figure can't be loaded (canvas 01a22e21 rev 11,
@@ -140,9 +126,8 @@ defmodule PlatformWeb.AgentUsageCopy do
   @doc "The panel's ceiling line (canvas 01a22e21 rev 11, in credits)."
   @spec ceiling_line(map()) :: String.t()
   def ceiling_line(%{"ceiling_millicredits" => ceiling}) when is_integer(ceiling) do
-    "Your limit is at the ceiling of #{credits(ceiling)} set by the install's owner. Ask the owner " <>
-      "to raise it on the install-status page; the link is in the email they got when the " <>
-      "install was set up."
+    "Your limit is at the ceiling of #{credits(ceiling)} set by the install's owner. " <>
+      UsageNotices.owner_raises()
   end
 
   def ceiling_line(_), do: "Your limit is at the ceiling set by the install's owner."
@@ -224,8 +209,7 @@ defmodule PlatformWeb.AgentUsageCopy do
   # not in canvas, proposed: the postpaid dictation cap, owner-raised only.
   defp stop_line(usage, %{code: :monthly_cap_reached, limit: "dictation"} = r) do
     {"Monthly transcription limit#{limit_amount(r)} reached. Transcription is stopped until " <>
-       "#{reset_date(usage_map(usage))}. Ask the install's owner to raise it on the " <>
-       "install-status page; the link is in the email they got when the install was set up.", nil}
+       "#{reset_date(usage_map(usage))}. " <> UsageNotices.owner_raises(), nil}
   end
 
   defp stop_line(usage, %{code: :monthly_cap_reached, limit: "auto_reload"} = r) do
@@ -287,21 +271,13 @@ defmodule PlatformWeb.AgentUsageCopy do
   @doc """
   A hosted install with agent credits OFF (Dalton's ruling, 1 Dec:
   transcription then runs on each person's device). `not in canvas,
-  proposed`. No amount, no vendor name; the contact comes from config and
-  the sentence naming it is dropped when none is set, and when the reader is
-  offered to buy them right there.
+  proposed`. No amount, no vendor name.
   """
-  @spec credits_off_lines(boolean()) :: [String.t()]
-  def credits_off_lines(offered? \\ false) do
-    contact =
-      case Application.get_env(:platform, :agent_credits_contact) do
-        c when is_binary(c) and c != "" and not offered? -> " To turn them on, contact #{c}."
-        _ -> ""
-      end
-
+  @spec credits_off_lines() :: [String.t()]
+  def credits_off_lines do
     [
       "Transcription runs on each person's device.",
-      "Burrow credits turn on server transcription." <> contact
+      "Burrow credits turn on server transcription."
     ]
   end
 
@@ -391,11 +367,7 @@ defmodule PlatformWeb.AgentUsageCopy do
     do: line("#{name} can't reply right now: the model service is down.", nil)
 
   def refusal(:price_not_configured, name, :admin, _ctx),
-    do:
-      line(
-        "#{name} can't reply: its model isn't available on this install. Contact #{provider()}.",
-        nil
-      )
+    do: line("#{name} can't reply: its model isn't available on this install.", :contact_support)
 
   def refusal(:price_not_configured, name, :member, _ctx),
     do: line("#{name} can't reply: its model isn't available right now.", nil)
@@ -416,6 +388,14 @@ defmodule PlatformWeb.AgentUsageCopy do
 
   defp line(text, action), do: %{text: text, action: action, note: nil}
 
+  @doc """
+  Where "Contact support" leads: a `mailto:` or `https:` address that Burrow Cloud
+  sent, or nil. The only contact Burrow knows; without it no text asks anybody to
+  contact somebody.
+  """
+  @spec support_contact() :: String.t() | nil
+  def support_contact, do: CreditPurchases.view().support_contact
+
   @doc "An action's button label."
   @spec action_label(atom()) :: String.t() | nil
   def action_label(:raise_limit), do: "Raise limit"
@@ -423,6 +403,7 @@ defmodule PlatformWeb.AgentUsageCopy do
   def action_label(:pay_invoice), do: "Pay invoice"
   def action_label(:update_card), do: "Update card"
   def action_label(:resume), do: "Resume"
+  def action_label(:contact_support), do: "Contact support"
   def action_label(_), do: nil
 
   # ── Notices (canvas 01a22e21 rev 11, "Warnings before a stop") ─────────

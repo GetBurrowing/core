@@ -91,6 +91,10 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
         copy.action == :add_credits and
           CreditPurchases.offer_buy?(assigns.viewer_user_id, assigns.store_app)
       )
+      |> assign(
+        :contact,
+        if(copy.action == :contact_support, do: AgentUsageCopy.support_contact())
+      )
 
     ~H"""
     <div
@@ -115,6 +119,14 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
         >
           {@action_label}
         </.link>
+        <a
+          :if={@contact}
+          href={@contact}
+          data-role="usage-refusal-contact"
+          class="btn btn-sm btn-outline mt-2 min-h-11"
+        >
+          {@action_label}
+        </a>
       </div>
     </div>
     """

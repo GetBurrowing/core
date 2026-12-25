@@ -150,26 +150,21 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
 
   # 01a22e24's stop line for this role. Suspension is the only stop known
   # without asking the gateway; the picker reads the balance's own stops.
-  defp stopped_line(:suspended, true) do
-    %{
-      name: way_name("install"),
-      line: invoice_line(),
-      action: %{label: Copy.action_label(:pay_invoice), href: "/admin#agent-usage"}
-    }
-  end
-
-  # Where buying would be. No button: there is nowhere in Burrow to pay an invoice.
-  defp stopped_line(_credits_off, true),
-    do: %{name: way_name("credits"), line: invoice_line(), action: nil}
+  defp stopped_line(:suspended, true), do: %{name: way_name("install"), line: invoice_line()}
+  # Where buying would be.
+  defp stopped_line(_credits_off, true), do: %{name: way_name("credits"), line: invoice_line()}
 
   defp stopped_line(_kind, false),
     do: %{
       name: way_name("install"),
-      line: Copy.stopped_line(:suspended, :unavailable, :member),
-      action: nil
+      line: Copy.stopped_line(:suspended, :unavailable, :member)
     }
 
-  defp invoice_line, do: :unavailable |> Copy.panel_stop(nil, true) |> elem(0)
+  # No button: there is nowhere in Burrow to pay an invoice.
+  defp invoice_line do
+    {line, action} = Copy.panel_stop(:unavailable, nil, true)
+    line <> " " <> Copy.ends_line(action)
+  end
 
   @doc """
   The `Character.create/3` way of a way id (`"metered"` needs its model).
@@ -323,14 +318,6 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
           <span class="block font-medium">{@stopped.name}</span>
           <span id={"#{@id}-stopped-line"} class="block text-sm">{@stopped.line}</span>
         </label>
-        <.link
-          :if={@stopped.action}
-          id={"#{@id}-stopped-action"}
-          navigate={@stopped.action.href}
-          class="btn btn-primary btn-sm min-h-11 shrink-0"
-        >
-          {@stopped.action.label}
-        </.link>
       </div>
     </fieldset>
     """
@@ -362,6 +349,7 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
       >
         {@blocked}
         <MeteredPicker.add_credits picker={@picker} />
+        <MeteredPicker.contact_support picker={@picker} />
       </p>
       <.retry
         :if={@picker.status == :failed}

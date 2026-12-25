@@ -123,6 +123,7 @@ defmodule PlatformWeb.Components.ConnectCredits do
             </p>
             <p :if={@picker.status == :none} class="text-sm text-base-content">
               {MeteredPicker.blocked_reason(@picker)}
+              <MeteredPicker.contact_support picker={@picker} />
             </p>
           <% :payment -> %>
         <% end %>
