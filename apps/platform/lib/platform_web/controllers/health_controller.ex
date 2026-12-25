@@ -93,8 +93,8 @@ defmodule PlatformWeb.HealthController do
   # Resting workers (task 01a2aa81): the body always carries `workers_resting`,
   # how many background workers can't run right now or couldn't within the last 5
   # minutes (`Platform.BackgroundWorkers.resting/1`). The number only: this answer
-  # is public, so no names. It counts THIS node: a web node runs no background
-  # workers and always says 0, so ask the full node. In the first two minutes after a
+  # is public, so no names. It counts THIS node: a web node runs only a few of the
+  # workers, so ask the full node. In the first two minutes after a
   # start 0 says nothing yet. "unavailable" when the read fails, with one warning that
   # names only the exception. Status stays 200 and `status` stays "ok" whatever it
   # says, so that nothing restarts or rolls back a whole app for one worker; the
