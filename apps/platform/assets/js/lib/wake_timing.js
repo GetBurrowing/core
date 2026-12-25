@@ -37,6 +37,9 @@
 //   ord         the wake events of this row in the order they arrived, each
 //               with its time after the first (task 01a2ab9f stage 2: does
 //               `resume` come before or after `visibilitychange` on a phone?)
+//               A `resume` or `online` entry also says whether the page
+//               already reported visible when it came (`vis`): only then
+//               does the case exist that reconnect_now's note was built for.
 //   net         reconnect_now's safety net was needed for this wake: no
 //               `visibilitychange` had come VISIBILITY_NET_MS after a
 //               `resume` or `online`. reconnect_now reports it (netFired).
@@ -107,12 +110,19 @@ export function createWakeRecorder({
 
     // A wake event. Returns the row when this event STARTED one (the caller
     // then sends the ping), or null when it joined the row of a burst.
-    begin(trigger, {connected = false, state = "unknown", transport = "?", notice = null} = {}) {
+    begin(trigger, {connected = false, state = "unknown", transport = "?", notice = null, visible = null} = {}) {
       const t = now()
+      // One arrival. `vis`: document.visibilityState was "visible" when a
+      // `resume` or `online` came.
+      const arrival = (atMs) => {
+        const entry = {ev: String(trigger), at_ms: atMs}
+        if (trigger !== "visible" && typeof visible === "boolean") entry.vis = visible
+        return entry
+      }
       if (current && t - startedAt < burstMs) {
         if (!current.trigger.split("+").includes(trigger)) current.trigger += "+" + trigger
         if (!current.ord) current.ord = []
-        if (current.ord.length < MAX_ORD) current.ord.push({ev: String(trigger), at_ms: round(t - startedAt)})
+        if (current.ord.length < MAX_ORD) current.ord.push(arrival(round(t - startedAt)))
         commit()
         return null
       }
@@ -135,7 +145,7 @@ export function createWakeRecorder({
         notice: [],
         msg_ms: null,
         reloaded: false,
-        ord: [{ev: String(trigger), at_ms: 0}],
+        ord: [arrival(0)],
         net: false,
       }
       hiddenAt = null
@@ -280,6 +290,17 @@ export function formatOrd(row) {
   return `ord=${ord.map((o) => `${SHORT_EVENT[o.ev] || o.ev}+${o.at_ms}`).join(",")}`
 }
 
+// "vis@resume=yes vis@online=no": did the page already report visible when
+// the first `resume` / `online` of this wake came? Empty when neither came.
+export function formatVisAt(row) {
+  const ord = (row && row.ord) || []
+  return ["resume", "online"]
+    .map((ev) => [ev, ord.find((o) => o.ev === ev && typeof o.vis === "boolean")])
+    .filter(([, o]) => o)
+    .map(([ev, o]) => `vis@${ev}=${o.vis ? "yes" : "no"}`)
+    .join(" ")
+}
+
 // Two plain lines per wake. Times are milliseconds after the wake event.
 export function formatRow(row) {
   if (!row) return ""
@@ -308,8 +329,11 @@ export function formatRow(row) {
     `msg=${ms(row.msg_ms)}`,
     `reload=${row.reloaded ? "yes" : "no"}`,
     formatOrd(row),
+    formatVisAt(row),
     `net=${row.net ? "yes" : "no"}`,
-  ].join(" ")
+  ]
+    .filter(Boolean)
+    .join(" ")
   return `${first}\n  ${second}`
 }
 
@@ -436,7 +460,13 @@ export function installWakeTiming({
     hook(s)
     const connected = !!(s && typeof s.isConnected === "function" && s.isConnected())
     const stateNow = s && typeof s.connectionState === "function" ? s.connectionState() : "none"
-    const row = recorder.begin(trigger, {connected, state: stateNow, transport: transportOf(s), notice: noticeState()})
+    const row = recorder.begin(trigger, {
+      connected,
+      state: stateNow,
+      transport: transportOf(s),
+      notice: noticeState(),
+      visible: doc.visibilityState === "visible",
+    })
     if (!row) return
     known = messageIds()
     if (connected && typeof s.ping === "function") {

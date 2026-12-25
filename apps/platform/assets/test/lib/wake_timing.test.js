@@ -9,6 +9,7 @@ import {
   formatTries,
   formatNotice,
   formatOrd,
+  formatVisAt,
   flagFromSearch,
   NAMESPACE,
   FLAG_KEY,
@@ -135,6 +136,34 @@ describe("createWakeRecorder", () => {
     c.tick(1000)
     const next = r.begin("visible")
     expect(next.ord).toEqual([{ev: "visible", at_ms: 0}])
+  })
+
+  it("notes for `resume` and `online` whether the page already reported visible when they came", () => {
+    const c = clock()
+    const {r} = recorder(c)
+    const row = r.begin("resume", {visible: true}) // visible, and its visibilitychange not here yet
+    c.tick(12)
+    r.begin("visible", {visible: true})
+    c.tick(5)
+    r.begin("online", {visible: true})
+    expect(row.ord).toEqual([
+      {ev: "resume", at_ms: 0, vis: true},
+      {ev: "visible", at_ms: 12},
+      {ev: "online", at_ms: 17, vis: true},
+    ])
+    expect(formatVisAt(row)).toBe("vis@resume=yes vis@online=yes")
+    expect(formatRow(row)).toContain(" ord=resume+0,vis+12,online+17 vis@resume=yes vis@online=yes net=no")
+
+    c.tick(1000)
+    const hidden = r.begin("resume", {visible: false}) // the usual case: still hidden
+    c.tick(3)
+    r.begin("visible", {visible: true})
+    expect(formatVisAt(hidden)).toBe("vis@resume=no")
+
+    c.tick(1000)
+    const alone = r.begin("visible", {visible: true})
+    expect(formatVisAt(alone)).toBe("")
+    expect(formatRow(alone)).toContain(" ord=vis+0 net=no")
   })
 
   it("net is no until reconnect_now reports that its safety net was needed, and stays on that wake", () => {
@@ -485,7 +514,25 @@ describe("installWakeTiming", () => {
     expect(row).toMatchObject({trigger: "visible+resume+online", bg_ms: 10000, claimed: true, state: "open", tr: "ws", ping_ms: 42, notice_at_wake: "idle"})
     expect(aliveVerdict(row)).toBe("yes")
     expect(readout.textContent).toContain("open=yes alive=yes ping=42")
+    expect(formatVisAt(row)).toBe("vis@resume=yes vis@online=yes")
     expect(state.get(NAMESPACE, ROWS_KEY).at(-1).ping_ms).toBe(42)
+  })
+
+  it("reads document.visibilityState when `resume` comes: no while the page is still hidden", () => {
+    const state = fakeState({[`${NAMESPACE}:${FLAG_KEY}`]: true})
+    const {c, doc, win, socket} = fakePage()
+    const handle = installWakeTiming({socket: () => socket, win, doc, state, now: c.now, wall: c.wall})
+    doc.visibilityState = "hidden"
+    doc.fire("visibilitychange")
+    c.tick(5000)
+    doc.fire("resume")
+    c.tick(9)
+    doc.visibilityState = "visible"
+    doc.fire("visibilitychange")
+    const row = handle.recorder.rows().at(-1)
+    expect(formatOrd(row)).toBe("ord=resume+0,vis+9")
+    expect(formatVisAt(row)).toBe("vis@resume=no")
+    expect(doc.body.children[0].textContent).toContain("ord=resume+0,vis+9 vis@resume=no net=no")
   })
 
   it("times connect attempts, the open and the rejoin of a socket that was closed at the wake", () => {
