@@ -1008,11 +1008,12 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
       // the websocket), and its fallback starts the count again once.
       const steps = [10, 50, 100, 150, 200, 250, 500, 1000, 2000, 5000]
       expect(ws[0]).toBe(10)
-      // What one failed retry takes on top of its step: 5 ms with the 1.8.5
-      // client, 7 with 1.8.19 (the next retry is scheduled by the poll's
-      // close there, not by the websocket's).
+      // What one failed retry takes on top of its step: a few ms, the same
+      // for every retry (8 with the 1.8.5 client, 7 with 1.8.19: the next
+      // retry is scheduled when the poll fails, not when the websocket did).
       const extra = gaps[0] - steps[0]
-      expect([5, 7]).toContain(extra)
+      expect(extra).toBeGreaterThanOrEqual(5)
+      expect(extra).toBeLessThanOrEqual(8)
       expect(gaps.slice(0, 10)).toEqual(steps.map((ms) => ms + extra))
       expect(gaps.slice(10).every((ms) => ms === 5000 + extra)).toBe(true)
       expect(ws.length).toBeLessThanOrEqual(16)
@@ -1056,12 +1057,8 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
       expect(started).toEqual(["ws", "longpoll"])
       expect(onLongPoll()).toBe(true)
       expect(socket.isConnected()).toBe(true)
-      // The poll breaks later, in front, and something asks for a retry
-      // (reload_guard's nudge does it this way): it stays on LongPoll.
+      // The poll breaks later, in front: it is retried, on LongPoll.
       server.breakPoll()
-      run(100)
-      // The 1.8.19 client retries a broken poll by itself; 1.8.5 does not.
-      if (!socket.isConnected()) socket.reconnectTimer.scheduleTimeout()
       run(10_000)
       expect(started).toEqual(["ws", "longpoll", "longpoll"])
       expect(onLongPoll()).toBe(true)
@@ -1091,6 +1088,52 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
       socket.connect()
       expect(socket.conn).toBe(conn)
       expect(started).toEqual(["ws", "longpoll"])
+    })
+
+    it("the dying server still answers one poll, so LongPoll opens and then breaks: the retries go on, and the page is connected again when the server is back", () => {
+      pageOnTheWebSocket()
+      // Websockets are refused already, polls are still answered.
+      FakeWebSocket.plan = () => "blocked"
+      const conn = socket.conn
+      conn.readyState = CLOSED
+      conn.onclose({code: 1012})
+      run(100)
+      expect(longPollOpens).toBe(1)
+      expect(socket.isConnected()).toBe(true)
+      // Now the server is gone: the poll breaks.
+      server.down = true
+      server.breakPoll()
+      run(100)
+      expect(socket.isConnected()).toBe(false)
+      const before = started.length
+      run(20_000)
+      // With the 1.8.5 client nothing retried here: the close handler of a
+      // poll made right after a failed websocket is switched off by that
+      // websocket's own late close.
+      expect(started.length).toBeGreaterThan(before + 5)
+      serverComesBack()
+      run(6000)
+      expect(socket.isConnected()).toBe(true)
+      expect(chan.isJoined()).toBe(true)
+    })
+
+    it("an error that leaves the poll open (a send that timed out) starts no retry: the connection is not torn down", () => {
+      pageOnLongPoll()
+      const conn = socket.conn
+      conn.onerror("timeout")
+      run(10_000)
+      expect(socket.conn).toBe(conn)
+      expect(socket.isConnected()).toBe(true)
+      expect(started).toEqual([])
+    })
+
+    it("a poll that breaks in the same moment as a deliberate disconnect is not retried: it stays down", () => {
+      pageOnLongPoll()
+      server.breakPoll()
+      socket.disconnect()
+      run(10_000)
+      expect(started).toEqual([])
+      expect(socket.isConnected()).toBe(false)
     })
 
     it("a hidden page does not retry at all (Phoenix's rule); the wake makes one websocket try", () => {

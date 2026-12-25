@@ -164,6 +164,17 @@
 //   * A network that really blocks websockets still ends on LongPoll: the
 //     poll opens there at the first fallback, and from then on this rule is
 //     off until a websocket has opened again.
+//   * A POLL THAT BREAKS IS RETRIED. With the 1.8.5 client a poll made by
+//     the fallback, right after a failed websocket, has its close handler
+//     switched off by that websocket's own late close (onConnClose blanks
+//     the handler of whatever conn the socket has by then). When such a poll
+//     opens and later breaks, nothing retried: measured 2 of 10 restarts,
+//     where the dying server still answered one poll, and the page stayed
+//     disconnected until its next wake. The error still arrives, so on an
+//     error while on LongPoll the retry timer is scheduled if the socket is
+//     not connected a moment later. Where Phoenix has scheduled it too this
+//     only sets the same timer again. The 1.8.19 client does not have the
+//     fault; there this is a second belt.
 //   * Phoenix's backoff is kept. Its replaceTransport resets the retry
 //     timer's count, which would make each of these retries the "first" one
 //     (10 ms); the count is put back around it for as long as such a retry
@@ -251,6 +262,16 @@ export function installReconnectNow({
         onLongPollOpen()
       } catch (_e) {}
     })
+    if (typeof s.onError === "function") {
+      s.onError(() => {
+        if (!onLongPoll(s)) return
+        defer(() => {
+          const timer = s.reconnectTimer
+          if (!onLongPoll(s) || s.closeWasClean || s.isConnected() || !timer || typeof timer.scheduleTimeout !== "function") return
+          timer.scheduleTimeout()
+        }, 0)
+      })
+    }
     const originalReplace = s.replaceTransport
     s.replaceTransport = function replaceTransportKeepingBackoff(...args) {
       const timer = this.reconnectTimer
