@@ -209,6 +209,8 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
     _ = :sys.get_state(CloudLink)
     assert_received {:cloud, "/api/installs/v1/link"}
     refute_received {:cloud, _}
+    # The last look is a minute old.
+    :sys.replace_state(CloudLink, &%{&1 | polled_at: &1.polled_at - 60_000})
     open!(admin)
     assert_receive {:cloud, "/api/installs/v1/link"}
   end

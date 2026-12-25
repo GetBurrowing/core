@@ -476,6 +476,144 @@ defmodule Platform.Hosting.CloudLinkTest do
       assert :sys.get_state(pid).poll_ms == 300_000
     end
 
+    # ── The shorter interval after a purchase link ──
+
+    # Burrow Cloud's answer, `purchase` as the latest one; nil doesn't answer.
+    defp latest!(id, state) do
+      purchase = %{id: id, state: state, age_seconds: 1}
+      selling!(fn -> Map.put(link(true, @token), :credit_purchase, purchase) end)
+    end
+
+    # A purchase link was handed out; the link process with its real times.
+    defp waiting_for_purchase!(id \\ "p1", state \\ "credited") do
+      linked!()
+      latest!(id, state)
+      pid = start_link!(CloudLink)
+      _ = :sys.get_state(pid)
+      assert {:ok, _} = CloudLink.purchase_url("/admin")
+      _ = :sys.get_state(pid)
+      flush()
+      pid
+    end
+
+    # Milliseconds until the next regular look, of the one timer.
+    defp next_look(pid), do: Process.read_timer(:sys.get_state(pid).timer)
+
+    defp link_age!(pid, seconds) do
+      since = System.monotonic_time(:millisecond) - seconds * 1000
+      :sys.replace_state(pid, &put_in(&1.purchase.since, since))
+    end
+
+    # Everything `pid` would still get from a timer, besides the one it keeps.
+    defp look!(pid) do
+      before = :sys.get_state(pid).timer
+      send(pid, :poll)
+      after_ = :sys.get_state(pid).timer
+      assert before != after_
+      # Mutant: a second timer -> red.
+      assert Process.read_timer(before) == false
+      after_
+    end
+
+    # Mutants: no end; the times of the link itself -> red.
+    test "after a purchase link: 10 seconds, then 30, and after 35 minutes the regular one" do
+      pid = waiting_for_purchase!()
+      assert next_look(pid) in 5_000..10_000
+
+      for {age, pause} <- [{60, 10_000}, {119, 10_000}, {121, 30_000}, {2_090, 30_000}] do
+        link_age!(pid, age)
+        look!(pid)
+        assert {age, next_look(pid) in (pause - 5_000)..pause} == {age, true}
+      end
+
+      link_age!(pid, 2_101)
+      look!(pid)
+      assert next_look(pid) > 3_000_000
+      assert :sys.get_state(pid).purchase == nil
+    end
+
+    test "a second link starts the time anew, with the one timer" do
+      pid = waiting_for_purchase!()
+      link_age!(pid, 1_000)
+      look!(pid)
+      assert next_look(pid) > 20_000
+      before = :sys.get_state(pid).timer
+      assert {:ok, _} = CloudLink.purchase_url("/admin")
+      assert next_look(pid) in 5_000..10_000
+      assert Process.read_timer(before) == false
+    end
+
+    # Mutant: an earlier purchase's end counts -> red in the first test.
+    test "it is over at once when this purchase is credited or failed" do
+      for {state, over?} <- [
+            {"open", false},
+            {"confirming", false},
+            {"unresolved", false},
+            {"credited", true},
+            {"failed", true}
+          ] do
+        pid = waiting_for_purchase!()
+        before = :sys.get_state(pid).timer
+        latest!("p2", state)
+        # Whoever asks: here a person, not the timer.
+        assert {:ok, _} = CloudLink.refresh()
+        assert {state, :sys.get_state(pid).purchase == nil} == {state, over?}
+        assert {state, next_look(pid) > 3_000_000} == {state, over?}
+        assert {state, Process.read_timer(before) == false} == {state, over?}
+        stop_supervised!(CloudLink)
+      end
+    end
+
+    test "an answer that doesn't come, or says it's too much, ends it too" do
+      for status <- [500, 429] do
+        pid = waiting_for_purchase!()
+
+        Req.Test.stub(@stub, fn conn -> Plug.Conn.send_resp(conn, status, "") end)
+        capture_log(fn -> look!(pid) end)
+        assert next_look(pid) > 3_000_000
+        # And no link, no shorter interval.
+        assert {:error, _} = CloudLink.purchase_url("/admin")
+        assert next_look(pid) > 3_000_000
+        stop_supervised!(CloudLink)
+      end
+    end
+
+    test "after a restart the interval is the regular one, and the regular look is there" do
+      _pid = waiting_for_purchase!()
+      stop_supervised!(CloudLink)
+      pid = start_link!(CloudLink)
+      assert next_look(pid) > 3_000_000
+      assert_received {:cloud, "GET", "/api/installs/v1/link", _}
+    end
+
+    # Mutant: no limit -> red.
+    test "a page that opens asks only when the last look is 10 seconds old" do
+      latest!("p1", "credited")
+      pid = start_link!(CloudLink)
+      _ = :sys.get_state(pid)
+      flush()
+
+      for {ago, asked?} <- [{0, false}, {9_000, false}, {10_000, true}] do
+        polled_ago!(pid, ago)
+        for _ <- 1..3, do: :ok = CloudLink.refresh_async()
+        _ = :sys.get_state(pid)
+        asked = for {:cloud, "GET", _, _} <- mailbox(), do: 1
+        assert {ago, length(asked)} == {ago, if(asked?, do: 1, else: 0)}
+      end
+
+      # A person who presses Check again always gets an answer.
+      assert {:ok, _} = CloudLink.refresh()
+      assert_received {:cloud, "GET", _, _}
+    end
+
+    defp mailbox do
+      receive do
+        message -> [message | mailbox()]
+      after
+        0 -> []
+      end
+    end
+
     # Mutant: stop as soon as credits are on -> red (one poll).
     test "after a purchase: polls until this purchase is settled, whatever credits say" do
       states = :counters.new(1, [])

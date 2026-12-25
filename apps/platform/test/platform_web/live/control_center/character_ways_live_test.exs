@@ -949,10 +949,18 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       _ = :sys.get_state(CloudLink)
       assert_received {:cloud, _}
 
+      # Each time the last look is a minute old.
+      later = fn ->
+        :sys.replace_state(CloudLink, &%{&1 | polled_at: &1.polled_at - 60_000})
+      end
+
       once = fn ->
         assert_receive {:cloud, "/api/installs/v1/link"}, 5_000
         refute_receive {:cloud, _}, 200
+        later.()
       end
+
+      later.()
 
       link!(@off, %{})
       agent = saved!(a)

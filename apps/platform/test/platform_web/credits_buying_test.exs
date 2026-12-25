@@ -9,6 +9,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
 
   import ExUnit.CaptureLog
   import Phoenix.LiveViewTest
+  import Platform.AsyncAssertions
   import Platform.AgentUsageFixtures, only: [link!: 1, link!: 2, unlink!: 0, user!: 1]
 
   alias Platform.Hosting.AgentUsage.GatewayStub
@@ -633,7 +634,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
     end
 
     # Mutants: always, never, or the page waits for the answer -> red.
-    test "the panel looks again when it opens, only while the last check says unpaid",
+    test "the panel looks again later, only while the last check says unpaid",
          %{admin: admin} do
       test = self()
 
@@ -654,9 +655,13 @@ defmodule PlatformWeb.CreditsBuyingTest do
       send(pid, :fail)
       minute_later!()
 
+      # Every page asks when it opens. This one has nothing to look for later.
       prepaid!(%{refusal: %{code: :out_of_credits, notice: nil}})
       open!(admin, "/admin")
-      refute_receive {:asked, _}, 200
+      assert_receive {:asked, pid}, 5_000
+      send(pid, :fail)
+      assert :sys.get_state(CloudLink).recheck == nil
+      minute_later!()
 
       # The answer is still out, and the page is here.
       prepaid!(%{ai_usage_suspended: true})
@@ -668,7 +673,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
 
       # It fails: the page keeps what it had.
       send(pid, :fail)
-      _ = :sys.get_state(CloudLink)
+      assert :sys.get_state(CloudLink).recheck != nil
       assert text(view, "#agent-usage") == before
 
       # Only a refused call says so: it looks again as well.
@@ -677,7 +682,84 @@ defmodule PlatformWeb.CreditsBuyingTest do
       open!(admin, "/admin")
       assert_receive {:asked, pid}, 5_000
       send(pid, :fail)
+      assert :sys.get_state(CloudLink).recheck != nil
+    end
+
+    # Mutants: the interval stays the regular one; only the buyer's own page hears of
+    # it -> red.
+    test "paid, and then Back instead of the way back: the button goes everywhere", ctx do
+      # Burrow Cloud's answers go the whole way here, through the stored state.
+      put_config(Platform.Hosting.AgentUsage, [])
+      put_config(:burrow_cloud_link, url: "https://cloud.test", token: "t-back")
+      GatewayRoute.reset_cache()
+      on_exit(fn -> GatewayRoute.reset_cache() end)
+      paid = :atomics.new(1, [])
+      word = fn -> elem({"credited", "confirming", "credited"}, :atomics.get(paid, 1)) end
+
+      cloud!(fn conn ->
+        if conn.request_path == "/api/installs/v1/link" do
+          n = :atomics.get(paid, 1)
+
+          Req.Test.json(conn, %{
+            agent_credits: true,
+            gateway: %{base_url: "https://cloud.test/gw", token: "bgw_back-test"},
+            credit_purchase: %{id: "p#{min(n, 1)}", state: word.(), age_seconds: 1}
+          })
+        else
+          Req.Test.json(conn, %{url: @purchase})
+        end
+      end)
+
+      start_supervised!({CloudLink, poll_ms: 3_600_000, pace: [{100, 60_000}]})
       _ = :sys.get_state(CloudLink)
+      other = Platform.TenancyFixtures.root_admin!()
+      pages = [open!(ctx.admin, "/admin"), open!(other, "/admin"), open!(other, "/control/usage")]
+      for page <- pages, do: assert(card(page) == {"", ["Add credits"]})
+
+      assert ctx.admin |> authed() |> buy() |> redirected_to() == @purchase
+      _ = :sys.get_state(CloudLink)
+      # Nobody comes back, nobody presses anything.
+      :atomics.put(paid, 1, 1)
+      for page <- pages, do: assert_eventually(fn -> card(page) == {@waiting, []} end, 5_000)
+
+      :atomics.put(paid, 1, 2)
+
+      for page <- pages,
+          do: assert_eventually(fn -> card(page) == {"", ["Add credits"]} end, 5_000)
+
+      assert :sys.get_state(CloudLink).purchase == nil
+    end
+
+    # Mutant: each page asks for itself -> red.
+    test "ten pages that open at once ask once", %{admin: admin} do
+      prepaid!(%{})
+      cloud!(fn conn -> Req.Test.json(conn, %{agent_credits: false}) end)
+      start_supervised!({CloudLink, poll_ms: 3_600_000})
+      _ = :sys.get_state(CloudLink)
+      assert_received {:cloud, _, _}
+
+      for path <- ["/admin", "/control/usage"] do
+        # Within 10 seconds of the last look nobody asks.
+        open!(admin, path)
+        _ = :sys.get_state(CloudLink)
+        refute_received {:cloud, _, _}
+
+        minute_later!()
+        for _ <- 1..10, do: open!(admin, path)
+        _ = :sys.get_state(CloudLink)
+        assert_received {:cloud, "/api/installs/v1/link", _}
+        refute_received {:cloud, _, _}
+      end
+    end
+
+    test "without Burrow Cloud nobody is asked, whoever opens what", %{admin: admin} do
+      unlink!()
+      put_config(:burrow_cloud_link, [])
+      assert CloudLink.start_link() == :ignore
+      for path <- ["/admin", "/control/usage"], do: open!(admin, path)
+      assert {:error, :not_linked} = CloudLink.purchase_url("/admin")
+      :ok = CloudLink.refresh_async()
+      refute_receive {:cloud, _, _}, 200
     end
 
     test "a page that is seen again looks again, once in five seconds", %{admin: admin} do
@@ -687,6 +769,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
       _ = :sys.get_state(CloudLink)
       view = open!(admin, "/admin")
       assert_received {:cloud, "/api/installs/v1/link", _}
+      minute_later!()
       hook = element(view, "#credits-card")
       render_hook(hook, "credits_visible", %{})
       assert_receive {:cloud, "/api/installs/v1/link", _}, 5_000
