@@ -47,6 +47,9 @@ defmodule Platform.Application do
     # event as a habit signal. See
     # 0061-learned-defaults.md § 7. One emission seam: a telemetry event per interaction
     Platform.Habits.TelemetryHandler.attach()
+    # Task 01a2ab9f stage 1: one info line per mount of the chat page (the
+    # first HTML and the connected mount), with database time and query count.
+    PlatformWeb.MountTiming.attach()
 
     # ADR 0055: refuse to boot when a build-time module reuses a name core
     # (or another module) already owns, rather than letting one silently

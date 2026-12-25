@@ -1,0 +1,139 @@
+defmodule PlatformWeb.MountTimingTest do
+  # Task 01a2ab9f stage 1: one info line per chat page mount, no content.
+  use ExUnit.Case, async: true
+
+  import ExUnit.CaptureLog
+
+  alias PlatformWeb.MountTiming
+
+  @ms System.convert_time_unit(1, :millisecond, :native)
+
+  setup do
+    MountTiming.attach()
+    Logger.put_process_level(self(), :info)
+    :ok
+  end
+
+  defp socket(view, connected?) do
+    %Phoenix.LiveView.Socket{view: view, transport_pid: if(connected?, do: self())}
+  end
+
+  defp mount(socket, ms) do
+    :telemetry.execute([:phoenix, :live_view, :mount, :start], %{}, %{socket: socket})
+    :telemetry.execute([:phoenix, :live_view, :mount, :stop], %{duration: ms * @ms}, %{socket: socket})
+  end
+
+  defp query(source, query_ms, queue_ms) do
+    :telemetry.execute(
+      [:platform, :repo, :query],
+      %{query_time: query_ms * @ms, decode_time: 0, queue_time: queue_ms * @ms},
+      %{source: source, query: "SELECT secret_text FROM #{source}", params: ["secret param"]}
+    )
+  end
+
+  defp params(socket, ms) do
+    :telemetry.execute(
+      [:phoenix, :live_view, :handle_params, :stop],
+      %{duration: ms * @ms},
+      %{socket: socket, params: %{"space_slug" => "secret-space"}, uri: "http://x/chat/secret-space"}
+    )
+  end
+
+  defp render_stop(socket),
+    do: :telemetry.execute([:phoenix, :live_view, :render, :stop], %{duration: 0}, %{socket: socket})
+
+  defp request_stop,
+    do: :telemetry.execute([:phoenix, :endpoint, :stop], %{duration: 0}, %{conn: nil})
+
+  test "a connected chat mount logs one line at the first render, with db time and tables" do
+    s = socket(PlatformWeb.ChatLive, true)
+
+    log =
+      capture_log([level: :info], fn ->
+        mount(s, 40)
+        query("chat_messages", 30, 2)
+        query("chat_messages", 20, 0)
+        query("chat_spaces", 5, 1)
+        params(s, 300)
+        render_stop(s)
+        # A later render of the same view is not a mount.
+        render_stop(s)
+        request_stop()
+      end)
+
+    assert [line] = log |> String.split("\n") |> Enum.filter(&(&1 =~ "[lv-mount]"))
+    assert line =~ "view=chat connected=true mount_ms=40.0 params_ms=300.0"
+    assert line =~ "db_ms=55.0 queue_ms=3.0 queries=3"
+    assert line =~ "top=chat_messages:2:50.0,chat_spaces:1:5.0"
+  end
+
+  test "the first HTML (not connected) logs at the end of the request, not at a render" do
+    s = socket(PlatformWeb.ChatLive, false)
+
+    early =
+      capture_log([level: :info], fn ->
+        mount(s, 10)
+        query("tasks", 4, 0)
+        params(s, 20)
+        render_stop(s)
+      end)
+
+    refute early =~ "[lv-mount]"
+    log = capture_log([level: :info], fn -> request_stop() end)
+
+    assert [line] = log |> String.split("\n") |> Enum.filter(&(&1 =~ "[lv-mount]"))
+    assert line =~ "connected=false mount_ms=10.0 params_ms=20.0"
+    assert line =~ "queries=1 top=tasks:1:4.0"
+  end
+
+  test "the line carries no params, uri or query text" do
+    s = socket(PlatformWeb.ChatLive, true)
+
+    log =
+      capture_log([level: :info], fn ->
+        mount(s, 1)
+        query("chat_messages", 1, 0)
+        params(s, 1)
+        render_stop(s)
+      end)
+
+    assert log =~ "[lv-mount]"
+    refute log =~ "secret"
+    refute log =~ "SELECT"
+  end
+
+  test "another view is not timed and its queries are not counted" do
+    other = socket(PlatformWeb.SomeOtherLive, true)
+
+    log =
+      capture_log([level: :info], fn ->
+        mount(other, 5)
+        query("tasks", 5, 0)
+        params(other, 5)
+        render_stop(other)
+        request_stop()
+      end)
+
+    refute log =~ "[lv-mount]"
+    assert Process.get({MountTiming, :acc}) == nil
+  end
+
+  test "line/2 names at most six tables, the slowest first" do
+    sources = for i <- 1..8, into: %{}, do: {"t#{i}", {1, i * @ms}}
+
+    acc = %{connected: true, mount: 0, params: 0, db: 36 * @ms, queue: 0, queries: 8, sources: sources}
+
+    assert MountTiming.line(acc, 50 * @ms) =~
+             "top=t8:1:8.0,t7:1:7.0,t6:1:6.0,t5:1:5.0,t4:1:4.0,t3:1:3.0\z"
+  end
+
+  test "a malformed event neither raises nor detaches the handler" do
+    :telemetry.execute([:phoenix, :live_view, :mount, :stop], %{}, %{socket: socket(PlatformWeb.ChatLive, true)})
+    :telemetry.execute([:phoenix, :live_view, :mount, :start], %{}, %{socket: :nonsense})
+
+    assert Enum.any?(
+             :telemetry.list_handlers([:phoenix, :live_view, :mount, :start]),
+             &(&1.id == MountTiming.handler_id())
+           )
+  end
+end

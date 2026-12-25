@@ -39,6 +39,7 @@ import {installInAppLinks} from "./lib/in_app_links"
 import {installNavPending} from "./lib/nav_pending"
 import {installOfflineNav} from "./lib/offline_nav"
 import {installReconnectNow} from "./lib/reconnect_now"
+import {installWakeTiming} from "./lib/wake_timing"
 import {installOfflineGuard} from "./lib/offline_guard"
 import {installCatchUp} from "./lib/catch_up"
 import {installTopBar} from "./lib/top_bar"
@@ -324,6 +325,10 @@ window.addEventListener("online", () => {
   const connected = liveSocket.isConnected() && document.querySelector("[data-phx-main].phx-connected") !== null
   escalation.online({connected})
 })
+// Wake timing readout (task 01a2ab9f stage 1, ./lib/wake_timing.js). Off
+// unless the debug flag is set (open a page with ?wake_timing=on). Installed
+// before reconnect_now so it reads the socket state before anything reacts.
+installWakeTiming({socket: () => liveSocket.getSocket()})
 // Reconnect at once when the network returns or the app comes back to the
 // foreground, instead of waiting for the next backoff tick (up to 5 s).
 // Installed after the escalation listeners above, so the indicator has
