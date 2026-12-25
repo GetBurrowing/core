@@ -58,6 +58,8 @@ the page did not send a valid value; the shortest line is
 Both expect the log with the container runtime's timestamps, so that each
 line starts with an ISO date: `<runtime> logs -t <container>`, where
 `<runtime>` is `podman` or `docker` and `<container>` is the app's container.
+The day is taken from that timestamp, so it is a day in the time zone the
+runtime prints (podman prints the host's local time), not necessarily UTC.
 A runtime under heavy load can drop log lines; if the numbers matter, compare
 the count of `page_connect` lines with the app's own log file.
 
