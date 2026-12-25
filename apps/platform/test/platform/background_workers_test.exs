@@ -292,9 +292,21 @@ defmodule Platform.BackgroundWorkersTest do
       jobs = Platform.Plugins.Jobs.Supervisor
       parent = parent!([jobs], [jobs])
       pid = BackgroundWorkers.whereis(jobs, parent)
-      # Its old children take a moment to go.
-      :sys.suspend(Platform.Plugins.Jobs.Ticker)
-      ticker = Process.whereis(Platform.Plugins.Jobs.Ticker)
+      old = Process.whereis(Platform.Plugins.Jobs.TaskSupervisor)
+      test = self()
+
+      # A job that takes a moment to stop, and with it the old children.
+      {:ok, _} =
+        Task.Supervisor.start_child(old, fn ->
+          Process.flag(:trap_exit, true)
+          send(test, :job_runs)
+
+          receive do
+            {:EXIT, _, _} -> Process.sleep(500)
+          end
+        end)
+
+      assert_receive :job_runs
 
       log =
         capture_log(fn ->
@@ -302,7 +314,7 @@ defmodule Platform.BackgroundWorkersTest do
           comes_back!(parent, jobs, pid)
         end)
 
-      assert Process.whereis(Platform.Plugins.Jobs.Ticker) != ticker
+      refute Process.whereis(Platform.Plugins.Jobs.TaskSupervisor) in [nil, old]
       refute log =~ "BackgroundWorkers]"
     end
 

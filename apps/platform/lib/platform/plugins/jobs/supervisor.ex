@@ -11,8 +11,8 @@ defmodule Platform.Plugins.Jobs.Supervisor do
 
   @doc false
   def start_link(opts \\ []) do
-    # The children of one that was killed outlive it for a moment, with their names,
-    # and every start until then would fail.
+    # The children of one that was killed outlive it with their names, for as long as a
+    # running job takes to stop (at most 5 s), and every start until then would fail.
     for name <- [Platform.Plugins.Jobs.TaskSupervisor, Platform.Plugins.Jobs.Ticker],
         old = Process.whereis(name) do
       ref = Process.monitor(old)
@@ -20,7 +20,7 @@ defmodule Platform.Plugins.Jobs.Supervisor do
       receive do
         {:DOWN, ^ref, _, _, _} -> :ok
       after
-        5_000 -> Process.demonitor(ref, [:flush])
+        10_000 -> Process.demonitor(ref, [:flush])
       end
     end
 
