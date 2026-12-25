@@ -392,7 +392,27 @@ describe("one wake, one reconnect, with the real Phoenix Socket", () => {
       expect(socket.isConnected()).toBe(true)
     })
 
-    it("the retry is kept when the new connection failed before the old teardown ended", () => {
+    it("the new websocket failed before the old teardown ended, with a close Phoenix does not retry (code 1000): the old teardown's retry is kept and connects", () => {
+      page()
+      sleepIntoHeartbeatTeardown(null)
+      wake(["visibilitychange", "resume", "online"])
+      vi.advanceTimersByTime(1)
+      expect(started).toEqual(["ws"])
+      const failed = socket.conn
+      failed.readyState = CLOSED
+      failed.onclose({code: 1000}) // Phoenix's onConnClose schedules no retry for 1000
+      vi.advanceTimersByTime(1400) // the old teardown ends 1500 ms after it began
+      expect(started).toEqual(["ws"])
+      settle()
+      // The retry the old teardown scheduled made the second attempt. Without
+      // it nothing reconnects until the fallback timer moves the page to LongPoll.
+      expect(started).toEqual(["ws", "ws"])
+      expect(socket.conn).not.toBe(failed)
+      expect(socket.transport).toBe(FakeWebSocket)
+      expect(socket.isConnected()).toBe(true)
+    })
+
+    it("the new connection failed with an unclean close (Phoenix retries that by itself): the page still gets a connection", () => {
       page()
       sleepIntoHeartbeatTeardown(null)
       wake(["visibilitychange", "resume", "online"])
