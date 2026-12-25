@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # credits-refusal-lines-e2e.sh: who reads a line when a credits agent's model
 # call is refused (task 01a29c15) or fails (task 01a29c1b), or its answers are cut
-# off (task 01a29e0c). Manual check, never in CI. No real provider and no money: the gateway is a stub and every credential is
-# fake.
+# off (task 01a29e0c). Manual check, never in CI. No real provider and no money: the
+# gateway is a stub and every credential is fake.
 #
 #   scripts/credits-refusal-lines-e2e.sh [--case N]... [--ref REF]
 #       [--elixir-image IMAGE] [--mix-cache DIR] [--out DIR]
+#       [--subnet A.B.C] [--calm PERCENT]
 #
 #   --case N              1 to 11, repeatable; default 1 to 7 and 10
 #   --ref REF             test core at this commit instead of HEAD, with this
@@ -14,6 +15,11 @@
 #                         compiler (default docker.io/library/elixir:1.20.4-otp-28)
 #   --mix-cache DIR       holds mix/ and hex/, copied in to save downloads
 #   --out DIR             where core's full log goes (default: a temp dir, printed)
+#   --subnet A.B.C        fixed addresses in A.B.C.0/24 instead of names, for a
+#                         machine whose containers can't resolve each other's names.
+#                         Two runs at once need two subnets.
+#   --calm PERCENT        before each case wait, up to 8 minutes, until the
+#                         processors' pressure ("some avg60") is below this
 #
 # THE CASES, each run on its own. The first run compiles core once, which
 # takes most of the time; naming several cases in one run shares that.
@@ -38,6 +44,7 @@
 #   5. Two failing agents addressing each other; an answered DM (by a post, and
 #      by a reaction) whose tag is still in a later refused request:
 #        scripts/credits-refusal-lines-e2e.sh --case 5
+#      A case may be named several times: --case 6 --case 6 --case 6
 #   6. FAILED calls (task 01a29c1b): the gateway down, a provider's own 400 and
 #      500, provider_error at 502, 401, 402 and 429, and a refusal beside them.
 #      One explanation per message, when it comes relative to the engine's last
@@ -50,6 +57,11 @@
 #      Claude route no line comes after the last try, only the watchdog's at its
 #      limit, and "is busy" is said after a refusal's line:
 #        scripts/credits-refusal-lines-e2e.sh --case 6 --ref 89b7c9fff
+#      What case 6 allows in time depends on the machine: "right after" the last try
+#      is 1.5 s plus the time that try took, and the number of tries is however many
+#      fit in before core's limit. How many lines there are, and their order, does not.
+#      Busy: a check that ran while the line was being saved may still say it, but a
+#      second after core's line the last word must be clear, and it stays so.
 #   7. Who is told and who is not: a try that succeeds after failures; messages
 #      that queue behind a failing turn; the agent's own work. Settings of case 6:
 #        scripts/credits-refusal-lines-e2e.sh --case 7
@@ -98,12 +110,12 @@
 # The notice window is the default, 300 s, except in the second half of case 3.
 #
 # Everything runs in containers on a network of its own with a throwaway
-# Postgres, and all of it is removed at the end. Needs podman, and for cases 8, 9
-# and 11 the network, for the image's tools and the agents' channel plugin.
+# Postgres in memory, and all of it is removed at the end. Needs podman, and for cases
+# 8, 9 and 11 the network, for the image's tools and the agents' channel plugin.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
-REF="HEAD" MIX_CACHE="" OUT="" REAL="" COMPACT="" AGENTS=""
+REF="HEAD" MIX_CACHE="" OUT="" REAL="" COMPACT="" AGENTS="" SUBNET="" CALM=""
 ELIXIR_IMAGE="docker.io/library/elixir:1.20.4-otp-28"
 PG_IMAGE="docker.io/pgvector/pgvector:pg16"
 CASES=()
@@ -115,6 +127,8 @@ while [ $# -gt 0 ]; do
     --elixir-image) ELIXIR_IMAGE="$2"; shift 2 ;;
     --mix-cache) MIX_CACHE="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
+    --subnet) SUBNET="$2"; shift 2 ;;
+    --calm) CALM="$2"; shift 2 ;;
     -h|--help) awk 'NR > 1 && /^set -euo/ { exit } NR > 1' "$0"; exit 0 ;;
     *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
   esac
@@ -163,6 +177,9 @@ git -C "$ROOT" archive "$SHA" | tar -x -C "$WORK/core"
 cp "$ROOT"/scripts/credits_refusal_lines_e2e/{rig,real_engines}.exs "$WORK/rig/"
 if [ -n "$MIX_CACHE" ]; then cp -a "$MIX_CACHE/mix/." "$WORK/mix/"; cp -a "$MIX_CACHE/hex/." "$WORK/hex/"; fi
 
+# One made-up key for the whole run: every case starts core again, and it can't read
+# what the case before stored with another.
+VAULT_KEY="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
 TOKEN="" CORE_ENV=()
 if [ -n "$REAL" ]; then
   . "$ROOT/services/agent-host/versions.env"
@@ -179,12 +196,19 @@ if [ -n "$REAL" ]; then
   CORE_ENV=(-e PHX_BIND_IP=0.0.0.0 -e "AGENT_HOST_TOKEN=$TOKEN" -e AGENT_HOST_CORE_URL=http://core-platform:4000)
 fi
 
+# How the containers find each other: by name, or by fixed addresses.
+NET=() NAMES=() PG_AT=(--network-alias pg) CORE_AT=(--network-alias core-platform)
+if [ -n "$SUBNET" ]; then
+  NET=(--disable-dns --subnet "$SUBNET.0/24") PG_AT=(--ip "$SUBNET.11") CORE_AT=(--ip "$SUBNET.10")
+  NAMES=(--add-host "pg:$SUBNET.11" --add-host "core-platform:$SUBNET.10")
+fi
+
 # The agents' container, once core says so.
 start_agents() {
   until grep -q '^E2E the agents. container can start' "$OUT/core.log" 2>/dev/null; do sleep 1; done
   hosts=()
   for h in api.anthropic.com platform.claude.com console.anthropic.com claude.ai claude.com api.openai.com auth.openai.com chatgpt.com; do hosts+=(--add-host "$h:127.0.0.1"); done
-  podman run -d --name "$ID-ah" --network "$ID" --systemd=always "${hosts[@]}" \
+  podman run -d --name "$ID-ah" --network "$ID" --systemd=always "${NAMES[@]}" "${hosts[@]}" \
     -e "AGENT_HOST_TOKEN=$TOKEN" -e BURROW_CORE_URL=http://core-platform:4000 "localhost/$ID-ah" >/dev/null
   podman cp "$ROOT/scripts/agent_guard_outage_e2e/anthropic_flags.ts" "$ID-ah:/opt/burrow/anthropic_flags.ts"
   podman exec -d "$ID-ah" bun run /opt/burrow/anthropic_flags.ts >/dev/null
@@ -196,25 +220,33 @@ start_agents() {
     echo "{\"channelsEnabled\":true,\"env\":{\"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE\":\"10\"}}" >/etc/claude-code/managed-settings.json'
 }
 
-podman network create "$ID" >/dev/null
-podman run -d --name "$ID-pg" --network "$ID" --network-alias pg -e POSTGRES_PASSWORD=postgres \
+podman network create "${NET[@]}" "$ID" >/dev/null
+# In memory: it is thrown away, and a rig must not wear down the machine's disk.
+podman run -d --name "$ID-pg" --network "$ID" "${PG_AT[@]}" -e POSTGRES_PASSWORD=postgres \
   --tmpfs /var/lib/postgresql/data "$PG_IMAGE" \
   -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
 
 if [ -n "$REAL" ]; then start_agents & AGENTS=$!; fi
 set +e
-podman run --name "$ID-core" --network "$ID" --network-alias core-platform "${CORE_ENV[@]}" \
+podman run --name "$ID-core" --network "$ID" "${CORE_AT[@]}" "${NAMES[@]}" "${CORE_ENV[@]}" \
   -v "$WORK/core:/app:z" -v "$WORK/rig:/rig:z" -v "$WORK/mix:/root/.mix:z" -v "$WORK/hex:/root/.hex:z" \
   -w /app/apps/platform -e MIX_HOME=/root/.mix -e HEX_HOME=/root/.hex -e MIX_ENV=dev -e LANG=C.UTF-8 \
-  -e PGHOST=pg -e PGUSER=postgres -e PGPASSWORD=postgres -e PLATFORM_DEV_DATABASE=core -e PORT=4000 \
-  "$ELIXIR_IMAGE" bash -c '
+  -e PGHOST=pg -e PGUSER=postgres -e PGPASSWORD=postgres -e PLATFORM_DEV_DATABASE=core -e PORT=4000 -e "CALM=$CALM" \
+  -e "VAULT_MASTER_KEY=$VAULT_KEY" "$ELIXIR_IMAGE" bash -c '
     set -euo pipefail
     mix local.hex --force --if-missing >/dev/null; mix local.rebar --force --if-missing >/dev/null
-    mix deps.get >/dev/null; mix compile
+    mix deps.get >/dev/null; nice -n 10 mix compile
     until mix ecto.create >/dev/null 2>&1; do sleep 1; done
     mix ecto.migrate
     failed=""
+    pressure() { sed -n "s/^some.*avg60=\([0-9]*\).*/\1/p" /proc/pressure/cpu 2>/dev/null || true; }
     for pass in "$@"; do
+      p="$(pressure)"
+      for _ in $(seq 160); do
+        [ -n "$CALM" ] && [ "${p:-0}" -ge "$CALM" ] || break
+        sleep 3; p="$(pressure)"
+      done
+      echo "E2E "; echo "E2E processors before case $pass: some avg60=${p:-unknown}"
       settings=()
       case "$pass" in
         3-short-window) settings=(REPLY_FAILURE_NOTICE_DEDUPE_S=4) ;;
@@ -222,6 +254,7 @@ podman run --name "$ID-core" --network "$ID" --network-alias core-platform "${CO
         6|7|10) settings=(NATIVE_REPLY_WATCHDOG_S=2 NATIVE_REPLY_BUSY_MAX_S=25) ;;
       esac
       env E2E_PASS="$pass" "${settings[@]}" mix run --no-start /rig/rig.exs || failed="$failed $pass"
+      echo "E2E processors after case $pass: some avg60=$(pressure)"
     done
     [ -z "$failed" ] || { echo "E2E failed:$failed"; exit 1; }
     echo "E2E every pass ok"' rig "${PASSES[@]}" 2>&1 | tee "$OUT/core.log" | sed -u -n 's/^E2E \{0,1\}//p'

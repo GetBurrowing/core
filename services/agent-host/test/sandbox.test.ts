@@ -29,8 +29,19 @@ import {
 } from "../src/agents.ts";
 import { parseEnvFile, piAuthResult } from "../src/auth.ts";
 import { ENDPOINT_SCRUBS, redactPane, redactSandboxedOutput, scrubEndpointText } from "../src/pane.ts";
+import {
+  SANDBOX_EXEC_MODE,
+  cannotExecute,
+  installSandboxExec,
+  noexecMount,
+  sandboxExecProblem,
+  type ExecFs,
+  type ExecStat,
+} from "../src/sandbox_exec.ts";
+import { refreshSandboxExecs, stopAgent } from "../src/agents.ts";
+import { ENV_DIR, RUN_DIR, sandboxExecFile } from "../src/ids.ts";
 import { SELF_TEST, SELF_TEST_OK, passwdFor, sandboxArgv, sandboxScript, selfTestProbes, selfTestVerdict, type PathKind } from "../src/sandbox.ts";
-import { CONFIG_INVALID_EXIT, SANDBOX_UNAVAILABLE_EXIT, SELF_TEST_ENV, bridgeArgv, runPiAgent, type PiRunnerIo, type PiRunnerState } from "../src/pi_runner.ts";
+import { CONFIG_INVALID_EXIT, SANDBOX_UNAVAILABLE_EXIT, SCRIPT_MISSING_EXIT, SELF_TEST_ENV, livePiRunnerIo, bridgeArgv, runPiAgent, type PiRunnerIo, type PiRunnerState } from "../src/pi_runner.ts";
 import { Host, type AuthDeps, type Transport } from "../src/host.ts";
 
 const A = "01a10322-e24f-7001-8356-98259d347cbe";
@@ -269,6 +280,106 @@ describe("the self-test verdict", () => {
   });
 });
 
+const OURS: ExecStat = { file: true, uid: 0, mode: 0o550 };
+
+describe("the sandbox script (sandbox_exec.ts)", () => {
+  /** Files by path, with the owner and mode they were installed with. */
+  function fakeFs(before: Record<string, string> = {}) {
+    const files = new Map<string, { content: string; mode?: number; uid?: number; gid?: number }>(Object.entries(before).map(([p, content]) => [p, { content }]));
+    const fs: ExecFs = { install: (p, content, mode, uid, gid) => void files.set(p, { content, mode, uid, gid }), remove: (p) => void files.delete(p) };
+    return { fs, files };
+  }
+  /** systemctl answers each unit's state; `id -g` answers 999. */
+  function host(states: Record<string, string>) {
+    const calls: string[][] = [];
+    const logged: string[] = [];
+    const runner: Runner = {
+      run: async (argv) => {
+        calls.push(argv);
+        const id = Object.keys(states).find((i) => argv.some((a) => a.includes(i)));
+        const out = argv[0] === "id" ? "999\n" : argv[1] === "show" ? `ActiveState=${id === undefined ? "" : states[id]}\nSubState=x\n` : "";
+        return { exitCode: 0, stdout: out, stderr: "" };
+      },
+    };
+    return { calls, logged, runner, log: (l: string) => void logged.push(l) };
+  }
+  const id = (n: number) => `01a10322-e24f-7001-8356-98259d347c0${n}`;
+
+  test("is beside the env file and never under /run, which a host may mount noexec", () => {
+    expect(sandboxExecFile(A)).toBe(`/etc/burrow-agents/${A}.sandbox-exec`);
+    expect(sandboxExecFile(A).startsWith(`${ENV_DIR}/`)).toBe(true);
+    expect(sandboxExecFile(A).startsWith("/run")).toBe(false);
+    expect(RUN_DIR.startsWith("/run")).toBe(true);
+  });
+
+  test("is root's: the agent's group may run it, and nobody but root may change it", () => {
+    const { fs, files } = fakeFs();
+    installSandboxExec(A, 999, fs, () => ({ kind: "dir" }));
+    const f = files.get(sandboxExecFile(A))!;
+    expect({ mode: f.mode, uid: f.uid, gid: f.gid }).toEqual({ mode: 0o550, uid: 0, gid: 999 });
+    expect(SANDBOX_EXEC_MODE & 0o222).toBe(0);
+    // The binds are this agent's own, sockets and passwd included.
+    for (const p of [`/home/agent-98259d347cbe/work`, `${RUN_DIR}/${A}/pi`, `${RUN_DIR}/${A}/sandbox-passwd`, `${RUN_DIR}/${A}/sandbox-group`]) expect(f.content).toContain(`'${p}'`);
+    // Nothing in it is an address, a name of a secret, or an environment value.
+    expect(f.content).not.toMatch(/https?:|KEY|TOKEN/);
+  });
+
+  test("a stop removes it, for every harness, and leaves the env file alone", async () => {
+    const env = `${ENV_DIR}/${A}.env`;
+    const { fs, files } = fakeFs({ [sandboxExecFile(A)]: "#!/bin/sh", [env]: "BURROW_AGENT_ID=x" });
+    const h = host({ [A]: "inactive" });
+    await stopAgent({ runner: h.runner, secrets: new SecretRegistry(), runnerCommand: [], log: h.log, execFs: fs }, A);
+    expect([...files.keys()]).toEqual([env]);
+    expect(h.calls[0]!.slice(0, 2)).toEqual(["systemctl", "stop"]);
+  });
+
+  test("at boot an agent an older host started gets its script; stopped, failed and other harnesses get none", async () => {
+    const { fs, files } = fakeFs({ [`${RUN_DIR}/${id(1)}/sandbox-exec`]: "the older host's" });
+    const h = host({ [id(1)]: "active", [id(2)]: "activating", [id(3)]: "inactive", [id(4)]: "failed", [id(5)]: "active" });
+    const envs = (i: string) => ({ BURROW_AGENT_HARNESS: i === id(5) ? "claude_code" : SANDBOXED_HARNESS });
+    await refreshSandboxExecs({ runner: h.runner, log: h.log, execFs: fs }, [1, 2, 3, 4, 5].map(id), envs);
+    expect([...files.keys()].filter((p) => p.startsWith(ENV_DIR)).sort()).toEqual([sandboxExecFile(id(1)), sandboxExecFile(id(2))]);
+    expect(files.get(sandboxExecFile(id(1)))).toMatchObject({ mode: 0o550, uid: 0, gid: 999 });
+    expect(h.logged).toEqual([]);
+  });
+
+  test("the noexec mount is named, by the innermost mount that covers the path", () => {
+    const mounts = ["/dev/vda1 / ext4 rw,relatime 0 0", "tmpfs /run tmpfs rw,nosuid,nodev,noexec,relatime 0 0", "tmpfs /run/user/0 tmpfs rw 0 0", "tmpfs /a\\040b tmpfs rw,noexec 0 0"].join("\n");
+    expect(noexecMount("/run/x/sandbox-exec", mounts)).toBe("/run");
+    expect(noexecMount("/run/user/0/x", mounts)).toBeNull();
+    expect(noexecMount("/runner/x", mounts)).toBeNull();
+    expect(noexecMount("/a b/x", mounts)).toBe("/a b");
+    expect(noexecMount(sandboxExecFile(A), mounts)).toBeNull();
+    expect(cannotExecute("/run/x/s", "EACCES", mounts)).toBe("cannot execute /run/x/s: /run is mounted noexec");
+    expect(cannotExecute("/etc/s", "EACCES", mounts)).toBe("cannot execute /etc/s (EACCES)");
+    expect(cannotExecute("/etc/s", "EACCES", mounts, "/run/s")).toBe("cannot execute /etc/s: /run is mounted noexec");
+  });
+
+  test("one the agent could have written, or that is not a file, is refused", () => {
+    expect(sandboxExecProblem("/s", OURS)).toBeNull();
+    for (const bad of [{ ...OURS, uid: 1001 }, { ...OURS, mode: 0o570 }, { ...OURS, mode: 0o552 }, { ...OURS, file: false }]) expect(sandboxExecProblem("/s", bad)?.kind).toBe("not_ours");
+    expect(sandboxExecProblem("/s", null)?.kind).toBe("missing");
+  });
+
+  test("a script that cannot be executed is a failed self-test with the reason, not an exception", async () => {
+    const lines: string[] = [];
+    const r = await livePiRunnerIo(A, (l) => void lines.push(l)).capture([import.meta.path], {});
+    expect(r.exitCode).toBe(126);
+    expect(selfTestVerdict(r.exitCode, r.stdout, r.stderr)).toContain(`the sandbox did not start (exit 126): cannot execute ${import.meta.path}`);
+  });
+
+  test("the host's log says why a sandboxed agent did not start", async () => {
+    const lines: string[] = [];
+    const deps = { runner: { run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) }, secrets: new SecretRegistry(), runnerCommand: [], log: (l: string) => void lines.push(l) };
+    const h = new Host(deps, { push: async () => "ok" }, "full_machine");
+    const o = { agent_id: A, state: "crashed" as const, detail: "sandbox_unavailable: the sandbox did not start (exit 126): cannot execute /x: /run is mounted noexec", files_applied: null };
+    await h.report(o);
+    await h.report(o);
+    await h.report({ ...o, detail: "the agent kept exiting" });
+    expect(lines).toEqual([`agent ${A}: ${o.detail}`]);
+  });
+});
+
 describe("the sandboxed runner fails closed", () => {
   const KEY = "CANARY-endpoint-key-01a2337d-yyyyyyyyyyyyyyyy";
   function fakeIo(over: Partial<PiRunnerIo> & { selfTest?: { exitCode: number; stdout: string; stderr: string } } = {}) {
@@ -281,12 +392,11 @@ describe("the sandboxed runner fails closed", () => {
       agentId: A,
       workDir: "/home/agent-98259d347cbe/work",
       home: "/home/agent-98259d347cbe",
-      runDir: `/run/burrow-agents/${A}`,
       user: { name: "agent-98259d347cbe", uid: 1001, gid: 999 },
       writeStatus: (s, d) => statuses.push([s, d]),
       writeFile: (p, c) => files.set(p, c),
       mkdir: () => {},
-      probe: () => ({ kind: "dir" }),
+      statScript: () => OURS,
       clearForgedStateDir: () => {},
       resolve: async (h) => (h === "10.0.0.9" ? h : null),
       capture: async (argv, env) => {
@@ -306,7 +416,7 @@ describe("the sandboxed runner fails closed", () => {
   test("a passing self-test starts the bridge with the sandbox script and the socket dirs", async () => {
     const f = fakeIo();
     expect(await runPiAgent(f.io)).toBe(1);
-    const script = `/run/burrow-agents/${A}/sandbox-exec`;
+    const script = `/etc/burrow-agents/${A}.sandbox-exec`;
     expect(f.bridged).toEqual([bridgeArgv(script, `/run/burrow-agents/${A}/pi`)]);
     expect(f.bridged[0]).toEqual(["burrow", "pi", "--no-session", "--sandbox-exec", script, "--socket-dir", `/run/burrow-agents/${A}/pi`, "--sandbox-socket-dir", "/run/burrow-pi"]);
     expect(f.statuses).toEqual([["starting", ""]]);
@@ -338,6 +448,19 @@ describe("the sandboxed runner fails closed", () => {
     const f = fakeIo({ selfTest: { exitCode: 1, stdout: "SELFTEST_FAIL /etc/burrow-agents is visible\n", stderr: "" } });
     expect(await runPiAgent(f.io)).toBe(SANDBOX_UNAVAILABLE_EXIT);
     expect(f.statuses.at(-1)).toEqual(["sandbox_unavailable", "/etc/burrow-agents is visible"]);
+  });
+
+  test("no script yet: says so and exits 1, so systemd tries again; one that is not root's is permanent. Neither runs it", async () => {
+    const missing = fakeIo({ statScript: () => null });
+    expect(await runPiAgent(missing.io)).toBe(SCRIPT_MISSING_EXIT);
+    expect(PERMANENT_EXIT_CODES as readonly number[]).not.toContain(SCRIPT_MISSING_EXIT);
+    const forged = fakeIo({ statScript: () => ({ ...OURS, uid: 1001 }) });
+    expect(await runPiAgent(forged.io)).toBe(SANDBOX_UNAVAILABLE_EXIT);
+    for (const f of [missing, forged]) {
+      expect(f.statuses.at(-1)![0]).toBe("sandbox_unavailable");
+      expect(f.statuses.at(-1)![1]).toContain(sandboxExecFile(A));
+      expect([f.captured, f.bridged]).toEqual([[], []]);
+    }
   });
 
   test("no endpoint is config_invalid, exit 3, before any sandbox is built", async () => {

@@ -654,7 +654,7 @@ defmodule Rig do
   def check(what, ok?, seen \\ nil) do
     Process.put(:checks, Process.get(:checks, 0) + 1)
     unless ok?, do: Process.put(:failed, Process.get(:failed, 0) + 1)
-    say("  #{if ok?, do: "ok  ", else: "FAIL"} #{what}#{unless ok?, do: "; got " <> inspect(seen)}")
+    say("  #{if ok?, do: "ok  ", else: "FAIL"} #{what}#{unless ok?, do: "; got " <> inspect(seen, charlists: :as_lists)}")
   end
 
   def link(overrides \\ %{}) do
@@ -1405,20 +1405,11 @@ defmodule Rig do
   defp quiet_after(space, watch) do
     ends = for m <- messages(space), ReplyFailure.notice?(m) or m.author_agent_id != nil, do: ms(m.inserted_at)
     last = Enum.max(ends, fn -> 0 end)
-    after_it = for t <- busy_after(watch, last), do: t - last
+    # Core's line clears busy itself; after an answer the watchdog's next check does it.
+    within = if lines(space) == [], do: Watchdog.window_ms() + 1_000, else: 1_000
+    after_it = for t <- busy_after(watch, last, within), do: t - last
     check("never called busy after it", last > 0 and after_it == [], after_it)
     check("a page opened now shows nobody busy", Watchdog.busy_in_space(space.id) == %{}, Watchdog.busy_in_space(space.id))
-  end
-
-  @doc """
-  When busy was said after `at`, a line's time. A check of the watchdog that was
-  running already may say it once more before the line is marked as told; core
-  takes that back at once. So the first clear after `at` is what must hold.
-  """
-  def busy_after(watch, at) do
-    later = for {t, what} <- Rig.Watch.events(watch), t > at, do: {t, what}
-    cleared = Enum.find_index(later, &match?({_, :clear}, &1)) || 0
-    for {t, :busy} <- Enum.drop(later, cleared), do: t
   end
 
   # The requests of a turn that is not over: the engine knows them only then.
@@ -1426,6 +1417,19 @@ defmodule Rig do
     if Rig.Engine.info(agent.engine).idle?,
       do: [],
       else: for(call <- Rig.Cloud.log(agent.id), message.id in call.ids, do: %{at: call.at, status: 200, stop?: false, ids: call.ids})
+  end
+
+  @doc """
+  When the agent was wrongly called busy after `at`, a line's time. A check of the
+  watchdog that was running already may say busy once more while the line is being
+  saved; core takes that back at once. So what counts is the last word `within` ms
+  after the line: it must be clear, whenever the busy before it was said, and no
+  busy may follow.
+  """
+  def busy_after(watch, at, within \\ 1_000) do
+    {soon, rest} = watch |> Rig.Watch.events() |> Enum.split_with(fn {t, _} -> t <= at + within end)
+    standing = for {t, :busy} <- Enum.take(soon, -1), do: t
+    standing ++ for {t, :busy} <- rest, do: t
   end
 
   # A DM that works: the person was answered in it once. From here on the engine
@@ -1458,6 +1462,8 @@ defmodule Rig do
     posts = for m <- messages(space), m.author_agent_id == agent.id, m.id > message.id, do: m
     explained = List.first(lines ++ posts)
     at = explained && ms(explained.inserted_at)
+    # How long a call takes depends on the machine, so the limits below do too.
+    took = last.ended - last.at
     events = Rig.Watch.events(chat.watch)
 
     say()
@@ -1466,6 +1472,7 @@ defmodule Rig do
     for m <- posts, do: say("      #{agent.name} posted: #{m.content}")
     say("  tries (ms, status, told to stop): #{inspect(brief(tries))}")
     if at, do: say("  explained #{secs(at - first.at)} after the first try, #{secs(at - last.at)} after the last began")
+    say("  the last try took #{secs(took)}, the slowest #{secs(tries |> Enum.map(&(&1.ended - &1.at)) |> Enum.max())}")
     say("  busy broadcasts: #{inspect(for {t, what} <- events, do: {t - first.at, what})}")
 
     if agent.route == :claude or refused? do
@@ -1476,17 +1483,30 @@ defmodule Rig do
       check("and no line from core", lines == [], told(space))
     end
 
-    soon = if kind == :decide and agent.route == :claude, do: @scaled[:decide_ms] + 2_000, else: 1_500
-    check("it came with the last try or right after, never before it", at != nil and (at - last.at) in 0..soon, at && at - last.at)
+    # Always sooner than core's fallback (`quiet_ms`), however slow the machine is.
+    wait = if kind == :decide and agent.route == :claude, do: @scaled[:decide_ms], else: 0
+    soon = wait + min(took + 1_500, @scaled[:quiet_ms] - 1_000)
+    check("it came with the last try or right after (#{secs(soon)}), never before it", at != nil and (at - last.at) in 0..soon, at && at - last.at)
 
     if agent.route == :claude do
-      {least, most} = %{decide: {4, 4}, once: {1, 1}, retry: {7, 9}}[kind]
-      check("Claude Code made #{least}#{if most > least, do: " to #{most}"} tr#{if most == 1, do: "y", else: "ies"}", length(tries) in least..most, length(tries))
+      case kind do
+        :decide -> check("Claude Code made 4 tries", length(tries) == 4, length(tries))
+        :once -> check("Claude Code made 1 try", length(tries) == 1, length(tries))
+        # How many fit in depends on the machine. Core sees a try fail at some moment
+        # between its start and its end, hence the two outer edges.
+        :retry -> check("the last of #{length(tries)} tries is the first that failed #{secs(@scaled[:retry_ms])} or more after the first one did", length(tries) > 1 and Enum.at(tries, -2).at - first.ended < @scaled[:retry_ms] and last.ended - first.at >= @scaled[:retry_ms], brief(tries))
+      end
+
       check(if(kind == :decide, do: "none was told to stop", else: "only the last was told to stop"), Enum.map(tries, & &1.stop?) == List.duplicate(false, length(tries) - 1) ++ [kind != :decide], brief(tries))
       if kind == :retry, do: check("before the line the agent was called busy, so this hears it", Enum.any?(events, fn {t, e} -> e == :busy and at != nil and t < at end), events)
     end
 
-    after_it = for {t, :busy} <- events, at == nil or t > at, do: t - (at || first.at)
+    # Core's line clears busy itself. After the agent's own post, as after any
+    # answer, the watchdog's next check does it.
+    within = if lines == [], do: Watchdog.window_ms() + 1_000, else: 1_000
+    after_it = for t <- busy_after(chat.watch, at || first.at, within), do: t - (at || first.at)
+    taken_back = for {t, :busy} <- events, at != nil and t > at, do: t - at
+    if after_it == [] and taken_back != [], do: say("  busy was said #{inspect(taken_back, charlists: :as_lists)} ms after the line and taken back at once")
     check("never called busy after it", at != nil and after_it == [], after_it)
     check("a page opened now shows nobody busy", Watchdog.busy_in_space(space.id) == %{}, Watchdog.busy_in_space(space.id))
     stored = inspect(for(m <- messages(space), do: {m.content, m.metadata}), limit: :infinity, printable_limit: :infinity)

@@ -284,7 +284,7 @@ defmodule Rig.Real do
       check("after it, one request: the queue's, which is no retry", length(later) == 1 and Enum.all?(calls -- later, &(line != nil and &1.at <= line)), length(later))
       late = told_at(space_r)
       check("Robin's came within 10 s of Pat's", late != nil and line != nil and (late - line) in 0..10_000, late && line && late - line)
-      busy = for {t, :busy} <- Rig.Watch.events(watch), line == nil or t > line, do: t - since
+      busy = for t <- Rig.busy_after(watch, line || since), do: t - (line || since)
       check("nobody was told that it is busy after Pat's line", busy == [], busy)
     end)
 

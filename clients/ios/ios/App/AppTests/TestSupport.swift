@@ -40,6 +40,8 @@ final class StubURLProtocol: URLProtocol {
     static var respond: (URLRequest) -> (Int, Data) = { _ in (200, Data("{}".utf8)) }
     /// Response headers per request (task 01a120be: `Upload-Offset`).
     static var respondHeaders: (URLRequest) -> [String: String] = { _ in [:] }
+    /// A transport failure (offline, a timeout) instead of an answer.
+    static var fail: (URLRequest) -> Error? = { _ in nil }
 
     static var requests: [URLRequest] {
         lock.lock()
@@ -86,6 +88,7 @@ final class StubURLProtocol: URLProtocol {
         lock.unlock()
         respond = { _ in (200, Data("{}".utf8)) }
         respondHeaders = { _ in [:] }
+        fail = { _ in nil }
     }
 
     /// The setUp of every test that uses the stub: `reset()`, then fail the
@@ -140,6 +143,10 @@ final class StubURLProtocol: URLProtocol {
         Self.lock.unlock()
         // A stray gets the default answer: the current test's responder is
         // not its to answer.
+        if current, let error = Self.fail(recorded) {
+            client?.urlProtocol(self, didFailWithError: error)
+            return
+        }
         let (status, data) = current ? Self.respond(recorded) : (200, Data("{}".utf8))
         let headers = current ? Self.respondHeaders(recorded) : [:]
         let response = HTTPURLResponse(url: recorded.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
