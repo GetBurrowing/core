@@ -300,7 +300,7 @@ export class ClaudeLogin {
       return { result: "no_session" };
     }
     const fresh = !this.deps.secrets.values().includes(code);
-    this.deps.secrets.add(code);
+    this.deps.secrets.add(code, "the pasted sign-in code");
     try {
       try {
         session.proc.write(`${code}\n`);

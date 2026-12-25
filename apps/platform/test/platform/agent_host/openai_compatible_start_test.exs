@@ -142,6 +142,8 @@ defmodule Platform.AgentHost.OpenaiCompatibleStartTest do
       assert payload["harness"] == "openai_compatible"
       assert payload["endpoint"] == endpoint
       assert payload["env"] == %{NativeLogin.endpoint_key_env() => canary}
+      # Nothing here is a setting, so nothing is marked (task 01a2ac7c).
+      refute is_map_key(payload, "settings")
 
       refute inspect(payload["files"]) =~ canary
       refute inspect(payload["endpoint"]) =~ canary
