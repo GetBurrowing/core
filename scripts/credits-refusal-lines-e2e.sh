@@ -173,6 +173,9 @@ git -C "$ROOT" archive "$SHA" | tar -x -C "$WORK/core"
 cp "$ROOT"/scripts/credits_refusal_lines_e2e/{rig,real_engines}.exs "$WORK/rig/"
 if [ -n "$MIX_CACHE" ]; then cp -a "$MIX_CACHE/mix/." "$WORK/mix/"; cp -a "$MIX_CACHE/hex/." "$WORK/hex/"; fi
 
+# One made-up key for the whole run: every case starts core again, and it can't read
+# what the case before stored with another.
+VAULT_KEY="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
 TOKEN="" CORE_ENV=()
 if [ -n "$REAL" ]; then
   . "$ROOT/services/agent-host/versions.env"
@@ -219,7 +222,7 @@ podman run --name "$ID-core" --network "$ID" "${CORE_AT[@]}" "${NAMES[@]}" "${CO
   -v "$WORK/core:/app:z" -v "$WORK/rig:/rig:z" -v "$WORK/mix:/root/.mix:z" -v "$WORK/hex:/root/.hex:z" \
   -w /app/apps/platform -e MIX_HOME=/root/.mix -e HEX_HOME=/root/.hex -e MIX_ENV=dev -e LANG=C.UTF-8 \
   -e PGHOST=pg -e PGUSER=postgres -e PGPASSWORD=postgres -e PLATFORM_DEV_DATABASE=core -e PORT=4000 -e "CALM=$CALM" \
-  "$ELIXIR_IMAGE" bash -c '
+  -e "VAULT_MASTER_KEY=$VAULT_KEY" "$ELIXIR_IMAGE" bash -c '
     set -euo pipefail
     mix local.hex --force --if-missing >/dev/null; mix local.rebar --force --if-missing >/dev/null
     mix deps.get >/dev/null; nice -n 10 mix compile

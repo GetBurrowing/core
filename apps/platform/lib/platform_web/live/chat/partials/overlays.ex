@@ -816,8 +816,10 @@ defmodule PlatformWeb.ChatLive.Partials.Overlays do
             </span>
           </li>
           <li class="flex gap-3">
-            <.icon name="hero-shield-check" class="mt-0.5 size-5 shrink-0 text-subtle" />
-            <span>The app's publisher receives none of it.</span>
+            <.icon name="hero-server-stack" class="mt-0.5 size-5 shrink-0 text-subtle" />
+            <span>
+              If the maker of this app hosts this server, or if its agents use Burrow credits, what you write passes through the maker's systems.
+            </span>
           </li>
           <li class="flex gap-3">
             <.icon name="hero-chat-bubble-left-right" class="mt-0.5 size-5 shrink-0 text-subtle" />

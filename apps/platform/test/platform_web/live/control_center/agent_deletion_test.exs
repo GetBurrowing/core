@@ -13,6 +13,7 @@ defmodule PlatformWeb.ControlCenter.AgentDeletionTest do
   """
   use Platform.DataCase, async: false
 
+  alias Platform.AgentHost.DeletedAgents
   alias Platform.Agents.Agent
   alias Platform.Chat
   alias Platform.Chat.{Participant, Space}
@@ -168,6 +169,18 @@ defmodule PlatformWeb.ControlCenter.AgentDeletionTest do
       :ok = AgentData.delete_agent(agent)
 
       assert Repo.get(Agent, agent.id) == nil
+    end
+
+    test "records the delete, and deleting again is :ok" do
+      agent = create_agent()
+      refute DeletedAgents.recorded?(agent.id)
+
+      :ok = AgentData.delete_agent(agent)
+      assert DeletedAgents.recorded?(agent.id)
+
+      # A second window still holds the struct.
+      :ok = AgentData.delete_agent(agent)
+      assert Repo.aggregate(DeletedAgents, :count) == 1
     end
 
     test "clears NodeContext ETS entry for the agent" do
