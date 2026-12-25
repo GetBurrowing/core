@@ -707,7 +707,7 @@ defmodule Rig.Real do
         rows = for row <- Rig.Relay.rows(agent.id), row.agent == agent.id, row.at >= since, do: row
         away = Enum.count(rows, &(&1.status in [429, 503, 529]))
         first = Enum.find(messages(space), &(&1.id > message.id))
-        say("  #{agent.name}: turned away #{away} times; after #{first && secs(ms(first.inserted_at) - since)} s the person reads #{inspect(read.(one))}")
+        say("  #{agent.name}: turned away #{away} times; after #{first && secs(ms(first.inserted_at) - since)} the person reads #{inspect(read.(one))}")
         check("#{agent.name} has answered, and no line", read.(one) == ["On it."], read.(one))
       end
     end
