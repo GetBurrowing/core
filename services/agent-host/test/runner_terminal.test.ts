@@ -45,6 +45,7 @@ function runnerIo(paneStatus: number[], stop = { v: false }): ClaudeRunnerIo & {
     log: () => {},
     stopping: () => stop.v,
     modelInputs: () => ({ env: {}, files: [] }),
+    compactArgs: () => [],
   };
 }
 

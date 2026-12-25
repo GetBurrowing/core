@@ -188,6 +188,7 @@ defmodule Platform.Hosting.AgentUsageCodexTest do
                    "/api/agents/llm/openai/v1"
 
         assert env["CODEX_RELAY_MODEL"] == "fake-gpt"
+        assert NativeLogin.setting_names(env) == ["CODEX_RELAY_MODEL"]
         assert "brk_" <> _ = env["CODEX_RELAY_KEY"]
         assert {:ok, %{id: id}} = RelayKey.verify(env["CODEX_RELAY_KEY"])
         assert id == agent.id
@@ -208,6 +209,7 @@ defmodule Platform.Hosting.AgentUsageCodexTest do
                "ANTHROPIC_DEFAULT_SONNET_MODEL",
                "ANTHROPIC_MODEL",
                "ANTHROPIC_SMALL_FAST_MODEL",
+               "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
                "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
                "ENABLE_TOOL_SEARCH"
              ]

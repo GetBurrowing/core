@@ -29,6 +29,7 @@ import { adoptLegacy, liveLegacyFs } from "./legacy.ts";
 import { knownAgents, refreshSandboxExecs } from "./agents.ts";
 import { readAgentEnv } from "./auth.ts";
 import { reconcileBwrapProfile, sandboxedAgentEnabled } from "./apparmor.ts";
+import { reconcileCodexHooks } from "./codex_hooks.ts";
 import { PhoenixChannel, agentHostUrl, bunSocket } from "./phoenix.ts";
 
 const PROFILES = new Set(["full_machine", "contained"]);
@@ -52,7 +53,7 @@ if (import.meta.main) {
   }
   const log = (line: string): void => console.error(`agent-host: ${line}`);
   const secrets = new SecretRegistry();
-  secrets.add(token);
+  secrets.add(token, "AGENT_HOST_TOKEN");
 
   // The unit execs bun on the runner, as the agent. Both paths must be
   // readable by every agent user (they are, under /opt/burrow or /usr/local).
@@ -72,6 +73,13 @@ if (import.meta.main) {
       : undefined;
   const deps = { runner, secrets, runnerCommand, log, bwrapProfile };
   await bwrapProfile?.().catch((e: unknown) => log(`apparmor reconcile failed: ${String(e)}`));
+
+  // What a Codex agent reads after its history was shortened (codex_hooks.ts).
+  try {
+    reconcileCodexHooks(log);
+  } catch (e) {
+    log(`codex hooks not written: ${String(e)}`);
+  }
 
   // Before anything else can restart an agent an older host started (sandbox_exec.ts).
   await refreshSandboxExecs(deps).catch((e: unknown) => log(`sandbox scripts not refreshed: ${String(e)}`));

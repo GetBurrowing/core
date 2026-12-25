@@ -515,7 +515,7 @@ flows("LEAK: the code and the URL stay where they belong", () => {
     r.pushed.push({ event: "agent.state", payload: { detail: SENTINEL } });
     r.argvs.push(["echo", SENTINEL]);
     writeFileSync(join(r.home, "status.json"), SENTINEL);
-    r.secrets.add(SENTINEL);
+    r.secrets.add(SENTINEL, "TEST_KEY");
     expect(leaks(sinks(r, consoleOut), SENTINEL).sort()).toEqual(["agent_state", "argv", "console", "files", "logs", "pushes", "registry"]);
   });
 

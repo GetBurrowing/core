@@ -23,9 +23,15 @@ Claude Code (agent, ANTHROPIC_BASE_URL=<core>/api/agents/llm, brk_ key)
   `ANTHROPIC_API_KEY` (a `brk_` key minted fresh at every start),
   `ENABLE_TOOL_SEARCH=true`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS` (the most output
   one request may ask for, which depends on the model:
-  `NativeLogin.claude_max_output_tokens/1`), the picked model under `ANTHROPIC_MODEL`,
+  `NativeLogin.claude_max_output_tokens/1`), `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000`
+  (history is shortened at about 70,000 tokens; only on a host that then hands
+  the agent its unanswered messages, see "Shortened history"), the picked model under `ANTHROPIC_MODEL`,
   `ANTHROPIC_SMALL_FAST_MODEL` and one `ANTHROPIC_DEFAULT_<ALIAS>_MODEL` for
   each of `OPUS`, `SONNET`, `HAIKU` and `FABLE`, and nothing else.
+  The agent host refuses every command line that contains a secret from this
+  env. A new entry that is no secret belongs in the fixed list behind
+  `NativeLogin.setting_names/1`; otherwise a short value like `1` stops agents
+  from starting.
 * The relay rewrites the request's `model` to the agent's chosen model, so
   cost is pinned to what the picker showed.
 * A metered agent can't search the web: the providers' search is billed per
@@ -35,6 +41,24 @@ Claude Code (agent, ANTHROPIC_BASE_URL=<core>/api/agents/llm, brk_ key)
   next start after the agent leaves credits. Opening a page by its address works:
   the agent's own machine fetches it (WebFetch, or `curl`), and WebFetch's summary
   is an ordinary model call through the relay.
+
+## Shortened history
+
+Claude Code runs the agent host's hook (`services/agent-host/src/compact_hook.ts`)
+right after it shortened a conversation. The hook asks core
+(`GET /api/runtime/catch_up`, `Platform.Chat.CatchUp`) which messages the agent
+had received and not answered, and where it already replied or only reacted: the
+call that sent a reply is gone from the history, and without that line an agent
+answered the same message twice. A reply can be an announcement, so the text
+never calls a message done. Claude reads that before its next step. If
+core can't be asked, it reads that it should look its chats up. After a summary
+that failed, the hook holds further tries back for a quarter of an hour.
+
+Codex shortens by itself on every plan, keeps the person's messages and drops
+its own calls, the replies among them. The agent host writes a hook for it into
+`/etc/codex/hooks.json` (`services/agent-host/src/codex_hooks.ts`) that asks the
+same address. An agent on its owner's own plan gets only what it answered or
+posted: its calls don't pass Burrow, so core can't say what reached it.
 
 ## Token rule
 
