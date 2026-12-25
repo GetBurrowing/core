@@ -388,12 +388,16 @@ defmodule Platform.CiBuildIdentityTest do
       refute code_only(job) =~ "imagetools create"
 
       tag = job |> named_step("Tag agent-host with its tree") |> code_only()
-      assert tag =~ ~s|release_tags.py agent-host-tag "$TREE" "$DIGEST"|
+      assert tag =~ ~s|release_tags.py agent-host-tag "$IMAGE" "$DIGEST" "$SINCE"|
     end
 
     test "builds whenever this tree's image is missing, whatever the push changed",
          %{agent_host_job: job, step: step} do
-      asks = job |> named_step("Is this tree's image missing?") |> code_only()
+      asks =
+        job
+        |> named_step("Is this tree's image missing, or are its packages too old?")
+        |> code_only()
+
       assert asks =~ ~r/^\s+id: image\s*$/m
       assert asks =~ ~s|release_tags.py agent-host-needed "$TREE" >> "$GITHUB_OUTPUT"|
       # The slice runs on into the next, unnamed `- uses:` step.
@@ -413,6 +417,18 @@ defmodule Platform.CiBuildIdentityTest do
 
       assert Enum.find_index(steps, &(&1 =~ "agent-host-needed")) <
                Enum.find_index(steps, &(&1 == step))
+    end
+
+    # Task 01a2ae47: the layers come from the last image, unless its packages
+    # are too old, and the last job is told which image this release uses.
+    test "takes its layers from the last image, and names its own to the last job",
+         %{agent_host_job: job, step: step} do
+      assert step =~
+               "cache-from: type=registry,ref=ghcr.io/getburrowing/burrow-agent-host:latest\n"
+
+      assert step =~ "cache-to: type=inline\n"
+      assert step =~ "no-cache: ${{ steps.image.outputs.no_cache == 'true' }}\n"
+      assert job =~ "    outputs:\n      agent_host_tag: ${{ steps.image.outputs.image }}\n"
     end
 
     test "builds with AGENT_HOST_TREE from a step that reads the tree from git",
