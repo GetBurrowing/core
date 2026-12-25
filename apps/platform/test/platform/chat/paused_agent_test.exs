@@ -391,7 +391,7 @@ defmodule Platform.Chat.PausedAgentTest do
     move_clock!(10 * 60)
     AgentPause.sweep()
     assert [%{signal: signal}] = given(engine)
-    refute Map.has_key?(signal.metadata, :space_id) and signal.metadata.space_id == foreign.id
+    assert signal.metadata[:space_id] == nil
   end
 
   test "an agent that isn't paused holds nothing", %{owner: owner} do
