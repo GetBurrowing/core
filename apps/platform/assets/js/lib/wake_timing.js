@@ -34,6 +34,12 @@
 //               after the page was back" can be read off
 //   msg_ms      when the first new message row appeared in the timeline
 //   reloaded    a fresh document load followed this wake
+//   ord         the wake events of this row in the order they arrived, each
+//               with its time after the first (task 01a2ab9f stage 2: does
+//               `resume` come before or after `visibilitychange` on a phone?)
+//   net         reconnect_now's safety net was needed for this wake: no
+//               `visibilitychange` had come VISIBILITY_NET_MS after a
+//               `resume` or `online`. reconnect_now reports it (netFired).
 // A row keeps filling for `windowMs`, or until the next wake starts.
 //
 // The recorder (createWakeRecorder) is pure: the clock, the store and every
@@ -49,6 +55,7 @@ export const WINDOW_MS = 120000
 export const MAX_ROWS = 30
 export const MAX_TRIES = 12
 export const MAX_NOTICE = 12
+export const MAX_ORD = 8
 export const READOUT_ID = "wake-timing-readout"
 
 const round = (n) => Math.round(n)
@@ -103,10 +110,10 @@ export function createWakeRecorder({
     begin(trigger, {connected = false, state = "unknown", transport = "?", notice = null} = {}) {
       const t = now()
       if (current && t - startedAt < burstMs) {
-        if (!current.trigger.split("+").includes(trigger)) {
-          current.trigger += "+" + trigger
-          commit()
-        }
+        if (!current.trigger.split("+").includes(trigger)) current.trigger += "+" + trigger
+        if (!current.ord) current.ord = []
+        if (current.ord.length < MAX_ORD) current.ord.push({ev: String(trigger), at_ms: round(t - startedAt)})
+        commit()
         return null
       }
       startedAt = t
@@ -128,6 +135,8 @@ export function createWakeRecorder({
         notice: [],
         msg_ms: null,
         reloaded: false,
+        ord: [{ev: String(trigger), at_ms: 0}],
+        net: false,
       }
       hiddenAt = null
       rows.push(current)
@@ -190,6 +199,13 @@ export function createWakeRecorder({
       commit()
     },
     messageArrived: () => mark("msg_ms"),
+    // reconnect_now's safety net was needed (see `net` above).
+    netFired() {
+      const row = open()
+      if (!row || row.net) return
+      row.net = true
+      commit()
+    },
 
     // A fresh document: this page's script started. If the last stored wake
     // is recent, that wake ended in a page load.
@@ -255,6 +271,15 @@ export function formatNotice(row) {
   return `notice=${parts.length ? parts.join(">") : "none"}`
 }
 
+const SHORT_EVENT = {visible: "vis"}
+
+// "ord=resume+0,vis+12,online+40": the wake events in arrival order.
+export function formatOrd(row) {
+  const ord = (row && row.ord) || []
+  if (ord.length === 0) return "ord=-"
+  return `ord=${ord.map((o) => `${SHORT_EVENT[o.ev] || o.ev}+${o.at_ms}`).join(",")}`
+}
+
 // Two plain lines per wake. Times are milliseconds after the wake event.
 export function formatRow(row) {
   if (!row) return ""
@@ -282,6 +307,8 @@ export function formatRow(row) {
     formatNotice(row),
     `msg=${ms(row.msg_ms)}`,
     `reload=${row.reloaded ? "yes" : "no"}`,
+    formatOrd(row),
+    `net=${row.net ? "yes" : "no"}`,
   ].join(" ")
   return `${first}\n  ${second}`
 }

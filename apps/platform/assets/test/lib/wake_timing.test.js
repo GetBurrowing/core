@@ -8,12 +8,14 @@ import {
   formatRows,
   formatTries,
   formatNotice,
+  formatOrd,
   flagFromSearch,
   NAMESPACE,
   FLAG_KEY,
   ROWS_KEY,
   READOUT_ID,
   MAX_ROWS,
+  MAX_ORD,
 } from "../../js/lib/wake_timing.js"
 
 /**
@@ -109,6 +111,47 @@ describe("createWakeRecorder", () => {
     c.tick(1000)
     expect(r.begin("visible")).not.toBe(null)
     expect(r.rows()).toHaveLength(2)
+  })
+
+  it("keeps the wake events of a row in the order they arrived, each with its time after the first", () => {
+    const c = clock()
+    const {r} = recorder(c)
+    const row = r.begin("resume", {connected: false, state: "closed"})
+    c.tick(12)
+    r.begin("visible")
+    c.tick(28)
+    r.begin("online")
+    r.begin("resume") // a second resume is an arrival too
+    expect(row.ord).toEqual([
+      {ev: "resume", at_ms: 0},
+      {ev: "visible", at_ms: 12},
+      {ev: "online", at_ms: 40},
+      {ev: "resume", at_ms: 40},
+    ])
+    expect(formatOrd(row)).toBe("ord=resume+0,vis+12,online+40,resume+40")
+    for (let i = 0; i < 20; i++) r.begin("online")
+    expect(row.ord).toHaveLength(MAX_ORD)
+
+    c.tick(1000)
+    const next = r.begin("visible")
+    expect(next.ord).toEqual([{ev: "visible", at_ms: 0}])
+  })
+
+  it("net is no until reconnect_now reports that its safety net was needed, and stays on that wake", () => {
+    const c = clock()
+    const {r, saved} = recorder(c)
+    r.netFired() // no wake yet: nothing to mark
+    const row = r.begin("resume", {connected: false, state: "closed"})
+    expect(row.net).toBe(false)
+    expect(formatRow(row)).toContain(" net=no")
+    c.tick(1000)
+    r.netFired()
+    expect(row.net).toBe(true)
+    expect(formatRow(row)).toContain(" net=yes")
+    expect(JSON.parse(saved[saved.length - 1])[0].net).toBe(true)
+
+    const next = r.begin("visible")
+    expect(next.net).toBe(false)
   })
 
   it("ends a running attempt as replaced when the next one starts, and keeps an error over its close", () => {
@@ -260,20 +303,26 @@ describe("formatting for the on-phone readout", () => {
     ],
     msg_ms: null,
     reloaded: false,
+    ord: [
+      {ev: "visible", at_ms: 0},
+      {ev: "resume", at_ms: 12},
+    ],
+    net: false,
   }
 
   it("formats a wake as two plain lines", () => {
     expect(formatRow(row)).toBe(
       "03:04:05 visible+resume bg=4s open=no(closed) alive=- ping=- closed=- tr=ws\n" +
-        "  tries=1[ws@12>opened@812] sock=812 join=832..1732 notice=recon@312>done@1740>off@3240 msg=- reload=no",
+        "  tries=1[ws@12>opened@812] sock=812 join=832..1732 notice=recon@312>done@1740>off@3240 msg=- reload=no ord=vis+0,resume+12 net=no",
     )
   })
 
   it("shows a dead-but-open socket and a change of transport", () => {
-    const dead = {...row, claimed: true, state: "open", closed_ms: 31000, tr_after: "lp", bg_ms: 122000, notice: [], reloaded: true}
+    // A row stored before `ord` and `net` existed has neither.
+    const dead = {...row, claimed: true, state: "open", closed_ms: 31000, tr_after: "lp", bg_ms: 122000, notice: [], reloaded: true, ord: undefined, net: undefined}
     expect(formatRow(dead)).toBe(
       "03:04:05 visible+resume bg=122s open=yes alive=no ping=- closed=31000 tr=ws>lp\n" +
-        "  tries=1[ws@12>opened@812] sock=812 join=832..1732 notice=none msg=- reload=yes",
+        "  tries=1[ws@12>opened@812] sock=812 join=832..1732 notice=none msg=- reload=yes ord=- net=no",
     )
   })
 
