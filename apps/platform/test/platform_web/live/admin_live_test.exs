@@ -37,6 +37,9 @@ defmodule PlatformWeb.AdminLiveTest do
     {"themes", "/admin/themes"},
     {"prototypes", "/admin/prototypes"},
     {"insights", "/admin/insights"},
+    # Task 01a2522a stage 2: Experiments left the navigation lists; this
+    # card and the Settings > Admin row are the ways in.
+    {"experiments", "/control/experiments"},
     # Task 01a285eb stage 1: who on this install may add agents.
     {"agents-settings", "/admin/agents-settings"},
     {"link-unfurls", "/admin/link-unfurls"},
@@ -154,7 +157,9 @@ defmodule PlatformWeb.AdminLiveTest do
 
     assert {"access", "/access"} in with_access
     refute Enum.any?(without, fn {slug, _} -> slug == "access" end)
-    # Only the Access card is scope-gated.
+    # Access is the only card gated on :admin. (Experiments is gated on its
+    # own module, which a member holds too, so it is on both sides.)
+    assert {"experiments", "/control/experiments"} in without
     assert without == List.delete(with_access, {"access", "/access"})
   end
 
