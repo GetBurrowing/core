@@ -87,6 +87,7 @@
     id="push-subscribe"
     phx-hook="PushSubscribe"
     data-permission={@push_permission}
+    data-registration={if Platform.Mobile.push_registration_off?(), do: "off"}
     class="hidden"
   >
   </div>

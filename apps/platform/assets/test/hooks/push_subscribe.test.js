@@ -91,6 +91,50 @@ describe("nativePushPlugin", () => {
   })
 })
 
+// Task 01a2ab9f (preview trial): an install started with
+// PUSH_REGISTRATION_OFF renders data-registration="off" on the hook's element.
+describe("native branch with push registration off on this install", () => {
+  function mountWithElement(dataset) {
+    const events = []
+    const handlers = {}
+    const hook = Object.assign(Object.create(PushSubscribe), {
+      el: { dataset },
+      pushEvent: (name, payload) => events.push([name, payload]),
+      handleEvent: (name, fn) => {
+        handlers[name] = fn
+      }
+    })
+    hook.mounted()
+    return { events, handlers }
+  }
+
+  it("does not ask the app to register on mount, whatever iOS says, and takes no click", async () => {
+    for (const state of ["granted", "prompt"]) {
+      const enablePush = vi.fn(async () => ({ registered: true }))
+      const pushState = vi.fn(async () => ({ state }))
+      stubNative({ pushState, enablePush })
+      const { events, handlers } = mountWithElement({ registration: "off" })
+      await flush()
+      await flush()
+      expect(enablePush).not.toHaveBeenCalled()
+      expect(pushState).not.toHaveBeenCalled()
+      expect(events).toEqual([])
+      expect(handlers.request_push_permission).toBeUndefined()
+    }
+  })
+
+  it("without the attribute the app is asked as before", async () => {
+    const enablePush = vi.fn(async () => ({ registered: true }))
+    stubNative({ pushState: async () => ({ state: "granted" }), enablePush })
+    const { events, handlers } = mountWithElement({})
+    await flush()
+    await flush()
+    expect(enablePush).toHaveBeenCalledTimes(1)
+    expect(events).toEqual([["push_permission_state", { state: "granted" }]])
+    expect(typeof handlers.request_push_permission).toBe("function")
+  })
+})
+
 describe("native branch", () => {
   // The banner's dismissal is per USER, so a person who dismissed it on a
   // desktop never sees it in the app. Waiting for its click would mean iOS

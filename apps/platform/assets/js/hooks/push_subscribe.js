@@ -177,6 +177,12 @@ const PushSubscribe = {
   mountNative(plugin) {
     this.nativePush = plugin;
 
+    // Push registration off on this install (task 01a2ab9f, preview trial;
+    // Platform.Mobile.push_registration_off?/0): the app is not asked to
+    // register here, on mount or on a click, so the phone's registration
+    // with the other install stays untouched.
+    if (this.el?.dataset?.registration === "off") return;
+
     Promise.resolve(plugin.pushState?.())
       .then(result => {
         const state = result?.state;

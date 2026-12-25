@@ -1146,6 +1146,16 @@ config :platform, :webmcp_enabled, webmcp_enabled
 # nothing: one meta tag in the root layout.
 config :platform, :wake_timing_default, System.get_env("WAKE_TIMING_DEFAULT") in ["true", "1"]
 
+# ── Push registration off (task 01a2ab9f, preview trial only) ────────────────
+# PUSH_REGISTRATION_OFF=true|1 makes this install leave the phone's push
+# registration alone: the app's device calls answer as a success and change
+# nothing, and the page does not ask the app to register. For an install that
+# shares another install's database, where the phone has ONE registration row
+# and this install must not move or delete it. Off unless set. A setting of
+# its own, not WAKE_TIMING_DEFAULT: the readout and the registration are
+# separate things, and either may be wanted without the other.
+config :platform, :push_registration_off, System.get_env("PUSH_REGISTRATION_OFF") in ["true", "1"]
+
 # ── Reconnect escalation thresholds (task 01a12b10) ──────────────────────────
 # A dropped LiveView connection shows a quiet "Reconnecting…" state; the red
 # toast waits for RECONNECT_ESCALATE_ATTEMPTS failed attempts or

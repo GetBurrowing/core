@@ -107,7 +107,19 @@ defmodule PlatformWeb.AppApiController do
 
   # ── devices ──────────────────────────────────────────────────────────
 
+  # Push registration off (task 01a2ab9f, preview trial; see
+  # `Platform.Mobile.push_registration_off?/0`): answer as a success and
+  # change nothing, so the app carries on and the phone's one row stays as
+  # the other install left it.
   def register_device(conn, params) do
+    if Mobile.push_registration_off?() do
+      json(conn, %{registered: true})
+    else
+      do_register_device(conn, params)
+    end
+  end
+
+  defp do_register_device(conn, params) do
     # `push_public_key` (task 01a1261e) and `push_category_scheme` (task
     # 01a14ba1) are optional: a registration without them behaves exactly as
     # before.
@@ -130,7 +142,10 @@ defmodule PlatformWeb.AppApiController do
   end
 
   def unregister_device(conn, %{"app_install_id" => install_id}) do
-    :ok = Mobile.unregister_device(conn.assigns.current_user, install_id)
+    unless Mobile.push_registration_off?() do
+      :ok = Mobile.unregister_device(conn.assigns.current_user, install_id)
+    end
+
     send_resp(conn, :no_content, "")
   end
 

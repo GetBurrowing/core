@@ -215,7 +215,45 @@ defmodule Platform.Mobile do
   deleted from explicitly.
   """
   @spec revoke_session(AppSession.t()) :: {:ok, AppSession.t()} | {:error, term()}
-  def revoke_session(%AppSession{id: id} = session) do
+  def revoke_session(%AppSession{} = session) do
+    if push_registration_off?(),
+      do: revoke_session_only(session),
+      else: revoke_session_and_devices(session)
+  end
+
+  @doc """
+  True when this install was started with `PUSH_REGISTRATION_OFF` (task
+  01a2ab9f, preview trial). Off unless set.
+
+  For an install that shares another install's database. The phone has ONE
+  push row per app copy there (unique on the token and on user plus app
+  install id), and it carries the app session that last registered it. With
+  this on, this install never creates, moves or deletes that row:
+
+    * `POST /api/app/devices` and `POST /api/app/voip_devices` answer
+      `registered: true` and write nothing;
+    * `DELETE /api/app/devices/:app_install_id` answers 204 and deletes
+      nothing;
+    * `revoke_session/1` (sign-out, `DELETE /api/app/session`, or a session
+      ended on the server) revokes the bearer and keeps the device rows;
+    * the page does not ask the app to register (`PushSubscribe` hook).
+
+  The setting only covers the app's push calls. Browser notifications on a
+  computer stay as they are, if somebody uses this install there. Account
+  deletion (`revoke_all_for_user/1`) and the sender's own clean-up of a
+  token the push service refused are not changed either.
+  """
+  @spec push_registration_off?() :: boolean()
+  def push_registration_off?,
+    do: Application.get_env(:platform, :push_registration_off, false) == true
+
+  # Sign-out with push registration off: the bearer is revoked, the device
+  # rows are left as they are.
+  defp revoke_session_only(%AppSession{} = session) do
+    session |> Ecto.Changeset.change(revoked_at: DateTime.utc_now()) |> Repo.update()
+  end
+
+  defp revoke_session_and_devices(%AppSession{id: id} = session) do
     Multi.new()
     |> Multi.delete_all(:devices, from(d in ApnsDevice, where: d.app_session_id == ^id))
     |> Multi.delete_all(:fcm_devices, from(d in FcmDevice, where: d.app_session_id == ^id))

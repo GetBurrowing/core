@@ -126,7 +126,17 @@ defmodule PlatformWeb.AppMeetingsController do
 
   # ── VoIP devices ─────────────────────────────────────────────────────
 
+  # Push registration off (task 01a2ab9f, preview trial): the call-ring row
+  # is left alone too. See `Platform.Mobile.push_registration_off?/0`.
   def register_voip_device(conn, params) do
+    if Mobile.push_registration_off?() do
+      json(conn, %{registered: true})
+    else
+      do_register_voip_device(conn, params)
+    end
+  end
+
+  defp do_register_voip_device(conn, params) do
     attrs = Map.take(params, ~w(token environment bundle_id app_install_id))
 
     case Mobile.register_voip_device(conn.assigns.app_session, attrs) do
