@@ -27,6 +27,7 @@ defmodule Platform.Meetings.CohostProfiles do
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Meetings.CohostProfiles.Profile
   alias Platform.Repo
 
@@ -106,8 +107,9 @@ defmodule Platform.Meetings.CohostProfiles do
   Import the profile named by `COHOST_PROFILE_IMPORT_PATH`, once.
 
   Returns `:noop` when a profile already exists or the variable is unset,
-  `{:ok, profile}` on import and `{:error, reason}` otherwise. Never raises:
-  it runs from a one-shot boot task.
+  `{:ok, profile}` on import and `{:error, reason}` otherwise. Raises only that the
+  database is away: it runs from a one-shot boot task, which waits for that
+  (`Platform.BackgroundSweep.until_done/2`).
   """
   @spec import_from_env() :: :noop | {:ok, Profile.t()} | {:error, term()}
   def import_from_env do
@@ -141,6 +143,7 @@ defmodule Platform.Meetings.CohostProfiles do
     end
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
       Logger.warning("cohost profile import crashed: #{inspect(error.__struct__)}")
       {:error, error}
   end

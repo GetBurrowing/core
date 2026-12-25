@@ -191,6 +191,35 @@ defmodule Platform.Chat.CanvasRoomTest do
       capture_log(fn -> :ok = CanvasRoom.stop(c.id, @node) end)
     end
 
+    # Task 01a2abf5. Mutants: never saves at a stop, tries without a database -> red.
+    test "a stop of the app saves, and without its database it doesn't try", %{canvas: c, a: a} do
+      put_config(persist_debounce_ms: 60_000)
+      on_exit(&Platform.AppStop.reset/0)
+      stopping = fn database? -> Platform.AppStop.stopping(database?: fn -> database? end) end
+
+      {:ok, _} = increment(c.id, a)
+
+      capture_log(fn ->
+        stopping.(true)
+        CanvasRoom.stop(c.id, @node)
+      end)
+
+      assert event_count(c.id) == 1
+
+      Platform.AppStop.reset()
+      {:ok, _} = increment(c.id, a)
+
+      log =
+        capture_log(fn ->
+          stopping.(false)
+          CanvasRoom.stop(c.id, @node)
+        end)
+
+      assert event_count(c.id) == 1
+      assert log =~ "1 op(s) lost, the app stops without its database"
+      refute log =~ "flush failed"
+    end
+
     test "a missing canvas or a malformed id is refused", %{a: a} do
       assert {:error, :canvas_not_found} =
                CanvasRoom.apply_op(Ecto.UUID.generate(), @node, a, inc())

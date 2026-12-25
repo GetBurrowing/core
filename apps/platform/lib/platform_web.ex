@@ -24,7 +24,7 @@ defmodule PlatformWeb do
   # either here would shadow the route with a file (or, with
   # `raise_on_missing_only`, raise at boot once the file is gone). The
   # shipped `.ico` moved under `images/`, which still serves it.
-  def static_paths, do: ~w(assets audio fonts images robots.txt sw.js)
+  def static_paths, do: ~w(assets audio fonts images page_retry.js robots.txt sw.js)
 
   def router do
     quote do

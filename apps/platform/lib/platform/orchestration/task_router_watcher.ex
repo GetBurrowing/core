@@ -140,34 +140,45 @@ defmodule Platform.Orchestration.TaskRouterWatcher do
   def init(_opts) do
     Tasks.subscribe_board()
 
-    # BEFORE the routers start (task 01a19f54 stage 3): see
-    # `boot_catch_up_owed_fix_stages/0` for why the order matters.
-    boot_catch_up_owed_fix_stages()
-
-    started = boot_reconcile()
-
-    Logger.info("[TaskRouterWatcher] boot: started #{started} routers")
-
-    schedule_reconcile(BackgroundSweep.first_delay(@reconcile_interval_ms))
-
+    boot()
     {:ok, %{}}
+  end
+
+  defp boot do
+    case BackgroundSweep.turn(__MODULE__, "no routers yet", &start_all/0) do
+      {:ok, _} ->
+        schedule_reconcile(BackgroundSweep.first_delay(@reconcile_interval_ms))
+
+      :database_away ->
+        Process.send_after(self(), :boot, BackgroundSweep.again_ms())
+    end
+  end
+
+  # BEFORE the routers start (task 01a19f54 stage 3): see
+  # `boot_catch_up_owed_fix_stages/0` for why the order matters. It is the reason
+  # why a boot that met no database is made up for as a whole, and not by the
+  # next reconcile tick.
+  defp start_all do
+    boot_catch_up_owed_fix_stages()
+    started = boot_reconcile()
+    Logger.info("[TaskRouterWatcher] boot: started #{started} routers")
   end
 
   # Boot-time reconciliation. Isolated from `init/1` and guarded because a
   # supervisor RESTART of this globally-supervised singleton must not be
   # able to cascade into a suite-killing failure in test env.
   #
-  # The watcher and Platform.Repo are sibling children of Platform.Supervisor
-  # (:one_for_one). When the watcher crashes for any reason and the
+  # When the watcher crashes for any reason and the
   # supervisor restarts it, `init/1` runs `list_should_run_tasks/0` — a Repo
   # query. The restarted process is NOT in any DataCase sandbox allow-list
   # (the test that would allow it isn't driving the restart), so the query
   # raises DBConnection.OwnershipError, or exits `:noproc` if a shared-mode
   # connection was already torn down. Unguarded, that crashes the restart,
-  # the supervisor retries immediately, and 3 failed restarts in <5ms trip
-  # Platform.Supervisor's max restart intensity — terminating the supervisor
-  # and taking sibling Platform.Repo down with it, cascading "could not
-  # lookup Ecto repo Platform.Repo" across every subsequent DataCase setup.
+  # the supervisor retries immediately, and the failed restarts used to end
+  # Platform.Supervisor and its child Platform.Repo with it, cascading "could not
+  # lookup Ecto repo Platform.Repo" across every subsequent DataCase setup. Since
+  # task 01a2aa81 the watcher has a keeper (`Platform.BackgroundWorkers`), so that
+  # only the watcher itself would rest, for 30 s.
   # See notes/2026-07-06-datacase-cascade-rootcause.md for the sibling shape.
   #
   # `DBConnection.OwnershipError` is a sandbox-only error class — production
@@ -176,19 +187,17 @@ defmodule Platform.Orchestration.TaskRouterWatcher do
   # exactly as before. The guards only ever fire under the test sandbox, so
   # production behaviour is unchanged.
   #
-  # A production database that is away doesn't fail the start either: the next
-  # reconcile tick starts the routers that are missing.
+  # A production database that is away doesn't fail the start either: `init/1`
+  # makes up for the whole boot later.
   defp boot_reconcile do
-    case BackgroundSweep.turn(__MODULE__, &start_routers/0) do
-      {:ok, started} -> started
-      :database_away -> 0
-    end
+    start_routers()
   rescue
     DBConnection.OwnershipError ->
       Logger.debug("[TaskRouterWatcher] boot reconcile skipped: sandbox connection not owned")
       0
   catch
-    :exit, _reason ->
+    :exit, reason ->
+      BackgroundSweep.pass_on_away(:exit, reason, __STACKTRACE__)
       Logger.debug("[TaskRouterWatcher] boot reconcile skipped: Repo connection unavailable")
       0
   end
@@ -228,23 +237,42 @@ defmodule Platform.Orchestration.TaskRouterWatcher do
       :ok
 
     e ->
+      BackgroundSweep.pass_on_away(e, __STACKTRACE__)
       Logger.warning("[TaskRouterWatcher] owed-fix-stage sweep raised: #{Exception.message(e)}")
 
       :ok
   catch
-    :exit, _reason ->
+    :exit, reason ->
+      BackgroundSweep.pass_on_away(:exit, reason, __STACKTRACE__)
       Logger.debug("[TaskRouterWatcher] owed-fix-stage sweep skipped: Repo unavailable")
       :ok
   end
 
   @impl true
   def handle_info({event, task}, state) when event in [:task_created, :task_updated] do
-    handle_task_event(event, task)
+    # What the event said is old by the time the database is back; the reconcile
+    # tick reads the task itself.
+    BackgroundSweep.turn(__MODULE__, "#{event} #{id_of(task)} left to the next tick", fn ->
+      handle_task_event(event, task)
+    end)
+
     {:noreply, state}
   end
 
-  def handle_info({:runtime_reconnected, runtime_id}, state) do
-    handle_runtime_reconnected(runtime_id)
+  # The tick doesn't dispatch again, so this one is sent again.
+  def handle_info({:runtime_reconnected, runtime_id} = message, state) do
+    case BackgroundSweep.turn(__MODULE__, "runtime_reconnected #{runtime_id} waits", fn ->
+           handle_runtime_reconnected(runtime_id)
+         end) do
+      {:ok, _} -> :ok
+      :database_away -> Process.send_after(self(), message, BackgroundSweep.again_ms())
+    end
+
+    {:noreply, state}
+  end
+
+  def handle_info(:boot, state) do
+    boot()
     {:noreply, state}
   end
 
@@ -253,6 +281,23 @@ defmodule Platform.Orchestration.TaskRouterWatcher do
     # sweeps anything: a list that couldn't be read is not an empty list.
     BackgroundSweep.turn(__MODULE__, &reconcile_and_sweep/0)
     schedule_reconcile()
+    {:noreply, state}
+  end
+
+  # From `TaskRouterSupervisor`, when it started again: at once, and not at the next
+  # tick, which keeps its own time.
+  def handle_info(:routers_gone, state) do
+    # The routers of a supervisor that was killed outlive it for a moment, and would
+    # look as if they ran.
+    if TaskRouterSupervisor.orphans?() do
+      Process.send_after(self(), :routers_gone, 50)
+    else
+      case BackgroundSweep.turn(__MODULE__, "routers still gone", &reconcile_and_sweep/0) do
+        {:ok, _} -> :ok
+        :database_away -> Process.send_after(self(), :routers_gone, BackgroundSweep.again_ms())
+      end
+    end
+
     {:noreply, state}
   end
 
@@ -1453,8 +1498,7 @@ defmodule Platform.Orchestration.TaskRouterWatcher do
   end
 
   defp running_task_ids do
-    Platform.Orchestration.Registry
-    |> Registry.select([{{:"$1", :_, :_}, [], [:"$1"]}])
+    for {task_id, _pid} <- TaskRouterSupervisor.registered(), do: task_id
   end
 
   defp schedule_reconcile(delay \\ @reconcile_interval_ms) do

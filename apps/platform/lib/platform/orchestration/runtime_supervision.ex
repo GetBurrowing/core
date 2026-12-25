@@ -1058,6 +1058,30 @@ defmodule Platform.Orchestration.RuntimeSupervision do
      if(reason in @delivery_rejection_reasons, do: reason, else: @other_rejection_reason), at}
   end
 
+  @doc """
+  Until when the alarm of this stage was last silenced (`execution.alarm_silenced`),
+  or nil. May be over.
+  """
+  @spec alarm_silenced_until(binary(), binary()) :: DateTime.t() | nil
+  def alarm_silenced_until(task_id, stage_id) do
+    until =
+      Repo.one(
+        from(e in RuntimeEvent,
+          where:
+            e.task_id == ^task_id and e.event_type == "execution.alarm_silenced" and
+              e.payload["stage_id"] == ^stage_id,
+          order_by: [desc: e.inserted_at],
+          limit: 1,
+          select: e.payload["silenced_until"]
+        )
+      )
+
+    with true <- is_binary(until),
+         {:ok, until, _offset} <- DateTime.from_iso8601(until),
+         do: until,
+         else: (_ -> nil)
+  end
+
   @doc "Durable activity for the current worker token, used only to restore a lost watchdog row."
   def dispatch_activity(task_id, stage_id, runtime_id) do
     case latest_dispatch(task_id, stage_id, runtime_id) do

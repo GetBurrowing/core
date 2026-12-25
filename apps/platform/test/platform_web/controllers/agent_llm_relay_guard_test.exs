@@ -422,6 +422,73 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
            }
   end
 
+  # Task 01a2abf5. Mutants: let through, no Retry-After, a line for the person, counted
+  # against the agent -> red.
+  test "a call that begins while core is about to stop is told to come again", %{owner: owner} do
+    gateway_works()
+    on_exit(&Platform.AppStop.reset/0)
+    made = for route <- routes(owner), do: {route, waiting_message!(route.agent)}
+    Platform.AppStop.drain(0)
+
+    for {route, {space, _message}} <- made do
+      conn = call(route)
+      assert conn.status == 503
+      assert get_resp_header(conn, "retry-after") == ["5"]
+      # Claude Code wouldn't ask again with "false".
+      assert get_resp_header(conn, "x-should-retry") == []
+      assert %{"error" => %{"message" => "Burrow is restarting." <> _}} = json_response(conn, 503)
+      assert guard_count(route.agent) in [nil, 0]
+      assert notices(space) == []
+    end
+
+    assert gateway_calls() == 0
+    Platform.AppStop.reset()
+    for {route, _} <- made, do: assert(call(route).status == 200)
+  end
+
+  # Mutant: the relay doesn't say it -> red.
+  test "a call that reached the gateway needs the database no more", %{owner: owner} do
+    test = self()
+
+    for route <- routes(owner) do
+      gateway_works()
+      Platform.AppStop.handle_request([:bandit, :request, :start], %{}, %{}, nil)
+      assert [{_, _, false}] = :ets.lookup(:app_stop, {:request, test})
+      assert call(route).status == 200
+      assert [{_, _, true}] = :ets.lookup(:app_stop, {:request, test})
+      Platform.AppStop.handle_request([:bandit, :request, :stop], %{}, %{}, nil)
+    end
+  end
+
+  # Its owner rests after a fault, and its table is gone. Mutant: that lets a call
+  # through -> red.
+  test "no call reaches the gateway while it can't be counted, and then they do again", %{
+    owner: owner
+  } do
+    gateway_works()
+    guard = Process.whereis(AgentGuard)
+    :ets.delete(AgentGuard)
+
+    for route <- routes(owner) do
+      assert_waiting_answer(route, call(route))
+      refute Map.has_key?(usage(route), "paused_at")
+    end
+
+    assert gateway_calls() == 0
+    GenServer.stop(AgentGuard)
+
+    Platform.AsyncAssertions.assert_eventually(fn ->
+      Process.whereis(AgentGuard) not in [nil, guard] and :ets.whereis(AgentGuard) != :undefined
+    end)
+
+    for route <- routes(owner) do
+      assert call(route).status == 200
+      assert guard_count(route.agent) == 1
+    end
+
+    assert gateway_calls() == 2
+  end
+
   test "a loop of failing calls stops at the limit and goes on by itself", %{owner: owner} do
     for route <- routes(owner) do
       guard!(max_failed: 5)

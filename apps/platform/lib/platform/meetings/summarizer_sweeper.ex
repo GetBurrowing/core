@@ -78,6 +78,7 @@ defmodule Platform.Meetings.SummarizerSweeper do
   require Logger
 
   alias Platform.Agents.Agent
+  alias Platform.BackgroundSweep
   alias Platform.Meetings
   alias Platform.Meetings.Summarizer
   alias Platform.Responsibilities.Handlers.MeetingSummarize
@@ -307,7 +308,23 @@ defmodule Platform.Meetings.SummarizerSweeper do
     :ok
   end
 
-  defp sweep(%{stall_window_ms: stall_window_ms, inflight: inflight} = state) do
+  defp sweep(state) do
+    case BackgroundSweep.turn(__MODULE__, fn -> fire_stalled(state) end) do
+      {:ok, swept} -> swept
+      :database_away -> {state, []}
+    end
+  rescue
+    error ->
+      # A misbehaving DB shouldn't take the sweeper out — log and
+      # continue so the next tick gets another try.
+      Logger.error(
+        "[SummarizerSweeper] sweep raised — skipping this tick: " <> Exception.message(error)
+      )
+
+      {state, []}
+  end
+
+  defp fire_stalled(%{stall_window_ms: stall_window_ms, inflight: inflight} = state) do
     {new_inflight, pids} =
       Meetings.list_stalled_router_dispatches(stall_window_ms)
       |> Enum.reduce({inflight, []}, fn transcript, {acc_inflight, acc_pids} ->
@@ -318,15 +335,6 @@ defmodule Platform.Meetings.SummarizerSweeper do
       end)
 
     {%{state | inflight: new_inflight}, Enum.reverse(pids)}
-  rescue
-    error ->
-      # A misbehaving DB shouldn't take the sweeper out — log and
-      # continue so the next tick gets another try.
-      Logger.error(
-        "[SummarizerSweeper] sweep raised — skipping this tick: " <> Exception.message(error)
-      )
-
-      {state, []}
   end
 
   defp fire_fallback(%{id: transcript_id, space_id: space_id, segments: segments} = transcript) do

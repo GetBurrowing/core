@@ -675,7 +675,19 @@ defmodule Platform.Chat.CanvasRoom do
   @impl true
   def terminate(_reason, state) do
     state = Enum.reduce(Map.keys(state.timers), state, &cancel(&2, &1))
-    _ = flush(state)
+
+    # A stop of the app has no time to wait for a database that is away.
+    if Platform.AppStop.stopping_without_database?() do
+      if state.buffer != [],
+        do:
+          Logger.warning(
+            "CanvasRoom #{state.canvas_id}/#{state.node_id}: #{length(state.buffer)} op(s) " <>
+              "lost, the app stops without its database"
+          )
+    else
+      flush(state)
+    end
+
     :ok
   end
 

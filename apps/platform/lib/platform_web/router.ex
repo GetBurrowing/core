@@ -14,7 +14,7 @@ defmodule PlatformWeb.Router do
        consults.
     3. **Host-agnostic** — deliberately answers on every host. This bucket is
        small, load-bearing, and the one that breaks silently, so each member
-       carries a comment at its scope saying WHY. Today it is: `/health` and
+       carries a comment at its scope saying WHY. Today it is: `/health`, `/ready` and
        the `/auth/*` login flow (the OIDC callback especially — external
        sign-in begins on the chat host and the IdP's registered redirect URI
        is a fixed absolute URL), the `/org-context[/*file_key]` 301s, the
@@ -505,6 +505,14 @@ defmodule PlatformWeb.Router do
 
     get("/meetings/:id/invite.ics", MeetingCalendarController, :show)
     get("/calendar/feed/:token", CalendarFeedController, :show, log: false)
+  end
+
+  # HOST-AGNOSTIC: what a page asks that waits for the database (task 01a2aa81 stage
+  # 4), on whatever host it was opened. 204 or 503 and no body. No pipeline: no session,
+  # no format, nothing that reads the database but the one query behind it. `/health`
+  # can't say this, it answers 200 without a database.
+  scope "/", PlatformWeb do
+    get("/ready", HealthController, :ready)
   end
 
   # HOST-AGNOSTIC (deliberate — task 019fcf22 stage 3), and the most

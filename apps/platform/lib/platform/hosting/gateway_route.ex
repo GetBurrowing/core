@@ -47,6 +47,7 @@ defmodule Platform.Hosting.GatewayRoute do
 
   @vault_key "hosting.gateway_route"
   @cache_key {__MODULE__, :state}
+  @failed_key {__MODULE__, :failed}
   @lock {__MODULE__, :write}
   @cache_ttl_ms 30_000
 
@@ -332,6 +333,7 @@ defmodule Platform.Hosting.GatewayRoute do
   @spec reset_cache() :: :ok
   def reset_cache do
     _ = :persistent_term.erase(@cache_key)
+    _ = :persistent_term.erase(@failed_key)
     :ok
   end
 
@@ -359,11 +361,43 @@ defmodule Platform.Hosting.GatewayRoute do
     end
   end
 
+  @doc """
+  Whether the stored row is there but can't be read or decrypted, so that the
+  gateway isn't used although Burrow Cloud handed out a token. A database that is
+  away is not that. Asks the row at most once in #{div(@cache_ttl_ms, 1000)} s, whatever the answer.
+  """
+  @spec unreadable?() :: boolean()
+  def unreadable? do
+    if not failed_lately?(), do: state()
+    match?({_at, :unreadable}, :persistent_term.get(@failed_key, nil))
+  end
+
+  defp failed_lately? do
+    case :persistent_term.get(@failed_key, nil) do
+      {at, _code} -> System.monotonic_time(:millisecond) - at < @cache_ttl_ms
+      nil -> false
+    end
+  end
+
+  defp read do
+    row = read_row()
+
+    case row do
+      {:ok, _state} ->
+        :persistent_term.erase(@failed_key)
+
+      {:error, code, _why} ->
+        :persistent_term.put(@failed_key, {System.monotonic_time(:millisecond), code})
+    end
+
+    row
+  end
+
   # The vault row: `{:ok, state}`, `@empty` when nothing is stored; or
   # `{:error, code, why}` when it couldn't be read, with `:database_away`, or
   # `:unreadable` for a value that couldn't be decrypted and anything else. `why` never
   # carries a value.
-  defp read do
+  defp read_row do
     case Vault.get(@vault_key) do
       {:ok, json} ->
         case Jason.decode(json) do

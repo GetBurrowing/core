@@ -19,6 +19,7 @@ defmodule Platform.Feedback.IntakeSweeper do
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Feedback.Intake
   alias Platform.Feedback.Policy
 
@@ -48,7 +49,7 @@ defmodule Platform.Feedback.IntakeSweeper do
       batch: Keyword.get(opts, :batch) || Keyword.get(config, :batch, @default_batch)
     }
 
-    schedule_tick(state.tick_interval_ms)
+    schedule_tick(BackgroundSweep.first_delay(state.tick_interval_ms))
     {:ok, state}
   end
 
@@ -56,7 +57,7 @@ defmodule Platform.Feedback.IntakeSweeper do
   def handle_info(:tick, state) do
     # One bad record must not stop the sweep for every other record.
     try do
-      sweep(batch: state.batch)
+      BackgroundSweep.turn(__MODULE__, fn -> sweep(batch: state.batch) end)
     rescue
       error ->
         Logger.error("[Feedback.IntakeSweeper] sweep raised error=#{inspect(error.__struct__)}")

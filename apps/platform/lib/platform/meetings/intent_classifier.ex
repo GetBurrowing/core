@@ -232,6 +232,7 @@ defmodule Platform.Meetings.IntentClassifier do
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Meetings
   alias Platform.Meetings.Candidates
   alias Platform.Meetings.IntentAddressee
@@ -534,14 +535,17 @@ defmodule Platform.Meetings.IntentClassifier do
   # broadcast slightly different payloads.
   def handle_info(_other, state), do: {:noreply, state}
 
-  # Last-chance flush. Node draining, supervisor shutdown, a rolling
-  # deploy: whatever the reason, anything still held classifies now.
+  # Last-chance flush: when this process alone ends, anything still held classifies
+  # now. Not when the whole app stops: the queue it would go into ends too, and the
+  # model call would only hold up the stop.
   @impl GenServer
   def terminate(_reason, state) when is_map(state) do
-    state
-    |> Map.get(:pending, %{})
-    |> Map.keys()
-    |> Enum.reduce(state, fn room_id, acc -> flush_room(acc, room_id) end)
+    unless Platform.AppStop.stopping?() do
+      state
+      |> Map.get(:pending, %{})
+      |> Map.keys()
+      |> Enum.reduce(state, fn room_id, acc -> flush_room(acc, room_id) end)
+    end
 
     :ok
   end
@@ -668,9 +672,19 @@ defmodule Platform.Meetings.IntentClassifier do
   # is what keeps the `+1` head semantics below intact: the head is the
   # chunk about to be classified, no matter how many broadcasts it was
   # assembled from.
+  # An utterance that arrives while the database is away stays in the room's
+  # context and isn't classified.
   defp deliver_chunk(payload, room_id, state) do
     state = push_chunk_into_buffer(state, room_id, payload)
+    lost = "chunk of meeting #{Map.get(payload, :meeting_id)} not classified"
 
+    case BackgroundSweep.turn(__MODULE__, lost, fn -> classify_chunk(payload, room_id, state) end) do
+      {:ok, state} -> state
+      :database_away -> state
+    end
+  end
+
+  defp classify_chunk(payload, room_id, state) do
     # Guard 1 — agent speaker. Checked BEFORE the assignee lookup: it is
     # a property of the chunk, it is free, and no configuration answer
     # could usefully preempt it. See the moduledoc's guard-chain section.

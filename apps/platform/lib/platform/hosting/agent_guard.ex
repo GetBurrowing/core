@@ -72,6 +72,9 @@ defmodule Platform.Hosting.AgentGuard do
   first. With two nodes each counts for itself, so an agent may make twice as
   many, and may wait on one node and not on the other. A pause is different: it
   is in the database and holds everywhere.
+
+  Without the table (its owner rests, see `Platform.BackgroundWorkers`) nothing can be
+  counted, so nothing is let through: `admit/1` answers as while an agent waits.
   """
 
   use GenServer
@@ -125,15 +128,19 @@ defmodule Platform.Hosting.AgentGuard do
   @spec admit(Agent.t()) :: {:ok, call()} | {:error, :agent_paused | {:waiting, atom()}}
   def admit(%Agent{} = agent) do
     with :ok <- check_paused(agent), :ok <- check_waiting(agent.id) do
-      {call, count} = start_call(agent.id)
+      case start_call(agent.id) do
+        nil ->
+          {:error, {:waiting, nil}}
 
-      if count > config()[:max_requests_per_min] do
-        _ = trip(agent, "requests")
-        # Never sent, so not a failed call either.
-        _ = take_back(call)
-        {:error, :agent_paused}
-      else
-        {:ok, call}
+        {call, count} ->
+          if count > config()[:max_requests_per_min] do
+            _ = trip(agent, "requests")
+            # Never sent, so not a failed call either.
+            _ = take_back(call)
+            {:error, :agent_paused}
+          else
+            {:ok, call}
+          end
       end
     end
   end
@@ -164,6 +171,9 @@ defmodule Platform.Hosting.AgentGuard do
     # A call that was still running when the wait began changes nothing in it.
     if take_back(call) and waiting(agent_id) == nil, do: count_failed(agent_id, code)
     :ok
+  rescue
+    # The table went on the way. It takes all counts with it.
+    ArgumentError -> :ok
   end
 
   defp count_failed(agent_id, code) do
@@ -284,24 +294,22 @@ defmodule Platform.Hosting.AgentGuard do
     |> Repo.update()
   end
 
+  # Nil when there is no table to count it in, also when that goes on the way.
   defp start_call(agent_id) do
     minute = minute()
     ref = make_ref()
-    _ = insert({{:call, agent_id, ref}, minute})
-    {{agent_id, ref, minute}, bump_requests(agent_id, minute)}
-  end
-
-  defp bump_requests(agent_id, minute) do
-    if table?() do
-      :ets.update_counter(@table, {:rpm, agent_id, minute}, {2, 1}, {{:rpm, agent_id, minute}, 0})
-    else
-      0
-    end
+    :ets.insert(@table, {{:call, agent_id, ref}, minute})
+    counter = {:rpm, agent_id, minute}
+    {{agent_id, ref, minute}, :ets.update_counter(@table, counter, {2, 1}, {counter, 0})}
+  rescue
+    ArgumentError -> nil
   end
 
   # Taking the row is what makes the first verdict the only one.
   defp take_call({agent_id, ref, _minute}) do
-    if table?(), do: :ets.take(@table, {:call, agent_id, ref}), else: []
+    :ets.take(@table, {:call, agent_id, ref})
+  rescue
+    ArgumentError -> []
   end
 
   # Take the call off the count it is in; false when it had its verdict.
@@ -317,18 +325,22 @@ defmodule Platform.Hosting.AgentGuard do
   end
 
   defp waiting(agent_id) do
-    with true <- table?(),
-         [{_key, until, code} = row] <- :ets.lookup(@table, {:wait, agent_id}) do
-      if monotonic_ms() < until do
-        {:waiting, code}
-      else
-        # This very row: another wait may have begun since.
-        :ets.delete_object(@table, row)
+    case :ets.lookup(@table, {:wait, agent_id}) do
+      [{_key, until, code} = row] ->
+        if monotonic_ms() < until do
+          {:waiting, code}
+        else
+          # This very row: another wait may have begun since.
+          :ets.delete_object(@table, row)
+          nil
+        end
+
+      [] ->
         nil
-      end
-    else
-      _ -> nil
     end
+  rescue
+    # No table: `start_call/1` refuses the call.
+    ArgumentError -> nil
   end
 
   # Never below 0. A counter that was pruned or cleared is not made again:
@@ -340,16 +352,22 @@ defmodule Platform.Hosting.AgentGuard do
     ArgumentError -> :ok
   end
 
+  # Spend is recorded after a call, so there is nothing to refuse here any more. A
+  # table that is gone took the whole window with it.
   defp lookup(key) do
-    if table?() do
-      case :ets.lookup(@table, key) do
-        [{_, value}] -> value
-        [] -> nil
-      end
+    case :ets.lookup(@table, key) do
+      [{_, value}] -> value
+      [] -> nil
     end
+  rescue
+    ArgumentError -> nil
   end
 
-  defp insert(tuple), do: if(table?(), do: :ets.insert(@table, tuple), else: false)
+  defp insert(tuple) do
+    :ets.insert(@table, tuple)
+  rescue
+    ArgumentError -> false
+  end
 
   defp table?, do: :ets.whereis(@table) != :undefined
 

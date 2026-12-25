@@ -5,6 +5,11 @@ defmodule Platform.Application do
 
   use Application
 
+  import Platform.BackgroundSweep, only: [until_done: 2]
+
+  alias Platform.Chat.DefaultSpace
+  alias Platform.Meetings.{CohostProfiles, SenderSeed}
+
   @impl true
   def start(_type, _args) do
     # Recent-log tail for the admin_logs tool (task 01a17b10 stage 3).
@@ -15,6 +20,15 @@ defmodule Platform.Application do
     # The terminal relay's refusal-audit window (task 01a17b17). An ETS table
     # owned by this start process; no DB.
     Platform.Terminal.init_refusals()
+
+    # Which background workers had to rest (task 01a2aa81). Owned by this start
+    # process too, so that it outlives their keepers; no DB.
+    Platform.BackgroundWorkers.init_rests()
+
+    # How the app stops when its container is told to (task 01a2abf5). Its table is
+    # owned by this process as well.
+    Platform.AppStop.init()
+    if Application.get_env(:platform, :drain_on_sigterm, false), do: Platform.AppStop.trap()
 
     # Task 01a08b49 stage 1 — FIRST, ahead of the seven handlers below.
     # `:telemetry` detaches a handler that raises OR exits, VM-wide and for
@@ -63,7 +77,9 @@ defmodule Platform.Application do
     # receiver. See Platform.Role.Relay.
     if role == :web, do: Platform.Role.Relay.attach()
 
-    children = children(role, &boot_flag/3)
+    # Last, so that `children/2` stays a flat list in its order: each background
+    # worker gets a keeper in its place (task 01a2aa81). See Platform.BackgroundWorkers.
+    children = role |> children(&boot_flag/3) |> Platform.BackgroundWorkers.keep()
 
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options
@@ -221,6 +237,9 @@ defmodule Platform.Application do
          # 0059). Pure ETS owner; must exist before the Endpoint takes a
          # grant POST.
          Platform.SupportAccess.JunkLimit,
+         # The one answer to "is the database back?" for the pages that wait for it
+         # (task 01a2aa81 stage 4). Asks only when a page does.
+         Platform.DatabaseAway.Check,
          # Dedicated HTTP/2 pool for APNs (task 01a10882 stage 2). Apple
          # requires HTTP/2 and multiplexes every push for one provider
          # over a connection, so the pool is its own and HTTP/2 only.
@@ -549,11 +568,13 @@ defmodule Platform.Application do
   # normal exit does not. Appended, so it runs after `Platform.Repo`.
   #
   # This seeds; it never un-seeds. See `Platform.Meetings.SenderSeed`.
+  # It waits while the database is away (`BackgroundSweep.until_done/2`, task
+  # 01a2aa81), and its keeper catches a real fault.
   defp maybe_add_meetings_sender_seed(children, flag) do
     if flag.(:platform, :meetings_enabled, false) do
       children ++
         [
-          Supervisor.child_spec({Task, fn -> Platform.Meetings.SenderSeed.ensure!() end},
+          Supervisor.child_spec({Task, fn -> until_done(SenderSeed, &SenderSeed.ensure!/0) end},
             id: :meetings_sender_seed,
             restart: :transient
           )
@@ -655,14 +676,14 @@ defmodule Platform.Application do
   # A fresh install's "#general" (task 01a10322 stage 6): a release booted on
   # an empty database had zero spaces. Same shape as the seeds above: a
   # one-shot `Task`, `restart: :transient`, entry point `run_at_boot/0`, which
-  # never raises. It creates the channel only when the install has none.
+  # raises only when the database is away, and that is waited for. It creates the channel only when the install has none.
   # Disabled in config/test.exs; tests call `DefaultSpace.ensure/0`.
   defp maybe_add_default_space_seed(children, flag) do
     if flag.(:platform, :start_default_space_seed, true) do
       children ++
         [
           Supervisor.child_spec(
-            {Task, fn -> Platform.Chat.DefaultSpace.run_at_boot() end},
+            {Task, fn -> until_done(DefaultSpace, &DefaultSpace.run_at_boot/0) end},
             id: :default_space_seed,
             restart: :transient
           )
@@ -715,7 +736,8 @@ defmodule Platform.Application do
 
   # The meeting cohost profile import (task 01a22de1 stage 2). Same shape as
   # the seeds above: a one-shot `Task`, appended so it runs after
-  # `Platform.Repo`, `restart: :transient`. `import_from_env/0` never raises
+  # `Platform.Repo`, `restart: :transient`. `import_from_env/0` raises only when
+  # the database is away, and that is waited for,
   # and is a no-op unless `COHOST_PROFILE_IMPORT_PATH` is set and no profile
   # exists yet. Disabled in config/test.exs; tests call it directly.
   defp maybe_add_cohost_profile_import(children, flag) do
@@ -723,7 +745,7 @@ defmodule Platform.Application do
       children ++
         [
           Supervisor.child_spec(
-            {Task, fn -> Platform.Meetings.CohostProfiles.import_from_env() end},
+            {Task, fn -> until_done(CohostProfiles, &CohostProfiles.import_from_env/0) end},
             id: :cohost_profile_import,
             restart: :transient
           )
@@ -1268,6 +1290,15 @@ defmodule Platform.Application do
         List.insert_at(others, insert_at, watcher)
     end
   end
+
+  @impl true
+  def prep_stop(state) do
+    Platform.AppStop.stopping()
+    state
+  end
+
+  @impl true
+  def stop(_state), do: Platform.AppStop.stopped()
 
   @impl true
   def config_change(changed, _new, removed) do

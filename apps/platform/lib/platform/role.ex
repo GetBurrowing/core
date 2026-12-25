@@ -220,6 +220,8 @@ defmodule Platform.Role do
     # Grant-request junk counters (task 01a1b362): read by the grant
     # endpoint's gate, so it serves requests.
     Platform.SupportAccess.JunkLimit,
+    # Answers `GET /ready` on this node; asks the database only when a page does.
+    Platform.DatabaseAway.Check,
     Platform.Push.APNsFinch,
     Platform.Chat.ContextSummaryCache,
     Platform.Chat.ReplyFailure.Dedupe,

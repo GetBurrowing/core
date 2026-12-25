@@ -18,6 +18,7 @@ defmodule Platform.Updates.HoldWatcher do
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Updates
   alias Platform.Updates.HoldNotices
   alias Platform.Updates.Holds
@@ -69,7 +70,7 @@ defmodule Platform.Updates.HoldWatcher do
   def handle_info(:sweep, state) do
     # A failed sweep (a database blip) must not stop the next one.
     try do
-      sweep()
+      BackgroundSweep.turn(__MODULE__, &sweep/0)
     rescue
       error ->
         Logger.error("[Updates.HoldWatcher] sweep raised error=#{inspect(error.__struct__)}")

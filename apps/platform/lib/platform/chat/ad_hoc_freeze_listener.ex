@@ -31,12 +31,16 @@ defmodule Platform.Chat.AdHocFreezeListener do
   agent runtime signals will live. This listener ignores anything that
   isn't a literal `{:agent_first_state_op, _, _}` tuple — planning-time
   reads (e.g. `{:agent_read_op, ...}`) MUST NOT trigger a freeze.
+
+  A signal that arrives while the database is away is lost, with one line that
+  names the agent; the listener stays.
   """
 
   use GenServer
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Chat.FreezePolicy
 
   @topic "chat:agent_runtime"
@@ -60,7 +64,10 @@ defmodule Platform.Chat.AdHocFreezeListener do
         state
       )
       when is_binary(agent_participant_id) and is_binary(space_id) do
-    handle_first_state_op(agent_participant_id, space_id)
+    BackgroundSweep.turn(__MODULE__, "agent #{agent_participant_id} not handled", fn ->
+      handle_first_state_op(agent_participant_id, space_id)
+    end)
+
     {:noreply, state}
   end
 

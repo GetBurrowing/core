@@ -27,7 +27,13 @@ defmodule PlatformWeb.HealthControllerTest do
     assert conn.status == 200
     assert [content_type | _] = get_resp_header(conn, "content-type")
     assert content_type =~ "application/json"
-    conn.resp_body |> Jason.decode!() |> without_meetings()
+    conn.resp_body |> Jason.decode!() |> without_workers() |> without_meetings()
+  end
+
+  # Every body carries the count of resting workers too (task 01a2aa81).
+  defp without_workers(body) do
+    assert is_integer(body["workers_resting"])
+    Map.delete(body, "workers_resting")
   end
 
   defp without_meetings(body) do
@@ -45,6 +51,86 @@ defmodule PlatformWeb.HealthControllerTest do
     body_b = health(conn)
     assert body_b == %{"status" => "ok", "commit" => @sha_b}
     refute body_a == body_b
+  end
+
+  describe "workers_resting (task 01a2aa81)" do
+    alias Platform.BackgroundWorkers
+
+    setup do
+      BackgroundWorkers.forget_rests()
+      on_exit(&BackgroundWorkers.forget_rests/0)
+    end
+
+    # Mutants: names in the answer, only there when a worker rests -> red.
+    test "is the number and nothing else, and the answer stays 200 and ok", %{conn: conn} do
+      assert get(conn, "/health") |> json_response(200) |> Map.fetch!("workers_resting") == 0
+
+      BackgroundWorkers.note_rest(Platform.Mail.Outbox)
+      BackgroundWorkers.note_rest(:meetings_sender_seed)
+      conn = get(conn, "/health")
+      assert %{"status" => "ok", "workers_resting" => 2} = json_response(conn, 200)
+      refute conn.resp_body =~ "Outbox"
+      refute conn.resp_body =~ "seed"
+    end
+
+    # Mutant: a failed read ends the whole answer, or reads as 0 -> red.
+    test "says unavailable when it can't be read, and the rest stays whole", %{conn: conn} do
+      Application.put_env(:platform, :build_commit, @sha_a)
+
+      Application.put_env(:platform, :health_workers_resting_reader, fn ->
+        raise RuntimeError, "secret-detail-never-logged"
+      end)
+
+      on_exit(fn -> Application.delete_env(:platform, :health_workers_resting_reader) end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          body = conn |> get("/health") |> json_response(200)
+          assert %{"status" => "ok", "workers_resting" => "unavailable"} = body
+          assert %{"commit" => @sha_a, "meetings" => %{"status" => _}} = body
+        end)
+
+      assert log =~ "resting workers read failed: RuntimeError"
+      refute log =~ "secret-detail-never-logged"
+    end
+  end
+
+  # Task 01a2aa81 stage 2. One word, for an operator who otherwise sees an install
+  # that was given a token and uses no gateway.
+  test "says that the stored gateway route can't be read, on a linked install", %{conn: conn} do
+    alias Platform.Hosting.GatewayRoute
+    GatewayRoute.reset_cache()
+
+    on_exit(fn ->
+      Application.delete_env(:platform, :burrow_cloud_link)
+      GatewayRoute.reset_cache()
+    end)
+
+    link = %{agent_credits: true, gateway: %{base_url: "https://g.test", token: "bgw_health"}}
+    {:ok, {:stored, _}} = GatewayRoute.apply_link(link)
+    corrupt = "UPDATE vault_credentials SET encrypted_data = '\\x00ff' WHERE slug = $1"
+
+    refute Map.has_key?(health(conn), "gateway_route")
+    Platform.Repo.query!(corrupt, ["hosting.gateway_route"])
+    GatewayRoute.reset_cache()
+    refute Map.has_key?(health(conn), "gateway_route")
+
+    Application.put_env(:platform, :burrow_cloud_link, url: "https://c.test", token: "t")
+    body = health(conn)
+    assert body["gateway_route"] == "unreadable"
+    assert body["status"] == "ok"
+    refute inspect(body) =~ "bgw_health"
+
+    # A database that is away is something else, and so is no row.
+    GatewayRoute.reset_cache()
+    Platform.DatabaseFaults.with_fault!(:refused, fn -> refute GatewayRoute.unreadable?() end)
+
+    Platform.Repo.query!("DELETE FROM vault_credentials WHERE slug = $1", [
+      "hosting.gateway_route"
+    ])
+
+    GatewayRoute.reset_cache()
+    refute Map.has_key?(health(conn), "gateway_route")
   end
 
   test "falls back to unknown when no commit is injected and no build file exists", %{conn: conn} do
@@ -124,7 +210,7 @@ defmodule PlatformWeb.HealthControllerTest do
       conn = if auth, do: put_req_header(conn, "authorization", auth), else: conn
       conn = get(conn, "/health?deep=memory")
       assert conn.status == 200
-      conn.resp_body |> Jason.decode!() |> without_meetings()
+      conn.resp_body |> Jason.decode!() |> without_workers() |> without_meetings()
     end
 
     @plain %{"status" => "ok", "commit" => @sha_a}

@@ -88,7 +88,7 @@ defmodule Platform.Meetings.MeetingNotifier do
   later broadcast on the topic arrives twice.
 
   What actually closes the window is the MapSet guard in
-  `maybe_subscribe_project/2`, not `Phoenix.PubSub`: it opens with
+  `subscribe_project/2`, not `Phoenix.PubSub`: it opens with
   `MapSet.member?(state.subscribed, project_id)` and returns state unchanged on
   a hit, and both dynamic clauses converge on it. Do not delete that check
   believing `Phoenix.PubSub` covers it. Do not pair an unsubscribe with the
@@ -116,6 +116,7 @@ defmodule Platform.Meetings.MeetingNotifier do
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Chat.Participant
   alias Platform.Meetings
   alias Platform.Meetings.CancellationMail
@@ -154,7 +155,7 @@ defmodule Platform.Meetings.MeetingNotifier do
     # every later broadcast on the topic arrives twice.
     #
     # What makes the ordering safe is the MapSet guard in
-    # `maybe_subscribe_project/2` below, not `Phoenix.PubSub`: it returns state
+    # `subscribe_project/2` below, not `Phoenix.PubSub`: it returns state
     # unchanged when `state.subscribed` already holds the project, and both
     # `{:project_created, _}` and `{:project_meetings_topic_added, _}` converge
     # on it. Do not delete that check believing PubSub covers it, and do not
@@ -163,19 +164,28 @@ defmodule Platform.Meetings.MeetingNotifier do
     :ok = Tasks.subscribe_to_projects_lifecycle()
     :ok = Meetings.subscribe_to_project_meetings_meta()
 
-    subscribed =
-      Tasks.list_projects_unscoped()
-      |> Enum.reduce(MapSet.new(), fn project, acc ->
-        :ok = Meetings.subscribe_to_project_meetings(project.id)
-        MapSet.put(acc, project.id)
-      end)
+    {:ok, subscribe_projects(%{subscribed: MapSet.new()})}
+  end
 
-    Logger.info(
-      "[MeetingNotifier] started — subscribed to " <>
-        "#{MapSet.size(subscribed)} project meeting topic(s) + lifecycle + meta"
-    )
+  # With the database away the process starts all the same and asks for the list
+  # again; `subscribe_project/2` skips the projects a meta-topic brought
+  # in the meantime.
+  defp subscribe_projects(state) do
+    case BackgroundSweep.turn(__MODULE__, "no projects yet", &Tasks.list_projects_unscoped/0) do
+      {:ok, projects} ->
+        state = Enum.reduce(projects, state, &subscribe_project(&2, &1.id))
 
-    {:ok, %{subscribed: subscribed}}
+        Logger.info(
+          "[MeetingNotifier] started — subscribed to " <>
+            "#{MapSet.size(state.subscribed)} project meeting topic(s) + lifecycle + meta"
+        )
+
+        state
+
+      :database_away ->
+        Process.send_after(self(), :subscribe_projects, BackgroundSweep.again_ms())
+        state
+    end
   end
 
   @impl GenServer
@@ -183,8 +193,19 @@ defmodule Platform.Meetings.MeetingNotifier do
     {:reply, state.subscribed, state}
   end
 
+  # A process that ended here would be started again at once, end again, and take
+  # the supervisor with it. The event is lost either way.
   @impl GenServer
-  def handle_info({:meeting_started, %Meeting{} = meeting}, state) do
+  def handle_info(message, state) do
+    case BackgroundSweep.turn(__MODULE__, "#{event_name(message)} not handled", fn ->
+           handle_event(message, state)
+         end) do
+      {:ok, reply} -> reply
+      :database_away -> {:noreply, state}
+    end
+  end
+
+  defp handle_event({:meeting_started, %Meeting{} = meeting}, state) do
     # Compare-and-swap the per-meeting idempotency stamp BEFORE any
     # downstream work. If a concurrent caller already won the race (e.g.
     # the :auto_join path firing for two clients within ms), we silently
@@ -214,7 +235,7 @@ defmodule Platform.Meetings.MeetingNotifier do
   # two answers drift apart. Same CAS-before-any-work shape as
   # `:meeting_started`, against the separate `cancellation_notified_at`
   # stamp, so a re-broadcast cannot notify twice.
-  def handle_info({:meeting_cancelled, %Meeting{} = meeting}, state) do
+  defp handle_event({:meeting_cancelled, %Meeting{} = meeting}, state) do
     case Meetings.mark_cancellation_notified(meeting) do
       {:ok, claimed} ->
         fan_out(claimed, :cancelled)
@@ -235,7 +256,7 @@ defmodule Platform.Meetings.MeetingNotifier do
   # calendar gets an `Updated:` email carrying the bumped SEQUENCE.
   # `Meetings.reschedule_meeting/3` broadcasts once per committed move, so
   # there is no claim to take; a raise must not take the notifier down.
-  def handle_info({:meeting_rescheduled, %Meeting{} = meeting}, state) do
+  defp handle_event({:meeting_rescheduled, %Meeting{} = meeting}, state) do
     send_updates(meeting)
     {:noreply, state}
   end
@@ -245,7 +266,7 @@ defmodule Platform.Meetings.MeetingNotifier do
   # invitee added by the same edit (who gets their own invitation through
   # `InviteDelivery`) is never in `update_invite_ids`. Broadcast once per
   # committed edit, like a reschedule, so there is no claim to take.
-  def handle_info({:meeting_updated, %Meeting{} = meeting, %{} = info}, state) do
+  defp handle_event({:meeting_updated, %Meeting{} = meeting, %{} = info}, state) do
     update_ids = Map.get(info, :update_invite_ids, [])
     cancelled_ids = Map.get(info, :cancelled_invite_ids, [])
 
@@ -263,23 +284,34 @@ defmodule Platform.Meetings.MeetingNotifier do
   # Cover projects created post-boot: subscribe immediately so the
   # first meeting in that project routes a `{:meeting_started, _}`
   # back here.
-  def handle_info({:project_created, %{id: project_id}}, state) do
+  defp handle_event({:project_created, %{id: project_id}}, state) do
     {:noreply, maybe_subscribe_project(state, project_id)}
   end
 
   # Legacy meta-topic from `Meetings.create_meeting/1` — fires when a
   # project's first meeting is created. Belt-and-suspenders with
-  # `:project_created`: both routes converge on `maybe_subscribe_project/2`.
-  def handle_info({:project_meetings_topic_added, project_id}, state) do
+  # `:project_created`: both routes converge on `subscribe_project/2`.
+  defp handle_event({:project_meetings_topic_added, project_id}, state) do
     {:noreply, maybe_subscribe_project(state, project_id)}
   end
 
+  defp handle_event(:subscribe_projects, state), do: {:noreply, subscribe_projects(state)}
+
   # We share project lifecycle topics with other consumers — ignore
   # everything we don't care about (e.g. :meeting_created, :meeting_ended).
-  def handle_info(other, state) do
+  defp handle_event(other, state) do
     Logger.debug("[MeetingNotifier] ignoring #{inspect(other)}")
     {:noreply, state}
   end
+
+  defp event_name(message) when is_tuple(message) and tuple_size(message) >= 2 do
+    case elem(message, 1) do
+      %{id: id} -> "#{inspect(elem(message, 0))} #{id}"
+      _ -> inspect(elem(message, 0))
+    end
+  end
+
+  defp event_name(_message), do: "message"
 
   # ── Internal ──────────────────────────────────────────────────────────────
 
@@ -597,13 +629,19 @@ defmodule Platform.Meetings.MeetingNotifier do
   end
 
   defp maybe_subscribe_project(state, project_id) do
+    subscribed = subscribe_project(state, project_id)
+
+    if subscribed != state,
+      do: Logger.info("[MeetingNotifier] dynamically subscribed to project=#{project_id}")
+
+    subscribed
+  end
+
+  defp subscribe_project(state, project_id) do
     if MapSet.member?(state.subscribed, project_id) do
       state
     else
       :ok = Meetings.subscribe_to_project_meetings(project_id)
-
-      Logger.info("[MeetingNotifier] dynamically subscribed to project=#{project_id}")
-
       %{state | subscribed: MapSet.put(state.subscribed, project_id)}
     end
   end

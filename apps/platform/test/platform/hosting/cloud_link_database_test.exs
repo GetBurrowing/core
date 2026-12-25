@@ -219,7 +219,7 @@ defmodule Platform.Hosting.CloudLinkDatabaseTest do
           assert Process.whereis(:link_db_test) == pid
         end)
 
-      assert log =~ "cloud_link rollup_failed"
+      assert log =~ "cloud_link rollup_database_away"
       refute log =~ "brl_db-test"
     end
 

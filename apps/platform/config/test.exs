@@ -347,6 +347,10 @@ config :platform, :start_meeting_intent_classifier, false
 # `start_link/1`.
 config :platform, :intent_classifier_debounce_ms, 0
 
+# The tests take the database away on purpose; an alarm of another test must not
+# take that for an outage (task 01a2aa81 stage 2).
+config :platform, :note_database_away, false
+
 # IntentDispatcher (task 019f2452 stage 4): tests start their own
 # per-case instance for DataCase sandbox ownership. The
 # `sweep_stalled/0` callback is safe to call even without a running

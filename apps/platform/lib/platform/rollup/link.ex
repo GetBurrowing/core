@@ -36,9 +36,10 @@ defmodule Platform.Rollup.Link do
   goes back to `null` (an unlinked record is answered for 30 days, then
   `null`), the row is rewritten to the empty state and `state/0` is `:none`.
 
-  A failed read (the database unreachable, whether the pool raises or exits
-  the caller) answers the empty state and caches nothing, so the next read
-  retries.
+  Reading the row has three answers: what is stored, nothing stored, couldn't be
+  read. After the last one readers get the empty state, uncached, so the next
+  read retries, and `apply_link/1` changes nothing: made to an empty state, the
+  change would replace the token that is stored.
 
   ## The licence
 
@@ -53,6 +54,7 @@ defmodule Platform.Rollup.Link do
 
   require Logger
 
+  alias Platform.DatabaseAway
   alias Platform.Vault
 
   @vault_key "hosting.rollup_link"
@@ -75,8 +77,27 @@ defmodule Platform.Rollup.Link do
   as `"token_held"` and `"token_fingerprint"`. Never calls Burrow Cloud.
   """
   @spec state() :: state()
-  def state do
-    case load_cached() do
+  def state, do: public_state(load_cached())
+
+  @doc """
+  As `state/0`, for a background worker: a database that is away
+  (`Platform.DatabaseAway`) is raised, not answered with `:none`.
+  """
+  @spec state!() :: state()
+  def state! do
+    case cached() || read() do
+      {:ok, held} -> held |> cache() |> public_state()
+      {:error, why} -> why |> log_failed() |> public_state()
+      held -> public_state(held)
+    end
+  end
+
+  @doc "As `role/0`, raising like `state!/0`."
+  @spec role!() :: :none | :child | :parent
+  def role!, do: role_of(state!())
+
+  defp public_state(held) do
+    case held do
       %{"role" => "child", "answer" => %{} = answer} = held ->
         {:child, public(answer, held)}
 
@@ -90,12 +111,10 @@ defmodule Platform.Rollup.Link do
 
   @doc "The role alone: `:none`, `:child` or `:parent`."
   @spec role() :: :none | :child | :parent
-  def role do
-    case state() do
-      {role, _} -> role
-      :none -> :none
-    end
-  end
+  def role, do: role_of(state())
+
+  defp role_of({role, _answer}), do: role
+  defp role_of(:none), do: :none
 
   @doc "Is this install rollup headquarters? (The Locations rail item's switch.)"
   @spec parent?() :: boolean()
@@ -143,11 +162,13 @@ defmodule Platform.Rollup.Link do
     * `{:ok, {role, fingerprint | nil}}` - a child or parent answer was
       applied; `fingerprint` is the sha256 prefix of a token received IN
       THIS ANSWER (the caller acks it), else nil;
-    * `{:error, :malformed | :persist_failed}`.
+    * `{:error, reason}` - nothing was changed: `:malformed`, `:persist_failed`,
+      `:database_away`, or `:unreadable` (the stored row couldn't be read or
+      decrypted).
   """
   @spec apply_link(map()) ::
           {:ok, :none | :cleared | {:child | :parent, String.t() | nil}}
-          | {:error, :malformed | :persist_failed}
+          | {:error, :malformed | :persist_failed | :database_away | :unreadable}
   def apply_link(link) when is_map(link) do
     case value(link, :rollup) do
       nil -> clear()
@@ -246,42 +267,61 @@ defmodule Platform.Rollup.Link do
 
   # ── State ───────────────────────────────────────────────────────────────
 
-  defp load_cached do
+  defp load_cached, do: cached() || load()
+
+  defp cached do
     now = System.monotonic_time(:millisecond)
 
     case :persistent_term.get(@cache_key, :unset) do
       {loaded_at, state} when now - loaded_at < @cache_ttl_ms -> state
-      _ -> load()
+      _ -> nil
     end
   end
 
+  # For those who only read: a row that couldn't be read answers like none, and
+  # is never cached. A raise and an exit are the same failure arriving by two
+  # channels: the pool can also EXIT the caller (e.g. a checkout redirected to an
+  # ownership proxy that has already stopped), and a render of the rail must not
+  # crash on either.
   defp load do
-    state =
-      case Vault.get(@vault_key) do
-        {:ok, json} ->
-          case Jason.decode(json) do
-            {:ok, %{} = decoded} -> Map.merge(@empty, Map.take(decoded, Map.keys(@empty)))
-            _ -> @empty
-          end
-
-        {:error, _} ->
-          @empty
-      end
-
-    cache(state)
+    case read() do
+      {:ok, state} -> cache(state)
+      {:error, why} -> log_failed(why)
+    end
   rescue
-    # The database is unreachable: answer from nothing held, cache nothing,
-    # so the next read retries. A raise and an exit are the same failure
-    # arriving by two channels: the pool can also EXIT the caller (e.g. a
-    # checkout redirected to an ownership proxy that has already stopped),
-    # and a render of the rail must not crash on either.
-    error ->
-      Logger.warning("[rollup] link load_failed #{inspect(error.__struct__)}")
-      @empty
+    error -> log_failed(inspect(error.__struct__))
   catch
-    :exit, reason ->
-      Logger.warning("[rollup] link load_failed exit #{inspect(exit_tag(reason))}")
-      @empty
+    :exit, reason -> log_failed("exit #{inspect(exit_tag(reason))}")
+  end
+
+  # Never carries a value.
+  defp log_failed(why) do
+    Logger.warning("[rollup] link load_failed #{why}")
+    @empty
+  end
+
+  # The vault row: `{:ok, state}`, `@empty` when nothing is stored, or
+  # `{:error, why}` for a value that couldn't be decrypted or decoded. A database
+  # that is away is raised.
+  defp read do
+    case Vault.get(@vault_key) do
+      {:ok, json} ->
+        case Jason.decode(json) do
+          {:ok, %{} = held} -> {:ok, Map.merge(@empty, Map.take(held, Map.keys(@empty)))}
+          _ -> {:error, "not_json"}
+        end
+
+      {:error, :not_found} ->
+        {:ok, @empty}
+
+      {:error, code} ->
+        {:error, Atom.to_string(code)}
+    end
+  rescue
+    error ->
+      if DatabaseAway.away?(:error, error),
+        do: reraise(error, __STACKTRACE__),
+        else: {:error, inspect(error.__struct__)}
   end
 
   # Only the reason's leading atom is logged: the full exit term carries the
@@ -290,26 +330,37 @@ defmodule Platform.Rollup.Link do
   defp exit_tag({reason, _detail}) when is_atom(reason), do: reason
   defp exit_tag(_reason), do: :other
 
+  # Writes start from the vault row, never from a cache another node may have
+  # moved past, and never from a row that couldn't be read.
   defp update(fun) do
     :global.trans(@lock, fn ->
-      _ = reset_cache()
-      current = load()
-      {next, result} = fun.(current)
-
-      if next == current do
-        {:ok, result}
-      else
-        case Vault.put_inline(@vault_key, Jason.encode!(next)) do
-          {:ok, _} ->
-            _ = cache(next)
-            {:ok, result}
-
-          {:error, _changeset} ->
-            Logger.warning("[rollup] link persist_failed")
-            {:error, :persist_failed}
-        end
+      case read() do
+        {:ok, current} -> store(current, fun.(current))
+        {:error, _why} -> {:error, :unreadable}
       end
     end)
+  catch
+    kind, reason ->
+      if DatabaseAway.away?(kind, reason),
+        do: {:error, :database_away},
+        else: :erlang.raise(kind, reason, __STACKTRACE__)
+  end
+
+  defp store(current, {current, result}) do
+    _ = cache(current)
+    {:ok, result}
+  end
+
+  defp store(_current, {next, result}) do
+    case Vault.put_inline(@vault_key, Jason.encode!(next)) do
+      {:ok, _} ->
+        _ = cache(next)
+        {:ok, result}
+
+      {:error, _changeset} ->
+        Logger.warning("[rollup] link persist_failed")
+        {:error, :persist_failed}
+    end
   end
 
   defp cache(state) do

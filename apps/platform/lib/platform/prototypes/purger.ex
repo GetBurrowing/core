@@ -34,6 +34,7 @@ defmodule Platform.Prototypes.Purger do
 
   import Ecto.Query, only: [from: 2, dynamic: 2]
 
+  alias Platform.BackgroundSweep
   alias Platform.Prototypes.Prototype
   alias Platform.Prototypes.Settings
   alias Platform.Prototypes.Storage
@@ -71,18 +72,19 @@ defmodule Platform.Prototypes.Purger do
 
   @impl true
   def init(_opts) do
-    schedule_next_tick()
+    schedule_next_tick(BackgroundSweep.first_delay(@tick_interval_ms))
     {:ok, %{}}
   end
 
   @impl true
   def handle_info(:tick, state) do
-    {:ok, _} = sweep()
+    BackgroundSweep.turn(__MODULE__, &sweep/0)
     schedule_next_tick()
     {:noreply, state}
   end
 
-  defp schedule_next_tick, do: Process.send_after(self(), :tick, @tick_interval_ms)
+  defp schedule_next_tick(delay \\ @tick_interval_ms),
+    do: Process.send_after(self(), :tick, delay)
 
   defp candidates(cutoff) do
     Repo.all(
@@ -146,6 +148,8 @@ defmodule Platform.Prototypes.Purger do
     end
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+
       Logger.error(
         "[prototype_purger] removing version #{version.id} crashed, skipped: " <>
           Exception.format(:error, error, __STACKTRACE__)

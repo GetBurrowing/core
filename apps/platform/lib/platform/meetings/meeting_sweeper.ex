@@ -6,6 +6,7 @@ defmodule Platform.Meetings.MeetingSweeper do
   (task 01a2391c stage 2).
   """
   use GenServer
+  alias Platform.BackgroundSweep
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   @impl true
   def init(_opts) do
@@ -15,10 +16,17 @@ defmodule Platform.Meetings.MeetingSweeper do
 
   @impl true
   def handle_info(:tick, state) do
+    BackgroundSweep.turn(__MODULE__, &sweep/0)
+    Process.send_after(self(), :tick, 30_000)
+    {:noreply, state}
+  end
+
+  defp sweep do
     try do
       Platform.Meetings.Completion.sweep()
     rescue
       error ->
+        BackgroundSweep.pass_on_away(error, __STACKTRACE__)
         require Logger
         Logger.warning("Meeting completion retry failed: #{Exception.message(error)}")
     end
@@ -30,11 +38,9 @@ defmodule Platform.Meetings.MeetingSweeper do
       Platform.Meetings.end_stale_dm_calls()
     rescue
       error ->
+        BackgroundSweep.pass_on_away(error, __STACKTRACE__)
         require Logger
         Logger.warning("Ending stale DM calls failed: #{Exception.message(error)}")
     end
-
-    Process.send_after(self(), :tick, 30_000)
-    {:noreply, state}
   end
 end

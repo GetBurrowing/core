@@ -143,6 +143,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   @max_body 32 * 1024 * 1024
   @max_tap 1024 * 1024
+  @restarting "Burrow is restarting. Try again in a moment."
   @timeout_ms 600_000
   @anthropic_version "2023-06-01"
 
@@ -229,11 +230,13 @@ defmodule PlatformWeb.AgentLlmRelayController do
   end
 
   defp relay_for(conn, agent, path, kind) do
-    with :ok <- not_paused(agent),
+    with :ok <- not_stopping(),
+         :ok <- not_paused(agent),
          :ok <- available(),
          {:ok, call} <- admit(agent) do
       relay_admitted(conn, agent, call, path, kind)
     else
+      :stopping -> conn |> restarting() |> anthropic_error(503, "api_error", @restarting)
       {:waiting, code} -> refuse_waiting(conn, agent, code, :anthropic)
       {:refuse, code} -> refuse(conn, agent, code)
     end
@@ -268,11 +271,15 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # and the stateless body rules, before ANY gateway call.
   defp responses_for(conn, agent) do
     with :ok <- codex(agent),
+         :ok <- not_stopping(),
          :ok <- not_paused(agent),
          :ok <- available(),
          {:ok, call} <- admit(agent) do
       responses_admitted(conn, agent, call)
     else
+      :stopping ->
+        conn |> restarting() |> openai_error(503, "server_error", "restarting", @restarting)
+
       {:waiting, code} ->
         refuse_waiting(conn, agent, code, :openai)
 
@@ -368,6 +375,15 @@ defmodule PlatformWeb.AgentLlmRelayController do
         {:error, :invalid_json}
     end
   end
+
+  # Core was told to stop and waits for the calls that run (`Platform.AppStop`, task
+  # 01a2abf5). A new one would be cut in the middle of its answer, and billed for the
+  # half. Measured with Claude Code 2.1.354 and Codex 0.162.0: both ask again after the
+  # pause, with the very same request, go on asking while core is gone, and nobody
+  # sees an error. So no person is told anything here either.
+  defp not_stopping, do: if(Platform.AppStop.draining?(), do: :stopping, else: :ok)
+
+  defp restarting(conn), do: put_resp_header(conn, "retry-after", "5")
 
   defp not_paused(agent) do
     if AgentGuard.paused?(agent), do: {:refuse, :agent_paused}, else: :ok
@@ -520,6 +536,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # ── Forward and stream ────────────────────────────────────────────────
 
   defp forward(conn, agent, call, kind, url, token, body) do
+    Platform.AppStop.needs_no_database()
     headers = forward_headers(conn, kind, token, agent)
 
     initial = %{

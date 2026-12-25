@@ -10,7 +10,22 @@ defmodule Platform.Plugins.Jobs.Supervisor do
   use Supervisor
 
   @doc false
-  def start_link(opts \\ []), do: Supervisor.start_link(__MODULE__, opts, name: __MODULE__)
+  def start_link(opts \\ []) do
+    # The children of one that was killed outlive it with their names, for as long as a
+    # running job takes to stop (at most 5 s), and every start until then would fail.
+    for name <- [Platform.Plugins.Jobs.TaskSupervisor, Platform.Plugins.Jobs.Ticker],
+        old = Process.whereis(name) do
+      ref = Process.monitor(old)
+
+      receive do
+        {:DOWN, ^ref, _, _, _} -> :ok
+      after
+        10_000 -> Process.demonitor(ref, [:flush])
+      end
+    end
+
+    Supervisor.start_link(__MODULE__, opts, name: __MODULE__)
+  end
 
   @impl true
   def init(_opts) do

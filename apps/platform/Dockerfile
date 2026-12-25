@@ -226,4 +226,8 @@ COPY deployment/installer/updater/bootstrap.sh /app/updater/bootstrap.sh
 
 EXPOSE 4000
 
-CMD ["/bin/sh", "-c", "/app/bin/platform eval 'Platform.Release.migrate()' && /app/bin/platform start"]
+# `exec`: the app takes the shell's place, so that the signal to stop reaches it and it
+# ends by itself (Platform.AppStop). A shell would keep the signal. During the migration
+# there is still the shell: a stop then ends in the kill after the grace period, and the
+# next start runs the open migration again.
+CMD ["/bin/sh", "-c", "/app/bin/platform eval 'Platform.Release.migrate()' && exec /app/bin/platform start"]
