@@ -399,6 +399,9 @@ defmodule Platform.Plugins.Skill do
     shows `This canvas isn't available.`; a failed load shows `Couldn't load
     this canvas.` with `Try again`.
 
+    Show at most 50 canvases at once on a page, and more only when the viewer
+    opens them.
+
     - `socket` (required): your page's `@socket`.
     - `id` (required): unique on your page.
     - `canvas_id` (required): the canvas to show.
