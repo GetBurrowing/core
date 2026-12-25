@@ -245,7 +245,10 @@ defmodule Platform.Chat.CatchUp do
         ~s(author="#{attribute(m.author_display_name)}" sent="#{clock(m.inserted_at)}">\n) <>
         cut(m.content, @open_chars) <> attached <> "\n</message>"
 
-    [message | Enum.map(Enum.take(posts, -3), &"Your later post: #{cut(&1.content, @post_chars)}")]
+    [
+      message
+      | Enum.map(Enum.take(posts, -3), &"Your later post: #{cut(&1.content, @post_chars)}")
+    ]
     |> Enum.join("\n")
   end
 
@@ -263,7 +266,13 @@ defmodule Platform.Chat.CatchUp do
         if need <= room, do: {:cont, {[entry | taken], room - need}}, else: {:halt, {taken, room}}
       end)
 
-    out = Map.update(out, kind, length(entries) - length(taken), &(&1 + length(entries) - length(taken)))
+    out =
+      Map.update(
+        out,
+        kind,
+        length(entries) - length(taken),
+        &(&1 + length(entries) - length(taken))
+      )
 
     if taken == [] do
       {parts, left, out}
@@ -276,8 +285,11 @@ defmodule Platform.Chat.CatchUp do
   defp finish({parts, _left, out}, waiting, since, knows?) do
     left_out =
       case for {kind, n} <- out, n > 0, do: "#{n} #{label(kind)}" do
-        [] -> nil
-        some -> "Left out here for length: #{Enum.join(some, ", ")}. Read them with space_get_messages."
+        [] ->
+          nil
+
+        some ->
+          "Left out here for length: #{Enum.join(some, ", ")}. Read them with space_get_messages."
       end
 
     none =
@@ -294,7 +306,12 @@ defmodule Platform.Chat.CatchUp do
       )
     ]
 
-    IO.iodata_to_binary([Enum.reverse(parts), "\n", last |> Enum.reject(&is_nil/1) |> Enum.join("\n"), "\n"])
+    IO.iodata_to_binary([
+      Enum.reverse(parts),
+      "\n",
+      last |> Enum.reject(&is_nil/1) |> Enum.join("\n"),
+      "\n"
+    ])
   end
 
   defp label(:open), do: "unanswered"

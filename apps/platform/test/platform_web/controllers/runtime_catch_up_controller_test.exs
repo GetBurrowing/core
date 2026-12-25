@@ -12,7 +12,8 @@ defmodule PlatformWeb.RuntimeCatchUpControllerTest do
     * list a message no model call has carried -> "a message that has not
       reached the model yet";
     * say that nothing is open without knowing -> "core started later";
-    * drop the seat check -> "a chat the agent was removed from".
+    * drop the seat check -> "a chat the agent was removed from";
+    * don't ask for the right to read -> "a chat closed to the agent's kind".
   """
   use PlatformWeb.ConnCase, async: false
 
@@ -33,6 +34,7 @@ defmodule PlatformWeb.RuntimeCatchUpControllerTest do
     Dedupe.reset()
     # Core has been up for longer than it keeps the records.
     Dedupe.note_started(ago(2 * Dedupe.waiting_ttl_ms()))
+    link_codex!()
     owner = user!("owner")
     {agent, token} = agent!(owner, "Ada")
     %{owner: owner, agent: agent, token: token}
@@ -48,7 +50,10 @@ defmodule PlatformWeb.RuntimeCatchUpControllerTest do
 
     agent
     |> Platform.Agents.NativeAgents.get_managed_runtime()
-    |> AgentRuntime.changeset(%{status: "active", auth_token_hash: AgentRuntime.hash_token(token)})
+    |> AgentRuntime.changeset(%{
+      status: "active",
+      auth_token_hash: AgentRuntime.hash_token(token)
+    })
     |> Repo.update!()
 
     {agent, token}
@@ -189,7 +194,8 @@ defmodule PlatformWeb.RuntimeCatchUpControllerTest do
     refute text =~ "Written a moment ago"
   end
 
-  test "a message in a thread names the thread, with the thread around it and not the chat", ctx do
+  test "a message in a thread names the thread, with the thread around it and not the chat",
+       ctx do
     space = space!()
     seat = seat!(space, ctx.agent)
     pat = person!(space, "Pat")
@@ -225,13 +231,24 @@ defmodule PlatformWeb.RuntimeCatchUpControllerTest do
     refute text =~ question.space_id
   end
 
+  test "a chat closed to the agent's kind: nothing of it comes back either", ctx do
+    {space, _seat, _pat, [question]} = chat!(ctx.agent, ["Before it was restricted"])
+    assert catch_up(ctx.token) =~ question.id
+
+    {:ok, _} = Platform.Access.Restrictions.restrict_space(space, ["admin"], ctx.owner.id)
+    text = catch_up(ctx.token)
+    refute text =~ question.id
+    refute text =~ "Before it was restricted"
+  end
+
   test "a deleted message is not brought back", ctx do
     {_space, _seat, _pat, [question]} = chat!(ctx.agent, ["Never mind"])
     {:ok, _} = Chat.delete_message(question)
     refute catch_up(ctx.token) =~ "Never mind"
   end
 
-  test "another agent's token gets nothing of this one's, and no token gets nothing at all", ctx do
+  test "another agent's token gets nothing of this one's, and no token gets nothing at all",
+       ctx do
     {_space, _seat, _pat, [question]} = chat!(ctx.agent, ["For Ada only"])
     {_other, other_token} = agent!(ctx.owner, "Bo")
     text = catch_up(other_token)
@@ -241,7 +258,8 @@ defmodule PlatformWeb.RuntimeCatchUpControllerTest do
     assert build_conn() |> get("/api/runtime/catch_up") |> response(401)
   end
 
-  test "core started later than the conversation: what it knows, and that it doesn't know the rest", ctx do
+  test "core started later than the conversation: what it knows, and that it doesn't know the rest",
+       ctx do
     chat!(ctx.agent, ["Before the restart"])
     # As a restart leaves it.
     Dedupe.reset()
@@ -270,7 +288,10 @@ defmodule PlatformWeb.RuntimeCatchUpControllerTest do
 
     agent
     |> Platform.Agents.NativeAgents.get_managed_runtime()
-    |> AgentRuntime.changeset(%{status: "active", auth_token_hash: AgentRuntime.hash_token(token)})
+    |> AgentRuntime.changeset(%{
+      status: "active",
+      auth_token_hash: AgentRuntime.hash_token(token)
+    })
     |> Repo.update!()
 
     text = catch_up(token)

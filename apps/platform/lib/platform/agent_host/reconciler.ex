@@ -730,7 +730,9 @@ defmodule Platform.AgentHost.Reconciler do
   # A host without the hook would lose the message an agent is answering when
   # its history is shortened early (task 01a2ac7d), so there it is not.
   defp without_early_shortening(env, %{features: %{"compact_catch_up" => _}}), do: env
-  defp without_early_shortening(env, _host), do: Map.delete(env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+
+  defp without_early_shortening(env, _host),
+    do: Map.delete(env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW")
 
   # The names in `env` that are no secrets (task 01a2ac7c). Without the key,
   # and to an older host, everything in `env` is one.
