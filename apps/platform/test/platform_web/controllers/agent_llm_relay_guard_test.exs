@@ -444,8 +444,9 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
     codex = route(:responses, owner)
     for second <- [0, 28, 56, 84], do: large_at(codex, [second], "one")
     assert large_at(codex, [105], "two") == [{105, 503}]
+    # First the new one: an answer that ends the wait would hide a shared clock.
+    assert large_at(codex, [111], "two") == [{111, 503}]
     assert large_at(codex, [112], "one") == [{112, 429}]
-    assert large_at(codex, [113], "two") == [{113, 503}]
   end
 
   # One message makes Codex try 30 times. Mutant: the guard asked before the place.
