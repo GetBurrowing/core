@@ -2,6 +2,7 @@ defmodule Platform.Goals.Clock.Scheduler do
   @moduledoc "Background timer for the per-goal clock."
   use GenServer
   require Logger
+  alias Platform.BackgroundSweep
   alias Platform.Goals.{Clock, Limits}
 
   def start_link(opts),
@@ -17,7 +18,7 @@ defmodule Platform.Goals.Clock.Scheduler do
   @impl true
   def handle_info(:tick, state) do
     try do
-      Clock.tick(Clock.now())
+      BackgroundSweep.turn(__MODULE__, fn -> Clock.tick(Clock.now()) end)
     rescue
       error -> Logger.error("Goals scheduler failed: #{Exception.message(error)}")
     end

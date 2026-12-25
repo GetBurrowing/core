@@ -48,6 +48,8 @@ defmodule Platform.Memory.Insights.Digest do
 
   import Ecto.Query
 
+  require Logger
+
   alias Platform.Accounts
   alias Platform.Memory.Insight
   alias Platform.Memory.Insights
@@ -81,7 +83,7 @@ defmodule Platform.Memory.Insights.Digest do
 
     now
     |> candidates()
-    |> Enum.filter(&meets_arm?/1)
+    |> meeting_arm()
     |> Enum.reduce({%{}, %{}}, fn insight, acc ->
       tier = Tier.classify(insight)
       route(tier, %{insight | tier: Tier.label(tier)}, types, now, acc)
@@ -111,18 +113,32 @@ defmodule Platform.Memory.Insights.Digest do
     )
   end
 
+  # Those that meet their run's arm. One whose threshold can't be read is not
+  # acted on: it stays open for a later digest.
+  defp meeting_arm(insights) do
+    judged = Enum.group_by(insights, &meets_arm/1)
+
+    case Map.get(judged, :unreadable, []) do
+      [] ->
+        :ok
+
+      left ->
+        Logger.warning(
+          "[insight_digest] threshold unreadable for #{length(left)} insight(s), left open"
+        )
+    end
+
+    Map.get(judged, true, [])
+  end
+
   # The arm's threshold for the insight's run: auto_apply_min_confidence
   # (control "medium") for a page_edit or task, min_confidence (control
   # "high") for the rest.
-  defp meets_arm?(%Insight{action_type: type, run_id: run_id, confidence: confidence})
-       when type in @unattended_types do
-    min = Insights.auto_apply_min_confidence(run_id)
-    Map.get(@confidence_rank, confidence, 0) >= Map.get(@confidence_rank, min, 3)
-  end
+  defp meets_arm(%Insight{action_type: type, run_id: run_id, confidence: confidence}) do
+    key = if type in @unattended_types, do: "auto_apply_min_confidence", else: "min_confidence"
 
-  defp meets_arm?(%Insight{run_id: run_id, confidence: confidence}) do
-    min = run_id |> Insights.synthesis_payload() |> Map.get("min_confidence", "high")
-    Map.get(@confidence_rank, confidence, 0) >= Map.get(@confidence_rank, min, 3)
+    with {:ok, min} <- Insights.read_min_confidence(run_id, key),
+         do: Map.get(@confidence_rank, confidence, 0) >= Map.fetch!(@confidence_rank, min)
   end
 
   # acc = {by_user, seen_questions}; by_user lists are built reversed.

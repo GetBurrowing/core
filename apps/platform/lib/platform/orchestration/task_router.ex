@@ -151,6 +151,7 @@ defmodule Platform.Orchestration.TaskRouter do
   # A replaced CONFIG LOOKUP, not a deleted magic number, and strictly wider:
   # one knob became two independent ones.
 
+  alias Platform.BackgroundSweep
   alias Platform.Design.PreplanStep
   alias Platform.Execution.CredentialLease
   alias Platform.Federation
@@ -244,6 +245,7 @@ defmodule Platform.Orchestration.TaskRouter do
             stageless_dispatch_at: DateTime.t() | nil,
             stageless_dispatch_token: integer(),
             stageless_dispatch_delivered_online: boolean() | nil,
+            alarm_for: String.t() | nil,
             last_dispatch_at: DateTime.t() | nil,
             dispatch_timer: reference() | nil,
             task_status: String.t() | nil,
@@ -278,6 +280,9 @@ defmodule Platform.Orchestration.TaskRouter do
       # dispatch against a delivery failure needs both in one row, and the
       # timer message deliberately carries nothing but the token.
       :stageless_dispatch_delivered_online,
+      # The stage this router has an alarm running for: a time for the
+      # acknowledgement, and the safety net.
+      :alarm_for,
       :last_dispatch_at,
       # Task 01a00587. The pending debounce timer ref, or `nil` when no
       # `:dispatch_now` is scheduled. Deliberately NOT surfaced through
@@ -327,6 +332,9 @@ defmodule Platform.Orchestration.TaskRouter do
       # it only keeps N injectors from posting N identical notices for one ack.
       :last_withheld_ack,
       status: :dispatching,
+      # The messages that wait for the database, oldest first. The first one lost
+      # it in the middle; see `handle_info/2`.
+      held: [],
       # Task 019fe1b7 stage 2 — see `maybe_run_design_edge/2`. One designer
       # edge run per router process, whatever the run's fate.
       design_edge_ran?: false,
@@ -619,6 +627,67 @@ defmodule Platform.Orchestration.TaskRouter do
     {:reply, reply, state}
   end
 
+  # A turn that loses the database keeps the state as it was, and the message is
+  # handled again in 30 seconds: its timer was one-shot, and an event comes only
+  # once. What arrives in the meantime waits behind it, because the order counts:
+  # a stage that began, handled after it passed, would drop the next one's lease.
+  # Only a missing database does this; every other fault ends the process.
+  #
+  # Nobody can acknowledge anything while the database is away, so the alarms
+  # begin a new window when it's back (`LeaseManager.renew/2`).
+  #
+  # Part of a turn can happen twice, also a prompt that was sent before the
+  # database went. A restarted process did all of it again too, and for the same
+  # stage and runtime the dispatch ledger holds the second prompt back.
+  @impl true
+  def handle_info(:handle_held, %State{held: held} = state) do
+    waits = "task #{state.task_id} still waits"
+
+    # An alarm would only look at its own time, so ask the database itself.
+    case BackgroundSweep.turn(__MODULE__, waits, fn -> Platform.Repo.query!("SELECT 1") end) do
+      {:ok, _} ->
+        LeaseManager.renew(state.task_id)
+        handle_held(held, %{state | held: []})
+
+      :database_away ->
+        Process.send_after(self(), :handle_held, BackgroundSweep.again_ms())
+        {:noreply, state}
+    end
+  end
+
+  def handle_info(message, %State{held: [_ | _] = held} = state),
+    do: {:noreply, %{state | held: held ++ [message]}}
+
+  def handle_info(message, state) do
+    waits = "task #{state.task_id} handles #{message_name(message)} later"
+
+    case BackgroundSweep.turn(__MODULE__, waits, fn -> handle_message(message, state) end) do
+      {:ok, reply} ->
+        reply
+
+      :database_away ->
+        # An alarm that is already marked, but not written down, isn't raised yet.
+        if message in [:check_no_ack, :check_safety_net],
+          do: LeaseManager.renew(state.task_id, message)
+
+        Process.send_after(self(), :handle_held, BackgroundSweep.again_ms())
+        {:noreply, %{state | held: [message]}}
+    end
+  end
+
+  defp handle_held([], state), do: {:noreply, state}
+
+  defp handle_held([message | rest], state) do
+    case handle_info(message, state) do
+      {:noreply, %State{held: []} = state} -> handle_held(rest, state)
+      {:noreply, state} -> {:noreply, %{state | held: state.held ++ rest}}
+      stop -> stop
+    end
+  end
+
+  defp message_name(message) when is_tuple(message), do: inspect(elem(message, 0))
+  defp message_name(message), do: inspect(message)
+
   # Task 01a00587. `:dispatch` is a REQUEST TO RECONCILE, not a command to
   # dispatch. Nine in-module senders each observe a real state change and each
   # correctly asks for a dispatch; a single change fans in as a burst. This
@@ -628,8 +697,7 @@ defmodule Platform.Orchestration.TaskRouter do
   # restarted, not extended. A restart-on-every-message debounce can be starved
   # indefinitely by a steady arrival stream; drop-if-scheduled bounds the delay
   # at one window.
-  @impl true
-  def handle_info(:dispatch, state) do
+  defp handle_message(:dispatch, state) do
     # Task 01a03ed3 stage 2. Cleared in BOTH branches, and the DROP branch is
     # the load-bearing one: a reconnect-driven `:dispatch` arriving inside the
     # boot debounce window is discarded by the timer check, and if it did not
@@ -642,7 +710,7 @@ defmodule Platform.Orchestration.TaskRouter do
   # Task 01a03ed3 stage 2. `init/1`'s tail send. Identical arming to
   # `:dispatch` — same drop-if-already-armed semantics — differing only in the
   # provenance it records.
-  def handle_info(:dispatch_boot, state) do
+  defp handle_message(:dispatch_boot, state) do
     {:noreply, arm_dispatch_debounce(%{state | boot_dispatch?: true})}
   end
 
@@ -650,7 +718,7 @@ defmodule Platform.Orchestration.TaskRouter do
   # `Tasks.get_task_detail/1` (and `Tasks.current_plan/1` inside
   # `do_dispatch/2`) at FIRE time, so the dispatch reflects state as of the
   # moment it fires rather than the moment any one scheduling message arrived.
-  def handle_info(:dispatch_now, state) do
+  defp handle_message(:dispatch_now, state) do
     # Task 01a03ed3 stage 2. Capture the accumulator into a local and reset the
     # field FIRST, before anything else runs, so no path can leak this
     # dispatch's provenance into a later one. Everything downstream threads the
@@ -937,7 +1005,9 @@ defmodule Platform.Orchestration.TaskRouter do
   # lease is current. Every fire path therefore goes through
   # `fire_or_reschedule_no_ack/3`, which re-checks `lease.no_ack_at` exactly as
   # `:check_safety_net` re-checks `safety_net_at`.
-  def handle_info(:check_no_ack, %State{task_id: task_id} = state) do
+  defp handle_message(:check_no_ack, %State{task_id: task_id} = state) do
+    LeaseManager.renew_after_outage(task_id, BackgroundSweep.away_at())
+
     case LeaseManager.get(task_id) do
       nil ->
         # Lease was cleared (stage transition, human gate, termination) —
@@ -994,7 +1064,10 @@ defmodule Platform.Orchestration.TaskRouter do
   # Matched on the RUNNER PID, so a message from a runner this router has
   # already given up on (a monitor that fired first, a runner belonging to a
   # previous hold) cannot release a later one.
-  def handle_info({:design_edge_settled, pid, outcome}, %State{design_run: {pid, ref}} = state) do
+  defp handle_message(
+         {:design_edge_settled, pid, outcome},
+         %State{design_run: {pid, ref}} = state
+       ) do
     Process.demonitor(ref, [:flush])
 
     Logger.info(
@@ -1007,7 +1080,7 @@ defmodule Platform.Orchestration.TaskRouter do
     {:noreply, %{state | design_run: nil, status: :dispatching}}
   end
 
-  def handle_info({:design_edge_settled, _pid, _outcome}, %State{} = state) do
+  defp handle_message({:design_edge_settled, _pid, _outcome}, %State{} = state) do
     {:noreply, state}
   end
 
@@ -1021,7 +1094,7 @@ defmodule Platform.Orchestration.TaskRouter do
   # `maybe_run_design_edge/2` will not re-fire this router — `design_edge_ran?`
   # is already set, and it is set precisely because a crashed runner leaves no
   # persisted run row for the re-entry bound to count.
-  def handle_info({:DOWN, ref, :process, pid, reason}, %State{design_run: {pid, ref}} = state) do
+  defp handle_message({:DOWN, ref, :process, pid, reason}, %State{design_run: {pid, ref}} = state) do
     if reason != :normal do
       Logger.warning(
         "[TaskRouter] designer edge runner for task=#{state.task_id} went down " <>
@@ -1058,7 +1131,7 @@ defmodule Platform.Orchestration.TaskRouter do
   # re-arms no timer: `stageless_dispatch_at` is cleared as it fires, so a
   # second fire for the same dispatch is structurally impossible rather than
   # merely guarded.
-  def handle_info({:check_stageless_dispatch, token}, %State{} = state) do
+  defp handle_message({:check_stageless_dispatch, token}, %State{} = state) do
     cond do
       token != state.stageless_dispatch_token ->
         # ORPHAN. A later stageless dispatch bumped the token; this timer
@@ -1098,7 +1171,9 @@ defmodule Platform.Orchestration.TaskRouter do
   # or `record_ack/3` moved `safety_net_at` past `now`), reschedule to the new
   # deadline. Otherwise fire one loud `execution.safety_net_fired` runtime_event
   # + post `execution.blocked needs_human=true`. Also idempotency-gated.
-  def handle_info(:check_safety_net, %State{task_id: task_id} = state) do
+  defp handle_message(:check_safety_net, %State{task_id: task_id} = state) do
+    LeaseManager.renew_after_outage(task_id, BackgroundSweep.away_at())
+
     case LeaseManager.get(task_id) do
       nil ->
         {:noreply, state}
@@ -1118,6 +1193,11 @@ defmodule Platform.Orchestration.TaskRouter do
           Process.send_after(self(), :check_safety_net, remaining_ms)
           {:noreply, state}
         else
+          # Read before the one-shot is consumed: with the database away here,
+          # nothing has been decided.
+          settled? = plan_settled_no_open_work?(task_id)
+          human_gate = if settled?, do: nil, else: awaiting_human_gate(task_id)
+
           case LeaseManager.mark_safety_net_fired(task_id) do
             {:ok, :fired} ->
               # Task 019fbe9e stage 4. The safety net measures elapsed time
@@ -1131,7 +1211,7 @@ defmodule Platform.Orchestration.TaskRouter do
               # `mark_safety_net_fired/1` above has ALREADY run, deliberately:
               # suppression must consume the one-shot, or the timer would find
               # the lease unfired and re-evaluate on every subsequent check.
-              if plan_settled_no_open_work?(task_id) do
+              if settled? do
                 Logger.info(
                   "[TaskRouter] task #{task_id} stage #{lease.stage_id} — safety-net window " <>
                     "elapsed but the current plan has no running stage and no open validation; " <>
@@ -1149,7 +1229,7 @@ defmodule Platform.Orchestration.TaskRouter do
                 # person clicking merge. "Check whether the agent is stuck" is
                 # a false accusation, so this path emits a DISTINCT event and
                 # leaves the task in `deploying`.
-                case awaiting_human_gate(task_id) do
+                case human_gate do
                   {:ok, pending_kinds} ->
                     note_awaiting_human_action(state, lease, pending_kinds)
 
@@ -1182,10 +1262,10 @@ defmodule Platform.Orchestration.TaskRouter do
   # suppression can never outlive its cause. It does NOT release on a clock:
   # the 12-hour horizon of 01a04a8c is gone (task 01a0665e stage 2), and a
   # hold whose lease still reads `blocked` is re-narrated, however old.
-  def handle_info(
-        {:awaiting_human_reminder, lease_id},
-        %State{awaiting_human_key: {_stage_id, lease_id}} = state
-      ) do
+  defp handle_message(
+         {:awaiting_human_reminder, lease_id},
+         %State{awaiting_human_key: {_stage_id, lease_id}} = state
+       ) do
     case needs_human_blocker_hold(state) do
       %{id: ^lease_id} = hold ->
         elapsed_ms =
@@ -1215,12 +1295,12 @@ defmodule Platform.Orchestration.TaskRouter do
 
   # An orphan tick: the hold it belongs to has already been released, or a
   # different one has replaced it. Silent by design — see the header above.
-  def handle_info({:awaiting_human_reminder, _lease_id}, %State{} = state) do
+  defp handle_message({:awaiting_human_reminder, _lease_id}, %State{} = state) do
     {:noreply, state}
   end
 
   # Board PubSub: task updated for our task
-  def handle_info({:task_updated, %{id: task_id} = task}, %State{task_id: task_id} = state) do
+  defp handle_message({:task_updated, %{id: task_id} = task}, %State{task_id: task_id} = state) do
     task_status = Map.get(task, :status) || Map.get(task, "status")
     # Captured BEFORE the overwrite below — the stage-opening guard further
     # down needs the status the router last observed, not the incoming one.
@@ -1312,7 +1392,7 @@ defmodule Platform.Orchestration.TaskRouter do
     {:noreply, state}
   end
 
-  def handle_info(:reassess_dependency_waits, state) do
+  defp handle_message(:reassess_dependency_waits, state) do
     Platform.Orchestration.BlockerReassessment.reassess(state.task_id)
 
     Process.send_after(
@@ -1324,12 +1404,12 @@ defmodule Platform.Orchestration.TaskRouter do
     {:noreply, state}
   end
 
-  def handle_info({:dependency_completed, dependency_id}, state) do
+  defp handle_message({:dependency_completed, dependency_id}, state) do
     Platform.Orchestration.BlockerReassessment.dependency_completed(state.task_id, dependency_id)
     {:noreply, state}
   end
 
-  def handle_info({:blocker_verification_requested, request}, state) do
+  defp handle_message({:blocker_verification_requested, request}, state) do
     if request.task_id == state.task_id do
       # This is a scoped capability probe, not a stage dispatch. Preserve the
       # existing worker and human-hold guards; consumers use the request token.
@@ -1343,13 +1423,13 @@ defmodule Platform.Orchestration.TaskRouter do
     {:noreply, state}
   end
 
-  def handle_info({:runtime_event, event}, %State{task_id: task_id} = state)
-      when event.task_id == task_id do
+  defp handle_message({:runtime_event, event}, %State{task_id: task_id} = state)
+       when event.task_id == task_id do
     {:noreply, apply_runtime_event(state, event)}
   end
 
   # Board PubSub: stage transitioned
-  def handle_info({:stage_transitioned, stage}, %State{} = state) do
+  defp handle_message({:stage_transitioned, stage}, %State{} = state) do
     # Three outcomes. `Tasks.subscribe_board/0` is the global `tasks:board`
     # firehose, so every router receives every task's stage transitions:
     #
@@ -1398,10 +1478,10 @@ defmodule Platform.Orchestration.TaskRouter do
   # `:stack_member`), undoing that protection, and it duplicated the 019f9b34
   # unsettled-deploy warning. Both are covered by
   # `task_router_plan_completed_test.exs`.
-  def handle_info(
-        {:plan_updated, %{task_id: task_id, status: "completed"}},
-        %State{task_id: task_id} = state
-      ) do
+  defp handle_message(
+         {:plan_updated, %{task_id: task_id, status: "completed"}},
+         %State{task_id: task_id} = state
+       ) do
     # Phase boundary — clear the prior stage's liveness. Next dispatch will
     # arm fresh timers keyed off the new phase's first stage. Stays here (and
     # not on the plan-completion path) because the lease guards
@@ -1416,7 +1496,10 @@ defmodule Platform.Orchestration.TaskRouter do
   end
 
   # Board PubSub: plan updated for our task
-  def handle_info({:plan_updated, %{task_id: task_id} = plan}, %State{task_id: task_id} = state) do
+  defp handle_message(
+         {:plan_updated, %{task_id: task_id} = plan},
+         %State{task_id: task_id} = state
+       ) do
     state =
       case plan.status do
         "pending_review" ->
@@ -1497,7 +1580,7 @@ defmodule Platform.Orchestration.TaskRouter do
   # guarded `UPDATE ... WHERE ->>'state' = 'pending'`, so a duplicate is
   # `{:error, :gate_already_resolved}` and an architect verdict that beat the
   # timer to the write genuinely wins.
-  def handle_info({:architecture_gate_deadline, plan_id}, %State{} = state) do
+  defp handle_message({:architecture_gate_deadline, plan_id}, %State{} = state) do
     state = %{state | architecture_deadline_ref: nil}
 
     case Tasks.resolve_architecture_gate(plan_id, :expired) do
@@ -1518,10 +1601,10 @@ defmodule Platform.Orchestration.TaskRouter do
   end
 
   # Review-request PubSub: a manual_approval review is open against this task
-  def handle_info(
-        {:review_request_pending, %{task_id: tid}},
-        %State{task_id: tid} = state
-      ) do
+  defp handle_message(
+         {:review_request_pending, %{task_id: tid}},
+         %State{task_id: tid} = state
+       ) do
     plan = Tasks.current_plan(state.task_id)
     stage = find_stage(plan, state.current_stage_id) || current_running_stage(plan)
 
@@ -1543,13 +1626,13 @@ defmodule Platform.Orchestration.TaskRouter do
     {:noreply, state}
   end
 
-  def handle_info({:review_request_pending, _}, state), do: {:noreply, state}
+  defp handle_message({:review_request_pending, _}, state), do: {:noreply, state}
 
   # Review-request PubSub: a human dispositioned the gate; resume the agent
-  def handle_info(
-        {:review_request_resolved, %{task_id: tid, outcome: outcome}},
-        %State{task_id: tid} = state
-      ) do
+  defp handle_message(
+         {:review_request_resolved, %{task_id: tid, outcome: outcome}},
+         %State{task_id: tid} = state
+       ) do
     state = %{state | status: :running}
 
     if outcome == :failed do
@@ -1563,18 +1646,18 @@ defmodule Platform.Orchestration.TaskRouter do
     {:noreply, state}
   end
 
-  def handle_info({:review_request_resolved, _}, state), do: {:noreply, state}
+  defp handle_message({:review_request_resolved, _}, state), do: {:noreply, state}
 
   # Ignore unrelated board events
-  def handle_info({:plan_updated, _plan}, state), do: {:noreply, state}
+  defp handle_message({:plan_updated, _plan}, state), do: {:noreply, state}
 
-  def handle_info({:task_updated, %{id: dependency_id, status: "done"}}, state) do
+  defp handle_message({:task_updated, %{id: dependency_id, status: "done"}}, state) do
     Platform.Orchestration.BlockerReassessment.dependency_completed(state.task_id, dependency_id)
     {:noreply, state}
   end
 
-  def handle_info({:task_updated, _task}, state), do: {:noreply, state}
-  def handle_info(_msg, state), do: {:noreply, state}
+  defp handle_message({:task_updated, _task}, state), do: {:noreply, state}
+  defp handle_message(_msg, state), do: {:noreply, state}
 
   # Matched path of the `{:stage_transitioned, stage}` clause: the stage
   # belongs to this task's current approved plan.
@@ -2791,8 +2874,11 @@ defmodule Platform.Orchestration.TaskRouter do
             # dispatch in LeaseManager and arm one-shot ack + safety-net timers
             # for this stage-instance. `arm_liveness_timers/2` no-ops on
             # manual_approval stage kinds (no timers armed at all).
-            stage_kind = current_stage_type(%{state | current_stage_id: stage && stage.id})
-            arm_liveness_timers(state.task_id, stage, stage_kind, state.assignee.id)
+            #
+            # `first?`: this router has neither sent the stage nor taken over the
+            # alarm of an earlier sending (`suppress_redispatch_backoff/4`).
+            first? = is_nil(state.last_dispatch_at) and is_nil(state.alarm_for)
+            state = arm_alarm(state, stage, first?: first?)
 
             state =
               state
@@ -2829,8 +2915,7 @@ defmodule Platform.Orchestration.TaskRouter do
 
           {:error, :dispatch_in_flight} ->
             # A reconnect is not permission to send a second worker prompt.
-            stage_kind = current_stage_type(%{state | current_stage_id: stage && stage.id})
-            arm_liveness_timers(state.task_id, stage, stage_kind, state.assignee.id)
+            state = arm_alarm(state, stage)
             emit_dispatch_suppressed_telemetry(state.task_id, :dispatch_in_flight)
             {:noreply, state |> Map.put(:status, :running) |> maybe_set_stage(stage)}
 
@@ -2944,9 +3029,14 @@ defmodule Platform.Orchestration.TaskRouter do
         false
     end
   rescue
-    error -> live_ack_fail_open(state.task_id, error)
+    error ->
+      # With the database away the turn is handled again, not sent on.
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+      live_ack_fail_open(state.task_id, error)
   catch
-    kind, reason -> live_ack_fail_open(state.task_id, {kind, reason})
+    kind, reason ->
+      BackgroundSweep.pass_on_away(kind, reason, __STACKTRACE__)
+      live_ack_fail_open(state.task_id, {kind, reason})
   end
 
   # No resolved stage (the planning dispatch) can have a stage-scoped ack, so
@@ -3070,8 +3160,7 @@ defmodule Platform.Orchestration.TaskRouter do
   # erase an ack (task 019fa469 stage 6) and cannot invent one. The no-ack alarm
   # reads Postgres via `last_stage_ack_at/3` regardless, per ADR 0051.
   defp suppress_live_acked_executor(state, task, stage) do
-    stage_kind = current_stage_type(%{state | current_stage_id: stage.id})
-    arm_liveness_timers(state.task_id, stage, stage_kind, state.assignee.id)
+    state = arm_alarm(state, stage)
 
     ack = Platform.Orchestration.last_stage_ack(state.task_id, stage.id, state.assignee.id)
     ack_identity = live_ack_identity(ack, state.assignee.id)
@@ -3182,9 +3271,10 @@ defmodule Platform.Orchestration.TaskRouter do
   # deliveries to THIS runtime for THIS stage since the runtime last showed any
   # sign of life. With `count >= cap` the dispatch is dead-lettered and the
   # task blocked. With `count >= 1` and the last delivery younger than
-  # `base_ms * 2^(count - 1)` the dispatch is throttled: no chat row, no
-  # liveness arm, NO retry timer. The router must not become a retrier, so an
-  # injector that goes quiet ends the stream.
+  # `base_ms * 2^(count - 1)` the dispatch is throttled: no chat row and NO retry
+  # timer. The router must not become a retrier, so an injector that goes quiet
+  # ends the stream. A router that replaced one that ended takes over the alarm of
+  # that last delivery, once: nobody else would notice that nothing came of it.
   #
   # Both clauses fail OPEN like their siblings: a raising read logs, emits
   # telemetry and delivers.
@@ -3222,9 +3312,13 @@ defmodule Platform.Orchestration.TaskRouter do
       Platform.Orchestration.unanswered_dispatch_streak(state.task_id, stage_id, runtime_id)
     end
   rescue
-    error -> redispatch_fail_open(state.task_id, error)
+    error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+      redispatch_fail_open(state.task_id, error)
   catch
-    kind, reason -> redispatch_fail_open(state.task_id, {kind, reason})
+    kind, reason ->
+      BackgroundSweep.pass_on_away(kind, reason, __STACKTRACE__)
+      redispatch_fail_open(state.task_id, {kind, reason})
   end
 
   defp redispatch_streak(_state, _stage), do: nil
@@ -3270,7 +3364,15 @@ defmodule Platform.Orchestration.TaskRouter do
 
     emit_dispatch_suppressed_telemetry(state.task_id, :redispatch_backoff)
 
-    {:noreply, %{state | task_status: task.status}}
+    # Once only: arming moves the safety net on, and one that is moved by every
+    # throttled `:dispatch` never goes off.
+    state =
+      if stage && state.alarm_for != stage.id,
+        do: arm_alarm(state, stage, sent_at: streak.last_delivered_at),
+        else: state
+
+    {:noreply,
+     %{state | task_status: task.status} |> Map.put(:status, :running) |> maybe_set_stage(stage)}
   end
 
   @dead_letter_kind "execution.dispatch_dead_lettered"
@@ -3592,9 +3694,20 @@ defmodule Platform.Orchestration.TaskRouter do
   # `owner_runtime_id` is the runtime this dispatch was addressed to
   # (`state.assignee.id`); the lease only accepts acks from it (task
   # 01a0c762).
-  defp arm_liveness_timers(_task_id, nil, _stage_kind, _owner_runtime_id), do: :ok
+  #
+  # Options: `first?: true` begins the wait for the acknowledgement anew.
+  # `sent_at:` is for a stage that is NOT sent now: its alarm counts from that
+  # earlier delivery, and a lease that is still there keeps its times.
+  defp arm_alarm(state, stage, opts \\ [])
+  defp arm_alarm(state, nil, _opts), do: state
 
-  defp arm_liveness_timers(task_id, %Stage{} = stage, stage_kind, owner_runtime_id) do
+  defp arm_alarm(state, stage, opts) do
+    stage_kind = current_stage_type(%{state | current_stage_id: stage.id})
+    arm_liveness_timers(state.task_id, stage, stage_kind, state.assignee.id, opts)
+    %{state | alarm_for: stage.id}
+  end
+
+  defp arm_liveness_timers(task_id, %Stage{} = stage, stage_kind, owner_runtime_id, opts) do
     existing = LeaseManager.get(task_id)
 
     restore? =
@@ -3603,23 +3716,41 @@ defmodule Platform.Orchestration.TaskRouter do
 
     dispatch_time =
       if restore?,
-        do: RuntimeSupervision.dispatch_started_at(task_id, stage.id, owner_runtime_id),
+        do:
+          opts[:sent_at] ||
+            RuntimeSupervision.dispatch_started_at(task_id, stage.id, owner_runtime_id),
         else: nil
 
-    :ok =
-      LeaseManager.record_dispatch(
-        task_id,
-        stage.id,
-        stage_kind,
-        dispatch_time || DateTime.utc_now(),
-        owner_runtime_id
-      )
+    if restore? or is_nil(opts[:sent_at]) do
+      :ok =
+        LeaseManager.record_dispatch(
+          task_id,
+          stage.id,
+          stage_kind,
+          dispatch_time || DateTime.utc_now(),
+          owner_runtime_id
+        )
+    end
 
     if restore? and not is_nil(dispatch_time) do
       {acked_at, progress_at} =
         RuntimeSupervision.dispatch_activity(task_id, stage.id, owner_runtime_id)
 
       LeaseManager.restore_activity(task_id, stage.id, owner_runtime_id, acked_at, progress_at)
+    end
+
+    # The first sending of a NEW router, of a stage nobody has acknowledged: the wait
+    # for that begins now, not when a router that is gone sent it. The lease of one
+    # that was killed is still there, it never got to clear it. Another sending of the
+    # same router renews nothing, or repeats would keep the alarm from ever going off.
+    # How often a restart can do this is bounded by `redispatch_cap/0`.
+    if opts[:first?] && is_nil(LeaseManager.get(task_id).ack_at),
+      do: LeaseManager.renew(task_id, :check_no_ack)
+
+    # A silence outlives the lease it was written on. One that is over is refused.
+    if restore? do
+      if until = RuntimeSupervision.alarm_silenced_until(task_id, stage.id),
+        do: LeaseManager.silence(task_id, until, "restored")
     end
 
     timeouts =
@@ -3653,7 +3784,7 @@ defmodule Platform.Orchestration.TaskRouter do
     :ok
   end
 
-  defp arm_liveness_timers(_task_id, _other, _stage_kind, _owner_runtime_id), do: :ok
+  defp arm_liveness_timers(_task_id, _other, _stage_kind, _owner_runtime_id, _opts), do: :ok
 
   # Clear the LeaseManager row for the task, unconditionally. Pending
   # `:check_no_ack` / `:check_safety_net` timers may still fire later — their
@@ -3664,7 +3795,7 @@ defmodule Platform.Orchestration.TaskRouter do
   # lease owner can end its own liveness (task 01a0dd2c).
   defp clear_liveness(%State{task_id: task_id} = state) do
     LeaseManager.clear(task_id)
-    state
+    %{state | alarm_for: nil}
   end
 
   # Task 01a0dd2c stage 2. A terminal event from a runtime that does not own
@@ -5200,9 +5331,13 @@ defmodule Platform.Orchestration.TaskRouter do
       plan -> current_running_stage(plan) == nil and not any_open_validation?(plan)
     end
   rescue
-    _ -> false
+    error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+      false
   catch
-    :exit, _ -> false
+    :exit, reason ->
+      BackgroundSweep.pass_on_away(:exit, reason, __STACKTRACE__)
+      false
   end
 
   # Task 01a01a4a stage 2 — the human-gate suppression predicate.
@@ -5235,9 +5370,13 @@ defmodule Platform.Orchestration.TaskRouter do
       _ -> nil
     end
   rescue
-    _ -> nil
+    error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+      nil
   catch
-    :exit, _ -> nil
+    :exit, reason ->
+      BackgroundSweep.pass_on_away(:exit, reason, __STACKTRACE__)
+      nil
   end
 
   # The `kind`s of the stage's own open validations. Shares the flat-map
@@ -5329,9 +5468,13 @@ defmodule Platform.Orchestration.TaskRouter do
 
     RuntimeSupervision.needs_human_hold(state.task_id, stage_id, state.assignee.id)
   rescue
-    _ -> nil
+    error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+      nil
   catch
-    :exit, _ -> nil
+    :exit, reason ->
+      BackgroundSweep.pass_on_away(:exit, reason, __STACKTRACE__)
+      nil
   end
 
   defp running_stage_id(task_id) do
@@ -5632,9 +5775,13 @@ defmodule Platform.Orchestration.TaskRouter do
       plan -> current_running_stage(plan) == nil and first_pending_stage(plan) != nil
     end
   rescue
-    _ -> false
+    error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+      false
   catch
-    :exit, _ -> false
+    :exit, reason ->
+      BackgroundSweep.pass_on_away(:exit, reason, __STACKTRACE__)
+      false
   end
 
   defp first_pending_stage(nil), do: nil

@@ -224,6 +224,20 @@ defmodule Platform.Chat.ReplyFailureWatchdogTest do
     end
   end
 
+  # Task 01a2aa81 stage 2. Mutant: a lost verdict settles the watch -> red.
+  test "a verdict that lost the database is given later", ctx do
+    %{channel: channel, agent: agent, space: space} = ctx
+    message = delivered!(ctx, "anyone there?")
+    Platform.DatabaseFaults.unreadable!("agents")
+    Process.sleep(@window_ms * 4)
+    assert [%{message_id: message_id}] = Watchdog.watches()
+    assert message_id == message.id
+    Platform.DatabaseFaults.readable!("agents")
+
+    answer_auth!(channel, agent, "unknown")
+    assert [_notice] = assert_eventually(fn -> notices(space) |> then(&(&1 != [] && &1)) end)
+  end
+
   # Both claim the same per-message key; the zero window here holds nothing.
   describe "a refused model call for the same message (task 01a29c15)" do
     test "refused first: the watchdog's verdict adds no second line", ctx do

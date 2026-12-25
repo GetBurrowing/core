@@ -8,7 +8,7 @@ defmodule Platform.Orchestration.TaskRouterSupervisor do
 
   use DynamicSupervisor
 
-  alias Platform.Orchestration.TaskRouter
+  alias Platform.Orchestration.{TaskRouter, TaskRouterWatcher}
   alias Platform.Tasks
 
   @spec start_link(keyword()) :: Supervisor.on_start()
@@ -18,6 +18,11 @@ defmodule Platform.Orchestration.TaskRouterSupervisor do
 
   @impl true
   def init(_opts) do
+    # When this process starts again, for whatever reason, every router is gone, and
+    # nothing else would notice before the watcher's next tick, up to five minutes
+    # later. At the first start there is no watcher yet, it starts after the Endpoint.
+    if watcher = Process.whereis(TaskRouterWatcher), do: send(watcher, :routers_gone)
+
     DynamicSupervisor.init(strategy: :one_for_one)
   end
 
@@ -46,6 +51,28 @@ defmodule Platform.Orchestration.TaskRouterSupervisor do
       [] ->
         {:error, :not_found}
     end
+  end
+
+  @doc "`{task_id, pid}` of every living router."
+  @spec registered() :: [{String.t(), pid()}]
+  def registered do
+    # The registry forgets a router a moment after it ended.
+    for {_task_id, pid} = router <-
+          Registry.select(Platform.Orchestration.Registry, [
+            {{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}
+          ]),
+        Process.alive?(pid),
+        do: router
+  end
+
+  @doc "Whether a router still lives that isn't a child of this supervisor."
+  @spec orphans?() :: boolean()
+  def orphans? do
+    children = for {_, pid, _, _} <- DynamicSupervisor.which_children(__MODULE__), do: pid
+    Enum.any?(registered(), fn {_, pid} -> pid not in children end)
+  catch
+    # It ended again. Its next start says so.
+    :exit, _ -> false
   end
 
   @doc "List all active task router assignments."

@@ -3,6 +3,8 @@ defmodule PlatformWeb.HealthController do
 
   require Logger
 
+  alias Platform.Hosting.CloudLink
+  alias Platform.Hosting.GatewayRoute
   alias Platform.Meetings.Readiness
   alias Platform.SignInAdmin.Config, as: KeyConfig
 
@@ -81,6 +83,12 @@ defmodule PlatformWeb.HealthController do
   # The updater's own view of the refresh (result, tree, setup_rewritten,
   # agents_restart_pending, ...) is `update.agent_host`
   # (`Platform.Updates.health_summary/0`).
+  #
+  # Gateway route (task 01a2aa81 stage 2): the body carries `gateway_route:
+  # "unreadable"` on an install linked to Burrow Cloud whose stored gateway row
+  # is there but can't be read or decrypted: the install then uses no gateway,
+  # and no answer of Burrow Cloud is written over that row. That word only, and
+  # the key is absent otherwise. Status stays 200 and `status` stays "ok".
   def index(conn, params) do
     body = %{
       status: "ok",
@@ -105,6 +113,11 @@ defmodule PlatformWeb.HealthController do
         states when map_size(states) > 0 -> Map.put(body, :modules, states)
         _ -> body
       end
+
+    body =
+      if CloudLink.configured?() and GatewayRoute.unreadable?(),
+        do: Map.put(body, :gateway_route, "unreadable"),
+        else: body
 
     body =
       if params["deep"] == "memory" and key_matches?(conn),

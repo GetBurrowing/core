@@ -646,8 +646,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "task 01a1f426 stage 3's acted-on metric: `summary/2` guards the org id and `for_user/2` the user id before either reaches `where:`; a malformed id answers the all-zero counts"},
     {"platform/mail/ownership.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "task 01a1ea5b stage 1's mailbox ownership. The one call is the private `uuid?/1` helper, which guards every id before it reaches `where:`: the user and org ids in `readable_query/2`, the agent and org ids in `agent_granted_account_ids/2`, the account id in `fresh/1`, a principal id in `normalize_principal/1` and a personal owner id in `owner_allowed/3`. Stage 2-4 callers pass LiveView params and MCP payloads, so a malformed value reads nothing or answers `{:error, :unknown_principal}` / `:not_found`. Pinned by ownership_test.exs \"garbage input reads nothing and never raises\" and \"an agent grant needs an existing agent\""},
-    {"platform/mail/inbound/poller.ex", :get, "Account", 2, :safe_internal,
-     "both calls (the timer tick and the `:poll_now` call) reload the poller's `account_id`, its start arg, and both starters pass an `%Account{}` PK: `Inbound.sync_poller/1` (`account.id`) and `start_all_pollers/0` (ids off `Repo.all` of `mail_accounts`)"},
+    {"platform/mail/inbound/poller.ex", :get, "Account", 1, :safe_internal,
+     "the one call (`poll/1`, for the timer tick and the `:poll_now` call) reloads the poller's `account_id`, its start arg, and both starters pass an `%Account{}` PK: `Inbound.sync_poller/1` (`account.id`) and `start_all_pollers/0` (ids off `Repo.all` of `mail_accounts`)"},
     {"platform/mail/mailbox.ex", :platform_uuid_guard, "-", 10, :safe_internal,
      "stage 4's Email module reads. The org id, account filter and message/project ids arrive from LiveView `params` (`?org=`, `?account=`, `/email/messages/:id`, the Add to files select) and each is guarded before it reaches `where:`: `inbound_query/2`, `deliveries_query/3`, `drafts_query/2`, `org_projects/1`, `org_channels/1` (org_id), `get_inbound/2` (org_id and id — two calls), `inbound_org_id/1` (id), `narrow_account/2` (account_id) and `fetch_org_project/2` (project_id). A malformed value narrows to nothing / nil rather than dropping the filter"},
     {"platform_web/components/meeting_briefing_row.ex", :platform_uuid_guard, "-", 1,
@@ -2206,7 +2206,10 @@ defmodule Platform.RepoLookupBoundaryTest do
     # `runtime_id` (a string column) and a correlation_id read off the latest
     # persisted dispatch_attempt row; its only caller passes the router's own
     # task id and the LeaseManager owner. Guarded by `is_binary` clauses.
-    "platform/orchestration/runtime_supervision.ex" => 12,
+    # 12 -> 13 with task 01a2aa81 stage 2: `alarm_silenced_until/2` reads a stage's
+    # last silence for the router that writes its lease anew. Its `e.task_id ==
+    # ^task_id` is the router's own task id; the stage id is compared as jsonb text.
+    "platform/orchestration/runtime_supervision.ex" => 13,
     # 0 -> 1 for task 01a136c1 stage 1: `open_stack_deployer_blocked_event?/1`
     # (the unstamped-member sweep's open-blocker check) takes the latest
     # stack_deployer `execution.blocked` time with `select: max(...)`. Triaged

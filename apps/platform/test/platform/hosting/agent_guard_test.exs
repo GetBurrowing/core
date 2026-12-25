@@ -184,15 +184,20 @@ defmodule Platform.Hosting.AgentGuardTest do
       assert guard_count(agent) == 1
     end
 
-    test "without the table a call is admitted and its verdicts do nothing", %{agent: agent} do
+    # Mutant: a missing table lets a call through -> red.
+    test "without the table no call is admitted, and nothing raises", %{agent: agent} do
       guard!()
       {:ok, before} = AgentGuard.admit(agent)
 
       # Its owner starts again, with a new table, only when it is stopped below.
       :ets.delete(AgentGuard)
-      assert {:ok, call} = AgentGuard.admit(agent)
-      assert AgentGuard.failed(call) == :ok
-      assert AgentGuard.counted(call) == :ok
+      assert AgentGuard.admit(agent) == {:error, {:waiting, nil}}
+      refute AgentGuard.paused?(Platform.Repo.reload!(agent))
+      assert AgentGuard.failed(before) == :ok
+      assert AgentGuard.counted(before) == :ok
+      assert AgentGuard.record(agent, 1) == :ok
+      assert AgentGuard.window_spend(agent.id) == 0
+      assert AgentGuard.clear(agent.id) == :ok
 
       pid = Process.whereis(AgentGuard)
       GenServer.stop(AgentGuard)

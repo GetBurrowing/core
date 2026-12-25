@@ -47,6 +47,44 @@ defmodule PlatformWeb.HealthControllerTest do
     refute body_a == body_b
   end
 
+  # Task 01a2aa81 stage 2. One word, for an operator who otherwise sees an install
+  # that was given a token and uses no gateway.
+  test "says that the stored gateway route can't be read, on a linked install", %{conn: conn} do
+    alias Platform.Hosting.GatewayRoute
+    GatewayRoute.reset_cache()
+
+    on_exit(fn ->
+      Application.delete_env(:platform, :burrow_cloud_link)
+      GatewayRoute.reset_cache()
+    end)
+
+    link = %{agent_credits: true, gateway: %{base_url: "https://g.test", token: "bgw_health"}}
+    {:ok, {:stored, _}} = GatewayRoute.apply_link(link)
+    corrupt = "UPDATE vault_credentials SET encrypted_data = '\\x00ff' WHERE slug = $1"
+
+    refute Map.has_key?(health(conn), "gateway_route")
+    Platform.Repo.query!(corrupt, ["hosting.gateway_route"])
+    GatewayRoute.reset_cache()
+    refute Map.has_key?(health(conn), "gateway_route")
+
+    Application.put_env(:platform, :burrow_cloud_link, url: "https://c.test", token: "t")
+    body = health(conn)
+    assert body["gateway_route"] == "unreadable"
+    assert body["status"] == "ok"
+    refute inspect(body) =~ "bgw_health"
+
+    # A database that is away is something else, and so is no row.
+    GatewayRoute.reset_cache()
+    Platform.DatabaseFaults.with_fault!(:refused, fn -> refute GatewayRoute.unreadable?() end)
+
+    Platform.Repo.query!("DELETE FROM vault_credentials WHERE slug = $1", [
+      "hosting.gateway_route"
+    ])
+
+    GatewayRoute.reset_cache()
+    refute Map.has_key?(health(conn), "gateway_route")
+  end
+
   test "falls back to unknown when no commit is injected and no build file exists", %{conn: conn} do
     Application.delete_env(:platform, :build_commit)
 
