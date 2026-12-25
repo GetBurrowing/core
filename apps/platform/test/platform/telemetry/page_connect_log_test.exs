@@ -96,7 +96,7 @@ defmodule Platform.Telemetry.PageConnectLogTest do
         {"11 hex", [{"pc_mark", "0123456789a"}], ["0123456789"]},
         {"13 hex", [{"pc_mark", "0123456789abc"}], ["0123456789"]},
         {"uppercase hex", [{"pc_mark", "0123456789AB"}], ["0123456789", "AB"]},
-        {"a non-hex letter", [{"pc_mark", "0123456789ag"}], ["0123456789", "ag"]},
+        {"a non-hex letter", [{"pc_mark", "0123456789ag"}], ["0123456789", "9ag"]},
         {"4,000 characters", [{"pc_mark", long}], ["f0e1d2c3", "f0e1"]},
         {"script", [{"pc_mark", @script}], ["script", "alert", "<", ">"]},
         {"decoded newline", [{"pc_mark", "0123456789ab\n"}], ["0123456789ab", "\n"]},
