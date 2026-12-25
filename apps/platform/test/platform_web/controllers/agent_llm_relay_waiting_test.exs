@@ -890,6 +890,254 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     assert told(space) == [message.id]
   end
 
+  # ── The answer was only begun (task 01a29e21) ─────────────────────────
+
+  @unfinished "Ada couldn't finish replying to this message.\n"
+  @could_not_finish @unfinished <> "Something went wrong before Ada could finish."
+
+  # A main call that carries `messages`, after which the agent used `tools`, each
+  # `{name, input}`, one after the other.
+  defp turn_call(route, messages, tools) do
+    {path, body} = body(route.name, Enum.map(messages, &channel_tag/1), [])
+    key = if route.name == :messages, do: "messages", else: "input"
+
+    body =
+      body
+      |> Jason.decode!()
+      |> Map.put("tools", [%{name: "burrow_reply"}])
+      |> Map.update!(key, &(&1 ++ Enum.flat_map(tools, fn tool -> used(route.name, tool) end)))
+
+    raw_call(route, path, Jason.encode!(body))
+  end
+
+  defp raw_call(route, path, raw) do
+    build_conn()
+    |> put_req_header("authorization", "Bearer " <> route.key)
+    |> put_req_header("content-type", "application/json")
+    |> post(@root <> path, raw)
+  end
+
+  defp used(:messages, {name, input}) do
+    [
+      %{role: "assistant", content: [%{type: "tool_use", id: "t", name: name, input: input}]},
+      %{role: "user", content: [%{type: "tool_result", tool_use_id: "t", content: "ok"}]}
+    ]
+  end
+
+  defp used(:responses, {name, input}) do
+    [
+      %{type: "function_call", call_id: "c", name: name, arguments: Jason.encode!(input)},
+      %{type: "function_call_output", call_id: "c", output: "ok"}
+    ]
+  end
+
+  defp replied(space), do: {"mcp__burrow-channel__burrow_reply", %{space_id: space.id}}
+  @reads {"Read", %{file_path: "/tmp/a.pdf"}}
+
+  # The model was given the message, and the agent has posted a first word.
+  defp first_word!(route) do
+    {space, message} = waiting_message!(route.agent)
+    gateway_works()
+    turn_call(route, [message], [])
+    post!(space, seat!(space, route.agent), "I'll read it")
+    {space, message}
+  end
+
+  test "every failure after a first post and a tool: one line, that it couldn't finish", %{
+    owner: owner
+  } do
+    route = claude(owner)
+
+    for {name, answer, _class, line, _status} <- failures() do
+      times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
+      {space, message} = first_word!(route)
+      gateway_answers(answer)
+      turn_call(route, [message], [replied(space), @reads])
+      assert_eventually(fn -> told(space) == [message.id] end)
+      assert [notice] = notices(space)
+
+      expected = if line == @unknown, do: @could_not_finish, else: @unfinished <> line
+      assert notice.content == expected, inspect(name)
+      assert notice.metadata["unfinished"] == true
+      turn_call(route, [message], [replied(space), @reads])
+      settle()
+      assert told(space) == [message.id], inspect(name)
+    end
+  end
+
+  test "every gateway code after a first post and a tool, on both routes", %{owner: owner} do
+    for route <- routes(owner), {code, status, extra, line} <- @codes do
+      {space, message} = first_word!(route)
+      refuse_with(code, status, extra)
+      turn_call(route, [message], [replied(space), @reads])
+      assert told(space) == [message.id], inspect({route.name, code})
+      assert [%{content: @unfinished <> ^line}] = notices(space)
+    end
+  end
+
+  test "a try that succeeds, or a post after the failure: no line", %{owner: owner} do
+    route = claude(owner)
+    times!(retry_ms: 60_000, decide_ms: 200, quiet_ms: 200)
+    {space, message} = first_word!(route)
+
+    for answer <- [own_error(400), own_error(500)] do
+      gateway_answers(answer)
+      for _ <- 1..2, do: turn_call(route, [message], [replied(space), @reads])
+      gateway_works()
+      turn_call(route, [message], [replied(space), @reads])
+    end
+
+    gateway_answers(own_error(400))
+    turn_call(route, [message], [replied(space), @reads])
+    post!(space, seat!(space, route.agent), "here it is")
+    settle()
+    assert told(space) == []
+  end
+
+  test "the whole answer, then a refused end of the turn: no line, one log line", %{owner: owner} do
+    for route <- routes(owner),
+        {answer, kind} <- [{:code, "out_of_credits"}, {own_error(400), "unknown"}],
+        # A failed Codex call is burrow-cli's to tell and to log.
+        route.name == :messages or answer == :code,
+        after_it <- [[], [{"mcp__burrow__react", %{}}, {"burrow_typing", %{}}]] do
+      times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
+      {space, message} = first_word!(route)
+      if answer == :code, do: refuse_with("out_of_credits", 402), else: gateway_answers(answer)
+
+      log =
+        capture_log([level: :info], fn ->
+          for _ <- 1..2, do: turn_call(route, [message], [@reads, replied(space) | after_it])
+          settle()
+        end)
+
+      assert told(space) == []
+      assert [_, rest] = String.split(log, "turn ended with a refusal after the last message")
+      assert rest =~ "cause=#{kind}"
+      refute rest =~ "I'll read it"
+    end
+  end
+
+  test "two people wait, one has the answer: only the other is told", %{owner: owner} do
+    route = claude(owner)
+    times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
+    {space_a, a} = waiting_message!(route.agent)
+    {space_b, b} = waiting_message!(route.agent)
+    gateway_works()
+    turn_call(route, [a, b], [])
+    post!(space_a, seat!(space_a, route.agent), "the answer")
+    gateway_answers(own_error(400))
+    turn_call(route, [a, b], [replied(space_a), @reads])
+    assert_eventually(fn -> told(space_b) == [b.id] end)
+    assert [%{content: @headline <> @unknown}] = notices(space_b)
+    settle()
+    assert told(space_a) == []
+  end
+
+  test "two people in one space, one has the answer: only the other is told", %{owner: owner} do
+    route = claude(owner)
+    times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
+    space = space!()
+    [a, b] = for name <- ["Alice", "Bob"], do: deliver!(route.agent, post!(space, person!(space, name)))
+    gateway_works()
+    turn_call(route, [a, b], [])
+    post!(space, seat!(space, route.agent), "the answer for Alice")
+    {tool, input} = replied(space)
+    to_a = {tool, Map.put(input, :in_reply_to_message_id, a.id)}
+    gateway_answers(own_error(400))
+    turn_call(route, [a, b], [to_a, @reads])
+    assert_eventually(fn -> told(space) == [b.id] end)
+    settle()
+    assert told(space) == [b.id]
+  end
+
+  test "an earlier message with a finished answer gets nothing from a later turn", %{owner: owner} do
+    route = claude(owner)
+    times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
+    {space, message} = first_word!(route)
+    {later_space, later} = waiting_message!(route.agent)
+    gateway_answers(own_error(400))
+    done = %{role: "assistant", content: [%{type: "text", text: "Done."}]}
+
+    messages =
+      [%{role: "user", content: channel_tag(message)}] ++
+        used(:messages, replied(space)) ++
+        used(:messages, @reads) ++ [done, %{role: "user", content: channel_tag(later)}]
+
+    raw_call(route, "/v1/messages", Jason.encode!(%{model: "x", tools: [%{name: "x"}], messages: messages}))
+    assert_eventually(fn -> told(later_space) == [later.id] end)
+    settle()
+    assert told(space) == []
+  end
+
+  # ── Core's own 413 and 400 ────────────────────────────────────────────
+
+  # Over the limit of 32 MB; `mb` also decides whether core reads it to its end.
+  defp too_large(messages, tools, mb, extra \\ %{tools: [%{name: "x"}]}) do
+    filler = %{role: "user", content: String.duplicate("x", mb * 1024 * 1024)}
+    turns = for message <- messages, do: %{role: "user", content: channel_tag(message)}
+
+    Jason.encode!(
+      Map.merge(extra, %{model: "x", messages: turns ++ Enum.flat_map(tools, &used(:messages, &1)) ++ [filler]})
+    )
+  end
+
+  test "core's own 413 and 400: a line when nothing newer comes, status and body as before", %{
+    owner: owner
+  } do
+    route = claude(owner)
+    gateway_works()
+
+    for {raw, status} <- [
+          {fn message -> too_large([message], [], 33) end, 413},
+          # Too large to be read at all: every waiting message.
+          {fn message -> too_large([message], [], 70) end, 413},
+          {fn message -> "{ not json " <> channel_tag(message) end, 400}
+        ] do
+      times!(retry_ms: 0, decide_ms: 50, quiet_ms: 60_000)
+      {space, message} = waiting_message!(route.agent)
+      conn = raw_call(route, "/v1/messages", raw.(message))
+      assert %{"type" => "error"} = json_response(conn, status)
+      refute stopped?(conn)
+      assert_eventually(fn -> told(space) == [message.id] end)
+      assert [%{content: @headline <> @unknown}] = notices(space)
+    end
+
+    assert gateway_calls() == 0
+  end
+
+  test "core's own 413: silent when the agent shortens its history and goes on", %{owner: owner} do
+    route = claude(owner)
+    times!(retry_ms: 0, decide_ms: 300, quiet_ms: 300)
+    gateway_works()
+
+    for mb <- [33, 70] do
+      {space, message} = waiting_message!(route.agent)
+      assert raw_call(route, "/v1/messages", too_large([message], [], mb)).status == 413
+      assert main_call(route, [message]).status == 200
+      settle()
+      assert told(space) == []
+    end
+  end
+
+  test "core's own 413 after a first post and a tool: it couldn't finish", %{owner: owner} do
+    route = claude(owner)
+    {space, message} = first_word!(route)
+    times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
+    raw_call(route, "/v1/messages", too_large([message], [replied(space), @reads], 33))
+    assert_eventually(fn -> told(space) == [message.id] end)
+    assert [%{content: @could_not_finish}] = notices(space)
+  end
+
+  test "core's own 413 for a side request or a count tells nobody", %{owner: owner} do
+    route = claude(owner)
+    times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
+    {space, message} = waiting_message!(route.agent)
+    assert raw_call(route, "/v1/messages", too_large([message], [], 33, %{})).status == 413
+    assert raw_call(route, "/v1/messages/count_tokens", too_large([message], [], 33)).status == 413
+    settle()
+    assert told(space) == []
+  end
+
   # burrow-cli posts the line for a failed Codex turn itself, as the agent.
   test "a failed Codex call: no line from core, and nothing changed for the engine", %{
     owner: owner
