@@ -145,7 +145,7 @@ nothing.
 
 - An agent on credits gets `model_catalog_json` in its `config.toml`, and two values that
   keep what applied without the entries: `model_reasoning_effort = "medium"`, unless the
-  owner chose one, and `model_context_window = 272000`, above which OpenAI charges more.
+  owner chose one (also passed as `burrow codex --effort`, for older conversations), and `model_context_window = 272000`, above which OpenAI charges more.
 - Codex's web search is off (`web_search = "disabled"`): core's relay has no search, and the
   tool's description would go along with every request. Core tells the agent so.
 - An agent with its own OpenAI login gets none of it: the file replaces Codex's list.

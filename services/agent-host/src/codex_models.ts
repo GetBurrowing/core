@@ -156,6 +156,21 @@ export function writeCreditsLines(codexHome: string, credits: OnCredits, burrows
   renameSync(tmp, config);
 }
 
+/**
+ * `run` for `burrow codex` on credits, with the configured effort, if there is one, as
+ * an argument too. A conversation from before the list has no effort of its own
+ * saved, and Codex then takes the ENTRY's (`low`) when it goes on, not config.toml's:
+ * measured. burrow-cli sends `--effort` with every conversation it starts or resumes.
+ */
+export function withEffort<T>(run: (argv: string[]) => T, codexHome: string): (argv: string[]) => T {
+  const config = join(codexHome, "config.toml");
+  const lines = existsSync(config) ? readFileSync(config, "utf8").split("\n") : [];
+  const table = lines.findIndex((l) => TABLE.test(l));
+  const top = table === -1 ? lines : lines.slice(0, table);
+  const effort = top.map((l) => /^["']([a-z]+)["']/.exec(EFFORT_LINE.exec(l)?.[1] ?? "")?.[1]).find((e) => e !== undefined);
+  return effort === undefined ? run : (argv) => run([...argv, "--effort", effort]);
+}
+
 type Release = keyof typeof SOURCES;
 
 /** The list from the two source files: the entries as they are, in {@link MODELS}' order. */

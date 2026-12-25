@@ -399,6 +399,21 @@ describe("the description of Burrow's models, for agents on credits (task 01a2ac
     }
   });
 
+  test("C11 a conversation from before the list keeps its effort: the bridge gets it as an argument", async () => {
+    const bridge = async (s: ReturnType<typeof setup>, relay: CodexRelay | null) => {
+      let argv: string[] = [];
+      const io = { ...fakeCodex().io, exitCode: async () => 0 };
+      const runner: RunnerIo = { spawn: async () => ({ exitCode: 0, stdout: "" }), sleep: async () => {}, log: () => {}, stopping: () => false };
+      await runCodexAgent(runner, io, A, s.opts, async (a) => ((argv = a), 0), undefined, undefined, relay);
+      return argv;
+    };
+    expect(await bridge(setup(good), SOL)).toEqual([...CODEX_BRIDGE, "--effort", "medium"]);
+    expect(await bridge(setup(good, 'model_reasoning_effort = "high"\n[x]\n'), SOL)).toEqual([...CODEX_BRIDGE, "--effort", "high"]);
+    // Without the list Codex sends none, as before; an own login's is its own business.
+    expect(await bridge(setup(null), SOL)).toEqual(CODEX_BRIDGE);
+    expect(await bridge(setup(good, 'model_reasoning_effort = "high"\n'), null)).toEqual(CODEX_BRIDGE);
+  });
+
   test("C9 no provider entry and no retry key is ever written", () => {
     const text = setRelayConfig(setCreditsLines("", { list: "/f" }), SOL);
     expect(text).not.toContain("[");

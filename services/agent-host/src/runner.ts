@@ -67,6 +67,7 @@ import { SESSION, statusFile } from "./ids.ts";
 import { SANDBOXED_HARNESS } from "./ids.ts";
 import { livePiRunnerIo, runPiAgent } from "./pi_runner.ts";
 import { userInfo } from "node:os";
+import { withEffort } from "./codex_models.ts";
 import { modelArgs, readSettingsFiles, type ModelInputs } from "./claude_model.ts";
 import { assertCodexTerminal, superviseTerminalHost, type CodexTerminal, type TerminalHostIo } from "./terminal_host.ts";
 import {
@@ -175,6 +176,7 @@ export async function runCodexAgent(
       const result = await ensureRelayLogin(agentId, login, opts, relay, writeConfig);
       if (result === "stopping") return 0;
       if (result === "failed") return 1;
+      runBridge = withEffort(runBridge, opts.codexHome);
     } else if (!(await ensureCodexLogin(agentId, login, opts))) return 0;
     login.writeStatus({ state: "ready" });
     const exitCode = await runBridge(CODEX_BRIDGE);
