@@ -8,7 +8,7 @@
 #       [--elixir-image IMAGE] [--mix-cache DIR] [--out DIR]
 #       [--subnet A.B.C] [--calm PERCENT]
 #
-#   --case N              1 to 9 and 14 to 18, repeatable; default 1 to 7
+#   --case N              1 to 9 and 14 to 19, repeatable; default 1 to 7
 #   --ref REF             test core at this commit instead of HEAD, with this
 #                         checkout's copy of the rig (for the control on main)
 #   --elixir-image IMAGE  Elixir 1.20 / OTP 28 with git, CA certificates and a C
@@ -90,11 +90,12 @@
 #      55, 80 or 150 s, or never: in time the answer and no line, else one sentence
 #      after about two minutes and no answer after it:
 #        scripts/credits-refusal-lines-e2e.sh --case 17
-#  18. The same with requests that really have 26 MB, free after 80 s and never; and
-#      four agents with 26 MB each who want the place at once, three times:
+#  18. The same with requests that really have 26 MB, free after 80 s and never:
 #        scripts/credits-refusal-lines-e2e.sh --case 18
+#  19. Four agents with 26 MB each who want the place at once, three times:
+#        scripts/credits-refusal-lines-e2e.sh --case 19
 #
-# RUN 8, 9 AND 14 TO 18 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF in
+# RUN 8, 9 AND 14 TO 19 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF in
 # services/agent-host/versions.env changes. When core's line comes rests on how
 # Claude Code retries and on it obeying `x-should-retry: false`.
 #
@@ -109,7 +110,7 @@
 # gateway (a stub on 127.0.0.1 that counts calls and answers what the case says)
 # and the engines (a stand-in that renders the channel tag from the broadcast the
 # way burrow-cli's bridge does and calls the relay on the Claude or Codex route).
-# In cases 8, 9 and 14 to 18 the engines are real too: the agent host's own image, with the
+# In cases 8, 9 and 14 to 19 the engines are real too: the agent host's own image, with the
 # pinned burrow-cli, Claude Code and Codex, started by core. There the providers'
 # names lead to 127.0.0.1, where a small stand-in tells Claude Code that channels
 # are switched on (scripts/agent_guard_outage_e2e/anthropic_flags.ts).
@@ -151,10 +152,11 @@ for c in "${CASES[@]}"; do
     16) PASSES+=(16 16-codex); REAL=1 LIMIT=1 ;;
     17) PASSES+=(17 17-codex); REAL=1 LIMIT=1 ;;
     18) PASSES+=(18 18-codex); REAL=1 LIMIT=1 ;;
-    16-codex|17-codex|18-codex) PASSES+=("$c"); REAL=1 LIMIT=1 ;;
+    19) PASSES+=(19 19-codex); REAL=1 LIMIT=1 ;;
+    16-codex|17-codex|18-codex|19-codex) PASSES+=("$c"); REAL=1 LIMIT=1 ;;
     14-codex) PASSES+=("$c"); REAL=1 ;;
     15-codex) PASSES+=("$c"); REAL=1 ;;
-    *) echo "--case is 1 to 9 or 14 to 18" >&2; exit 2 ;;
+    *) echo "--case is 1 to 9 or 14 to 19" >&2; exit 2 ;;
   esac
 done
 command -v podman >/dev/null || { echo "podman is required" >&2; exit 2; }

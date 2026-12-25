@@ -1,4 +1,4 @@
-# Cases 8 and 9 (task 01a29c1b), 14 to 18 (task 01a29e21) of
+# Cases 8 and 9 (task 01a29c1b), 14 to 19 (task 01a29e21) of
 # scripts/credits-refusal-lines-e2e.sh: the same
 # relay and stub gateway as rig.exs, with a REAL Claude Code and a REAL Codex. They
 # run in the agent host's own image, started by core as every hosted agent is, so
@@ -653,16 +653,16 @@ defmodule Rig.Real do
 
   def pass("18"), do: really_large(:claude)
   def pass("18-codex"), do: really_large(:codex)
+  def pass("19"), do: all_at_once(:claude)
+  def pass("19-codex"), do: all_at_once(:codex)
 
   @megabytes 26
 
-  # Requests of 26 MB, nothing declared large: first one agent and a place that is
-  # taken, then four agents who all want it at once.
+  # Requests of 26 MB, nothing declared large.
   defp really_large(engine) do
     say("Case 18. Requests that really are large. Real #{engine}.")
     begin()
     busy(engine, "really", [80, nil])
-    all_at_once(engine)
   end
 
   defp grow!(agent, person) do
@@ -675,6 +675,8 @@ defmodule Rig.Real do
   end
 
   defp all_at_once(engine) do
+    say("Case 19. Four agents with requests of 26 MB at once. Real #{engine}.")
+    begin()
     owner = person("Olive")
     model = if engine == :codex, do: "stub-gpt", else: "claude-sonnet-5-5"
 
