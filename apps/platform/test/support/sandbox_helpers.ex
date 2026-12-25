@@ -193,10 +193,38 @@ defmodule Platform.SandboxHelpers do
   """
   @spec active_children(Supervisor.supervisor()) :: non_neg_integer()
   def active_children(supervisor \\ Platform.TaskSupervisor) do
-    case Process.whereis(supervisor) do
-      nil -> 0
-      _pid -> Supervisor.count_children(supervisor).active
+    case ask_supervisor(supervisor, &Supervisor.count_children/1) do
+      {:ok, counts} -> counts.active
+      {:gone, _reason} -> 0
     end
+  end
+
+  # The ONE place that asks a supervisor about its children (task 01a2aaf3).
+  # All three asks in this module go through it: `supervised_routers/1`,
+  # `active_children/1` and `own_children/2`.
+  #
+  # A check such as `Process.whereis/1` before the ask cannot stand in for
+  # this: the supervisor can be there at the check and gone at the call, and
+  # the call then EXITS. Inside a case template's teardown that exit used to
+  # skip the step that gives the shared sandbox connection back. Why a
+  # supervisor would be gone at that moment is not known, and nothing here
+  # depends on the answer.
+  #
+  # `GenServer.call/3` exits with `{reason, {GenServer, :call, args}}`. Only
+  # four reasons mean "the supervisor is not there at this moment" and come
+  # back as `{:gone, reason}`: `:noproc` (the name is not registered, or the
+  # pid is dead) and `:normal`, `:shutdown`, `{:shutdown, _}` (it ended while
+  # the call was waiting). Everything else leaves exactly as before: a
+  # timeout means something hangs and must stay visible, and so must a kill,
+  # a crash, a raise and a throw. Do not widen this to every exit.
+  defp ask_supervisor(supervisor, ask_fun) do
+    {:ok, ask_fun.(supervisor)}
+  catch
+    :exit, {reason, {GenServer, :call, _args}} when reason in [:noproc, :normal, :shutdown] ->
+      {:gone, reason}
+
+    :exit, {{:shutdown, _detail} = reason, {GenServer, :call, _args}} ->
+      {:gone, reason}
   end
 
   # Default deadline for a singleton whose `:__drain__` only has to wait for
@@ -354,15 +382,33 @@ defmodule Platform.SandboxHelpers do
     |> await_exits(System.monotonic_time(:millisecond) + timeout)
   end
 
+  # Fixed prefix of the one warning `supervised_routers/1` logs. Logs are
+  # searched for it, so change it only together with its test.
+  @supervisor_gone_prefix "[SandboxHelpers] supervisor gone between check and call:"
+
+  # The check stays in front of the ask at THIS call site, on purpose. A
+  # supervisor that was never started (a trimmed test supervision tree) is
+  # quiet. One that was there at the check and gone at the ask has no routers
+  # to stop either, but that is worth one line in the log, because nothing
+  # else records that it happened.
   defp supervised_routers(supervisor) do
     case GenServer.whereis(supervisor) do
       nil ->
         []
 
       _pid ->
-        for {_id, pid, _type, _modules} <- DynamicSupervisor.which_children(supervisor),
-            is_pid(pid),
-            do: pid
+        case ask_supervisor(supervisor, &DynamicSupervisor.which_children/1) do
+          {:ok, children} ->
+            for {_id, pid, _type, _modules} <- children, is_pid(pid), do: pid
+
+          {:gone, reason} ->
+            Logger.warning(
+              "#{@supervisor_gone_prefix} #{inspect(supervisor)} was there at the check " <>
+                "and gone at the call (#{inspect(reason)}); treated as having no routers"
+            )
+
+            []
+        end
     end
   end
 
@@ -529,14 +575,9 @@ defmodule Platform.SandboxHelpers do
   """
   @spec own_children(pid(), Supervisor.supervisor()) :: [pid()]
   def own_children(owner_pid, supervisor \\ Platform.TaskSupervisor) when is_pid(owner_pid) do
-    case Process.whereis(supervisor) do
-      nil ->
-        []
-
-      _pid ->
-        supervisor
-        |> Task.Supervisor.children()
-        |> Enum.filter(&started_by?(&1, owner_pid))
+    case ask_supervisor(supervisor, &Task.Supervisor.children/1) do
+      {:ok, children} -> Enum.filter(children, &started_by?(&1, owner_pid))
+      {:gone, _reason} -> []
     end
   end
 
@@ -720,6 +761,55 @@ defmodule Platform.SandboxHelpers do
       # here. Neither is a finding worth crashing a teardown over.
       :exit, _reason -> :ok
     end
+  end
+
+  @doc """
+  Run a case template's teardown `steps`, then give the sandbox connection
+  back by stopping `owner`. The owner is stopped ALWAYS, also when a step
+  fails (task 01a2aaf3).
+
+  `steps` is a zero-arity function holding everything that needs a live
+  connection. It runs inside `try`, and the owner is stopped in `after`.
+
+  Nothing is rescued. A raise, exit or throw from `steps` leaves this
+  function unchanged in kind and reason, AFTER the owner was stopped, so
+  ExUnit marks that one test failed. What it can no longer do is keep the
+  owner alive. An owner in shared mode that outlives its test holds
+  `{:shared, owner}`, and every later shared-mode
+  `Ecto.Adapters.SQL.Sandbox.start_owner!/2` then fails in setup with
+  `:already_shared`: one failed step used to cost every later test in the run.
+
+  ## Options
+
+    * `:release` — `:stop` (default) calls `Sandbox.stop_owner/1`, which exits
+      `:noproc` when the owner is already gone. `:stop_if_alive` stops the
+      owner only if it is alive, for a template whose tests may stop their
+      own owner in the test body (`PlatformWeb.ConnCase`).
+
+  ## Known limit
+
+  If ExUnit kills the process that runs `on_exit` (the callback timed out),
+  `after` does not run either.
+  """
+  @spec run_teardown(pid(), (-> any()), keyword()) :: :ok
+  def run_teardown(owner, steps, opts \\ []) when is_pid(owner) and is_function(steps, 0) do
+    release = Keyword.get(opts, :release, :stop)
+
+    try do
+      steps.()
+    after
+      # In `after`, never below the `try`: this is the line that must run when
+      # a step above has failed.
+      release_owner(owner, release)
+    end
+
+    :ok
+  end
+
+  defp release_owner(owner, :stop), do: Ecto.Adapters.SQL.Sandbox.stop_owner(owner)
+
+  defp release_owner(owner, :stop_if_alive) do
+    if Process.alive?(owner), do: Ecto.Adapters.SQL.Sandbox.stop_owner(owner)
   end
 
   defp started_by?(pid, owner_pid) do

@@ -91,85 +91,10 @@ defmodule PlatformWeb.ConnCase do
       end
 
     on_exit(fn ->
-      # Task 01a0d4d6 stage 1: settle the Repo-using singletons (incl.
-      # DeadLetterReplay's cast-driven drain) FIRST, in both modes, exactly as
-      # `Platform.DataCase` does. Waits only; never terminates.
-      Platform.SandboxHelpers.settle_singletons()
-
-      # Task 01a0d4d6 stage 2: no TaskRouter may outlive the owner. Supervised
-      # routers are stopped through the production path; routers a test
-      # start_link'ed are already exiting with it and are waited for. Either
-      # way `TaskRouter.terminate/2`'s log write lands on a live connection.
-      # Before the drain, which then waits for the settle watch a stopped
-      # router ends. Shared mode only, for the same reason as
-      # `drain_or_warn/1`; see `Platform.SandboxHelpers.stop_task_routers_or_warn/1`.
-      if shared_mode?, do: Platform.SandboxHelpers.stop_task_routers_or_warn()
-
-      # TWO drains, because ownership is what separates them — NOT one drain
-      # widened to cover both modes.
-      #
-      # The UNCONDITIONAL drain stays shared-mode ONLY, and it must stay that
-      # way. `Platform.SandboxHelpers`' moduledoc records why: in `async: true`
-      # modules run concurrently, so `Platform.TaskSupervisor`'s child set
-      # belongs to OTHER modules as much as to this one, and draining all of it
-      # would be waiting on an unrelated test. That objection is about the SET
-      # being drained, not about draining, and it is unchanged.
-      #
-      # What closes the async residual is therefore a drain SCOPED to this
-      # test's own children. `Task.Supervisor.start_child/2` seeds the child's
-      # `:"$callers"`, which is why such a child reaches the sandbox connection
-      # at all (`DBConnection.Ownership.Manager.proxy_for/2` walks that chain),
-      # and the same entry identifies whose child it is —
-      # `Platform.SandboxHelpersScopedDrainTest` pins both directions of that
-      # discrimination, including that a foreign child is NOT waited for.
-      #
-      # HISTORY, because the previous version of this comment asserted the
-      # opposite and was right at the time: before task 01a08b49 stage 2 the
-      # 16 `async: true` ConnCase files (18 on this branch) were covered by
-      # nothing here, and a supervised orphan they spawned had its in-flight
-      # audit write arrive as a process exit, detaching
-      # `"platform-audit-telemetry"` for the whole VM. Stage 1's
-      # `Platform.Telemetry.HandlerGuardian` bounded that blast radius but did
-      # not save the write. This drain removes the orphan instead, so there is
-      # nothing to kill and no audit row lost. See
-      # `notes/2026-09-10-conncase-sandbox-owner.md` §4 for the
-      # `:telemetry.list_handlers/1` readings that established the residual, and
-      # `conn_case_supervised_orphan_test.exs` for the construction — which since
-      # task 01a08b49 stage 3 exercises BOTH branches of the deadline from one
-      # construction: a QUEUED-DRAINED case whose orphan this drain waits for
-      # (its write COMPLETES, and `:telemetry` never detaches anything) and a
-      # QUEUED-BEYOND-DRAIN case that forces the timeout branch via `@tag
-      # sandbox_drain_timeout:` so the un-drained shape is still measured. The
-      # pair is what shows this call is load-bearing: delete it and the drained
-      # case goes red with the owner gone from under the write.
-      #
-      # NOT covered, by construction: bare-`spawn` children (task 01a06638 /
-      # PR #965). They carry no `$callers`, never resolve an owner, and no
-      # ownership-scoped drain can see them. Do not "fix" that here.
-      #
-      # Task 01a0d265 stage 2: the async branch now calls the QUIESCE, not the
-      # bare drain, and the shared branch runs the quiesce after the
-      # unconditional drain. Same ownership scope, one added step: children of
-      # THIS test still alive when the drain deadline passes are terminated
-      # while the owner is still alive, because a wait-only drain provably
-      # cannot quiesce a fire-and-forget lifecycle edge —
-      # `run_architect_edge`'s runner parks in a `receive` on a 30-minute
-      # budget, so the scoped drain below already ran, gave up, and the owner
-      # still exited under a live client: 14 "owner exited, client still
-      # using a connection" events in the baseline full-suite log. A client
-      # that dies BEFORE its owner returns the connection instead of leaking
-      # it. The termination is gated on the owner being alive, which is what
-      # keeps the beyond-drain construction (owner stopped in the body,
-      # orphans parked on the proxy) byte-for-byte what it was. See
-      # `Platform.SandboxHelpers.quiesce_own_or_warn/3`.
-      if shared_mode? do
-        Platform.SandboxHelpers.drain_or_warn()
-        Platform.SandboxHelpers.quiesce_own_or_warn(test_pid, owner, drain_opts)
-      else
-        Platform.SandboxHelpers.quiesce_own_or_warn(test_pid, owner, drain_opts)
-      end
-
-      # LAST. Everything above needs a live connection.
+      # The owner is stopped by `run_teardown/3`, in its `after`, LAST:
+      # everything in the steps needs a live connection. It sits in `after` so
+      # that a step that fails still gives the shared connection back; the
+      # failure then turns this one test red and not every test after it.
       #
       # Conditional since task 01a0d0fc-4d92-7001-83a2-94b3316e4603 stage 2
       # (2026-09-24). `Sandbox.stop_owner/1` is `GenServer.stop(pid)` (ecto_sql
@@ -191,7 +116,91 @@ defmodule PlatformWeb.ConnCase do
       # queue after 125ms"}` before `stop_owner/1` ran). This teardown reaches
       # that test's owner already dead. For every other test the owner is alive
       # here and the guard changes nothing.
-      if Process.alive?(owner), do: Sandbox.stop_owner(owner)
+      #
+      # The guard is `release: :stop_if_alive` below.
+      Platform.SandboxHelpers.run_teardown(
+        owner,
+        fn ->
+          # Task 01a0d4d6 stage 1: settle the Repo-using singletons (incl.
+          # DeadLetterReplay's cast-driven drain) FIRST, in both modes, exactly as
+          # `Platform.DataCase` does. Waits only; never terminates.
+          Platform.SandboxHelpers.settle_singletons()
+
+          # Task 01a0d4d6 stage 2: no TaskRouter may outlive the owner. Supervised
+          # routers are stopped through the production path; routers a test
+          # start_link'ed are already exiting with it and are waited for. Either
+          # way `TaskRouter.terminate/2`'s log write lands on a live connection.
+          # Before the drain, which then waits for the settle watch a stopped
+          # router ends. Shared mode only, for the same reason as
+          # `drain_or_warn/1`; see `Platform.SandboxHelpers.stop_task_routers_or_warn/1`.
+          if shared_mode?, do: Platform.SandboxHelpers.stop_task_routers_or_warn()
+
+          # TWO drains, because ownership is what separates them — NOT one drain
+          # widened to cover both modes.
+          #
+          # The UNCONDITIONAL drain stays shared-mode ONLY, and it must stay that
+          # way. `Platform.SandboxHelpers`' moduledoc records why: in `async: true`
+          # modules run concurrently, so `Platform.TaskSupervisor`'s child set
+          # belongs to OTHER modules as much as to this one, and draining all of it
+          # would be waiting on an unrelated test. That objection is about the SET
+          # being drained, not about draining, and it is unchanged.
+          #
+          # What closes the async residual is therefore a drain SCOPED to this
+          # test's own children. `Task.Supervisor.start_child/2` seeds the child's
+          # `:"$callers"`, which is why such a child reaches the sandbox connection
+          # at all (`DBConnection.Ownership.Manager.proxy_for/2` walks that chain),
+          # and the same entry identifies whose child it is —
+          # `Platform.SandboxHelpersScopedDrainTest` pins both directions of that
+          # discrimination, including that a foreign child is NOT waited for.
+          #
+          # HISTORY, because the previous version of this comment asserted the
+          # opposite and was right at the time: before task 01a08b49 stage 2 the
+          # 16 `async: true` ConnCase files (18 on this branch) were covered by
+          # nothing here, and a supervised orphan they spawned had its in-flight
+          # audit write arrive as a process exit, detaching
+          # `"platform-audit-telemetry"` for the whole VM. Stage 1's
+          # `Platform.Telemetry.HandlerGuardian` bounded that blast radius but did
+          # not save the write. This drain removes the orphan instead, so there is
+          # nothing to kill and no audit row lost. See
+          # `notes/2026-09-10-conncase-sandbox-owner.md` §4 for the
+          # `:telemetry.list_handlers/1` readings that established the residual, and
+          # `conn_case_supervised_orphan_test.exs` for the construction — which since
+          # task 01a08b49 stage 3 exercises BOTH branches of the deadline from one
+          # construction: a QUEUED-DRAINED case whose orphan this drain waits for
+          # (its write COMPLETES, and `:telemetry` never detaches anything) and a
+          # QUEUED-BEYOND-DRAIN case that forces the timeout branch via `@tag
+          # sandbox_drain_timeout:` so the un-drained shape is still measured. The
+          # pair is what shows this call is load-bearing: delete it and the drained
+          # case goes red with the owner gone from under the write.
+          #
+          # NOT covered, by construction: bare-`spawn` children (task 01a06638 /
+          # PR #965). They carry no `$callers`, never resolve an owner, and no
+          # ownership-scoped drain can see them. Do not "fix" that here.
+          #
+          # Task 01a0d265 stage 2: the async branch now calls the QUIESCE, not the
+          # bare drain, and the shared branch runs the quiesce after the
+          # unconditional drain. Same ownership scope, one added step: children of
+          # THIS test still alive when the drain deadline passes are terminated
+          # while the owner is still alive, because a wait-only drain provably
+          # cannot quiesce a fire-and-forget lifecycle edge —
+          # `run_architect_edge`'s runner parks in a `receive` on a 30-minute
+          # budget, so the scoped drain below already ran, gave up, and the owner
+          # still exited under a live client: 14 "owner exited, client still
+          # using a connection" events in the baseline full-suite log. A client
+          # that dies BEFORE its owner returns the connection instead of leaking
+          # it. The termination is gated on the owner being alive, which is what
+          # keeps the beyond-drain construction (owner stopped in the body,
+          # orphans parked on the proxy) byte-for-byte what it was. See
+          # `Platform.SandboxHelpers.quiesce_own_or_warn/3`.
+          if shared_mode? do
+            Platform.SandboxHelpers.drain_or_warn()
+            Platform.SandboxHelpers.quiesce_own_or_warn(test_pid, owner, drain_opts)
+          else
+            Platform.SandboxHelpers.quiesce_own_or_warn(test_pid, owner, drain_opts)
+          end
+        end,
+        release: :stop_if_alive
+      )
     end)
 
     # `sandbox_owner` is the pid the test's writes resolve ownership through,

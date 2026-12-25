@@ -44,23 +44,26 @@ defmodule PlatformWeb.ChannelCase do
 
     # Same order as `Platform.DataCase`'s on_exit. Do not invent a third one.
     on_exit(fn ->
-      Platform.SandboxHelpers.settle_singletons()
+      # The owner is stopped by `run_teardown/3`, in its `after`, LAST:
+      # everything in the steps needs a live connection. It sits in `after` so
+      # that a step that fails still gives the shared connection back; the
+      # failure then turns this one test red and not every test after it.
+      Platform.SandboxHelpers.run_teardown(owner, fn ->
+        Platform.SandboxHelpers.settle_singletons()
 
-      # Task 01a0d4d6 stage 2: no TaskRouter may outlive the owner. Supervised
-      # routers are stopped through the production path; routers a test
-      # start_link'ed are already exiting with it and are waited for. Either
-      # way `TaskRouter.terminate/2`'s log write lands on a live connection.
-      # Before the drain, which then waits for the settle watch a stopped
-      # router ends. Shared mode only, for the same reason as
-      # `drain_or_warn/1`; see `Platform.SandboxHelpers.stop_task_routers_or_warn/1`.
-      if shared_mode?, do: Platform.SandboxHelpers.stop_task_routers_or_warn()
+        # Task 01a0d4d6 stage 2: no TaskRouter may outlive the owner. Supervised
+        # routers are stopped through the production path; routers a test
+        # start_link'ed are already exiting with it and are waited for. Either
+        # way `TaskRouter.terminate/2`'s log write lands on a live connection.
+        # Before the drain, which then waits for the settle watch a stopped
+        # router ends. Shared mode only, for the same reason as
+        # `drain_or_warn/1`; see `Platform.SandboxHelpers.stop_task_routers_or_warn/1`.
+        if shared_mode?, do: Platform.SandboxHelpers.stop_task_routers_or_warn()
 
-      if shared_mode?, do: Platform.SandboxHelpers.drain_or_warn()
+        if shared_mode?, do: Platform.SandboxHelpers.drain_or_warn()
 
-      Platform.SandboxHelpers.quiesce_own_or_warn(test_pid, owner)
-
-      # LAST. Everything above needs a live connection.
-      Sandbox.stop_owner(owner)
+        Platform.SandboxHelpers.quiesce_own_or_warn(test_pid, owner)
+      end)
     end)
 
     {:ok, sandbox_owner: owner}
