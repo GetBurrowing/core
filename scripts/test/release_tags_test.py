@@ -137,9 +137,14 @@ class FakeRegistry:
         self.blobs[sha256(body)] = body
         return sha256(body)
 
-    def image(self, labels):
+    def image(self, labels, packages="2026-12-25T14:10:16.123456789Z"):
         """An index with one image and an attestation, as buildx pushes it."""
-        config = self.store(json.dumps({"config": {"Labels": labels}}).encode())
+        history = [
+            {"created": "2026-11-01T00:00:00Z", "created_by": "# debian.sh"},
+            {"created": packages, "created_by": "RUN apt-get update && apt-get install -y tmux"},
+            {"created": "2027-06-01T00:00:00Z", "created_by": "COPY src ./src"},
+        ]
+        config = self.store(json.dumps({"config": {"Labels": labels}, "history": history}).encode())
         manifest = self.store(json.dumps({"config": {"digest": config}}).encode())
         index = {
             "mediaType": INDEX,
@@ -164,6 +169,14 @@ class ReleaseTagsTest(unittest.TestCase):
         self.repo = os.path.join(self.dir, "repo")
         self.git("init", "-q", "-b", "main", self.repo, cwd=self.dir)
         self.a, self.b, self.c = (self.commit(n) for n in "abc")
+        self.host_image = {}  # commit -> what its agent-host job chose
+        self.packages = os.path.join(self.dir, "packages.txt")
+        self.by_hand("2026-12-21T00:00Z")
+        self.now = "2026-12-25T18:00Z"
+
+    def by_hand(self, moment):
+        with open(self.packages, "w", encoding="utf-8") as handle:
+            handle.write(f"# why\n{moment}\n")
 
     def git(self, *args, cwd=None):
         base = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
@@ -179,6 +192,7 @@ class ReleaseTagsTest(unittest.TestCase):
         return hashlib.sha1(name.encode()).hexdigest()
 
     def publish_core(self, sha, tree, flavours=("core", "play"), revision=None):
+        self.host_image[sha] = f"tree-{self.tree(tree)}"
         for flavour in flavours:
             self.registry.tags[f"core:{flavour}-{sha}"] = self.registry.image(
                 {
@@ -205,6 +219,8 @@ class ReleaseTagsTest(unittest.TestCase):
             "RELEASE_IMAGETOOLS": f"{sys.executable} {self.tool}",
             "RELEASE_BACKOFF": "0.01",
             "NEEDS_JSON": json.dumps(needs),
+            "RELEASE_NOW": self.now,
+            "RELEASE_PACKAGES_FILE": self.packages,
         }
         proc = subprocess.run(
             [sys.executable, SCRIPT, *args],
@@ -213,9 +229,17 @@ class ReleaseTagsTest(unittest.TestCase):
         self.out, self.err = proc.stdout, proc.stderr
         return proc.returncode
 
-    def move(self, sha, **kwargs):
+    def move(self, sha, needs=None, **kwargs):
         self.registry.puts.clear()
-        return self.run_script("move", sha, **kwargs)
+        host = {"result": "success", "outputs": {"image": self.host_image.get(sha, "")}}
+        return self.run_script(
+            "move", sha, needs={"build-and-push-agent-host": host} | (needs or {}), **kwargs
+        )
+
+    def host_needed(self, tree):
+        """The script's answer for a tree, as {name: value}."""
+        self.assertEqual(self.run_script("agent-host-needed", self.tree(tree)), 0, self.err)
+        return dict(line.split("=", 1) for line in self.out.splitlines())
 
     def moving(self):
         return {tag: self.registry.tags.get(tag) for tag in MOVED}
@@ -267,8 +291,7 @@ class ReleaseTagsTest(unittest.TestCase):
         self.release(self.a, "one")
         self.assertEqual(self.move(self.a), 0, self.err)
         self.publish_core(self.b, "one")
-        self.assertEqual(self.run_script("agent-host-needed", self.tree("one")), 0)
-        self.assertEqual(self.out, "needed=false\n")
+        self.assertEqual(self.host_needed("one")["needed"], "false")
         self.assertEqual(self.move(self.b), 0, self.err)
         self.assertEqual(self.registry.puts, fixed(self.b) + MOVED[2:])
         self.assert_released(self.b, "one")
@@ -278,8 +301,7 @@ class ReleaseTagsTest(unittest.TestCase):
             self.release(sha, tree)
             self.assertEqual(self.move(sha), 0, self.err)
         self.publish_core(self.c, "one")
-        self.assertEqual(self.run_script("agent-host-needed", self.tree("one")), 0)
-        self.assertEqual(self.out, "needed=false\n")
+        self.assertEqual(self.host_needed("one")["needed"], "false")
         self.assertEqual(self.move(self.c), 0, self.err)
         self.assert_released(self.c, "one")
 
@@ -299,8 +321,7 @@ class ReleaseTagsTest(unittest.TestCase):
         self.assertIn("build-and-push-agent-host (failure)", self.err)
 
         # The next push does not touch the agent host: same tree, still missing.
-        self.assertEqual(self.run_script("agent-host-needed", self.tree("two")), 0)
-        self.assertEqual(self.out, "needed=true\n")
+        self.assertEqual(self.host_needed("two")["needed"], "true")
         self.release(self.c, "two")
         self.assertEqual(self.move(self.c), 0, self.err)
         self.assert_released(self.c, "two")
@@ -432,18 +453,18 @@ class ReleaseTagsTest(unittest.TestCase):
     def test_a_registry_that_does_not_answer_is_not_a_missing_image(self):
         ref = f"burrow-agent-host:tree-{self.tree('one')}"
         for faults, code, out in (
-            ([503, 503], 0, "needed=true\n"),  # answered in the end: 404
+            ([503, 503], 0, "needed=true"),  # answered in the end: 404
             ([503] * 5, 1, ""),
             ([403], 1, ""),
         ):
             with self.subTest(faults=faults):
                 self.registry.get_faults[ref] = list(faults)
                 self.assertEqual(self.run_script("agent-host-needed", self.tree("one")), code)
-                self.assertEqual(self.out, out)
+                self.assertEqual(self.out.split("\n")[0], out)
 
     def test_an_image_published_meanwhile_by_another_run_stays(self):
         mine = self.registry.image({"built": "by this run"})
-        args = ("agent-host-tag", self.tree("one"), mine)
+        args = ("agent-host-tag", f"tree-{self.tree('one')}", mine, "2026-12-21T00:00Z")
         self.assertEqual(self.run_script(*args), 0, self.err)
         tree_tag = f"burrow-agent-host:tree-{self.tree('one')}"
         self.assertEqual(self.registry.puts, [tree_tag])
@@ -452,6 +473,104 @@ class ReleaseTagsTest(unittest.TestCase):
         self.assertEqual(self.run_script(*args), 0, self.err)
         self.assertEqual(self.registry.puts, [])
         self.assertEqual(self.registry.tags[tree_tag], theirs)
+
+    # --- the agent host's packages, every two weeks ------------------------------------
+
+    def test_a_new_moment_gives_a_new_image_with_the_same_fingerprint(self):
+        self.release(self.a, "one")
+        self.assertEqual(self.move(self.a), 0, self.err)
+        first = self.registry.tags[f"burrow-agent-host:tree-{self.tree('one')}"]
+        self.assertEqual(self.host_needed("one")["needed"], "false")
+
+        self.by_hand("2026-12-25T17:30Z")  # an urgent update; services/agent-host is untouched
+        answer = self.host_needed("one")
+        tag = f"tree-{self.tree('one')}-20261225T1730"
+        self.assertEqual(
+            answer,
+            {"needed": "true", "image": tag, "since": "2026-12-25T17:30Z", "no_cache": "true"},
+        )
+        fresh = self.registry.image({"tree": self.tree("one")}, "2026-12-25T18:01:00Z")
+        self.assertEqual(
+            self.run_script("agent-host-tag", tag, fresh, answer["since"]), 0, self.err
+        )
+
+        # The next release names the same tree. Installs that run the image get
+        # the new one; the tag the others load stays where it was.
+        self.publish_core(self.b, "one")
+        self.host_image[self.b] = tag
+        self.assertEqual(self.move(self.b), 0, self.err)
+        self.assertEqual(self.registry.puts, fixed(self.b) + MOVED)
+        tags = self.registry.tags
+        self.assertEqual(tags["burrow-agent-host:latest"], fresh)
+        self.assertEqual(tags["suite-agent-host:latest"], fresh)
+        self.assertEqual(tags[f"burrow-agent-host:tree-{self.tree('one')}"], first)
+        # And that was it: the image is there now.
+        self.assertEqual(self.host_needed("one"), answer | {"needed": "false", "no_cache": "false"})
+
+    def test_the_packages_are_renewed_every_two_weeks_from_a_monday(self):
+        self.publish_host("one")  # packages from Friday, 25 December
+        tag = f"tree-{self.tree('one')}"
+        for now, needed, image in (
+            ("2026-12-28T12:00Z", "false", tag),
+            ("2027-01-03T23:59Z", "false", tag),
+            ("2027-01-04T00:00Z", "true", f"{tag}-20270104T0000"),
+            ("2027-01-17T12:00Z", "true", f"{tag}-20270104T0000"),
+            ("2027-01-18T00:00Z", "true", f"{tag}-20270118T0000"),
+        ):
+            with self.subTest(now=now):
+                self.now = now
+                answer = self.host_needed("one")
+                self.assertEqual((answer["needed"], answer["image"]), (needed, image))
+
+    def test_a_new_tree_takes_the_last_images_layers_unless_they_are_too_old(self):
+        self.release(self.a, "one")
+        self.assertEqual(self.move(self.a), 0, self.err)
+        answer = self.host_needed("two")
+        self.assertEqual(
+            (answer["image"], answer["no_cache"]), (f"tree-{self.tree('two')}", "false")
+        )
+        self.now = "2027-01-04T00:00Z"
+        answer = self.host_needed("two")
+        self.assertEqual(
+            (answer["image"], answer["no_cache"]), (f"tree-{self.tree('two')}", "true")
+        )
+
+    def test_an_image_with_old_packages_gets_no_tag(self):
+        old = self.registry.image({}, "2026-12-20T23:59:59Z")
+        args = (f"tree-{self.tree('one')}", old, "2026-12-21T00:00Z")
+        self.assertEqual(self.run_script("agent-host-tag", *args), 1)
+        self.assertEqual(self.registry.puts, [])
+        silent = self.registry.image({}, None)
+        self.assertEqual(self.run_script("agent-host-tag", args[0], silent, args[2]), 1)
+        self.assertIn("does not say when its packages were installed", self.err)
+
+    def test_a_moment_to_come_or_garbage_is_red(self):
+        for moment in (
+            "2026-12-25T18:01Z",
+            "2026-12-25",
+            "",
+            "2026-12-21T00:00Z\n2026-12-22T00:00Z",
+        ):
+            with self.subTest(moment=moment):
+                self.by_hand(moment)
+                self.assertEqual(self.run_script("agent-host-needed", self.tree("one")), 1)
+                self.assertEqual(self.out, "")
+
+    def test_an_image_of_another_tree_moves_nothing(self):
+        self.release(self.a, "one")
+        self.publish_host("two")
+        for image in (f"tree-{self.tree('two')}", "latest", ""):
+            with self.subTest(image=image):
+                self.host_image[self.a] = image
+                self.assertEqual(self.move(self.a), 1)
+                self.assertEqual(self.registry.puts, [])
+
+    def test_the_moment_stands_outside_the_agent_host(self):
+        path = os.path.join(REPO, "deployment", "release", "agent-host-packages.txt")
+        self.assertRegex(read(path), r"(?m)^[0-9-]{10}T[0-9:]{5}Z$")
+        for folder, _, files in os.walk(os.path.join(REPO, "services", "agent-host")):
+            if "node_modules" not in folder:
+                self.assertNotIn("agent-host-packages.txt", files)
 
 
 class WorkflowTest(unittest.TestCase):
@@ -521,7 +640,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(
             re.findall(r"release_tags\.py (\S+)", host), ["agent-host-needed", "agent-host-tag"]
         )
-        self.assertIn('agent-host-tag "$TREE" "$DIGEST"\n', host)
+        self.assertIn('agent-host-tag "$IMAGE" "$DIGEST" "$SINCE"\n', host)
 
     def test_the_images_are_built_beside_the_tests_and_by_digest_only(self):
         jobs = self.jobs()
@@ -541,10 +660,13 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn("RELEASE_IMAGES", read(CI))
 
     def test_no_other_step_names_a_moving_tag(self):
-        # Except to read: the two builds take layers from the last release's image.
-        read_only = r"(?m)^ +type=registry,ref=ghcr\.io/getburrowing/core:(core|play)-edge$"
+        # Except to read: the builds take layers from the last release's image.
+        read_only = (
+            r"(?m)^ +(cache-from: )?type=registry,ref=ghcr\.io/getburrowing/"
+            r"(core:(core|play)-edge|burrow-agent-host:latest)$"
+        )
         rest, reads = re.subn(read_only, "", self.ci)
-        self.assertEqual(reads, 2)
+        self.assertEqual(reads, 3)
         for tag in MOVED:
             with self.subTest(tag=tag):
                 self.assertNotRegex(rest, re.escape(tag) + r"(?![\w-])")

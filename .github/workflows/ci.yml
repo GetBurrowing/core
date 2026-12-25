@@ -2196,7 +2196,15 @@ jobs:
     # Built when the image of THIS tree is missing, whatever the push changed
     # (task 01a2accc): so a push whose build failed is repaired by the next one.
     # An existing image is not pushed again, because every push restarts every
-    # agent on an AutoUpdate=registry host. Independent of `test`: nothing in
+    # agent on an AutoUpdate=registry host.
+    #
+    # Except when its system packages are older than two weeks, or than the
+    # moment in deployment/release/agent-host-packages.txt (task 01a2ae47): then
+    # the same tree is built afresh, under a tag of its own. `latest` moves to
+    # it, for installs that run this image. The tree and its tag stay, so an
+    # install that only takes our files out of the image notices nothing.
+    #
+    # Independent of `test`: nothing in
     # this image is built from the Elixir tree, and its own typecheck and unit
     # tests gate the push. The full_machine profile copies the daemon out of the
     # same image at first boot (deployment/installer/burrow_install/agents.py).
@@ -2207,6 +2215,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+    # The tag of the image this release uses, built now or before.
+    outputs:
+      image: ${{ steps.image.outputs.image }}
 
     steps:
       - uses: actions/checkout@v5
@@ -2223,7 +2234,7 @@ jobs:
           printf '%s' "$tree" | grep -Eqx '[0-9a-f]{40}'
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
 
-      - name: Is this tree's image missing?
+      - name: Is this tree's image missing, or are its packages too old?
         id: image
         env:
           TREE: ${{ steps.tree.outputs.tree }}
@@ -2263,8 +2274,14 @@ jobs:
         with:
           context: services/agent-host
           file: services/agent-host/Dockerfile
-          cache-from: type=gha,scope=suite-agent-host
-          cache-to: type=gha,mode=max,scope=suite-agent-host
+          # From the last image itself, not the Actions cache: that is full, and
+          # this image is built so rarely that its layers were always gone. Built
+          # again they are new ones, 800 to 1,100 MB for every server (task
+          # 01a2ae47). `inline` writes into the image what the next build needs.
+          # Without a cache when that image's packages are too old.
+          cache-from: type=registry,ref=ghcr.io/getburrowing/burrow-agent-host:latest
+          cache-to: type=inline
+          no-cache: ${{ steps.image.outputs.no_cache == 'true' }}
           build-args: |
             AGENT_HOST_TREE=${{ steps.tree.outputs.tree }}
           outputs: type=image,"name=ghcr.io/getburrowing/burrow-agent-host",push-by-digest=true,name-canonical=true,push=true
@@ -2272,11 +2289,12 @@ jobs:
       - name: Tag agent-host with its tree
         if: steps.image.outputs.needed == 'true'
         env:
-          TREE: ${{ steps.tree.outputs.tree }}
+          IMAGE: ${{ steps.image.outputs.image }}
           DIGEST: ${{ steps.agent-host-build.outputs.digest }}
+          SINCE: ${{ steps.image.outputs.since }}
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 deployment/release/release_tags.py agent-host-tag "$TREE" "$DIGEST"
+        run: python3 deployment/release/release_tags.py agent-host-tag "$IMAGE" "$DIGEST" "$SINCE"
 
   # THE ONLY JOB THAT MOVES A TAG INSTALLS FOLLOW (task 01a2accc): the agent
   # host's latest (both names), core, core-edge, play, play-edge and, last,
