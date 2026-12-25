@@ -67,7 +67,26 @@ defmodule Rig.Model do
   def half("messages"),
     do: %{type: "text", text: "HALF"} |> message() |> Enum.take(3) |> events()
 
-  def answer(conn, "responses", body) do
+  # Codex shortens its conversation: what it gets back stands for all of it.
+  def answer(conn, "responses", %{"input" => [_ | _] = input} = body) do
+    if List.last(input)["type"] == "compaction_trigger" do
+      n = System.unique_integer([:positive])
+      item = %{type: "compaction", id: "cmp_#{n}", encrypted_content: "AAAA"}
+      usage = %{input_tokens: 10, output_tokens: 2, total_tokens: 12}
+
+      sse(conn, [
+        {"response.created", %{response: %{id: "resp_#{n}"}}},
+        {"response.output_item.done", %{output_index: 0, item: item}},
+        {"response.completed", %{response: %{id: "resp_#{n}", usage: usage}}}
+      ])
+    else
+      codex_turn(conn, body)
+    end
+  end
+
+  def answer(conn, "messages", body), do: claude_turn(conn, body)
+
+  defp codex_turn(conn, body) do
     tools =
       Enum.flat_map(body["tools"] || [], fn
         %{"type" => "namespace"} = t -> Enum.map(t["tools"], &Map.put(&1, "ns", t["name"]))
@@ -127,7 +146,7 @@ defmodule Rig.Model do
     )
   end
 
-  def answer(conn, "messages", body) do
+  defp claude_turn(conn, body) do
     {since, before} =
       (body["messages"] || [])
       |> Enum.reverse()
