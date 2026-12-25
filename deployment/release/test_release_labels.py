@@ -181,7 +181,7 @@ class ReleaseLabelsTest(unittest.TestCase):
                 self.assertLess(build.index("priv/agent_host_tree"), build.index("RUN mix release"))
 
     def test_the_packages_value_is_the_utc_week_and_the_counter(self):
-        def at(*args, tz=datetime.timezone.utc):
+        def at(*args, tz=datetime.UTC):
             return release_labels.runtime_packages(datetime.datetime(*args, tzinfo=tz))
 
         counter = at(2026, 12, 25).rsplit("-", 1)[1]
@@ -195,7 +195,7 @@ class ReleaseLabelsTest(unittest.TestCase):
     def test_the_counter_changes_the_value_and_garbage_fails(self):
         path = os.path.join(tempfile.mkdtemp(prefix="packages-"), "n.txt")
         self.addCleanup(shutil.rmtree, os.path.dirname(path), True)
-        now = datetime.datetime(2026, 12, 25, tzinfo=datetime.timezone.utc)
+        now = datetime.datetime(2026, 12, 25, tzinfo=datetime.UTC)
         for text, want in (("# why\n1\n", "2026-W52-1"), ("2\n", "2026-W52-2"), ("\n", None), ("x\n", None)):
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(text)
