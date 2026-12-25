@@ -13,8 +13,7 @@ defmodule Platform.CodeLoadingTest do
     root = Path.join(System.tmp_dir!(), "code_loading_#{n}")
     ebin = Path.join(root, "lib/platform-0.1.0/ebin")
 
-    for dir <- [ebin, Path.join(root, "releases"), Path.join(root, "lib/platform-0.1.0/priv")],
-        do: File.mkdir_p!(dir)
+    for dir <- [ebin, Path.join(root, "releases")], do: File.mkdir_p!(dir)
 
     on_exit(fn -> File.rm_rf!(root) end)
 
@@ -38,10 +37,8 @@ defmodule Platform.CodeLoadingTest do
 
     [first, later] = modules
 
-    File.write!(
-      Path.join(root, "lib/platform-0.1.0/priv/first_modules.txt"),
-      "# recorded\n#{first}\nElixir.Gone#{n}\n"
-    )
+    names = Path.join(root, "first_modules.txt")
+    File.write!(names, "# recorded\n#{first}\n")
 
     :code.add_pathz(String.to_charlist(ebin))
     on_exit(fn -> :code.del_path(String.to_charlist(ebin)) end)
@@ -51,6 +48,7 @@ defmodule Platform.CodeLoadingTest do
       ebin: ebin,
       first: first,
       later: later,
+      names: names,
       n: n,
       list: Path.join(root, "releases/code_loading.etf")
     }
@@ -59,8 +57,13 @@ defmodule Platform.CodeLoadingTest do
   defp loaded?(module), do: :erlang.module_loaded(module)
 
   # Mutant: reads the table of atoms only, or no nested values -> red.
-  test "the list has the words in constant values too", %{root: root, list: list, n: n} do
-    :ok = CodeLoading.write!(root)
+  test "the list has the words in constant values too", %{
+    root: root,
+    list: list,
+    n: n,
+    names: names
+  } do
+    :ok = CodeLoading.write!(root, names)
     words = list |> File.read!() |> :erlang.binary_to_term() |> Map.fetch!(:words)
     for where <- ~w(list tuple), do: assert(:"word_in_a_#{where}_#{n}" in words)
     assert :"word_in_code_#{n}" in words
@@ -70,9 +73,10 @@ defmodule Platform.CodeLoadingTest do
   test "with its list a node loads the first modules only", %{
     root: root,
     first: first,
-    later: later
+    later: later,
+    names: names
   } do
-    :ok = CodeLoading.write!(root)
+    :ok = CodeLoading.write!(root, names)
 
     assert capture_log(fn -> root |> CodeLoading.prepare() |> CodeLoading.await() end) == ""
     assert loaded?(first)
@@ -81,7 +85,7 @@ defmodule Platform.CodeLoadingTest do
 
   # Mutant: starts with the words it has -> red.
   test "without a list that fits everything is loaded first, and it says so", ctx do
-    :ok = CodeLoading.write!(ctx.root)
+    :ok = CodeLoading.write!(ctx.root, ctx.names)
     whole = File.read!(ctx.list)
 
     spoil = [
@@ -112,7 +116,7 @@ defmodule Platform.CodeLoadingTest do
 
   # Mutants: a module that can't be loaded passes, or a missing list does -> red.
   test "the check before a release loads every module", ctx do
-    :ok = CodeLoading.write!(ctx.root)
+    :ok = CodeLoading.write!(ctx.root, ctx.names)
     assert CodeLoading.check!(ctx.root) == 2
     assert loaded?(ctx.later)
 
@@ -138,11 +142,10 @@ defmodule Platform.CodeLoadingTest do
   end
 
   # Mutant: the list is empty, or a page is missing -> red.
-  test "the recorded list has the first pages, the sign-in and the agents' channel" do
-    names = "priv/first_modules.txt" |> File.read!() |> String.split("\n", trim: true)
-    assert length(names) > 1_000
-
-    for module <- [
+  test "both recordings have the first pages, the sign-in and the agents' channel" do
+    for file <- ["priv/first_modules.txt", "../burrow_release/first_modules.txt"],
+        names = file |> File.read!() |> String.split("\n", trim: true),
+        module <- [
           PlatformWeb.ChatLive,
           PlatformWeb.TasksLive,
           PlatformWeb.CalendarLive,
@@ -154,9 +157,23 @@ defmodule Platform.CodeLoadingTest do
           PlatformWeb.RuntimeChannel,
           Platform.Federation.ToolSurface
         ] do
+      assert length(names) > 1_000
       assert Code.ensure_loaded?(module)
       assert Atom.to_string(module) in names
     end
+  end
+
+  # Mutant: an old recording passes -> red.
+  test "a recording that no longer fits stops the build", %{root: root, names: names, n: n} do
+    gone = Enum.map_join(1..3, "\n", &"Elixir.Gone#{n}x#{&1}")
+    File.write!(names, File.read!(names) <> gone)
+
+    assert_raise RuntimeError, ~r/only 1 of the 4 .* Record them again/, fn ->
+      CodeLoading.write!(root, names)
+    end
+
+    File.write!(names, "# recorded\n")
+    assert_raise RuntimeError, ~r/only 0 of the 0/, fn -> CodeLoading.write!(root, names) end
   end
 
   test "outside a release nothing happens" do

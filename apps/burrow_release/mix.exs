@@ -91,9 +91,11 @@ defmodule BurrowRelease.MixProject do
     ]
   end
 
-  # The list `Platform.CodeLoading` starts the release with, as in core's own project.
+  # The list `Platform.CodeLoading` starts the release with, as in core's own project, with a
+  # recording of this image.
   defp list_code(release) do
-    :ok = apply(Platform.CodeLoading, :write!, [release.path])
+    first = Path.expand("first_modules.txt", __DIR__)
+    :ok = apply(Platform.CodeLoading, :write!, [release.path, first])
     release
   end
 

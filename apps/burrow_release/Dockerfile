@@ -61,6 +61,7 @@ RUN retry-download.sh "mix deps" mix deps.get --only $MIX_ENV
 RUN sh /usr/local/bin/fetch-github-release-binaries.sh nifs . && mix deps.compile --skip-local-deps
 
 WORKDIR /app/apps
+COPY apps/burrow_release/first_modules.txt burrow_release/
 COPY apps/platform/config platform/config
 COPY apps/platform/assets platform/assets
 COPY apps/platform/priv platform/priv

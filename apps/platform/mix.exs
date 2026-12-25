@@ -100,7 +100,8 @@ defmodule Platform.MixProject do
 
   # The list `Platform.CodeLoading` starts the release with.
   defp list_code(release) do
-    :ok = apply(Platform.CodeLoading, :write!, [release.path])
+    first = Path.expand("priv/first_modules.txt", __DIR__)
+    :ok = apply(Platform.CodeLoading, :write!, [release.path, first])
     release
   end
 

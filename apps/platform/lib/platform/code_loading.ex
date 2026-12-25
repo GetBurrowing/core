@@ -10,9 +10,10 @@ defmodule Platform.CodeLoading do
       used yet. So a list of every word in the release's code is made when the release is
       built, and all of them are created before anything else.
     * The first visit to a page would wait for the page's code. So the modules named in
-      `priv/first_modules.txt` are loaded while the app starts. The list is a recording
-      (see its first line). A module missing there costs some milliseconds once, and one
-      that is gone is skipped.
+      `first_modules.txt` are loaded while the app starts. The list is a recording (see
+      its first line), one for each image: core's in this app's `priv/`, the one with the
+      modules in `apps/burrow_release/`. A module missing there costs some milliseconds
+      once, and one that is gone is skipped.
 
   A third thing nobody can see to in general: `function_exported?/3` says no for a module
   that isn't loaded. Load it first; `Platform.Regression.FunctionExportedLoadsFirstTest`
@@ -33,23 +34,30 @@ defmodule Platform.CodeLoading do
 
   # ── When the release is built ──
 
-  @doc "Writes the list for the release at `root`. A step of `mix release`."
-  @spec write!(String.t()) :: :ok
-  def write!(root) do
+  @doc """
+  Writes the list for the release at `root`, with the modules named in the file `first` to
+  be loaded first. A step of `mix release`. Raises when a tenth of them is gone: then the
+  recording is too old to be of use.
+  """
+  @spec write!(String.t(), String.t()) :: :ok
+  def write!(root, first) do
     files = beams(root)
     modules = files |> Enum.map(&module/1) |> Enum.uniq()
 
     words =
       files |> Enum.flat_map(fn {file, _} -> words(Path.join(root, file)) end) |> Enum.uniq()
 
-    [first] = Path.wildcard(Path.join(root, "lib/platform-*/priv/first_modules.txt"))
-
-    first =
+    recorded =
       for line <- String.split(File.read!(first), "\n", trim: true),
           not String.starts_with?(line, "#"),
-          module = String.to_atom(line),
-          module in modules,
-          do: module
+          do: String.to_atom(line)
+
+    first = Enum.filter(recorded, &(&1 in modules))
+
+    if recorded == [] or length(first) < 0.9 * length(recorded) do
+      raise "code loading: only #{length(first)} of the #{length(recorded)} modules recorded " <>
+              "to be loaded first are in this release. Record them again."
+    end
 
     list = %{files: digest(files), words: words, modules: modules, first: first}
     File.write!(Path.join(root, @list), :erlang.term_to_binary(list))

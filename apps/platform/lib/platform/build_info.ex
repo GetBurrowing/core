@@ -28,7 +28,7 @@ defmodule Platform.BuildInfo do
   @spec commit() :: String.t()
   def commit do
     case Application.get_env(:platform, :build_commit) do
-      nil -> commit_from_file(Application.app_dir(:platform, "priv/build_commit"))
+      nil -> remembered("priv/build_commit")
       value -> value
     end
   end
@@ -42,8 +42,20 @@ defmodule Platform.BuildInfo do
   @spec agent_host_tree() :: String.t()
   def agent_host_tree do
     case Application.get_env(:platform, :agent_host_tree) do
-      nil -> commit_from_file(Application.app_dir(:platform, "priv/agent_host_tree"))
+      nil -> remembered("priv/agent_host_tree")
       value -> value
+    end
+  end
+
+  # Read once: `/health` asks on every request. Both the path and the file could make it
+  # wait for the drive, the path for the process that loads code (task 01a2ad41).
+  defp remembered(file) do
+    key = {__MODULE__, file}
+
+    with nil <- :persistent_term.get(key, nil) do
+      value = commit_from_file(Application.app_dir(:platform, file))
+      :persistent_term.put(key, value)
+      value
     end
   end
 
