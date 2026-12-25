@@ -160,6 +160,7 @@ defmodule Platform.RoleTest do
                Platform.SignIn.EmailSetupRateLimit,
                Platform.Feedback.BrokerRateLimit,
                Platform.SupportAccess.JunkLimit,
+               Platform.DatabaseAway.Check,
                Platform.Push.APNsFinch,
                Platform.Chat.ContextPlane,
                Platform.Chat.RecentElsewhere.Index,

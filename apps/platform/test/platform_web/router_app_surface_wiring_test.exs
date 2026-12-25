@@ -109,6 +109,7 @@ defmodule PlatformWeb.RouterAppSurfaceWiringTest do
       agnostic = [
         # unauthenticated :browser scope — uptime probes and the login flow
         {"GET", "/health"},
+        {"GET", "/ready"},
         {"GET", "/auth/login"},
         {"GET", "/auth/oidc/callback"},
         {"GET", "/auth/logout"},
@@ -150,6 +151,7 @@ defmodule PlatformWeb.RouterAppSurfaceWiringTest do
       # host, which is where the login flow and the webhooks actually land.
       for {verb, path} <- [
             {"GET", "/health"},
+            {"GET", "/ready"},
             {"GET", "/auth/oidc/callback"},
             {"POST", "/api/webhooks/livekit"},
             {"GET", "/.well-known/suite-federation"},

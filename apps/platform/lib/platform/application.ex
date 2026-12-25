@@ -232,6 +232,9 @@ defmodule Platform.Application do
          # 0059). Pure ETS owner; must exist before the Endpoint takes a
          # grant POST.
          Platform.SupportAccess.JunkLimit,
+         # The one answer to "is the database back?" for the pages that wait for it
+         # (task 01a2aa81 stage 4). Asks only when a page does.
+         Platform.DatabaseAway.Check,
          # Dedicated HTTP/2 pool for APNs (task 01a10882 stage 2). Apple
          # requires HTTP/2 and multiplexes every push for one provider
          # over a connection, so the pool is its own and HTTP/2 only.

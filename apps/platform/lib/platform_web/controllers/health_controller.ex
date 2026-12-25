@@ -153,6 +153,16 @@ defmodule PlatformWeb.HealthController do
     json(conn, body)
   end
 
+  @doc """
+  204 when the database answers a trivial query, 503 when it doesn't
+  (`Platform.DatabaseAway.Check`). Asked by `priv/static/page_retry.js`.
+  """
+  def ready(conn, _params) do
+    conn
+    |> put_resp_header("cache-control", "no-store")
+    |> send_resp(if(Platform.DatabaseAway.Check.answers?(), do: 204, else: 503), "")
+  end
+
   defp meetings_public do
     Readiness.public_view(Readiness.summary())
   rescue
