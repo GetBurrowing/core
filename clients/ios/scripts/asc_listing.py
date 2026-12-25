@@ -7,6 +7,7 @@
         [--expect-version <x.y>] [--expect-build <n>]
     /usr/bin/python3 asc_listing.py --set-version <x.y> --attach-build <n> --commit
     /usr/bin/python3 asc_listing.py --submit --commit
+    /usr/bin/python3 asc_listing.py --swap-build <n> --commit
 
 The listing dir (kept OUTSIDE the repo; its assets can carry hostnames):
 
@@ -24,7 +25,8 @@ appStoreReviewDetail fields that are private to Apple: demoAccountName,
 demoAccountPassword, demoAccountRequired, contactFirstName, contactLastName,
 contactPhone, contactEmail. Their values never appear in output or errors.
 
-Writes, all on the PREPARE_FOR_SUBMISSION appStoreVersion and only with --commit:
+Writes, all on the editable appStoreVersion (PREPARE_FOR_SUBMISSION,
+DEVELOPER_REJECTED, REJECTED or METADATA_REJECTED) and only with --commit:
     appInfoLocalizations(<locale>)          name, subtitle
     appStoreVersionLocalizations(<locale>)  description, keywords, promotionalText
     appScreenshotSets per display type      delete every shot in the set, then
@@ -35,8 +37,16 @@ Writes, all on the PREPARE_FOR_SUBMISSION appStoreVersion and only with --commit
     --attach-build <n>                      the VALID build with that number
     --submit                                a reviewSubmission holding the version
 Without --commit (or with --dry-run) the run checks, reads the current state
-and prints what it would write; --set-version, --attach-build and --submit
-refuse outright (exit 2) without --commit, before any HTTP call.
+and prints what it would write; --set-version, --attach-build, --submit and
+--swap-build refuse outright (exit 2) without --commit, before any HTTP call.
+
+--swap-build <n> puts another build into a submission Apple has not looked at
+yet. It runs ONLY from WAITING_FOR_REVIEW and stops, having written nothing,
+in any other state (IN_REVIEW above all), when the build is not VALID, expired,
+of another version or already attached, or when the submission holds anything
+besides this version. Then: withdraw, wait until the version can be edited,
+attach, submit, read back. Withdrawing gives up the place in Apple's queue. If
+a step after the withdrawal fails, the error says so and what is left to do.
 
 Every check runs BEFORE the first HTTP call and before the API key is read,
 and any failure refuses the whole run (exit 4, every problem listed): name <= 30,
@@ -108,7 +118,14 @@ REVIEW_DETAIL_KEYS = (
     "contactEmail",
 )
 PRIVATE_REVIEW_KEYS = tuple(k for k in REVIEW_DETAIL_KEYS if k != "demoAccountRequired")
-WRITABLE_STATE = "PREPARE_FOR_SUBMISSION"
+# The states this script writes in. Apple's "App and submission statuses" marks
+# each as editable; a version withdrawn from review is DEVELOPER_REJECTED.
+WRITABLE_STATES = ("PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED")
+# A review submission in one of these is still in Apple's hands.
+SUBMISSION_BUSY_STATES = ("WAITING_FOR_REVIEW", "IN_REVIEW", "CANCELING", "COMPLETING")
+SWAP_POLL_S = 10
+SWAP_WITHDRAW_TIMEOUT_S = 15 * 60
+SWAP_READ_BACK_TIMEOUT_S = 3 * 60
 LIVE_STATES = {"READY_FOR_SALE", "READY_FOR_DISTRIBUTION", "REPLACED_WITH_NEW_VERSION",
                "REPLACED_WITH_NEW_INFO", "REMOVED_FROM_SALE", "DEVELOPER_REMOVED_FROM_SALE"}
 VERSION_RE = re.compile(r"^\d+(\.\d+){1,2}$")
@@ -167,7 +184,7 @@ def load_review_detail(path):
         return json.load(f)
 
 
-def check(listing=None, review_detail=None, set_version=None, attach_build=None):
+def check(listing=None, review_detail=None, set_version=None, attach_build=None, swap_build=None):
     """Every problem, as sentences; [] when the run may proceed. Never echoes a private value."""
     problems = []
     if listing is not None:
@@ -219,6 +236,8 @@ def check(listing=None, review_detail=None, set_version=None, attach_build=None)
         problems.append(f"--set-version {set_version!r} is not x.y or x.y.z")
     if attach_build is not None and not re.fullmatch(r"\d+", attach_build):
         problems.append(f"--attach-build {attach_build!r} is not a build number")
+    if swap_build is not None and not re.fullmatch(r"\d+", swap_build):
+        problems.append(f"--swap-build {swap_build!r} is not a build number")
     return problems
 
 
@@ -308,13 +327,22 @@ def _by_locale(items, locale, what):
     raise AscError(what, 404, f"no {locale} localization")
 
 
+def _app_id(asc, app_id=None):
+    if app_id is not None:
+        return app_id
+    apps = asc.get("apps", "/v1/apps?filter[bundleId]=" + urllib.parse.quote(BUNDLE_ID))["data"]
+    if not apps:
+        raise AscError("apps", 404, f"no app record for {BUNDLE_ID}")
+    return apps[0]["id"]
+
+
+def _versions(asc, app_id):
+    return asc.get("appStoreVersions", f"/v1/apps/{app_id}/appStoreVersions?filter[platform]=IOS&limit=50")["data"]
+
+
 def resolve(asc, locale="en-US", app_id=None, for_write=False):
     """The records a run touches, read-only."""
-    if app_id is None:
-        apps = asc.get("apps", "/v1/apps?filter[bundleId]=" + urllib.parse.quote(BUNDLE_ID))["data"]
-        if not apps:
-            raise AscError("apps", 404, f"no app record for {BUNDLE_ID}")
-        app_id = apps[0]["id"]
+    app_id = _app_id(asc, app_id)
     ctx = {"app_id": app_id, "locale": locale}
 
     infos = asc.get("appInfos", f"/v1/apps/{app_id}/appInfos")["data"]
@@ -326,11 +354,11 @@ def resolve(asc, locale="en-US", app_id=None, for_write=False):
         asc.get("appInfoLocalizations", f"/v1/appInfos/{info['id']}/appInfoLocalizations?limit=50")["data"],
         locale, "appInfoLocalizations")
 
-    versions = asc.get("appStoreVersions", f"/v1/apps/{app_id}/appStoreVersions?filter[platform]=IOS&limit=50")["data"]
-    writable = [v for v in versions if _state(v["attributes"]) == WRITABLE_STATE]
+    versions = _versions(asc, app_id)
+    writable = [v for v in versions if _state(v["attributes"]) in WRITABLE_STATES]
     if for_write:
         if not writable:
-            raise AscError("appStoreVersions", 409, f"no {WRITABLE_STATE} iOS appStoreVersion")
+            raise AscError("appStoreVersions", 409, f"no iOS appStoreVersion in {', '.join(WRITABLE_STATES)}")
         version = writable[0]
     else:
         pending = [v for v in versions if _state(v["attributes"]) not in LIVE_STATES]
@@ -419,6 +447,17 @@ def find_build(asc, app_id, number):
     return builds[0]
 
 
+def attach(asc, version_id, build_id):
+    asc.call("appStoreVersions.build", "PATCH", f"/v1/appStoreVersions/{version_id}/relationships/build",
+             {"data": {"type": "builds", "id": build_id}})
+
+
+def _submission_versions(asc, submission_id):
+    """The appStoreVersion id of each item of a submission; None for any other kind of item."""
+    items = asc.get("reviewSubmissionItems", f"/v1/reviewSubmissions/{submission_id}/items?include=appStoreVersion")["data"]
+    return [(((i.get("relationships") or {}).get("appStoreVersion") or {}).get("data") or {}).get("id") for i in items]
+
+
 def submit(asc, ctx):
     app_id, version_id = ctx["app_id"], ctx["version"]["id"]
     if not asc.get("build", f"/v1/appStoreVersions/{version_id}/build").get("data"):
@@ -427,10 +466,7 @@ def submit(asc, ctx):
                         f"/v1/reviewSubmissions?filter[app]={app_id}&filter[platform]=IOS&filter[state]=READY_FOR_REVIEW")["data"]
     if open_subs:
         sub_id = open_subs[0]["id"]
-        items = asc.get("reviewSubmissionItems", f"/v1/reviewSubmissions/{sub_id}/items?include=appStoreVersion")["data"]
-        linked = [(((i.get("relationships") or {}).get("appStoreVersion") or {}).get("data") or {}).get("id")
-                  for i in items]
-        has_version = version_id in linked
+        has_version = version_id in _submission_versions(asc, sub_id)
     else:
         sub_id = asc.call("reviewSubmissions.create", "POST", "/v1/reviewSubmissions", {"data": {
             "type": "reviewSubmissions",
@@ -489,12 +525,112 @@ def run(asc, listing=None, commit=False, review_detail=None, set_version=None, a
         summary["versionString"] = set_version
     if attach_build:
         build = find_build(asc, ctx["app_id"], attach_build)
-        asc.call("appStoreVersions.build", "PATCH", f"/v1/appStoreVersions/{ctx['version']['id']}/relationships/build",
-                 {"data": {"type": "builds", "id": build["id"]}})
+        attach(asc, ctx["version"]["id"], build["id"])
         summary["build"] = attach_build
     if do_submit:
         summary["reviewSubmission"] = submit(asc, ctx)
     return summary
+
+
+# ---------------------------------------------------------------- swap the build
+
+def _swap_target(asc, app_id):
+    """The one version and submission waiting for review; raises in any other state."""
+    pending = [v for v in _versions(asc, app_id) if _state(v["attributes"]) not in LIVE_STATES]
+    states = sorted(_state(v["attributes"]) or "UNKNOWN" for v in pending)
+    if states != ["WAITING_FOR_REVIEW"]:
+        raise AscError("swap-build", 409, f"the iOS version is {', '.join(states) or 'not there'}, not "
+                                          "WAITING_FOR_REVIEW; nothing was changed")
+    submissions = asc.get("reviewSubmissions", f"/v1/reviewSubmissions?filter[app]={app_id}&filter[platform]=IOS"
+                                               f"&filter[state]={','.join(SUBMISSION_BUSY_STATES)}")["data"]
+    states = [_state(s["attributes"]) for s in submissions]
+    if states != ["WAITING_FOR_REVIEW"]:
+        raise AscError("swap-build", 409, f"the review submission is {', '.join(states) or 'not there'}, not "
+                                          "WAITING_FOR_REVIEW; nothing was changed")
+    return pending[0], submissions[0]["id"]
+
+
+def swap_build(asc, number, commit=False, app_id=None, sleep=time.sleep, clock=time.monotonic):
+    """Withdraw the waiting submission, attach build `number`, submit again, read back.
+
+    Every check comes before the first write: once withdrawn, the place in
+    Apple's queue is gone.
+    """
+    problems = check(swap_build=number)
+    if problems:
+        raise ListingRefused(problems)
+    if not commit:
+        raise ListingRefused(["--swap-build refuses without --commit"])
+
+    app_id = _app_id(asc, app_id)
+    version, old_submission = _swap_target(asc, app_id)
+    version_id, attrs = version["id"], version["attributes"]
+    if _submission_versions(asc, old_submission) != [version_id]:
+        raise AscError("swap-build", 409, "the submission holds more than this version; nothing was changed")
+    build = find_build(asc, app_id, number)
+    if build["attributes"].get("expired"):
+        raise AscError("swap-build", 409, f"build {number} is expired; nothing was changed")
+    train = asc.get("preReleaseVersion", f"/v1/builds/{build['id']}/preReleaseVersion")["data"]["attributes"].get("version")
+    if train != attrs.get("versionString"):
+        raise AscError("swap-build", 409, f"build {number} is of version {train}, not {attrs.get('versionString')}; "
+                                          "nothing was changed")
+    old_build = asc.get("build", f"/v1/appStoreVersions/{version_id}/build").get("data") or {}
+    if old_build.get("id") == build["id"]:
+        raise AscError("swap-build", 409, f"build {number} is already attached; nothing was changed")
+    # The review may have begun while the checks ran.
+    if _swap_target(asc, app_id) != (version, old_submission):
+        raise AscError("swap-build", 409, "the submission changed meanwhile; nothing was changed")
+
+    def version_attrs():
+        return next((v["attributes"] for v in _versions(asc, app_id) if v["id"] == version_id), {})
+
+    def submission_state(submission_id):
+        return _state(asc.get("reviewSubmission", f"/v1/reviewSubmissions/{submission_id}")["data"]["attributes"])
+
+    def wait(what, done, timeout):
+        deadline = clock() + timeout
+        while True:
+            seen = done()
+            if seen is True:
+                return
+            if clock() >= deadline:
+                raise AscError("swap-build", 408, f"{what}: still {seen} after {timeout} s")
+            sleep(SWAP_POLL_S)
+
+    def withdrawn():
+        states = _state(version_attrs()), submission_state(old_submission)
+        if "IN_REVIEW" in states:
+            raise AscError("swap-build", 409, "the review began before the withdrawal took effect")
+        return (states[0] in WRITABLE_STATES and states[1] not in SUBMISSION_BUSY_STATES) or " / ".join(map(str, states))
+
+    asc.call("reviewSubmissions.cancel", "PATCH", f"/v1/reviewSubmissions/{old_submission}",
+             {"data": {"type": "reviewSubmissions", "id": old_submission, "attributes": {"canceled": True}}})
+    left = "wait until the version can be edited, then --attach-build and --submit"
+    try:
+        wait("withdrawing", withdrawn, SWAP_WITHDRAW_TIMEOUT_S)
+        attach(asc, version_id, build["id"])
+        left = "run --submit"
+        new_submission = submit(asc, {"app_id": app_id, "version": version})
+        left = "look at App Store Connect; it was submitted"
+
+        def waiting():
+            states = _state(version_attrs()), submission_state(new_submission)
+            attached = (asc.get("build", f"/v1/appStoreVersions/{version_id}/build").get("data") or {}).get("id")
+            if attached != build["id"]:
+                raise AscError("swap-build", 409, f"read-back: the attached build is {attached}, not {build['id']}")
+            return all(s in ("WAITING_FOR_REVIEW", "IN_REVIEW") for s in states) or " / ".join(map(str, states))
+
+        wait("read-back", waiting, SWAP_READ_BACK_TIMEOUT_S)
+        after = version_attrs()
+        if after.get("releaseType") != attrs.get("releaseType"):
+            raise AscError("swap-build", 409, f"read-back: releaseType is {after.get('releaseType')}, was {attrs.get('releaseType')}")
+    except AscError as e:
+        raise AscError(e.step, e.status, f"{e.message}. Submission {old_submission} was already asked "
+                                         f"to withdraw. Left to do: {left}") from e
+    return {"committed": True, "appStoreVersion": version_id, "versionString": attrs.get("versionString"),
+            "state": _state(after), "releaseType": after.get("releaseType"), "build": number, "buildId": build["id"],
+            "previousBuildId": old_build.get("id"), "withdrawnSubmission": old_submission,
+            "reviewSubmission": new_submission}
 
 
 # ---------------------------------------------------------------- read-back
@@ -578,6 +714,7 @@ def main(argv=None):
     parser.add_argument("--set-version")
     parser.add_argument("--attach-build")
     parser.add_argument("--submit", action="store_true")
+    parser.add_argument("--swap-build", help="replace the build of a version that is WAITING_FOR_REVIEW")
     args = parser.parse_args(argv)
 
     def usage(message):
@@ -587,18 +724,23 @@ def main(argv=None):
     writes = args.set_version or args.attach_build or args.submit
     if args.commit and args.dry_run:
         return usage("--commit and --dry-run are exclusive")
+    if args.swap_build is not None:
+        if args.listing_dir or args.review_detail or args.read_back or writes:
+            return usage("--swap-build stands alone; drop the other flags")
+        if not args.commit:
+            return usage("--swap-build refuses without --commit; nothing was sent")
     if args.read_back and (args.commit or writes or args.review_detail):
         return usage("--read-back only reads; drop --commit, --set-version, --attach-build, --submit, --review-detail")
     if args.read_back and not args.listing_dir:
         return usage("--read-back needs --listing-dir to compare against")
     if writes and not args.commit:
         return usage("--set-version, --attach-build and --submit refuse without --commit; nothing was sent")
-    if not (args.listing_dir or args.review_detail or writes):
-        return usage("nothing to do: pass --listing-dir, --review-detail, --set-version, --attach-build or --submit")
+    if not (args.listing_dir or args.review_detail or writes or args.swap_build is not None):
+        return usage("nothing to do: pass --listing-dir, --review-detail, --set-version, --attach-build, --submit or --swap-build")
 
     listing = load_listing(args.listing_dir) if args.listing_dir else None
     review_detail = load_review_detail(args.review_detail) if args.review_detail else None
-    problems = check(listing, review_detail, args.set_version, args.attach_build)
+    problems = check(listing, review_detail, args.set_version, args.attach_build, args.swap_build)
     if problems:
         print("asc_listing: " + str(ListingRefused(problems)), file=sys.stderr)
         return 4
@@ -612,6 +754,9 @@ def main(argv=None):
                 print("asc_listing: read-back MISMATCH:\n  " + "\n  ".join(mismatches), file=sys.stderr)
                 return 5
             print("read-back: matches the listing dir")
+            return 0
+        if args.swap_build is not None:
+            print(json.dumps(swap_build(asc, args.swap_build, args.commit, args.app_id)))
             return 0
         if not args.commit:
             print("asc_listing: dry run (no --commit): checked and read only; nothing written", file=sys.stderr)

@@ -82,6 +82,36 @@ class FakeAsc:
         }
         self.review = None
         self.submissions = {}
+        self.train = {"build27": "1.0"}
+        # Submission id -> state; polls a withdrawal takes; what Apple does then.
+        self.sub_state = {}
+        self.cancel_polls = 2
+        self.after_cancel = "DEVELOPER_REJECTED"
+
+    def waiting_for_review(self):
+        """Version 1.4 with build 29 in Apple's queue, and builds 30 and 31 uploaded."""
+        self.version.update(versionString="1.4", appStoreState="WAITING_FOR_REVIEW", releaseType="MANUAL")
+        for number, train in (("29", "1.4"), ("30", "1.3"), ("31", "1.4")):
+            self.builds[number] = {"id": "build" + number,
+                                   "attributes": {"version": number, "processingState": "VALID", "expired": False}}
+            self.train["build" + number] = train
+        self.build = self.builds["29"]
+        self.submissions["sub-old"] = {"items": ["v1"], "submitted": True}
+        self.sub_state["sub-old"] = "WAITING_FOR_REVIEW"
+        return self
+
+    def tick(self):
+        """One poll of a running withdrawal."""
+        for sub_id, state in self.sub_state.items():
+            if state == "CANCELING":
+                self.cancel_polls -= 1
+                if self.cancel_polls <= 0:
+                    self.sub_state[sub_id] = "COMPLETE"
+                    self.version["appStoreState"] = self.after_cancel
+
+    def editable(self):
+        return self.version["appStoreState"] in (
+            "PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED")
 
     def new_id(self, prefix):
         self.n += 1
@@ -140,7 +170,22 @@ class FakeAsc:
             number = re.search(r"filter\[version\]=(\d+)", full).group(1)
             return 200, {"data": [self.builds[number]] if number in self.builds else []}
         if g and path == "/v1/reviewSubmissions":
-            return 200, {"data": [{"id": k} for k, v in self.submissions.items() if not v["submitted"]]}
+            wanted = re.search(r"filter\[state\]=([A-Z_,]+)", full).group(1).split(",")
+            states = {k: self.sub_state.get(k, "READY_FOR_REVIEW") for k in self.submissions}
+            return 200, {"data": [{"id": k, "attributes": {"state": s}} for k, s in states.items() if s in wanted]}
+        m = re.fullmatch(r"/v1/reviewSubmissions/([^/]+)", path)
+        if g and m:
+            self.tick()
+            return 200, {"data": {"id": m.group(1), "attributes": {"state": self.sub_state[m.group(1)]}}}
+        m = re.fullmatch(r"/v1/reviewSubmissions/([^/]+)/items", path)
+        if g and m:
+            return 200, {"data": [{"id": f"item-{v}", "relationships": {"appStoreVersion": {"data": {"id": v} if v else None}}}
+                                  for v in self.submissions[m.group(1)]["items"]]}
+        m = re.fullmatch(r"/v1/builds/([^/]+)/preReleaseVersion", path)
+        if g and m:
+            return 200, {"data": {"attributes": {"version": self.train[m.group(1)]}}}
+        if not g and "appStoreVersions" in path and not self.editable():
+            return 409, {"errors": [{"title": "State error", "detail": "the version can't be edited"}]}
         if method == "PATCH" and path == "/v1/appInfoLocalizations/il1":
             self.info_loc.update(payload["data"]["attributes"])
             return 200, {"data": {}}
@@ -151,7 +196,7 @@ class FakeAsc:
             self.version.update(payload["data"]["attributes"])
             return 200, {"data": {}}
         if method == "PATCH" and path == "/v1/appStoreVersions/v1/relationships/build":
-            self.build = self.builds["27"] if payload["data"]["id"] == "build27" else None
+            self.build = next((b for b in self.builds.values() if b["id"] == payload["data"]["id"]), None)
             return 204, None
         if method == "POST" and path == "/v1/appScreenshotSets":
             set_id = self.new_id("set")
@@ -206,7 +251,14 @@ class FakeAsc:
             return 201, {"data": {"id": self.new_id("item")}}
         m = re.fullmatch(r"/v1/reviewSubmissions/([^/]+)", path)
         if method == "PATCH" and m:
-            self.submissions[m.group(1)]["submitted"] = payload["data"]["attributes"]["submitted"]
+            attrs = payload["data"]["attributes"]
+            if attrs.get("canceled"):
+                self.sub_state[m.group(1)] = "CANCELING"
+                return 200, {"data": {}}
+            if not self.editable():
+                return 409, {"errors": [{"title": "State error", "detail": "the version is not ready to submit"}]}
+            self.submissions[m.group(1)]["submitted"] = attrs["submitted"]
+            self.sub_state[m.group(1)] = self.version["appStoreState"] = "WAITING_FOR_REVIEW"
             return 200, {"data": {}}
         return 404, {"errors": [{"title": "Not found", "detail": f"fake has no route {method} {path}"}]}
 
@@ -283,12 +335,123 @@ class AscListingFlowTest(TmpCase):
             asc_listing.run(client(http), None, commit=True, attach_build="27")
         self.assertIsNone(http.build)
 
-    def test_writes_refuse_without_a_prepare_for_submission_version(self):
-        http = FakeAsc()
-        http.version["appStoreState"] = "WAITING_FOR_REVIEW"
-        with self.assertRaises(asc_listing.AscError):
-            asc_listing.run(client(http), self.listing(), commit=True)
-        self.assertEqual(http.writes, [])
+    def test_every_editable_state_is_written(self):
+        """A version withdrawn from review is DEVELOPER_REJECTED, and Apple lets it be edited."""
+        for state in ("PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED"):
+            with self.subTest(state=state):
+                http = FakeAsc()
+                http.version["appStoreState"] = state
+                asc_listing.run(client(http), self.listing(), commit=True, attach_build="27", do_submit=True)
+                self.assertEqual(http.build["id"], "build27")
+                self.assertEqual(http.version["appStoreState"], "WAITING_FOR_REVIEW")
+
+    def test_writes_refuse_in_every_other_state(self):
+        for state in ("WAITING_FOR_REVIEW", "IN_REVIEW", "PENDING_DEVELOPER_RELEASE", "READY_FOR_SALE"):
+            with self.subTest(state=state):
+                http = FakeAsc()
+                http.version["appStoreState"] = state
+                with self.assertRaises(asc_listing.AscError):
+                    asc_listing.run(client(http), self.listing(), commit=True)
+                self.assertEqual(http.writes, [])
+
+
+class SwapBuildTest(unittest.TestCase):
+    def setUp(self):
+        self.http = FakeAsc().waiting_for_review()
+        self.now = 0
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def swap(self, number="31", commit=True):
+        return asc_listing.swap_build(client(self.http), number, commit, sleep=self.sleep, clock=lambda: self.now)
+
+    def stopped(self, needle, number="31"):
+        with self.assertRaises(asc_listing.AscError) as ctx:
+            self.swap(number)
+        self.assertIn(needle, str(ctx.exception))
+        self.assertEqual(self.http.writes, [], "nothing may be written before every check passed")
+
+    def test_withdraws_waits_attaches_submits_and_reads_back(self):
+        summary = self.swap()
+        self.assertEqual(
+            [(m, u[len(asc_listing.ASC_BASE):]) for m, u in self.http.writes],
+            [("PATCH", "/v1/reviewSubmissions/sub-old"),
+             ("PATCH", "/v1/appStoreVersions/v1/relationships/build"),
+             ("POST", "/v1/reviewSubmissions"),
+             ("POST", "/v1/reviewSubmissionItems"),
+             ("PATCH", f"/v1/reviewSubmissions/{summary['reviewSubmission']}")])
+        self.assertGreater(self.now, 0, "it waited for the withdrawal")
+        self.assertEqual(self.http.build["id"], "build31")
+        self.assertEqual(self.http.submissions[summary["reviewSubmission"]], {"items": ["v1"], "submitted": True})
+        self.assertEqual(
+            {k: summary[k] for k in ("state", "releaseType", "build", "buildId", "previousBuildId", "withdrawnSubmission")},
+            {"state": "WAITING_FOR_REVIEW", "releaseType": "MANUAL", "build": "31", "buildId": "build31",
+             "previousBuildId": "build29", "withdrawnSubmission": "sub-old"})
+
+    def test_stops_in_every_state_but_waiting_for_review(self):
+        for state in ("IN_REVIEW", "PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED",
+                      "PENDING_DEVELOPER_RELEASE", "READY_FOR_SALE"):
+            with self.subTest(state=state):
+                self.http.version["appStoreState"] = state
+                self.stopped("not WAITING_FOR_REVIEW")
+
+    def test_stops_when_only_the_submission_is_in_review(self):
+        self.http.sub_state["sub-old"] = "IN_REVIEW"
+        self.stopped("IN_REVIEW")
+
+    def test_stops_when_the_review_begins_during_the_checks(self):
+        original = self.http.route
+
+        def route(method, path, full, payload):
+            if path.endswith("/preReleaseVersion"):
+                self.http.version["appStoreState"] = "IN_REVIEW"
+            return original(method, path, full, payload)
+
+        self.http.route = route
+        self.stopped("IN_REVIEW")
+
+    def test_stops_for_a_build_that_would_be_refused_after_the_withdrawal(self):
+        self.stopped("0 builds numbered 99", "99")
+        self.stopped("is of version 1.3, not 1.4", "30")
+        self.stopped("already attached", "29")
+        self.http.builds["31"]["attributes"]["expired"] = True
+        self.stopped("expired")
+        self.http.builds["31"]["attributes"].update(expired=False, processingState="PROCESSING")
+        self.stopped("not VALID")
+
+    def test_stops_when_the_submission_holds_something_else_too(self):
+        self.http.submissions["sub-old"]["items"].append(None)
+        self.stopped("more than this version")
+
+    def test_a_withdrawal_that_never_ends_attaches_nothing(self):
+        self.http.cancel_polls = 10_000
+        with self.assertRaises(asc_listing.AscError) as ctx:
+            self.swap()
+        self.assertIn("withdrawing: still WAITING_FOR_REVIEW / CANCELING", str(ctx.exception))
+        self.assertIn("Left to do: wait until the version can be edited", str(ctx.exception))
+        self.assertEqual(len(self.http.writes), 1)
+        self.assertEqual(self.http.build["id"], "build29")
+
+    def test_a_review_that_begins_during_the_withdrawal_stops(self):
+        self.http.after_cancel = "IN_REVIEW"
+        with self.assertRaises(asc_listing.AscError) as ctx:
+            self.swap()
+        self.assertIn("the review began", str(ctx.exception))
+        self.assertEqual(self.http.build["id"], "build29")
+
+    def test_a_failure_after_the_withdrawal_says_what_is_left(self):
+        self.http.fail_on = r"POST /v1/reviewSubmissions$"
+        with self.assertRaises(asc_listing.AscError) as ctx:
+            self.swap()
+        self.assertIn("Left to do: run --submit", str(ctx.exception))
+        self.assertEqual(self.http.build["id"], "build31")
+
+    def test_refuses_without_commit_and_for_a_bad_number_before_any_call(self):
+        for number, commit in (("31", False), ("31a", True)):
+            with self.assertRaises(asc_listing.ListingRefused):
+                self.swap(number, commit)
+        self.assertEqual(self.http.calls, [])
 
 
 class AscListingRefusalTest(TmpCase):
@@ -350,10 +513,9 @@ class AscListingRefusalTest(TmpCase):
 
 
 class AscListingCliTest(TmpCase):
-    def run_cli(self, http, extra, review_detail=None, **kw):
+    def run_cli(self, http, extra, review_detail=None, listing_dir=True, **kw):
         out, err = io.StringIO(), io.StringIO()
-        listing_dir = make_dir(self.fresh(), **kw)
-        argv = ["--listing-dir", listing_dir] + extra
+        argv = (["--listing-dir", make_dir(self.fresh(), **kw)] if listing_dir else []) + extra
         if review_detail is not None:
             path = os.path.join(self.fresh(), "review.json")
             with open(path, "w") as f:
@@ -400,6 +562,21 @@ class AscListingCliTest(TmpCase):
             code, _out, _err = self.run_cli(http, flags)
             self.assertEqual(code, 2)
         self.assertEqual(http.calls, [])
+
+    def test_swap_build_stands_alone_and_needs_commit(self):
+        http = FakeAsc().waiting_for_review()
+        code, _out, err = self.run_cli(http, ["--swap-build", "31", "--commit"])
+        self.assertEqual(code, 2, "with --listing-dir")
+        self.assertIn("stands alone", err)
+        for flags in (["--swap-build", "31"], ["--swap-build", "31", "--commit", "--submit"]):
+            self.assertEqual(self.run_cli(http, flags, listing_dir=False)[0], 2, flags)
+        self.assertEqual(self.run_cli(http, ["--swap-build", "x", "--commit"], listing_dir=False)[0], 4)
+        self.assertEqual(http.calls, [])
+        self.assertEqual(self.made, [], "the API key is not read")
+        http.version["appStoreState"] = "IN_REVIEW"
+        code, out, err = self.run_cli(http, ["--swap-build", "31", "--commit"], listing_dir=False)
+        self.assertEqual((code, out, http.writes), (1, "", []))
+        self.assertIn("IN_REVIEW", err)
 
     def test_read_back_mismatch_exits_non_zero(self):
         http = FakeAsc()
