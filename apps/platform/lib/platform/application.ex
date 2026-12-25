@@ -208,6 +208,9 @@ defmodule Platform.Application do
            id: Platform.Canvas.ScriptEngine.Slots
          ),
          Platform.CodeMode.Store,
+         # Compiles code mode's wasm once, after the first answer or for the first
+         # run that needs it (task 01a2ad41). Before the Endpoint: a run asks it.
+         Platform.CodeMode.Compiler,
          # Push relay rate-limit counters (task 01a1261e stage 2). Pure ETS
          # lifecycle owner (NonceCache shape); must exist before the
          # Endpoint takes a relay POST. Idle on installs not in relay mode.
