@@ -71,8 +71,9 @@ defmodule Platform.Hosting.AgentGuard do
   this guard admits it, so such a try counts nowhere. `turned_away/2` only remembers
   since when a conversation has been turned away, so that the relay can end it. It is
   forgotten when the conversation gets its place (`forget_turned_away/2`) or has not
-  asked for 30 s: a later message begins anew. An engine asks again after 8 s and the
-  time it takes to send up to 60 MB; measured, 10 s apart at 34 MB.
+  asked for 60 s: a later message begins anew. An engine asks again after 8 to 10 s and
+  the time it takes to send up to 60 MB; measured, 10 s apart at 34 MB, and Claude Code
+  adds its own pauses, up to 40 s.
 
   ## Restarts and nodes
 
@@ -267,7 +268,7 @@ defmodule Platform.Hosting.AgentGuard do
     end
   end
 
-  @turned_away_ms 30_000
+  @turned_away_ms 60_000
 
   @doc """
   Note that a large request of `agent_id`'s conversation `thread` was turned away.

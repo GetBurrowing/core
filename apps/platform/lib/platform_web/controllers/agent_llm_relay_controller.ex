@@ -116,9 +116,9 @@ defmodule PlatformWeb.AgentLlmRelayController do
   seconds, and after two minutes at most the turn fails and the person reads so. Core
   does not wait itself, because that would come on top of every try.
 
-  Claude Code 2.1.354 ends it after its 11 tries. Codex 0.162.0 makes 30, or 15 to
-  shorten its history, so core ends it: from `@give_up_ms` on the answer is a 429,
-  which Codex does not try again. Never `context_length_exceeded` here: Codex would
+  Claude Code 2.1.354 makes 11 tries in almost four minutes, Codex 0.162.0 makes 30,
+  or 15 to shorten its history. So core ends it from `@give_up_ms` on: Claude Code gets
+  `x-should-retry: false`, Codex a 429, which it does not try again. Never `context_length_exceeded` here: Codex would
   shorten a history that nothing is wrong with. Tried with four agents that need the
   place for 20 s each: with 4 s between tries one gave up, with 8 s all got through.
 
@@ -369,8 +369,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
         :aborted ->
           conn
           |> drop_body([], @max_body)
-          |> own_failure(agent, kind, :retry)
-          |> no_place(agent, dialect)
+          |> no_place(agent, kind, dialect)
 
         conn ->
           # The web server keeps this process for the connection's next request.
@@ -380,20 +379,27 @@ defmodule PlatformWeb.AgentLlmRelayController do
     end
   end
 
-  defp no_place(conn, agent, dialect) do
+  defp no_place(conn, agent, kind, dialect) do
     waited = AgentGuard.turned_away(agent.id, thread(conn))
+    over? = waited >= @give_up_ms
+    # The next message has its own two minutes.
+    if over?, do: AgentGuard.forget_turned_away(agent.id, thread(conn))
+    conn = own_failure(conn, agent, kind, if(over?, do: :no_place_ever, else: :no_place))
 
     Logger.warning(
       "[agent_llm_relay] no place for a large request agent=#{agent.id} for_ms=#{waited}"
     )
 
-    if dialect == :openai and waited >= @give_up_ms do
-      # The next message has its own two minutes.
-      AgentGuard.forget_turned_away(agent.id, thread(conn))
-      message = "The model service is overloaded. Try again later."
-      openai_error(conn, 429, "server_error", "overloaded", message)
-    else
-      overloaded(conn, dialect)
+    case {over?, dialect} do
+      {true, :openai} ->
+        message = "The model service is overloaded. Try again later."
+        openai_error(conn, 429, "server_error", "overloaded", message)
+
+      {true, :anthropic} ->
+        conn |> no_retry() |> overloaded(dialect)
+
+      _ ->
+        overloaded(conn, dialect)
     end
   end
 

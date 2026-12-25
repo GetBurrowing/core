@@ -1206,28 +1206,67 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     assert told(space) == []
   end
 
-  test "another large request is on its way: a line with the last try only", %{owner: owner} do
-    route = claude(owner)
-    gateway_works()
-    {space, message} = waiting_message!(route.agent)
-    raw = large(route, [message], 26)
+  # The request of `messages` while another call has the place for large ones,
+  # `seconds` after the first.
+  defp without_a_place(route, messages, seconds) do
+    move_clock!(seconds)
+    raw = large(route, messages, 26)
+    lock = {{@relay, :large}, :another_call}
+    :global.trans(lock, fn -> send_body(route, raw) end, [node()])
+  end
 
-    busy = fn ->
-      lock = {{@relay, :large}, :another_call}
-      :global.trans(lock, fn -> send_body(route, raw) end, [node()])
+  test "no place for a large request: after two minutes a line, and the end", %{owner: owner} do
+    guard!()
+    route = claude(owner)
+    # The minute an outage may last has long passed. It is no outage.
+    limit!(:passed)
+    {space, message} = waiting_message!(route.agent)
+    {other_space, other} = waiting_message!(route.agent)
+
+    for seconds <- [0, 40, 80, 109] do
+      conn = without_a_place(route, [message], seconds)
+      assert {conn.status, stopped?(conn)} == {529, false}, "after #{seconds} s"
+      assert told(space) == []
     end
 
-    limit!(:ahead)
-    conn = busy.()
-    assert {conn.status, stopped?(conn)} == {529, false}
-    assert told(space) == []
-
-    limit!(:passed)
-    conn = busy.()
+    conn = without_a_place(route, [message], 121)
     assert {conn.status, stopped?(conn)} == {529, true}
     assert told(space) == [message.id]
     # The service is not down.
     assert [%{content: @headline <> @unknown}] = notices(space)
+    # Not in that request: its own turn has two minutes of its own.
+    assert told(other_space) == []
+    refute stopped?(without_a_place(route, [message, other], 122))
+    assert told(other_space) == []
+    assert told(space) == [message.id]
+  end
+
+  test "a place that gets free in time: the answer and no line", %{owner: owner} do
+    guard!()
+    route = claude(owner)
+    limit!(:passed)
+    gateway_works()
+    {space, message} = waiting_message!(route.agent)
+    for seconds <- [0, 40, 80], do: without_a_place(route, [message], seconds)
+    move_clock!(100)
+    assert main_call(route, [message]).status == 200
+    settle()
+    assert told(space) == []
+    # It was no outage: a later failure begins its minute anew.
+    limit!(:ahead)
+    gateway_answers(own_error(500))
+    {_space, later} = waiting_message!(route.agent)
+    refute stopped?(main_call(route, [later]))
+  end
+
+  test "no place, and Claude Code stops by itself: the line comes later", %{owner: owner} do
+    guard!()
+    route = claude(owner)
+    times!(retry_ms: 60_000, decide_ms: 0, quiet_ms: 300)
+    {space, message} = waiting_message!(route.agent)
+    without_a_place(route, [message], 0)
+    assert told(space) == []
+    assert_eventually(fn -> told(space) == [message.id] end)
   end
 
   test "a Codex thread above the limit: what helps, and no second sentence", %{owner: owner} do

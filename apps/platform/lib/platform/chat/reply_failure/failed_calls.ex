@@ -24,6 +24,11 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
       further try comes, the line is posted `quiet_ms` (60 s) after the last;
     * `:broken`: the same, for an answer that broke after its first bytes went
       out. No header can be sent any more, so only the quiet time ends it;
+    * `:no_place` and `:no_place_ever`: core turned a large request away because
+      another one was on its way, and knows itself when that has gone on long enough
+      (`Platform.Hosting.AgentGuard.turned_away/2`). The first only waits, longer than
+      any pause of Claude Code's; with the second, give up now. Neither says anything
+      about the service, so they are no part of the failure run;
     * `:decide`: the request itself was refused (a 400). Claude Code changes it
       and tries again within a moment: the line is posted after `decide_ms`
       (5 s) without a newer call.
@@ -79,7 +84,7 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
 
   @typedoc "One tracked call: whose, which, and the messages it carries."
   @opaque call :: {agent_id :: binary(), reference(), message_ids :: [binary()]}
-  @type class :: :stop | :retry | :broken | :decide
+  @type class :: :stop | :retry | :broken | :decide | :no_place | :no_place_ever
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -307,7 +312,7 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
   end
 
   # The messages to tell now, on this very answer.
-  defp due(:stop, _state, _agent_id, waiting), do: waiting
+  defp due(class, _state, _agent_id, waiting) when class in [:stop, :no_place_ever], do: waiting
 
   defp due(:retry, state, agent_id, waiting) do
     if now() - state.runs[agent_id].since >= config()[:retry_ms],
@@ -330,7 +335,8 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
     {call, %{state | calls: calls}}
   end
 
-  defp note_failure(state, _agent_id, :decide), do: state
+  defp note_failure(state, _agent_id, class) when class in [:decide, :no_place, :no_place_ever],
+    do: state
 
   defp note_failure(state, agent_id, _class) do
     now = now()
