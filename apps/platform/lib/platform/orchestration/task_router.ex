@@ -2871,7 +2871,10 @@ defmodule Platform.Orchestration.TaskRouter do
             # for this stage-instance. `arm_liveness_timers/2` no-ops on
             # manual_approval stage kinds (no timers armed at all).
             stage_kind = current_stage_type(%{state | current_stage_id: stage && stage.id})
-            arm_liveness_timers(state.task_id, stage, stage_kind, state.assignee.id, sent?: true)
+
+            arm_liveness_timers(state.task_id, stage, stage_kind, state.assignee.id,
+              first?: is_nil(state.last_dispatch_at)
+            )
 
             state =
               state
@@ -3709,12 +3712,15 @@ defmodule Platform.Orchestration.TaskRouter do
         RuntimeSupervision.dispatch_activity(task_id, stage.id, owner_runtime_id)
 
       LeaseManager.restore_activity(task_id, stage.id, owner_runtime_id, acked_at, progress_at)
-
-      # A router that restarted sent a stage nobody had acknowledged once more: the
-      # wait for that begins now, not when a router that is gone sent it first. How
-      # often that can happen is bounded by `redispatch_cap/0`.
-      if opts[:sent?] && is_nil(acked_at), do: LeaseManager.renew(task_id)
     end
+
+    # The first sending of a NEW router, of a stage nobody has acknowledged: the wait
+    # for that begins now, not when a router that is gone sent it. The lease of one
+    # that was killed is still there, it never got to clear it. Another sending of the
+    # same router renews nothing, or repeats would keep the alarm from ever going off.
+    # How often a restart can do this is bounded by `redispatch_cap/0`.
+    if opts[:first?] && is_nil(LeaseManager.get(task_id).ack_at),
+      do: LeaseManager.renew(task_id, :check_no_ack)
 
     # A silence outlives the lease it was written on. One that is over is refused.
     if restore? do

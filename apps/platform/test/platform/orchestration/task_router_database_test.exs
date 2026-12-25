@@ -268,15 +268,7 @@ defmodule Platform.Orchestration.TaskRouterDatabaseTest do
     @due [:reassess_dependency_waits, :check_no_ack, :dispatch, :check_safety_net]
 
     test "and that is acknowledged isn't sent out again, and no alarm goes off", context do
-      {:ok, _} =
-        Platform.Orchestration.record_runtime_event(%{
-          "task_id" => context.task.id,
-          "phase" => "execution",
-          "runtime_id" => context.assignee.id,
-          "event_type" => "execution.acked",
-          "payload" => %{"stage_id" => context.stage.id}
-        })
-
+      acked!(context)
       lease!(context, 600)
       :ok = LeaseManager.record_ack(context.task.id, context.assignee.id)
       state = outage!(context.pid, @due)
@@ -321,7 +313,59 @@ defmodule Platform.Orchestration.TaskRouterDatabaseTest do
 
     # Mutant: the time runs from the first sending -> red.
     test "and that isn't acknowledged goes out again after a restart, with a new time", context do
-      # As measured: seven minutes after the first sending.
+      sent_earlier!(context)
+      GenServer.stop(context.pid)
+      assert LeaseManager.get(context.task.id) == nil
+      new_time!(context)
+    end
+
+    # It never got to clear its lease.
+    # Mutants: only a missing lease gets a new time, an alarm that went off doesn't -> red.
+    for fired <- [false, true] do
+      test "and that isn't acknowledged gets a new time after its router was killed (alarm: #{fired})",
+           context do
+        sent_earlier!(context)
+        kill!(context, %{no_ack_fired?: unquote(fired)})
+        new_time!(context)
+      end
+    end
+
+    test "and that was acknowledged isn't sent again after its router was killed", context do
+      sent_earlier!(context)
+      acked!(context)
+      acked = %{ack_at: DateTime.utc_now(), ack_runtime_id: context.assignee.id, no_ack_at: nil}
+      lease = kill!(context, acked)
+      router!(context)
+      assert dispatches() == 0
+
+      kept = [:ack_at, :ack_runtime_id, :no_ack_at, :dispatched_at, :no_ack_fired?]
+      assert Map.take(LeaseManager.get(context.task.id), kept) == Map.take(lease, kept)
+    end
+
+    # Mutant: every sending begins the time again -> red.
+    test "and that the same router sends again keeps its time", context do
+      sent_earlier!(context)
+      lease!(context, 240)
+      lease = LeaseManager.get(context.task.id)
+      send(context.pid, :dispatch)
+      settle!(context.pid)
+      assert dispatches() == 1
+      assert LeaseManager.get(context.task.id).no_ack_at == lease.no_ack_at
+    end
+
+    defp acked!(context) do
+      {:ok, _} =
+        Platform.Orchestration.record_runtime_event(%{
+          "task_id" => context.task.id,
+          "phase" => "execution",
+          "runtime_id" => context.assignee.id,
+          "event_type" => "execution.acked",
+          "payload" => %{"stage_id" => context.stage.id}
+        })
+    end
+
+    # As measured: seven minutes after the first sending.
+    defp sent_earlier!(context) do
       ago = DateTime.add(DateTime.utc_now(), -419)
       update!(context.stage, started_at: DateTime.add(ago, -1))
 
@@ -331,29 +375,33 @@ defmodule Platform.Orchestration.TaskRouterDatabaseTest do
         )
 
       assert {1, _} = Repo.update_all(sent, set: [occurred_at: ago])
+    end
 
-      GenServer.stop(context.pid)
-      assert LeaseManager.get(context.task.id) == nil
+    defp kill!(context, changes) do
+      # A minute before the alarm.
+      lease!(context, 240)
+      lease = Map.merge(LeaseManager.get(context.task.id), changes)
+      :ets.insert(:orchestration_lease_manager, {context.task.id, lease})
+      ref = Process.monitor(context.pid)
+      Process.exit(context.pid, :kill)
+      assert_receive {:DOWN, ^ref, _, _, :killed}
+      lease
+    end
+
+    defp new_time!(context) do
       pid = router!(context)
 
       assert dispatches() == 1
       lease = LeaseManager.get(context.task.id)
       assert lease.ack_at == nil
+      refute lease.no_ack_fired?
       assert DateTime.diff(lease.no_ack_at, DateTime.utc_now()) in 290..300
       assert :sys.get_state(pid).status == :running
       assert alarms(context.task) == []
     end
 
     test "and that was acknowledged isn't sent again after a restart", context do
-      {:ok, _} =
-        Platform.Orchestration.record_runtime_event(%{
-          "task_id" => context.task.id,
-          "phase" => "execution",
-          "runtime_id" => context.assignee.id,
-          "event_type" => "execution.acked",
-          "payload" => %{"stage_id" => context.stage.id}
-        })
-
+      acked!(context)
       GenServer.stop(context.pid)
       router!(context)
       assert dispatches() == 0
