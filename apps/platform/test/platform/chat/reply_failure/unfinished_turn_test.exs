@@ -80,9 +80,13 @@ defmodule Platform.Chat.ReplyFailure.UnfinishedTurnTest do
 
   defp text(type, text), do: %{"type" => type, "text" => text}
 
-  defp tag({id, space}),
-    do:
-      ~s(<channel source="burrow" space_id="#{space}" message_id="#{id}" author="Pat">\nhello\n</channel>)
+  # @b is Robin's, the others are Pat's.
+  defp tag({id, space}) do
+    author = if id == @b, do: "robin", else: "pat"
+
+    ~s(<channel source="burrow" space_id="#{space}" message_id="#{id}" author="A" ) <>
+      ~s(author_id="#{author}">\nhello\n</channel>)
+  end
 
   defp chat(messages), do: {:chat, messages}
 
@@ -191,11 +195,38 @@ defmodule Platform.Chat.ReplyFailure.UnfinishedTurnTest do
     # In one space, when the post names its message.
     named = reply("s1", %{"in_reply_to_message_id" => @a})
     assert_turn([chat([{@a, "s1"}, {@b, "s1"}]), {:calls, [named]}, {:calls, [read()]}], [@b])
+    # Without work after it nothing says that anybody is owed something.
+    assert_turn([chat([{@a, "s1"}, {@b, "s1"}]), {:calls, [named]}], [])
 
     # The second came while the first was answered.
     assert_turn(
       [chat([{@a, "s1"}]), {:calls, [reply("s1")]}, chat([{@b, "s1"}]), {:calls, [read()]}],
       [@b]
+    )
+  end
+
+  test "a reply that names one's second message is for the first one too" do
+    named = reply("s1", %{"in_reply_to_message_id" => @c})
+    assert_turn([chat([{@a, "s1"}]), chat([{@c, "s1"}]), {:calls, [named]}], [], @c)
+
+    assert_turn(
+      [chat([{@a, "s1"}]), chat([{@c, "s1"}]), {:calls, [named]}, {:calls, [read()]}],
+      [@c]
+    )
+
+    # Not the other way round, and not in another space.
+    named = reply("s1", %{"in_reply_to_message_id" => @a})
+
+    assert_turn(
+      [chat([{@a, "s1"}]), chat([{@c, "s1"}]), {:calls, [named]}, {:calls, [read()]}],
+      [@c]
+    )
+
+    named = reply("s1", %{"in_reply_to_message_id" => @c})
+
+    assert_turn(
+      [chat([{@a, "s2"}]), chat([{@c, "s1"}]), {:calls, [named]}, {:calls, [read()]}],
+      [@a]
     )
   end
 

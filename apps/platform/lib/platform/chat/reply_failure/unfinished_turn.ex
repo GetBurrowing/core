@@ -20,8 +20,9 @@ defmodule Platform.Chat.ReplyFailure.UnfinishedTurn do
 
   The turn is everything since the agent last ended one: words without a tool,
   with a chat message after them. Older messages in the conversation are over. A
-  post is to the message it names (`in_reply_to_message_id`), else to every
-  earlier one of its space. After work:
+  post is to the message it names (`in_reply_to_message_id`) and to what the same
+  person had written before it there, else to every earlier message of its space.
+  After work:
 
     * is a message of the turn without any post, only such messages are owed: the
       work was for them, and those who have a post may have their whole answer;
@@ -77,7 +78,7 @@ defmodule Platform.Chat.ReplyFailure.UnfinishedTurn do
 
   # ── The events of a conversation ──────────────────────────────────────
   #
-  # {:chat, [%{id, space}]}, the messages of one delivery; {:tool, name, input};
+  # {:chat, [%{id, space, author}]}, the messages of one delivery; {:tool, name, input};
   # :words, something the agent said without calling a tool; :next, between the
   # tools it called at once and those it called after seeing what they returned.
 
@@ -118,13 +119,15 @@ defmodule Platform.Chat.ReplyFailure.UnfinishedTurn do
     case for %{"text" => text} when is_binary(text) <- blocks,
              [tag] <- Regex.scan(~r/<channel\s[^>]*>/, text),
              id = attribute(tag, "message_id"),
-             do: %{id: id, space: attribute(tag, "space_id")} do
+             do: %{id: id, space: attribute(tag, "space_id"), author: author(tag)} do
       [] -> [:next]
       messages -> [{:chat, messages}]
     end
   end
 
   defp chat(_content), do: []
+
+  defp author(tag), do: attribute(tag, "author_id") || attribute(tag, "author")
 
   defp attribute(tag, name) do
     case Regex.run(~r/\s#{name}="([^"]+)"/, tag) do
@@ -217,16 +220,25 @@ defmodule Platform.Chat.ReplyFailure.UnfinishedTurn do
   defp post(acc, name, input) do
     input = if is_map(input), do: input, else: %{}
     named = input["in_reply_to_message_id"] || input["message_id"]
-    named? = Enum.any?(acc.messages, &(&1.id == named))
+    target = Enum.find(acc.messages, &(&1.id == named))
 
     for message <- acc.messages do
       to? =
-        if named? or name in @reactions,
-          do: message.id == named,
-          else: input["space_id"] in [nil, message.space]
+        cond do
+          name in @reactions -> message == target
+          target -> before?(message, target)
+          true -> input["space_id"] in [nil, message.space]
+        end
 
       if to?, do: %{message | post: acc.posts + 1}, else: message
     end
+  end
+
+  # "Hey", then "can you read this?": a reply to the second is for both. The ids are
+  # UUIDv7: their order is the order of the messages.
+  defp before?(message, target) do
+    message.id <= target.id and
+      {message.space, message.author} == {target.space, target.author}
   end
 
   # Without any post core's own record decides alone.
