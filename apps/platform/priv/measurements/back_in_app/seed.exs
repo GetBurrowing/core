@@ -9,6 +9,7 @@
 #   * 80 channels `wake-ch-01` .. `wake-ch-80`, the dev user and five others
 #     in each, 30 messages each (2,400 messages);
 #   * channel `wake-long-history`: 5,000 top-level messages.
+#   (WAKE_SPACES, WAKE_MESSAGES and WAKE_LONG raise these, see below.)
 #
 # Every row is INVENTED. Nothing is read or copied from any install. The
 # sizes are an assumption about a busy team install, not a measurement of
@@ -122,12 +123,24 @@ ensure = fn slug, name, count ->
   space
 end
 
-for n <- 1..80 do
-  nn = String.pad_leading(Integer.to_string(n), 2, "0")
-  ensure.("wake-ch-#{nn}", "Wake channel #{nn}", 30)
+# Sizes can be raised for a second, larger measurement:
+#   WAKE_SPACES=250 WAKE_MESSAGES=40 WAKE_LONG=5000 mix run .../seed.exs
+env_int = fn name, default ->
+  case System.get_env(name) do
+    nil -> default
+    value -> String.to_integer(value)
+  end
 end
 
-ensure.("wake-long-history", "Wake long history", 5_000)
+spaces = env_int.("WAKE_SPACES", 80)
+per_space = env_int.("WAKE_MESSAGES", 30)
+
+for n <- 1..spaces do
+  nn = String.pad_leading(Integer.to_string(n), 2, "0")
+  ensure.("wake-ch-#{nn}", "Wake channel #{nn}", per_space)
+end
+
+ensure.("wake-long-history", "Wake long history", env_int.("WAKE_LONG", 5_000))
 
 count = fn schema -> Repo.aggregate(schema, :count) end
 
