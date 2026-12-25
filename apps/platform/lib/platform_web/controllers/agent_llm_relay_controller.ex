@@ -97,6 +97,12 @@ defmodule PlatformWeb.AgentLlmRelayController do
   thread too and Codex drops nothing from it by itself, so a thread that gets
   past `@max_body` in one step does not come back. Claude Code gets a 413.
 
+  Memory: such a call is held here about three times over, and an install can have
+  4 GB for everything. So a body above `@large` waits for the one that is on its
+  way, half a minute or so, before its first byte is read (`one_large/4`). Then the
+  answer is that the service is overloaded, which both engines try again by
+  themselves. A body whose length nobody said may not grow beyond `@large`.
+
   KNOWN LIMIT: when an engine compacts its conversation in the middle of a
   turn and the tag is lost, that message is not matched. It falls to the
   no-reply watchdog.
@@ -157,6 +163,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   # Above the gateway's own limit, see "A conversation that is too large".
   @max_body 60 * 1024 * 1024
+  @large 25 * 1024 * 1024
   @max_tap 1024 * 1024
   @timeout_ms 600_000
   @anthropic_version "2023-06-01"
@@ -247,11 +254,57 @@ defmodule PlatformWeb.AgentLlmRelayController do
     with :ok <- not_paused(agent),
          :ok <- available(),
          {:ok, call} <- admit(agent) do
-      relay_admitted(conn, agent, call, path, kind)
+      one_large(conn, call, :anthropic, fn -> relay_admitted(conn, agent, call, path, kind) end)
     else
       {:waiting, code} -> refuse_waiting(conn, agent, code, :anthropic)
       {:refuse, code} -> refuse(conn, agent, code)
     end
+  end
+
+  # One large body at a time, see the moduledoc. The lock goes with its process.
+  defp one_large(conn, call, dialect, fun) do
+    if (content_length(conn) || 0) <= @large do
+      fun.()
+    else
+      tries = Application.get_env(:platform, :agent_llm_relay_large_tries, 12)
+
+      case :global.trans({{__MODULE__, :large}, self()}, fun, [node()], tries) do
+        :aborted ->
+          AgentGuard.failed(call)
+          Logger.warning("[agent_llm_relay] another large request is on its way")
+          conn |> drop_body(@max_body) |> overloaded(dialect)
+
+        conn ->
+          # The web server keeps this process for the connection's next request.
+          :erlang.garbage_collect()
+          conn
+      end
+    end
+  end
+
+  defp content_length(conn) do
+    with value when is_binary(value) <- header(conn, "content-length"),
+         {length, ""} <- Integer.parse(value),
+         do: length,
+         else: (_ -> nil)
+  end
+
+  # An engine sends all of its body before it reads the answer. Nothing is kept.
+  defp drop_body(conn, left) do
+    case left > 0 and Plug.Conn.read_body(conn, length: 1_000_000) do
+      {:more, chunk, conn} -> drop_body(conn, left - byte_size(chunk))
+      {:ok, _chunk, conn} -> conn
+      _ -> conn
+    end
+  end
+
+  defp overloaded(conn, dialect) do
+    conn = put_resp_header(conn, "retry-after", "10")
+    message = "The model service is overloaded. Try again."
+
+    if dialect == :anthropic,
+      do: anthropic_error(conn, 529, "overloaded_error", message),
+      else: openai_error(conn, 503, "server_error", "overloaded", message)
   end
 
   # From here on the call has its place in the guard's count, and every end
@@ -286,7 +339,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
          :ok <- not_paused(agent),
          :ok <- available(),
          {:ok, call} <- admit(agent) do
-      responses_admitted(conn, agent, call)
+      one_large(conn, call, :openai, fn -> responses_admitted(conn, agent, call) end)
     else
       {:waiting, code} ->
         refuse_waiting(conn, agent, code, :openai)
@@ -937,19 +990,21 @@ defmodule PlatformWeb.AgentLlmRelayController do
   end
 
   defp continue(conn, acc) do
-    if IO.iodata_length(acc) > @max_body,
+    if IO.iodata_length(acc) > max_body(conn),
       do: {:error, :too_large, conn},
       else: read_all(conn, acc)
   end
 
   defp finish(conn, acc) do
-    if IO.iodata_length(acc) > @max_body do
+    if IO.iodata_length(acc) > max_body(conn) do
       {:error, :too_large, conn}
     else
       raw = IO.iodata_to_binary(acc)
       {:ok, raw, note_carried(conn, raw)}
     end
   end
+
+  defp max_body(conn), do: if(content_length(conn), do: @max_body, else: @large)
 
   # Remember which chat messages this call carries, for `refuse/5`, and that
   # the model has now been given them.
