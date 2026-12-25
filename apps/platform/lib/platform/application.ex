@@ -10,6 +10,9 @@ defmodule Platform.Application do
     # Recent-log tail for the admin_logs tool (task 01a17b10 stage 3).
     Platform.Admin.LogTail.install()
 
+    # Every word the code knows, before anything looks one up; no DB (task 01a2ad41).
+    first_modules = Platform.CodeLoading.prepare()
+
     Platform.Config.validate!()
 
     # The database first (task 01a2ad41): nothing below may see an old schema, and
@@ -66,6 +69,9 @@ defmodule Platform.Application do
     # `:telemetry` does not cross nodes. Web only; the full node is the
     # receiver. See Platform.Role.Relay.
     if role == :web, do: Platform.Role.Relay.attach()
+
+    # The first pages' code, before the endpoint takes a request.
+    Platform.CodeLoading.await(first_modules)
 
     children = children(role, &boot_flag/3)
 

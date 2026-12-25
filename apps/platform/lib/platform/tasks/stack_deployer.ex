@@ -3012,8 +3012,10 @@ defmodule Platform.Tasks.StackDeployer do
   """
   @spec git_runner() :: module()
   def git_runner do
-    config()
-    |> Keyword.get(:git_runner, @default_runner)
+    runner = Keyword.get(config(), :git_runner, @default_runner)
+    # Its optional functions are asked for with `function_exported?/3`.
+    _ = Code.ensure_loaded(runner)
+    runner
   end
 
   defp async? do

@@ -22,6 +22,10 @@ POSTGRES = "ghcr.io/getburrowing/postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f
 
 
 TIMEOUT = 120
+CHECK_CODE = (
+    "/app/bin/platform", "eval",
+    'IO.puts("CODE_LOADS: #{Platform.CodeLoading.check!()} modules")',
+)
 
 # Generated secret values for the boot in progress. Anything printed or raised
 # goes through redact() so a failure never echoes them; non-secret config
@@ -153,6 +157,9 @@ def boot(image, revision):
             return reply.returncode == 0 and healthy(reply.stdout, revision)
 
         wait_for(ready, 180, "release HTTP health with expected revision")
+        # The app loads code when it is first used, so a module that can't be loaded
+        # would show only then. Here all of them are loaded, in a second VM.
+        print(docker("exec", app, *CHECK_CODE).stdout.strip())
         print(f"RELEASE_BOOT_PASS: {revision}; fresh database; feedback enabled")
     except Exception:
         # The generated values are not useful credentials, but redact them anyway.
