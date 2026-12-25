@@ -402,9 +402,9 @@ defmodule PlatformWeb.Components.IconRailScopeTest do
     end
   end
 
-  # Task 01a2522a stage 2: Skills is drawn under Agents only when the row
-  # directly before it is Agents.
-  describe "Skills and Agents (task 01a2522a stage 2)" do
+  # Skills is a row like every other, with or without an Agents row before
+  # it (the child drawing of task 01a2522a stage 2 was removed).
+  describe "Skills and Agents" do
     setup ctx do
       org = ctx.w.org_a.id
       locked = human!(fn u -> member!(u, org, "member") end)
@@ -426,15 +426,23 @@ defmodule PlatformWeb.Components.IconRailScopeTest do
       |> Enum.flat_map(&String.split/1)
     end
 
-    test "Skills without Agents is an ordinary row", ctx do
-      # Positive control: before the lock this person sees both, and Skills
-      # is drawn as the child on both lists.
+    test "Skills is an ordinary row, with and without Agents", ctx do
+      # Before the lock this person sees both, Skills directly after Agents,
+      # and Skills is drawn exactly as Agents is on both lists.
       before = scope_of(ctx.locked)
       assert :agents in desktop_keys(%{access_scope: before})
-      assert child_rows(desktop_html(%{access_scope: before}), ".sidebar-row") == ["skills"]
 
-      assert child_rows(more_sheet_html(%{access_scope: before}), ".more-sheet-row") ==
-               ["skills"]
+      for {html, selector} <- [
+            {desktop_html(%{access_scope: before}), ".sidebar-row"},
+            {more_sheet_html(%{access_scope: before}), ".more-sheet-row"}
+          ] do
+        keys = keys(html, selector <> "[data-destination]")
+        assert Enum.take(Enum.drop_while(keys, &(&1 != :agents)), 2) == [:agents, :skills]
+        assert child_rows(html, selector) == []
+
+        assert row_class(html, selector <> ~s([data-destination="skills"])) ==
+                 row_class(html, selector <> ~s([data-destination="agents"]))
+      end
 
       lock_all_but!(ctx.locked, ctx.org, Grant.lockable_modules() -- ["agents"])
       locked = scope_of(ctx.locked)
