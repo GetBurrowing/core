@@ -78,6 +78,7 @@ FAKE = textwrap.dedent(
             resp = resp.pop(0) if len(resp) > 1 else resp[0]
         if resp is None or resp.get("rc", 0) != 0:
             rc = 22
+            sys.stderr.write(f"curl: (22) Could not resolve host: {args[-1]}\n")
         else:
             out = resp["body"] if isinstance(resp["body"], str) else json.dumps(resp["body"])
     elif tool == "sleep":
@@ -210,6 +211,23 @@ class HoldAndConfigTest(PromoteHarness):
         self.assertEqual(self.run_promote(STABLE_CANARY_HEALTH_URL=""), 1)
         self.assertEqual(self.creates(), [])
 
+    def test_the_public_log_never_says_an_address(self):
+        fine = {"body": {"status": "ok", "commit": S, "workers_resting": 0}}
+        said = {"body": {"status": "ok", "commit": S, "workers_resting": "at prod-health"}}
+        for name, prod, canary in (
+            ("both answer", fine, fine),
+            ("no answer", {"rc": 22}, {"rc": 22}),
+            ("no JSON", {"body": "<a href=prod-health>canary-health</a>"}, fine),
+            ("repeats it", said, fine),
+            ("no answer the second time", [fine, {"rc": 22}], fine),
+        ):
+            with self.subTest(name):
+                self.state["health"] = {"prod-health": prod, "canary-health": canary}
+                self.run_promote()
+                self.assertIn("prod: healthy=", self.output)
+                self.assertNotIn("prod-health", self.output)
+                self.assertNotIn("canary-health", self.output)
+
     def test_both_urls_are_probed(self):
         self.run_promote()
         self.assertEqual([c[-1] for c in self.calls("curl")], ["prod-health", "canary-health"])
@@ -306,7 +324,7 @@ class RestingWorkersTest(PromoteHarness):
                 self.says("prod", 0)
                 self.says("canary", value)
                 self.assertEqual(self.run_promote(), 1)
-                self.assert_stopped("canary", "workers_resting=")
+                self.assert_stopped("canary", "workers_resting")
 
     def test_a_present_null_is_no_number_either(self):
         self.says("prod", 0)
@@ -314,7 +332,7 @@ class RestingWorkersTest(PromoteHarness):
             "body": {"status": "ok", "commit": S, "workers_resting": None}
         }
         self.assertEqual(self.run_promote(), 1)
-        self.assert_stopped("canary", "workers_resting=None")
+        self.assert_stopped("canary", "workers_resting isn.t a number")
 
     def test_an_older_core_without_the_field_goes_on_without_waiting(self):
         self.assertEqual(self.run_promote(), 0)
@@ -634,13 +652,10 @@ class WorkflowTextTest(unittest.TestCase):
         self.assertRegex(text, r"(?m)^  contents: write$")
         self.assertRegex(text, r"(?m)^  packages: write$")
         self.assertRegex(text, r"(?m)^    runs-on: ubuntu-latest$")
-        for var in (
-            "STABLE_PROD_HEALTH_URL",
-            "STABLE_CANARY_HEALTH_URL",
-            "STABLE_SOAK_HOURS",
-            "STABLE_HOLD",
-        ):
+        for var in ("STABLE_SOAK_HOURS", "STABLE_HOLD"):
             self.assertIn(f"{var}: ${{{{ vars.{var} }}}}", text)
+        for secret in ("STABLE_PROD_HEALTH_URL", "STABLE_CANARY_HEALTH_URL"):
+            self.assertIn(f"{secret}: ${{{{ secrets.{secret} }}}}", text)
         self.assertIn("python3 deployment/release/promote_stable.py", text)
 
     def test_no_url_in_the_promotion_files(self):
@@ -649,6 +664,13 @@ class WorkflowTextTest(unittest.TestCase):
         for name, text in (("promote_stable.py", script), ("promote-stable.yml", self.promote)):
             with self.subTest(file=name):
                 self.assertNotRegex(text, r"https?://")
+
+    def test_no_workflow_passes_an_address_as_a_variable(self):
+        # The log of a run is public and shows a step's variables in plain text.
+        folder = os.path.dirname(PROMOTE_WORKFLOW)
+        for name in sorted(os.listdir(folder)):
+            with self.subTest(file=name), open(os.path.join(folder, name), encoding="utf-8") as f:
+                self.assertNotRegex(f.read(), r"vars(\.|\[\W*)STABLE_\w*HEALTH_URL")
 
 
 if __name__ == "__main__":

@@ -7,6 +7,9 @@ on a vendor host. Each run:
   1. STABLE_HOLD=true -> exit 0, nothing probed or moved.
   2. STABLE_PROD_HEALTH_URL or STABLE_CANARY_HEALTH_URL unset -> exit 1
      ("not configured"). An unconfigured job is red; it never promotes.
+     Both are repository secrets. The run's log is public: it names the
+     installs `prod` and `canary`, never an address, and says of an answer
+     only whether it was healthy, its commit and its number of workers.
   3. Probes both /health URLs and records what it saw as custom refs on
      origin (refs, not tags, so nothing installs or lists them as releases):
        refs/soak/<S>/<hour>       both installs answered status ok and both
@@ -122,6 +125,7 @@ def parse_hour(text):
 
 def probe(url):
     """(healthy, reported_commit_or_None, body_or_None) for one /health URL."""
+    # curl's error line names the address, so it is dropped.
     rc, out, _ = run([*cmd("PROMOTE_CURL", "curl"), "-fsS", "--max-time", "20", url])
     if rc != 0:
         return False, None, None
@@ -139,7 +143,10 @@ def probe(url):
 def workers_fault(body):
     """What /health says against its background workers, or None."""
     value = body["workers_resting"]
-    return None if type(value) is int and value == 0 else f"workers_resting={value!r}"
+    if type(value) is int:
+        return f"workers_resting={value}" if value != 0 else None
+    # The log is public: nothing else out of the answer is repeated there.
+    return "workers_resting=unavailable" if value == "unavailable" else "workers_resting isn't a number"
 
 
 def workers_faults(targets, results):
@@ -381,7 +388,7 @@ def main():
     if (mode == "both" and not prod_url) or not canary_url:
         log(
             "error: not configured: set the STABLE_PROD_HEALTH_URL and "
-            "STABLE_CANARY_HEALTH_URL repository variables; nothing promotes until both are set"
+            "STABLE_CANARY_HEALTH_URL repository secrets; nothing promotes until both are set"
         )
         return 1
     try:

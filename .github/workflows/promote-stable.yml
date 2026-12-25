@@ -8,7 +8,9 @@
 # workers stops the run, red, with its name. Because main moves often, stable advances only after
 # a stretch in which one commit stays on both installs: reliability over speed.
 #
-# Repository variables (Settings -> Variables), never tracked here:
+# Repository SECRETS (Settings -> Secrets and variables -> Actions), never
+# variables: this repository is public, and a run's log shows a step's
+# variables to everyone and masks only secrets.
 #   STABLE_PROD_HEALTH_URL    the production install's /health
 #   STABLE_CANARY_HEALTH_URL  the canary's /health (a hosted install on
 #                             CHANNEL=edge whose owner agrees, or a
@@ -16,6 +18,7 @@
 #                             Both must reach the install's FULL node: a web
 #                             node runs only a few of the background workers,
 #                             and its `workers_resting` counts only those.
+# Repository variables (same page), never tracked here:
 #   STABLE_SOAK_HOURS         observed hours required (default 24)
 #   STABLE_HOLD               "true" holds stable where it is
 # Until both URLs are set every run is red and nothing promotes.
@@ -73,8 +76,8 @@ jobs:
 
       - name: Probe, record soak, promote
         env:
-          STABLE_PROD_HEALTH_URL: ${{ vars.STABLE_PROD_HEALTH_URL }}
-          STABLE_CANARY_HEALTH_URL: ${{ vars.STABLE_CANARY_HEALTH_URL }}
+          STABLE_PROD_HEALTH_URL: ${{ secrets.STABLE_PROD_HEALTH_URL }}
+          STABLE_CANARY_HEALTH_URL: ${{ secrets.STABLE_CANARY_HEALTH_URL }}
           STABLE_SOAK_HOURS: ${{ vars.STABLE_SOAK_HOURS }}
           STABLE_HOLD: ${{ vars.STABLE_HOLD }}
           STABLE_BATCH_ENABLED: ${{ vars.STABLE_BATCH_ENABLED }}
