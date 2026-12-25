@@ -1,0 +1,356 @@
+defmodule Platform.Orchestration.TaskRouterDatabaseTest do
+  @moduledoc """
+  A database that is away ends no task's router (task 01a2aa81). Every router works
+  by one-shot timers and by events that come once: a turn that loses the database
+  keeps the state as it was and handles the same message again, in its order.
+  Nothing is dispatched twice for it, and no alarm goes off for a time in which
+  nobody could acknowledge anything.
+
+  The faults are real: see `Platform.DatabaseFaults`.
+  """
+  use Platform.DataCase, async: false
+
+  import Ecto.Query
+  import Platform.DatabaseFaults
+
+  alias Platform.Orchestration.{LeaseManager, TaskRouter, TaskRouterWatcher}
+  alias Platform.Tasks
+
+  @moduletag :capture_log
+  @again 30_000
+
+  setup do
+    {:ok, project} = Tasks.create_project(%{name: "Away #{System.unique_integer([:positive])}"})
+    {:ok, task} = Tasks.create_task(%{project_id: project.id, title: "Away"})
+    {:ok, plan} = Tasks.create_plan(%{task_id: task.id, status: "approved", version: 1})
+    {:ok, stage} = Tasks.create_stage(%{plan_id: plan.id, position: 1, name: "coding"})
+    {:ok, _} = Tasks.create_validation(%{stage_id: stage.id, kind: "test_pass"})
+    on_exit(fn -> LeaseManager.clear(task.id) end)
+    assignee = %{type: :federated, id: "away-#{System.unique_integer([:positive])}"}
+    %{task: task, plan: plan, stage: stage, assignee: assignee}
+  end
+
+  # Not linked and not named, and done with its first dispatch. It hears nothing but
+  # what a test sends it.
+  defp router!(%{task: task, assignee: assignee}) do
+    {:ok, pid} = GenServer.start(TaskRouter, %{task_id: task.id, assignee: assignee})
+    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+
+    :sys.replace_state(pid, fn state ->
+      Phoenix.PubSub.unsubscribe(Platform.PubSub, "tasks:board")
+      state
+    end)
+
+    settle!(pid)
+    pid
+  end
+
+  defp settle!(pid, tries \\ 200) do
+    state = :sys.get_state(pid)
+    {:message_queue_len, waiting} = Process.info(pid, :message_queue_len)
+
+    cond do
+      state.dispatch_timer == nil and waiting == 0 -> state
+      tries == 0 -> flunk("the router never came to rest")
+      true -> Process.sleep(20) && settle!(pid, tries - 1)
+    end
+  end
+
+  defp running!(stage), do: update!(stage, status: "running", started_at: DateTime.utc_now())
+  defp update!(row, changes), do: row |> Ecto.Changeset.change(changes) |> Repo.update!()
+
+  defp lease!(%{task: task, stage: stage, assignee: assignee}, ago_s) do
+    began = DateTime.add(DateTime.utc_now(), -ago_s)
+    LeaseManager.clear(task.id)
+    LeaseManager.record_dispatch(task.id, stage.id, "coding", began, assignee.id)
+  end
+
+  defp one_line!(turn, module) do
+    assert [{:warning, line}] = turn.lines
+    assert line =~ "[#{inspect(module)}] database away, "
+    refute line =~ "\n"
+    line
+  end
+
+  defp message!(:task_updated, c), do: {:task_updated, %{c.task | status: "in_progress"}}
+  defp message!(:stage_transitioned, c), do: {:stage_transitioned, c.stage}
+  defp message!(:dependency_completed, _c), do: {:dependency_completed, Ecto.UUID.generate()}
+
+  defp message!(:plan_updated, c),
+    do: {:plan_updated, %{id: c.plan.id, task_id: c.task.id, status: "approved"}}
+
+  defp message!(:awaiting_human_reminder, _c), do: {:awaiting_human_reminder, "lease"}
+
+  defp message!(name, c) when name in [:check_no_ack, :check_safety_net] do
+    lease!(c, 24 * 3_600)
+    name
+  end
+
+  defp message!(name, _c), do: name
+
+  # Mutant: the message is dropped -> red.
+  for name <-
+        [:dispatch_now, :check_no_ack, :check_safety_net, :reassess_dependency_waits] ++
+          [:task_updated, :stage_transitioned, :plan_updated, :dependency_completed] ++
+          [:awaiting_human_reminder],
+      fault <- faults() do
+    test "#{name} outlives #{fault} and is handled later, once", context do
+      name = unquote(name)
+      pid = router!(context)
+      message = message!(name, context)
+      # What a reminder needs to be about something.
+      :sys.replace_state(pid, &%{&1 | awaiting_human_key: {context.stage.id, "lease"}})
+
+      turn = turn!(pid, message, unquote(fault))
+      assert turn.down == nil, "ended with #{inspect(turn.down, limit: 5)}"
+      assert turn.state == %{turn.before | held: [message]}
+      # The only timer: a message that sets its own next one does so when it's done.
+      assert turn.timers == [{:handle_held, @again}]
+      line = one_line!(turn, TaskRouter)
+      assert line =~ context.task.id and line =~ to_string(name)
+
+      # Still away: it waits on, and is still one.
+      turn = turn!(pid, :handle_held, unquote(fault))
+      assert turn.state.held == [message]
+      assert turn.timers == [{:handle_held, @again}]
+
+      back = turn!(pid, :handle_held)
+      assert back.down == nil
+      assert back.state.held == []
+      refute Enum.any?(back.timers, &match?({:handle_held, _}, &1))
+
+      next_timer!(name, back.timers)
+    end
+  end
+
+  # A new window from now on, watched by one timer.
+  defp next_timer!(name, timers) when name in [:check_no_ack, :check_safety_net] do
+    assert [{^name, ms}] = timers
+    assert ms > 280_000
+  end
+
+  defp next_timer!(:reassess_dependency_waits, timers),
+    do: assert([{:reassess_dependency_waits, _ms}] = timers)
+
+  defp next_timer!(_name, _timers), do: :ok
+
+  # The older event last would take the lease of the stage that began since.
+  test "events that come while a router waits are handled in their order", context do
+    pid = router!(context)
+    {:ok, second} = Tasks.create_stage(%{plan_id: context.plan.id, position: 2, name: "b"})
+    first = running!(context.stage)
+    turn!(pid, {:stage_transitioned, first}, :refused)
+    passed = update!(first, status: "passed")
+    second = running!(second)
+    events = for stage <- [first, passed, second], do: {:stage_transitioned, stage}
+
+    for event <- tl(events) do
+      turn = turn!(pid, event)
+      assert turn.queries == 0
+      assert turn.timers == []
+    end
+
+    assert turn!(pid, :handle_held, :refused).state.held == events
+
+    # Away again at the first of them: the others wait on behind it.
+    unreadable!("plans")
+    turn = turn!(pid, :handle_held)
+    readable!("plans")
+    assert turn.state.held == events
+    assert turn.timers == [{:handle_held, @again}]
+
+    back = turn!(pid, :handle_held)
+    assert back.state.held == []
+    assert back.state.current_stage_id == second.id
+  end
+
+  # Mutant: any error is waited for -> red.
+  test "a real fault still ends a router", context do
+    for {message, table} <- [dispatch_now: "tasks", reassess_dependency_waits: "execution_leases"] do
+      pid = router!(context)
+      unreadable!(table, "42P01")
+      turn = turn!(pid, message)
+      readable!(table)
+      assert {%Postgrex.Error{postgres: %{pg_code: "42P01"}}, _stack} = turn.down
+      refute Enum.any?(turn.timers, &match?({:handle_held, _}, &1))
+      LeaseManager.clear(context.task.id)
+    end
+  end
+
+  describe "a stage somebody was sent" do
+    setup context do
+      stage = running!(context.stage)
+      task = update!(context.task, status: "in_progress")
+      Phoenix.PubSub.subscribe(Platform.PubSub, "runtime:#{context.assignee.id}")
+      context = %{context | stage: stage, task: task}
+      pid = router!(context)
+      assert dispatches() == 1
+      Map.put(context, :pid, pid)
+    end
+
+    defp dispatches(n \\ 0) do
+      receive do
+        %Phoenix.Socket.Broadcast{event: "attention"} -> dispatches(n + 1)
+      after
+        0 -> n
+      end
+    end
+
+    defp alarms(task) do
+      Repo.all(
+        from(m in Platform.Chat.Message,
+          where: like(m.content, "Blocker reported:%"),
+          join: s in Platform.Chat.Space,
+          on: s.id == m.space_id,
+          where: fragment("?->>'task_id'", s.metadata) == ^task.id,
+          select: m.content
+        )
+      )
+    end
+
+    defp outage!(pid, messages) do
+      for message <- messages do
+        turn = turn!(pid, message, :refused)
+        assert turn.down == nil
+        refute Enum.any?(turn.timers, &match?({:check_no_ack, _}, &1))
+      end
+
+      turn!(pid, :handle_held)
+      settle!(pid)
+    end
+
+    # Every message of a router that comes due in an outage of ten minutes.
+    @due [:reassess_dependency_waits, :check_no_ack, :dispatch, :check_safety_net]
+
+    test "and that is acknowledged isn't sent out again, and no alarm goes off", context do
+      {:ok, _} =
+        Platform.Orchestration.record_runtime_event(%{
+          "task_id" => context.task.id,
+          "phase" => "execution",
+          "runtime_id" => context.assignee.id,
+          "event_type" => "execution.acked",
+          "payload" => %{"stage_id" => context.stage.id}
+        })
+
+      lease!(context, 600)
+      :ok = LeaseManager.record_ack(context.task.id, context.assignee.id)
+      state = outage!(context.pid, @due)
+
+      assert state.status == :running
+      assert dispatches() == 0
+      assert alarms(context.task) == []
+      assert LeaseManager.get(context.task.id).ack_at
+      assert Repo.reload!(context.task).status == "in_progress"
+    end
+
+    # Mutant: the alarm's time runs on in the outage -> red.
+    test "and that isn't acknowledged yet gets a new time for it, and then the alarm", context do
+      lease!(context, 600)
+      state = outage!(context.pid, [:reassess_dependency_waits, :check_no_ack, :check_safety_net])
+
+      assert state.status == :running
+      assert dispatches() == 0
+      assert alarms(context.task) == []
+      lease = LeaseManager.get(context.task.id)
+      refute lease.no_ack_fired? or lease.safety_net_fired?
+      assert DateTime.diff(lease.no_ack_at, DateTime.utc_now()) in 290..300
+
+      # Still nobody at the end of it: that is a missing acknowledgement.
+      :ets.insert(
+        :orchestration_lease_manager,
+        {context.task.id, %{lease | no_ack_at: DateTime.add(DateTime.utc_now(), -1)}}
+      )
+
+      assert turn!(context.pid, :check_no_ack).state.status == :stalled
+      assert [alarm] = alarms(context.task)
+      assert alarm =~ "never acked"
+      assert turn!(context.pid, :check_no_ack).timers == []
+      assert length(alarms(context.task)) == 1
+    end
+
+    test "and whose alarm is silenced stays silent through it", context do
+      lease!(context, 600)
+      until = DateTime.add(DateTime.utc_now(), 3_600)
+      :ok = LeaseManager.silence(context.task.id, until, "a test of the outage")
+      state = outage!(context.pid, [:reassess_dependency_waits, :check_no_ack])
+
+      assert state.status == :running
+      assert dispatches() == 0
+      assert alarms(context.task) == []
+      assert LeaseManager.get(context.task.id).silenced_until == until
+    end
+  end
+
+  # It is marked first and goes off once, so nobody would ever be told.
+  # Mutant: it stays marked -> red.
+  test "an alarm that lost the database before it was written down goes off later", context do
+    pid = router!(context)
+
+    for {check, fired} <- [check_no_ack: :no_ack_fired?, check_safety_net: :safety_net_fired?] do
+      lease!(context, 24 * 3_600)
+
+      Repo.query!("""
+      CREATE FUNCTION away_message() RETURNS trigger LANGUAGE plpgsql AS
+      $$ BEGIN RAISE EXCEPTION 'away' USING ERRCODE = '57P03'; END $$
+      """)
+
+      Repo.query!("""
+      CREATE TRIGGER away_message BEFORE INSERT ON chat_messages
+      FOR EACH ROW EXECUTE FUNCTION away_message()
+      """)
+
+      turn = turn!(pid, check)
+      Repo.query!("DROP FUNCTION away_message() CASCADE")
+      assert turn.down == nil
+      assert turn.state.held == [check]
+      refute LeaseManager.get(context.task.id)[fired]
+
+      back = turn!(pid, :handle_held)
+      assert back.state.held == []
+      assert [{^check, ms}] = back.timers
+      assert ms > 60_000
+    end
+  end
+
+  describe "the watcher" do
+    defp watcher! do
+      {:ok, pid} = GenServer.start(TaskRouterWatcher, [])
+      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+      _ = :sys.get_state(pid)
+      pid
+    end
+
+    for name <- [:task_created, :task_updated], fault <- faults() do
+      test "outlives #{fault} at #{name}", %{task: task} do
+        pid = watcher!()
+        turn = turn!(pid, {unquote(name), task}, unquote(fault))
+        assert turn.down == nil
+        assert turn.state == turn.before
+        assert turn.timers == []
+
+        # The guard for the test database takes an exit for its own case.
+        if unquote(fault) != :pool_gone,
+          do: assert(one_line!(turn, TaskRouterWatcher) =~ task.id)
+
+        assert turn!(pid, {unquote(name), task}).queries > 0
+      end
+    end
+
+    # Mutant: it isn't sent again -> red.
+    test "dispatches to a runtime that reconnected after the outage" do
+      pid = watcher!()
+      message = {:runtime_reconnected, "away-runtime"}
+
+      for fault <- [:refused, :shut_down] do
+        turn = turn!(pid, message, fault)
+        assert turn.down == nil
+        assert turn.timers == [{message, @again}]
+        assert one_line!(turn, TaskRouterWatcher) =~ "away-runtime"
+      end
+
+      turn = turn!(pid, message)
+      assert turn.timers == []
+      assert turn.queries > 0
+    end
+  end
+end

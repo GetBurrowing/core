@@ -239,12 +239,24 @@ defmodule Platform.Orchestration.TaskRouterWatcher do
 
   @impl true
   def handle_info({event, task}, state) when event in [:task_created, :task_updated] do
-    handle_task_event(event, task)
+    # What the event said is old by the time the database is back; the reconcile
+    # tick reads the task itself.
+    BackgroundSweep.turn(__MODULE__, "#{event} #{id_of(task)} left to the next tick", fn ->
+      handle_task_event(event, task)
+    end)
+
     {:noreply, state}
   end
 
-  def handle_info({:runtime_reconnected, runtime_id}, state) do
-    handle_runtime_reconnected(runtime_id)
+  # The tick doesn't dispatch again, so this one is sent again.
+  def handle_info({:runtime_reconnected, runtime_id} = message, state) do
+    case BackgroundSweep.turn(__MODULE__, "runtime_reconnected #{runtime_id} waits", fn ->
+           handle_runtime_reconnected(runtime_id)
+         end) do
+      {:ok, _} -> :ok
+      :database_away -> Process.send_after(self(), message, BackgroundSweep.again_ms())
+    end
+
     {:noreply, state}
   end
 
