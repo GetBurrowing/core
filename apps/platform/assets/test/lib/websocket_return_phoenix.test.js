@@ -932,6 +932,165 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
     })
   })
 
+  describe("the server restarts under a page whose websocket had worked (do not fall off)", () => {
+    let longPollOpens
+
+    // The page is on the websocket and joined; the health check has passed.
+    function pageOnTheWebSocket() {
+      build()
+      socket.connect()
+      run(100)
+      expect(socket.primaryPassedHealthCheck).toBe(true)
+      chan = socket.channel("room:1", {})
+      chan.onError(() => (chanErrors += 1))
+      chan.join()
+      run(50)
+      expect(chan.isJoined()).toBe(true)
+      longPollOpens = 0
+      socket.onOpen(() => {
+        if (socket.transport === LongPoll) longPollOpens += 1
+      })
+      started.length = 0
+      startedAt.length = 0
+      results.length = 0
+    }
+
+    // The server goes down: the websocket is closed with 1012, and from then
+    // on websockets are refused and polls are not answered.
+    function serverGoesDown() {
+      FakeWebSocket.plan = () => "blocked"
+      server.down = true
+      const conn = socket.conn
+      conn.readyState = CLOSED
+      conn.onclose({code: 1012})
+    }
+
+    function serverComesBack() {
+      FakeWebSocket.plan = () => "works"
+      server.down = false
+    }
+
+    it("every retry starts with the websocket and tries LongPoll right after; when the server is back the page is on the websocket, and LongPoll never opened", () => {
+      pageOnTheWebSocket()
+      serverGoesDown()
+      run(30_000)
+      expect(started.length).toBeGreaterThan(10)
+      // ws, longpoll, ws, longpoll, ...
+      expect(started.filter((_t, i) => i % 2 === 0).every((t) => t === "ws")).toBe(true)
+      expect(started.filter((_t, i) => i % 2 === 1).every((t) => t === "longpoll")).toBe(true)
+      expect(socket.isConnected()).toBe(false)
+      serverComesBack()
+      run(6000)
+      expect(longPollOpens).toBe(0)
+      expectBackOnTheWebSocket()
+      expect(steps()).toEqual([]) // no test was needed
+    })
+
+    it("Phoenix's backoff is kept: after the first two retries (10 ms each) they come 50, 100, 150, 200, 250, 500, 1000, 2000 ms apart and then every 5 s", () => {
+      pageOnTheWebSocket()
+      serverGoesDown()
+      const t0 = Date.now()
+      run(30_000)
+      const ws = startedAt.filter(([t]) => t === "ws").map(([, at]) => at - t0)
+      const gaps = ws.slice(1).map((at, i) => at - ws[i])
+      // Each retry lasts the 5 ms a refused websocket takes here, then the
+      // backoff step. The first retry is Phoenix's own (the page was still on
+      // the websocket), and its fallback starts the count again once.
+      const steps = [10, 50, 100, 150, 200, 250, 500, 1000, 2000, 5000]
+      expect(ws[0]).toBe(10)
+      expect(gaps.slice(0, 10)).toEqual(steps.map((ms) => ms + 5))
+      expect(gaps.slice(10).every((ms) => ms === 5005)).toBe(true)
+      expect(ws.length).toBeLessThanOrEqual(16)
+    })
+
+    it("the same again at the next restart, and after a return from LongPoll", () => {
+      pageOnTheWebSocket()
+      serverGoesDown()
+      run(10_000)
+      serverComesBack()
+      run(6000)
+      expectBackOnTheWebSocket()
+      // A network that blocks websockets for a while: the page ends on
+      // LongPoll, and the way back returns it at a wake.
+      FakeWebSocket.plan = () => "blocked"
+      socket.conn.die()
+      run(1000)
+      expect(onLongPoll()).toBe(true)
+      expect(socket.isConnected()).toBe(true)
+      FakeWebSocket.plan = () => "works"
+      sleepThenWake()
+      run(3000)
+      expectBackOnTheWebSocket()
+      // The next restart: LongPoll has not opened since this websocket did.
+      started.length = 0
+      longPollOpens = 0
+      serverGoesDown()
+      run(10_000)
+      expect(started.filter((_t, i) => i % 2 === 0).every((t) => t === "ws")).toBe(true)
+      serverComesBack()
+      run(6000)
+      expect(longPollOpens).toBe(0)
+      expectBackOnTheWebSocket()
+    })
+
+    it("a network that blocks websockets still ends on LongPoll at the first fallback, and no further websocket is tried once the poll has opened", () => {
+      pageOnTheWebSocket()
+      FakeWebSocket.plan = () => "blocked"
+      socket.conn.die()
+      run(1000)
+      expect(started).toEqual(["ws", "longpoll"])
+      expect(onLongPoll()).toBe(true)
+      expect(socket.isConnected()).toBe(true)
+      // The poll breaks later, in front, and something asks for a retry
+      // (reload_guard's nudge does it this way): it stays on LongPoll.
+      server.breakPoll()
+      run(100)
+      socket.reconnectTimer.scheduleTimeout()
+      run(10_000)
+      expect(started).toEqual(["ws", "longpoll", "longpoll"])
+      expect(onLongPoll()).toBe(true)
+      expect(socket.isConnected()).toBe(true)
+    })
+
+    it("a page whose websocket never worked is left to Phoenix: after the first fallback its retries stay on LongPoll", () => {
+      build()
+      FakeWebSocket.plan = () => "blocked"
+      server.down = true
+      socket.connect()
+      run(10_000)
+      expect(socket.primaryPassedHealthCheck).toBe(false)
+      expect(started[0]).toBe("ws")
+      expect(started.slice(1).every((t) => t === "longpoll")).toBe(true)
+      expect(started.length).toBeGreaterThan(3)
+    })
+
+    it("connect() while a connection is being made starts nothing and closes nothing", () => {
+      pageOnTheWebSocket()
+      serverGoesDown()
+      run(16)
+      // The first retry has fallen back: a poll is being made.
+      expect(started).toEqual(["ws", "longpoll"])
+      const conn = socket.conn
+      expect(conn).toBeInstanceOf(LongPoll)
+      socket.connect()
+      expect(socket.conn).toBe(conn)
+      expect(started).toEqual(["ws", "longpoll"])
+    })
+
+    it("a hidden page does not retry at all (Phoenix's rule); the wake makes one websocket try", () => {
+      pageOnTheWebSocket()
+      hide()
+      serverGoesDown()
+      run(30_000)
+      expect(started).toEqual([])
+      serverComesBack()
+      show()
+      run(3000)
+      expect(started).toEqual(["ws"])
+      expectBackOnTheWebSocket()
+    })
+  })
+
   it("a page on the websocket is never tested", () => {
     build()
     socket.connect()

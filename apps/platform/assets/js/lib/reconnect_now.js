@@ -148,6 +148,25 @@
 //     told (so they rejoin on the new open), the transport is replaced.
 //     Not while hidden, not after a deliberate disconnect, not while
 //     `isHeld()`.
+//
+// DO NOT FALL OFF WHILE THE SERVER RESTARTS (extension of stage 2). A server
+// restart closes the websocket (code 1012); Phoenix retries about 10 ms
+// later, the server is still down, and that one refused websocket moved the
+// page to LongPoll for good (measured: page visible, 5 of 5, and LongPoll
+// cannot work either while the server is down). So: while the websocket has
+// already worked on this page, the fallback is not remembered (the rule of
+// the return above) and LongPoll has NOT OPENED since, every further retry
+// starts with the websocket again. Phoenix's `connect` is wrapped: when it
+// is about to start such a retry on LongPoll, the transport is put back to
+// the websocket first, so the retry goes through Phoenix's own
+// connect-with-fallback: websocket, and LongPoll right after if that fails.
+//   * A network that really blocks websockets still ends on LongPoll: the
+//     poll opens there at the first fallback, and from then on this rule is
+//     off until a websocket has opened again.
+//   * Phoenix's backoff is kept. Its replaceTransport resets the retry
+//     timer's count, which would make each of these retries the "first" one
+//     (10 ms); the count is put back around it for as long as such a retry
+//     is under way.
 
 export const MIN_GAP_MS = 1000
 export const FRESH_OPEN_MS = 1000
@@ -181,6 +200,10 @@ export function installReconnectNow({
   // first one it is what the page reports.
   let notedVisible = doc.visibilityState !== "hidden"
   let netQueued = false
+  // LongPoll has opened since the last websocket did (see DO NOT FALL OFF).
+  let longPollOpened = false
+  // A retry this module started on the websocket is under way.
+  let webSocketRetry = false
 
   // Stamp every transport open Phoenix starts (its own backoff retries
   // included), so "connecting" can be told apart from a stuck retry loop and
@@ -194,6 +217,7 @@ export function installReconnectNow({
       openStartedAt = now()
       return original.apply(this, args)
     }
+    stampRetries(s)
     if (typeof s.teardown !== "function") return
     const originalTeardown = s.teardown
     s.teardown = function guardedTeardown(callback, ...rest) {
@@ -209,6 +233,33 @@ export function installReconnectNow({
         if (alive && this.conn === newer && this.reconnectTimer) this.reconnectTimer.reset()
       }
       return originalTeardown.call(this, ended, ...rest)
+    }
+  }
+
+  // Phoenix's connect and replaceTransport, wrapped for DO NOT FALL OFF
+  // WHILE THE SERVER RESTARTS. PHOENIX INTERNALS: the retry timer's field
+  // `tries`, pinned in the contract test.
+  function stampRetries(s) {
+    if (typeof s.connect !== "function" || typeof s.replaceTransport !== "function" || typeof s.onOpen !== "function") return
+    s.onOpen(() => {
+      longPollOpened = onLongPoll(s)
+      webSocketRetry = false
+    })
+    const originalReplace = s.replaceTransport
+    s.replaceTransport = function replaceTransportKeepingBackoff(...args) {
+      const timer = this.reconnectTimer
+      const tries = webSocketRetry && timer ? timer.tries : null
+      const result = originalReplace.apply(this, args)
+      if (tries !== null) timer.tries = tries
+      return result
+    }
+    const originalConnect = s.connect
+    s.connect = function connectWebSocketFirst(...args) {
+      if (!this.conn && !longPollOpened && shouldGoBackToWebSocket(this)) {
+        webSocketRetry = true
+        this.replaceTransport(WebSocketClass)
+      }
+      return originalConnect.apply(this, args)
     }
   }
 
