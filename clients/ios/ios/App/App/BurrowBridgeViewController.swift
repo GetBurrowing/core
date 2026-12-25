@@ -42,17 +42,17 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     /// Kept across a new controller so recreating cannot reset the retry budget.
     private var recoveryRequest: URLRequest?
     private var loadErrorView: WebLoadErrorView?
+    private var cantReachHost: UIViewController?
     private var progressObservation: NSKeyValueObservation?
     private var pickerHost: UIViewController?
-    private let launcher = InstallLauncher()
+    private lazy var opener = makeOpener()
     private let switchBanner = SwitchBannerPresenter()
     private var badgesObservation: NSObjectProtocol?
     /// Hides the web view while it is between installs, so one install's
     /// page never shows under another's sign-in sheet.
     private let cover = UIView()
-    /// When the shell last asked for a handoff; a web `/auth/login` right
-    /// after one means the handoff did not take, so sign in natively.
-    private var lastHandoffAt: Date?
+    /// The page to return to after the web view had to be signed in again.
+    private var wantedPage: URL?
     /// The sign-in and sign-out in flight (task 01a1934d stage 7).
     private lazy var session = ShellSession(recovery: { [weak self] in self?.webRecovery })
     /// Set by SceneDelegate when the app was cold-launched from the
@@ -95,9 +95,11 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     /// and whether a navigation was already in flight.
     /// `recoverable: false` is the sign-out's `/auth/logout`, which recovery
     /// must never issue a second time (`ShellSession`).
-    private func loadTraced(_ request: URLRequest, reason: String, recoverable: Bool = true) {
+    /// `opening` keeps the "can't reach" screen until the page has finished.
+    private func loadTraced(_ request: URLRequest, reason: String, recoverable: Bool = true, opening: Bool = false) {
         loadErrorView?.removeFromSuperview()
         loadErrorView = nil
+        if !opening { removeCantReach() }
         navTrace?.noteShellLoad(reason, url: request.url, webView: webView)
         if recoverable {
             webRecovery?.shellLoad(request)
@@ -203,6 +205,12 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
             }
             let trace = WebLoadTracingDelegate(target: webView.navigationDelegate, recovery: recovery)
             trace.onServerRedirect = { [weak self] url in self?.serverRedirected(to: url) }
+            trace.onHandoffRefused = { [weak self] in self?.handoffDidNotLoad() }
+            trace.onFinish = { [weak self] url in
+                guard let self, let host = self.currentInstall?.host, WantedPage.next(nil, seen: url, host: host) != nil else { return }
+                self.opener.pageFinished()
+                self.removeCantReach()
+            }
             navTrace = trace
             webView.navigationDelegate = trace
             WebLoadLog.logger.notice("trace-installed isLoading=\(webView.isLoading) current=\(WebLoadLog.describe(webView.url), privacy: .public)")
@@ -279,7 +287,8 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         // shows again. Control Center does not background the app.
         foregroundObservation = NotificationCenter.default.addObserver(
             forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
-        ) { _ in
+        ) { [weak self] _ in
+            self?.opener.retryNow()
             Task { @MainActor in CallController.shared.enteredForeground() }
         }
         // Back in the app (the Lock Screen Burrow button, Recents) with a
@@ -401,7 +410,8 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         replacement.recoveryRequest = request
         replacement.currentInstall = currentInstall
         replacement.policy = policy
-        replacement.lastHandoffAt = lastHandoffAt
+        replacement.wantedPage = wantedPage
+        opener.cancel()
         replacement.tabBarState = tabBarState
         replacement.navBack = navBack
         if #available(iOS 18, *), let shell = shell as? DuoShellController {
@@ -413,6 +423,8 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
 
     private func showWebLoadError() {
         guard loadErrorView == nil else { return }
+        // Nothing is gained by loading a used or expired one-time URL again.
+        if webRecovery?.isHandoff == true, currentInstall != nil { return handoffDidNotLoad() }
         WebLoadLog.logger.notice("recovery showing terminal error")
         webView?.isHidden = false
         let error = WebLoadErrorView(retry: { [weak self] in self?.retryWebLoad() })
@@ -437,6 +449,67 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         cover.isHidden = true
         let fallback = bridge.map { URLRequest(url: $0.config.appStartServerURL) }
         webRecovery?.restart(fallback: fallback)
+    }
+
+    // MARK: Can't reach the install (task 01a2acb1)
+
+    private func makeOpener() -> InstallOpener {
+        let launcher = InstallLauncher()
+        let opener = InstallOpener(start: { launcher.start(install: $0, destination: $1, completion: $2) })
+        opener.onLoad = { [weak self] url in self?.loadTraced(URLRequest(url: url), reason: "install-launch", opening: true) }
+        opener.onSignIn = { [weak self] install, url in
+            self?.removeCantReach()
+            self?.signIn(to: install, then: url)
+        }
+        opener.onCantReach = { [weak self] install in self?.showCantReach(install) }
+        return opener
+    }
+
+    /// The one-time URL was refused or never loaded.
+    private func handoffDidNotLoad() {
+        webRecovery?.abandon()
+        if !opener.handoffFailed(), let install = currentInstall { opener.open(install, at: wantedPage) }
+    }
+
+    /// The picker's "can't reach" screen over the web view, while the opener
+    /// keeps trying. The bearer stays: only "Sign in again" asks to sign in.
+    private func showCantReach(_ install: Install) {
+        guard cantReachHost == nil, let webView else { return }
+        WebLoadLog.event("install can't be reached; trying again")
+        webView.isHidden = false
+        loadErrorView?.removeFromSuperview()
+        loadErrorView = nil
+        let host = UIHostingController(
+            rootView: CantReachView(
+                host: install.host,
+                tryAgain: { [weak self] in self?.opener.retryNow() },
+                chooseAnother: { [weak self] in
+                    self?.opener.cancel()
+                    self?.presentPicker()
+                },
+                signInAgain: { [weak self] in
+                    guard let self else { return }
+                    self.opener.cancel()
+                    self.signIn(to: install, then: self.wantedPage)
+                }))
+        host.view.backgroundColor = BurrowColor.surface.uiColor
+        host.view.frame = cover.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addChild(host)
+        cover.addSubview(host.view)
+        host.didMove(toParent: self)
+        cover.isHidden = false
+        view.bringSubviewToFront(cover)
+        cantReachHost = host
+    }
+
+    private func removeCantReach() {
+        guard let host = cantReachHost else { return }
+        cantReachHost = nil
+        host.willMove(toParent: nil)
+        host.view.removeFromSuperview()
+        host.removeFromParent()
+        cover.isHidden = true
     }
 
     // MARK: Native in-call screen (stage 4)
@@ -889,24 +962,12 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         store.select(install.host)
         store.confirmSelection()
         if switched { WidgetCountsRefresher.refresh(host: install.host) }
-        launch(install, at: url)
-    }
-
-    private func launch(_ install: Install, at url: URL?) {
-        lastHandoffAt = Date()
-        launcher.start(install: install, destination: url) { [weak self] step in
-            DispatchQueue.main.async {
-                guard let self, self.currentInstall?.host == install.host else { return }
-                switch step {
-                case .load(let target): self.loadTraced(URLRequest(url: target), reason: "install-launch")
-                case .signIn: self.signIn(to: install, then: url)
-                }
-            }
-        }
+        wantedPage = url
+        opener.open(install, at: url)
     }
 
     private func uncoverIfOnCurrentInstall(_ url: URL?) {
-        guard let host = url?.host?.lowercased(), host == currentInstall?.host.lowercased() else { return }
+        guard cantReachHost == nil, let host = url?.host?.lowercased(), host == currentInstall?.host.lowercased() else { return }
         cover.isHidden = true
     }
 
@@ -932,6 +993,8 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         // sign-in must post the credential again (task 01a28136).
         VoIPRegistrar.shared.forget(host: install.host)
         session.beginSignOut(host: install.host)
+        opener.cancel()
+        wantedPage = nil
         cover.isHidden = false
         IntentAppHooks.forget(host: install.host)
         NativeSignOut().run(host: install.host) { [weak self] in
@@ -958,6 +1021,7 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
     /// so a redirect to the install's `/auth/logout` also signs out here.
     private func serverRedirected(to url: URL?) {
         guard loginProbeHost == nil, let policy, let install = currentInstall else { return }
+        if WantedPage.next(nil, seen: url, host: install.host) != nil { opener.handoffRedeemed() }
         let decision = policy.decide(url: url, isMainFrame: true)
         switch session.redirectAction(for: decision, installHost: install.host) {
         case .signOut:
@@ -1008,7 +1072,13 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
             switch result {
             case .success(let handoff):
                 WebLoadLog.event("sign-in outcome success")
-                self.loadTraced(URLRequest(url: handoff), reason: "sign-in-handoff")
+                if let url, URLComponents(url: handoff, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "to" }) != true {
+                    // This handoff lands on the start page; ask for one that
+                    // lands on the page the person wanted.
+                    self.opener.open(install, at: url)
+                } else {
+                    self.loadTraced(URLRequest(url: handoff), reason: "sign-in-handoff")
+                }
                 // A fresh bearer: tell this install where to ring.
                 VoIPRegistrar.shared.registerWithSignedInInstalls()
             case .failure(let error):
@@ -1083,12 +1153,8 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
             let inFlight = session.signingInHost == install.host
             WebLoadLog.event("startNativeLogin cancelled=\(WebLoadLog.describe(action.request.url)) sign-in-in-flight=\(inFlight)")
             DispatchQueue.main.async {
-                // A handoff that did not take lands here; do not loop on it.
-                if let last = self.lastHandoffAt, Date().timeIntervalSince(last) < 15 {
-                    self.signIn(to: install, then: nil)
-                } else {
-                    self.launch(install, at: nil)
-                }
+                guard self.session.signingInHost != install.host else { return }
+                self.opener.signInRequested(install, page: self.wantedPage)
             }
             return true
         case .signOut:
@@ -1104,6 +1170,7 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
             geometryProbe?.urlChanged(url)
         #endif
         annotateEntity(url)
+        if let host = currentInstall?.host { wantedPage = WantedPage.next(wantedPage, seen: url, host: host) }
         guard let scrollView = webView?.scrollView else { return }
         let allowed = url.map { NavigationPolicy.allowsPullToRefresh(path: $0.path) } ?? false
         if allowed, scrollView.refreshControl == nil {
