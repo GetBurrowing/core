@@ -104,14 +104,16 @@ defmodule PlatformWeb.AgentLlmRelayController do
   4 GB for everything. So while one body above `@large` is on its way, the answer to
   the next is that the service is overloaded, before it is kept anywhere
   (`one_large/4`). Both engines try that again by themselves, after `@come_back`
-  seconds, and after two minutes at most the turn fails and the person reads so. Core
-  does not wait itself, because that would come on top of every try.
+  seconds. Core does not wait itself, because that would come on top of every try.
 
-  Claude Code 2.1.354 ends it after its 11 tries. Codex 0.162.0 makes 30, or 15 to
-  shorten its history, so core ends it: from `@give_up_ms` on the answer is a 429,
-  which Codex does not try again. Never `context_length_exceeded` here: Codex would
-  shorten a history that nothing is wrong with. Tried with four agents that need the
-  place for 20 s each: with 4 s between tries one gave up, with 8 s all got through.
+  Left alone they go on for too long: Codex 0.162.0 makes 30 tries, or 15 to shorten
+  its history, Claude Code 2.1.354 makes 11 over 220 s, its own pauses up to 40 s. So
+  core ends it, on the first try `@give_up_ms` or more after the first one: Codex gets a
+  429, which it does not try again, Claude Code `x-should-retry: false`. Codex tells its
+  person itself; for Claude Code nothing here does. Never `context_length_exceeded` here:
+  Codex would shorten a history that nothing is wrong with. Tried with four agents that
+  need the place for 20 s each: with 4 s between tries one gave up, with 8 s all got
+  through.
 
   A body whose length nobody said may not grow beyond `@large`.
 
@@ -364,23 +366,19 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   defp no_place(conn, agent, dialect) do
     waited = AgentGuard.turned_away(agent.id, thread(conn))
+    over? = waited >= @give_up_ms
+    # The next message has its own two minutes.
+    if over?, do: AgentGuard.forget_turned_away(agent.id, thread(conn))
 
     Logger.warning(
       "[agent_llm_relay] no place for a large request agent=#{agent.id} for_ms=#{waited}"
     )
 
-    if dialect == :openai and waited >= @give_up_ms do
-      # The next message has its own two minutes.
-      AgentGuard.forget_turned_away(agent.id, thread(conn))
-      message = "The model service is overloaded. Try again later."
-      openai_error(conn, 429, "server_error", "overloaded", message)
-    else
-      overloaded(conn, dialect)
-    end
+    if over?, do: still_overloaded(conn, dialect), else: overloaded(conn, dialect)
   end
 
-  # Codex has a conversation for each chat, and says which. The hash: an agent can put
-  # anything there.
+  # Codex has a conversation for each chat, and says which; Claude Code has one in all.
+  # The hash: an agent can put anything there.
   defp thread(conn), do: :erlang.phash2(header(conn, "thread-id"))
 
   defp admitted(conn, agent, dialect, send_on) do
@@ -414,6 +412,15 @@ defmodule PlatformWeb.AgentLlmRelayController do
     if dialect == :anthropic,
       do: anthropic_error(conn, 529, "overloaded_error", message),
       else: openai_error(conn, 503, "server_error", "overloaded", message)
+  end
+
+  # The same without another try.
+  defp still_overloaded(conn, dialect) do
+    message = "The model service is overloaded. Try again later."
+
+    if dialect == :anthropic,
+      do: conn |> no_retry() |> anthropic_error(529, "overloaded_error", message),
+      else: openai_error(conn, 429, "server_error", "overloaded", message)
   end
 
   # From here on the call has its place in the guard's count, and every end

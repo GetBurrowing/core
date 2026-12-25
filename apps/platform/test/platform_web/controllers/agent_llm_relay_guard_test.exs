@@ -359,16 +359,16 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
   defp large_at(route, seconds, thread \\ "t") do
     for second <- seconds do
       move_clock!(second)
-
-      conn =
-        route
-        |> authorized()
-        |> put_req_header("content-length", "#{26 * 1024 * 1024}")
-        |> put_req_header("thread-id", thread)
-        |> post(path(route.name), "[]")
-
-      {second, conn.status}
+      {second, large(route, thread).status}
     end
+  end
+
+  defp large(route, thread \\ "t") do
+    route
+    |> authorized()
+    |> put_req_header("content-length", "#{26 * 1024 * 1024}")
+    |> put_req_header("thread-id", thread)
+    |> post(path(route.name), "[]")
   end
 
   defp taken!, do: assert(:global.set_lock({{@relay, :large}, :another_call}, [node()], 0))
@@ -394,13 +394,7 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
     codex = route(:responses, owner)
     for second <- [0, 28, 56, 84], do: large_at(codex, [second])
     move_clock!(112)
-
-    conn =
-      codex
-      |> authorized()
-      |> put_req_header("content-length", "#{26 * 1024 * 1024}")
-      |> put_req_header("thread-id", "t")
-      |> post(path(:responses), "[]")
+    conn = large(codex)
 
     assert %{"error" => %{"code" => "overloaded"}} = json_response(conn, 429)
     refute conn.resp_body =~ "context"
@@ -408,11 +402,22 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
     assert get_resp_header(conn, "retry-after") == []
   end
 
-  # Mutant: Claude told to stop as well. It ends by itself after 11 tries.
-  test "Claude Code only ever hears that the service is overloaded", %{owner: owner} do
+  # At the pauses it really makes. Mutants: Claude never told to stop; told before its time;
+  # the memory shorter than its pauses; the next message told at its first try.
+  test "Claude Code is told to stop as well, by the header, and the next message begins anew",
+       %{owner: owner} do
     taken!()
-    tries = Enum.to_list(0..200//20)
-    assert large_at(route(:messages, owner), tries) == always(529, tries)
+    claude = route(:messages, owner)
+
+    for start <- [0, 150], second <- [0, 12, 23, 35, 46, 58, 76, 109, 145] do
+      move_clock!(start + second)
+      conn = large(claude)
+
+      assert %{"error" => %{"type" => "overloaded_error"}} = json_response(conn, 529)
+      headers = for name <- ["x-should-retry", "retry-after"], do: get_resp_header(conn, name)
+      expected = if second == 145, do: [["false"], []], else: [[], ["10"]]
+      assert {second, headers} == {second, expected}
+    end
   end
 
   # Mutant: a place that does not end the count.
@@ -429,12 +434,13 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
   end
 
   # Mutant: remembered for ever. A message an hour later would end at its first try.
-  test "half a minute without a try and it begins anew, a slow upload does not", %{owner: owner} do
+  test "a minute without a try and it begins anew, a slow upload does not", %{owner: owner} do
     taken!()
     codex = route(:responses, owner)
-    tries = [0, 30, 60, 91, 121, 151, 181, 200]
+    # 60 s are remembered, 61 are not.
+    tries = [0, 60, 121, 181, 230]
     assert large_at(codex, tries) == always(503, tries)
-    assert large_at(codex, [201]) == [{201, 429}]
+    assert large_at(codex, [231]) == [{231, 429}]
     assert large_at(codex, [3_800]) == [{3_800, 503}]
   end
 
