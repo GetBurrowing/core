@@ -7,13 +7,19 @@ defmodule Platform.Chat.AiDisclosure do
 
     1. agents on this server may send what you write to them to AI providers
        chosen by the server's operator;
-    2. the app's publisher receives none of it;
+    2. when what you write passes through the systems of the app's maker;
     3. you can use the app without agents.
 
   Continue records consent for that person on this install, in
-  `users.preferences["ai_disclosure_acknowledged_at"]` (an ISO-8601 instant).
+  `users.preferences["ai_disclosure_v2_acknowledged_at"]` (an ISO-8601 instant).
   Users are per install, so consent is per install: a second device of the
   same person on the same server does not ask again, another server does.
+
+  The key carries the version of the wording. Consent to an earlier wording
+  is not consent to this one, so an earlier key (`ai_disclosure_acknowledged_at`,
+  whose notice made an untrue statement, task 01a2a93b) is left where it is
+  and never read: each person sees the notice once more. A change of meaning
+  in the notice needs a new key again.
 
   ## When a message can reach an agent
 
@@ -39,7 +45,7 @@ defmodule Platform.Chat.AiDisclosure do
   alias Platform.Chat.Space
   alias Platform.Repo
 
-  @key "ai_disclosure_acknowledged_at"
+  @key "ai_disclosure_v2_acknowledged_at"
 
   @doc "The `users.preferences` key consent is stored under."
   @spec preference_key() :: String.t()

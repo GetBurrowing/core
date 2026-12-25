@@ -1839,12 +1839,11 @@ jobs:
           fi
           echo "ghcr_refs=$(printf 'ghcr.io/getburrowing/core@sha256:%s ' *)" >> "$GITHUB_OUTPUT"
 
+      # Fixed tags only. core and core-edge move in `release-tags`.
       - name: Create manifest list (main)
         if: github.ref == 'refs/heads/main'
         run: |
           docker buildx imagetools create \
-            -t ghcr.io/getburrowing/core:core \
-            -t ghcr.io/getburrowing/core:core-edge \
             -t ghcr.io/getburrowing/core:core-${{ github.sha }} \
             -t ghcr.io/getburrowing/core:core-${{ steps.vars.outputs.short_sha }} \
             ${{ steps.digests.outputs.ghcr_refs }}
@@ -1877,9 +1876,8 @@ jobs:
   # the webhook restart that follows this push. Repointing installs to the explicit
   # flavour tags is core-ops' step 3 in ADR 0055 § 9.
   #
-  # `needs: publish-manifest` keeps ADR 0055's ordering: the `core` flavour's
-  # tags are published FIRST, so `latest` (which installs' auto-update watches)
-  # is the last tag to move. The play flavour is amd64-only; an arm64 play
+  # The tags installs follow (core, core-edge, play, play-edge, latest) move in
+  # `release-tags`, after every image. The play flavour is amd64-only; an arm64 play
   # image is a named follow-up of task 01a0d6ab (the Mac target runs the
   # `core` flavour).
   #
@@ -1963,17 +1961,15 @@ jobs:
           IMAGE: ghcr.io/getburrowing/core@${{ steps.play-build.outputs.digest }}
         run: python3 deployment/release/boot_check.py "$IMAGE" "$GITHUB_SHA"
 
+      # Fixed tags only. play, play-edge and latest move in `release-tags`.
       - name: Tag verified Play (main)
         if: github.ref == 'refs/heads/main'
         env:
           IMAGE: ghcr.io/getburrowing/core@${{ steps.play-build.outputs.digest }}
         run: |
           docker buildx imagetools create \
-            -t ghcr.io/getburrowing/core:play \
-            -t ghcr.io/getburrowing/core:play-edge \
             -t ghcr.io/getburrowing/core:play-${{ github.sha }} \
             -t ghcr.io/getburrowing/core:play-${{ steps.vars.outputs.short_sha }} \
-            -t ghcr.io/getburrowing/core:latest \
             -t ghcr.io/getburrowing/core:${{ github.sha }} \
             -t ghcr.io/getburrowing/core:${{ steps.vars.outputs.short_sha }} \
             "$IMAGE"
@@ -1995,14 +1991,16 @@ jobs:
 
   build-and-push-agent-host:
     # Native agents' host image, `contained` profile (task 01a10322 stage 3):
-    # ghcr.io/getburrowing/burrow-agent-host, :latest, :<sha> and :tree-<tree id
-    # of services/agent-host> (task 01a27828), from
-    # services/agent-host/Dockerfile. The pre-rename suite-agent-host tags are
-    # still pushed beside it on GHCR, because hosts installed before the
-    # rename pull that name (task 01a14dd8). Docker Hub is no longer a
-    # publish target (task 01a14afe). Pushed ONLY when a
-    # push to main changes services/agent-host/**, because every push restarts
-    # every agent on an AutoUpdate=registry host. Independent of `test`: nothing in
+    # ghcr.io/getburrowing/burrow-agent-host, from services/agent-host/Dockerfile.
+    # This job gives it FIXED tags only: :tree-<tree id of services/agent-host>
+    # (task 01a27828), which core's label names, and :<sha>. `latest`, and the
+    # pre-rename suite-agent-host:latest that older hosts pull (task 01a14dd8),
+    # move in `release-tags`.
+    #
+    # Built when the image of THIS tree is missing, whatever the push changed
+    # (task 01a2accc): so a push whose build failed is repaired by the next one.
+    # An existing image is not pushed again, because every push restarts every
+    # agent on an AutoUpdate=registry host. Independent of `test`: nothing in
     # this image is built from the Elixir tree, and its own typecheck and unit
     # tests gate the push. The full_machine profile copies the daemon out of the
     # same image at first boot (deployment/installer/burrow_install/agents.py).
@@ -2016,47 +2014,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - name: Did services/agent-host change?
-        id: changed
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: |
-          # A new ref (all-zero BEFORE) or an unknown BEFORE counts as changed.
-          if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] \
-             || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            echo "agent_host=true" >> "$GITHUB_OUTPUT"
-          elif git diff --quiet "$BEFORE" "$GITHUB_SHA" -- services/agent-host; then
-            echo "agent_host=false" >> "$GITHUB_OUTPUT"
-            echo "services/agent-host unchanged since $BEFORE; not pushing (each push restarts every agent)"
-          else
-            echo "agent_host=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      # Every image this job pulls (the buildkit builder below, the
-      # Dockerfiles' FROM bases) comes from the ghcr.io/getburrowing mirrors
-      # (.github/workflows/mirror-images.yml), so the GHCR login is the only one.
-      # Nothing is pulled from or pushed to Docker Hub.
-      - uses: docker/login-action@v4
-        if: steps.changed.outputs.agent_host == 'true'
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      # After the GHCR login: the bun image is a ghcr.io/getburrowing mirror.
-      - name: Typecheck and unit-test the agent host
-        if: steps.changed.outputs.agent_host == 'true'
-        run: |
-          docker run --rm -v "$PWD/services/agent-host:/src:ro" ghcr.io/getburrowing/bun:1@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d sh -c \
-            'cp -r /src /w && cd /w && bun install --frozen-lockfile && bunx tsc --noEmit && bun test test/unit.test.ts test/legacy.test.ts test/no_suite_env_names.test.ts test/claude_login.test.ts test/runner_terminal.test.ts'
-
-      - uses: docker/setup-buildx-action@v4
-        if: steps.changed.outputs.agent_host == 'true'
-        with:
-          driver-opts: image=ghcr.io/getburrowing/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
       # The content identity of this image (task 01a27828): the git tree id of
       # services/agent-host, the same value release_labels.py gives every core
@@ -2065,29 +2022,121 @@ jobs:
       # updater pulls by the core release's burrow.agent-host.tree label.
       - name: Agent-host tree
         id: tree
-        if: steps.changed.outputs.agent_host == 'true'
         run: |
           tree="$(git rev-parse HEAD:services/agent-host)"
           printf '%s' "$tree" | grep -Eqx '[0-9a-f]{40}'
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
 
-      - name: Build and push agent-host
-        if: steps.changed.outputs.agent_host == 'true'
+      - name: Is this tree's image missing?
+        id: image
+        env:
+          TREE: ${{ steps.tree.outputs.tree }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 deployment/release/release_tags.py agent-host-needed "$TREE" >> "$GITHUB_OUTPUT"
+
+      # Every image this job pulls (the buildkit builder below, the
+      # Dockerfiles' FROM bases) comes from the ghcr.io/getburrowing mirrors
+      # (.github/workflows/mirror-images.yml), so the GHCR login is the only one.
+      # Nothing is pulled from or pushed to Docker Hub.
+      - uses: docker/login-action@v4
+        if: steps.image.outputs.needed == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # After the GHCR login: the bun image is a ghcr.io/getburrowing mirror.
+      - name: Typecheck and unit-test the agent host
+        if: steps.image.outputs.needed == 'true'
+        run: |
+          docker run --rm -v "$PWD/services/agent-host:/src:ro" ghcr.io/getburrowing/bun:1@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d sh -c \
+            'cp -r /src /w && cd /w && bun install --frozen-lockfile && bunx tsc --noEmit && bun test test/unit.test.ts test/legacy.test.ts test/no_suite_env_names.test.ts test/claude_login.test.ts test/runner_terminal.test.ts test/sandbox.test.ts'
+
+      - uses: docker/setup-buildx-action@v4
+        if: steps.image.outputs.needed == 'true'
+        with:
+          driver-opts: image=ghcr.io/getburrowing/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      # By digest: the tags come in the next step, which first looks whether
+      # another run has published the same tree in the meantime.
+      - name: Build and push agent-host by digest
+        id: agent-host-build
+        if: steps.image.outputs.needed == 'true'
         uses: docker/build-push-action@v7
         with:
           context: services/agent-host
           file: services/agent-host/Dockerfile
-          push: true
           cache-from: type=gha,scope=suite-agent-host
           cache-to: type=gha,mode=max,scope=suite-agent-host
           build-args: |
             AGENT_HOST_TREE=${{ steps.tree.outputs.tree }}
-          tags: |
-            ghcr.io/getburrowing/suite-agent-host:latest
-            ghcr.io/getburrowing/suite-agent-host:${{ github.sha }}
-            ghcr.io/getburrowing/burrow-agent-host:latest
-            ghcr.io/getburrowing/burrow-agent-host:${{ github.sha }}
-            ghcr.io/getburrowing/burrow-agent-host:tree-${{ steps.tree.outputs.tree }}
+          outputs: type=image,"name=ghcr.io/getburrowing/burrow-agent-host",push-by-digest=true,name-canonical=true,push=true
+
+      - name: Tag agent-host with its tree and commit
+        if: steps.image.outputs.needed == 'true'
+        env:
+          TREE: ${{ steps.tree.outputs.tree }}
+          DIGEST: ${{ steps.agent-host-build.outputs.digest }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 deployment/release/release_tags.py agent-host-tag "$TREE" "$DIGEST" "$GITHUB_SHA"
+
+  # THE ONLY JOB THAT MOVES A TAG INSTALLS FOLLOW (task 01a2accc): the agent
+  # host's latest (both names), core, core-edge, play, play-edge and, last,
+  # latest. deployment/release/release_tags.py holds the list, the order and the
+  # rules. It needs every image, so a build that fails leaves all of them where
+  # they were, and only forward: an older run that ends late moves nothing back.
+  #
+  # `!cancelled()`: it also runs after a failure, to say in the run why the tags
+  # stayed. One at a time, because the registry cannot refuse a stale move.
+  # `queue: max` keeps every waiting run; the default would cancel a waiting
+  # one, perhaps the newest, and leave the tags behind.
+  release-tags:
+    name: Move release tags
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    needs:
+      - test
+      - test-with-play
+      - test-with-social
+      - test-with-goals
+      - build-and-push
+      - publish-manifest
+      - build-and-push-play
+      - build-and-push-agent-host
+    concurrency:
+      group: release-tags
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      # Full history: "only forward" compares the commit a tag carries with
+      # this one, and a commit it cannot find is an error.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=ghcr.io/getburrowing/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      - name: Move the release tags, latest last
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 deployment/release/release_tags.py move "$GITHUB_SHA"
 
   # The agent host's typecheck and unit tests on every PULL REQUEST (task
   # 01a17b10 stage 1). Before this they ran only inside
@@ -2115,7 +2164,7 @@ jobs:
       - name: Typecheck and unit-test the agent host
         run: |
           docker run --rm -v "$PWD/services/agent-host:/src:ro" ghcr.io/getburrowing/bun:1@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d sh -c \
-            'cp -r /src /w && cd /w && bun install --frozen-lockfile && bunx tsc --noEmit && bun test test/unit.test.ts test/legacy.test.ts test/no_suite_env_names.test.ts test/claude_login.test.ts test/runner_terminal.test.ts'
+            'cp -r /src /w && cd /w && bun install --frozen-lockfile && bunx tsc --noEmit && bun test test/unit.test.ts test/legacy.test.ts test/no_suite_env_names.test.ts test/claude_login.test.ts test/runner_terminal.test.ts test/sandbox.test.ts'
 
   # The meeting voice service's unit tests (task 01a17b10 stage 4). Mocked
   # backends only: tests/live is excluded twice over (the path and the
@@ -2199,6 +2248,13 @@ jobs:
           fi
           shellcheck --version
           shellcheck scripts/fetch-github-release-binaries.sh scripts/test/fetch_github_release_binaries_test.sh
+          shellcheck scripts/retry-download.sh
 
       - name: Run the fetch script harness
         run: sh scripts/test/fetch_github_release_binaries_test.sh
+
+      # Here and not in the installer job, whose image has no git.
+      - name: Test the release tags and the download retries
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -m unittest discover -s scripts/test -p '*_test.py' -v
