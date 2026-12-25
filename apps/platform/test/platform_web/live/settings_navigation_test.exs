@@ -291,6 +291,12 @@ defmodule PlatformWeb.SettingsNavigationTest do
     assert [again] = view |> doc() |> q(~s([data-role="nav-focus"])) |> LazyHTML.attribute("id")
     assert again != marker
     assert render(view) =~ "phx-mounted"
+
+    # Closing the sheet forgets it: opening it again does not pull focus.
+    render_hook(view, "close_settings_sheet", %{})
+    view |> element(~s([data-role="settings-navigation"])) |> render_click()
+    assert has_element?(view, ~s([data-role="nav-customize"]))
+    assert view |> doc() |> q(~s([data-role="nav-focus"])) |> Enum.count() == 0
     assert listed(view, "four") == ~w(chat calendar inbox tasks)
     assert hd(listed(view, "rest")) == fifth
   end

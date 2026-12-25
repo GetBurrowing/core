@@ -515,7 +515,7 @@ defmodule PlatformWeb.SettingsLive do
     do: {:noreply, assign(socket, :delete_confirm, to_string(params["confirm"] || ""))}
 
   def handle_event("close_settings_sheet", _params, socket),
-    do: {:noreply, assign(socket, :sheet, nil)}
+    do: {:noreply, assign(socket, sheet: nil, nav_focus: nil)}
 
   def handle_event(
         "open_feedback_sheet",

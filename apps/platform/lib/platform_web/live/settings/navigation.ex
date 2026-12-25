@@ -49,7 +49,8 @@ defmodule PlatformWeb.SettingsLive.Navigation do
   Show after Hide, its Hide after Restore or Show. The sheet renders one
   hidden marker with a fresh id per action, last in the sheet so the lists
   are already in their new order when it arrives, and its `phx-mounted`
-  focuses that button. No hook and no stylesheet rule.
+  focuses that button. No hook and no stylesheet rule. Closing the sheet
+  forgets it, so opening the sheet again does not pull focus.
 
   ## Inside the iPhone app
 
