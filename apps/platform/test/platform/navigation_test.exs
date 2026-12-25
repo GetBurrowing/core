@@ -108,6 +108,26 @@ defmodule Platform.NavigationTest do
       assert :ext_new in drawn(Navigation.resolve(dests([:chat, :ext_new]), nil))
     end
 
+    test "a module's item that is new to a person with their own order goes to the end" do
+      # A person who arranged every core item, before any module was there.
+      own =
+        ~w(files chat tasks inbox calendar changelog voice email agents skills context locations)
+
+      stored = %{"order" => own}
+      core_only = Navigation.resolve(dests(@core), stored)
+      assert Enum.map(drawn(core_only), &to_string/1) == own
+
+      # Two modules arrive. Their items stand after everything the person
+      # placed, in the modules' own order, and nothing the person placed moves.
+      with_modules = Navigation.resolve(dests(@core ++ [:ext_one, :ext_two]), stored)
+      assert Enum.map(drawn(with_modules), &to_string/1) == own ++ ~w(ext_one ext_two)
+      assert keys(with_modules.four) == keys(core_only.four)
+
+      # With nothing saved the same two take the default's slot after Voice.
+      fresh = drawn(Navigation.resolve(dests(@core ++ [:ext_one, :ext_two]), nil))
+      assert [:voice, :ext_one, :ext_two] == fresh |> Enum.drop(4) |> Enum.take(3)
+    end
+
     test "an item that no longer exists is skipped silently" do
       stored = %{
         "order" => ["gone_plugin", "tasks", "", "chat", "another gone one"],
