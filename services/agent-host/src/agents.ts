@@ -62,7 +62,6 @@ import {
   type FilesShas,
 } from "./files.ts";
 import { loadBurrowConventions, renderUserMemory, writeUserMemory } from "./conventions.ts";
-import { NO_ERROR_REPORTS } from "./claude_login.ts";
 import { DEVICE_CODE } from "./codex_login.ts";
 import { readAgentEnv } from "./auth.ts";
 import { scrubEndpointText } from "./pane.ts";
@@ -220,14 +219,12 @@ export async function writeAsUser(runner: Runner, user: AgentUser, path: string,
 /**
  * `KEY=value` lines for systemd's EnvironmentFile. Values are single-quoted.
  * BURROW_AGENT_HARNESS tells the unit's runner which loop to run (runner.ts);
- * it is reserved, so core's env cannot set it. A Claude agent also gets
- * {@link NO_ERROR_REPORTS}, unless core sends a value of its own.
+ * it is reserved, so core's env cannot set it.
  */
 export function renderEnvFile(agentId: string, env: Record<string, string>, harness?: string): string {
   const lines = ["# Managed by Suite's agent host. This agent's values only."];
   lines.push(`BURROW_AGENT_ID=${agentId}`);
   if (harness !== undefined) lines.push(`BURROW_AGENT_HARNESS=${harness}`);
-  if (harness === "claude_code" && env.DISABLE_ERROR_REPORTING === undefined) lines.push(NO_ERROR_REPORTS);
   for (const [k, v] of Object.entries(env)) {
     lines.push(`${k}='${v.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`);
   }

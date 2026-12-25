@@ -161,8 +161,8 @@ nothing.
 
 Every agent this host starts, whatever it's paid with:
 
-- **Claude Code** gets `DISABLE_ERROR_REPORTING=1`, in the agent's env file and for its
-  sign-in: no error reports to Anthropic. Usage metrics stay on, because
+- **Claude Code** gets `DISABLE_ERROR_REPORTING=1`, from the runner and for its sign-in:
+  no error reports to Anthropic. Usage metrics stay on, because
   `DISABLE_TELEMETRY` also switches off what Burrow's message channel depends on.
 - **Codex** finds `[analytics] enabled = false` in `/etc/codex/config.toml`, which
   `packaging/install-tools.sh` writes in the image and on a full_machine host, unless there
@@ -170,6 +170,9 @@ Every agent this host starts, whatever it's paid with:
   with `[analytics]` and `enabled = true` there. Not written into that file by us, because
   two entries would keep Codex from starting, and Burrow would show the file as changed by
   the agent and stop applying the owner's edits.
+
+Both reach a running agent at its next restart. On a server that updates itself, that is
+its next quiet window (04:00 to 06:59 by its own clock, unless set otherwise), not the release.
 
 This host can't tell who runs the server it is on: Burrow, or a customer with an install of
 their own. Both get the same. An agent somebody joined from their own computer never comes

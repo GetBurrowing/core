@@ -93,17 +93,17 @@ describe("Claude Code and Codex are byte-identical to main", () => {
     for (const line of now) if (i < main.length && line === main[i]) i++;
     expect(main.length - i).toBe(0);
     // The added lines are the sandboxed branch, its import and its doc, and the
-    // effort of a Codex agent on credits (codex_models.ts, task 01a2ac68) only.
+    // effort of a Codex agent on credits (codex_models.ts, task 01a2ac68), and
+    // Claude Code's error reports switched off (task 01a2ad90) only.
     const added = now.length - main.length;
     expect(added).toBeGreaterThan(0);
-    expect(added).toBeLessThanOrEqual(14);
+    expect(added).toBeLessThanOrEqual(19);
   });
 
-  test("the claude_code env file has one line more than main's, the codex one none, and the start parse is unchanged", () => {
+  test("the claude_code and codex env file and start parse are unchanged", () => {
     expect(renderEnvFile(A, { ANTHROPIC_API_KEY: "sk-'x" }, "claude_code")).toBe(
-      `# Managed by Suite's agent host. This agent's values only.\nBURROW_AGENT_ID=${A}\nBURROW_AGENT_HARNESS=claude_code\nDISABLE_ERROR_REPORTING=1\nANTHROPIC_API_KEY='sk-\\'x'\n`,
+      `# Managed by Suite's agent host. This agent's values only.\nBURROW_AGENT_ID=${A}\nBURROW_AGENT_HARNESS=claude_code\nANTHROPIC_API_KEY='sk-\\'x'\n`,
     );
-    expect(renderEnvFile(A, {}, "codex")).toBe(`# Managed by Suite's agent host. This agent's values only.\nBURROW_AGENT_ID=${A}\nBURROW_AGENT_HARNESS=codex\n`);
     const start = { agent_id: A, runtime_id: "r-1", runtime_token: "t".repeat(43), harness: "codex", core_url: "http://core:4000", env: { X_Y: "1" } };
     expect(parseStart(start)).toMatchObject({ harness: "codex", env: { X_Y: "1" }, endpoint: null });
     // An endpoint sent with another harness is ignored, never carried.

@@ -733,9 +733,6 @@ describe("the API key reaches only its own agent's env file", () => {
     expect(file).toContain("ANTHROPIC_API_KEY='sk-ant-api03-ownkey'");
     expect(file).toContain(`BURROW_AGENT_ID=${A}\n`);
     expect(file).not.toContain("SUITE_");
-    // No error reports to Anthropic (task 01a2ad90); a value core sends is the only one.
-    expect(renderEnvFile(A, {}, "claude_code").match(/^DISABLE_.*$/gm)).toEqual(["DISABLE_ERROR_REPORTING=1"]);
-    expect(renderEnvFile(A, { DISABLE_ERROR_REPORTING: "" }, "claude_code").match(/^DISABLE_.*$/gm)).toEqual(["DISABLE_ERROR_REPORTING=''"]);
     // Positive control for the other agent: its file has no key.
     expect(renderEnvFile(B, {})).not.toContain("ANTHROPIC_API_KEY");
   });
@@ -1479,5 +1476,23 @@ describe("Codex sends no analytics (task 01a2ad90)", () => {
     for (const [own, warned] of [["[analytics]\nenabled = true\n", false], ['model = "m"\n', true]] as const) {
       expect(run(own)).toMatchObject({ code: 0, text: own, warned });
     }
+  });
+});
+
+describe("Claude Code sends no error reports (task 01a2ad90)", () => {
+  // The real runner with a stand-in for `burrow`, which notes what it was started with.
+  const launchedWith = (env: Record<string, string>) => {
+    const bin = mkdtempSync(join(tmpdir(), "runner-env-"));
+    writeFileSync(join(bin, "burrow"), `#!/bin/sh\n[ "$1" != claude ] || echo "[\${DISABLE_ERROR_REPORTING-unset}] [\${DISABLE_TELEMETRY-unset}]" > ${bin}/seen\nexit 1\n`, { mode: 0o755 });
+    const r = Bun.spawnSync([process.execPath, "run", resolve(import.meta.dir, "../src/runner.ts")], { cwd: bin, env: { HOME: bin, PATH: `${bin}:/usr/bin:/bin`, BURROW_AGENT_ID: A, ...env } });
+    return { code: r.exitCode, seen: readFileSync(join(bin, "seen"), "utf8").trim() };
+  };
+
+  test("the runner says so at every start, with an env file from before too; metrics are not touched", () => {
+    expect(launchedWith({})).toEqual({ code: 1, seen: "[1] [unset]" });
+  });
+
+  test("a value the agent's environment already has stays", () => {
+    expect(launchedWith({ DISABLE_ERROR_REPORTING: "" }).seen).toBe("[] [unset]");
   });
 });
