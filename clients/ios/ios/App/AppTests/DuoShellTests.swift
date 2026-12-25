@@ -107,6 +107,53 @@ final class DuoShellTests: XCTestCase {
         }
     }
 
+    /// The side strip takes the page's light or dark; the page keeps the
+    /// phone's, which it reads for "System".
+    func testTheStripFollowsTheWebAndTheContentThePhone() throws {
+        let (shell, _, content) = makeShell()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = shell
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let phone = scene.traitCollection.userInterfaceStyle
+        for (style, ground) in [(UIUserInterfaceStyle.dark, [0x19, 0x1b, 0x20, 0xff]), (.light, [0xfb, 0xfa, 0xf9, 0xff])] {
+            shell.setWebStyle(style)
+            window.layoutIfNeeded()
+            shell.updateTraitsIfNeeded()
+            content.updateTraitsIfNeeded()
+            let slot = try XCTUnwrap(shell.selectedSlot)
+            slot.updateTraitsIfNeeded()
+            XCTAssertEqual(slot.traitCollection.userInterfaceStyle, style)
+            XCTAssertEqual(rgba(slot.view.backgroundColor?.resolvedColor(with: slot.traitCollection)), ground)
+            XCTAssertEqual(content.traitCollection.userInterfaceStyle, phone, "the page still sees the phone's look")
+        }
+        shell.setWebStyle(.unspecified)
+        XCTAssertEqual(shell.overrideUserInterfaceStyle, .unspecified)
+        XCTAssertEqual(content.overrideUserInterfaceStyle, .unspecified)
+    }
+
+    /// `SystemBars.setStyle` from the page ends in this setter.
+    func testThePagesStatusBarStyleColoursTheNativeSurfaces() throws {
+        let bridge = BurrowBridgeViewController()
+        let shell = DuoShellController(content: bridge)
+        shell.loadViewIfNeeded()
+        bridge.loadViewIfNeeded()
+        let webView = try XCTUnwrap(bridge.webView)
+        for (style, look, ground) in [
+            (UIStatusBarStyle.lightContent, UIUserInterfaceStyle.dark, [0x19, 0x1b, 0x20, 0xff]),
+            (.darkContent, .light, [0xfb, 0xfa, 0xf9, 0xff]),
+        ] {
+            bridge.setStatusBarStyle(style)
+            for phone in [UIUserInterfaceStyle.light, .dark] {
+                let traits = UITraitCollection(userInterfaceStyle: phone)
+                XCTAssertEqual(rgba(webView.backgroundColor?.resolvedColor(with: traits)), ground)
+            }
+            XCTAssertEqual(shell.webStyle, look)
+            XCTAssertEqual(webView.overrideUserInterfaceStyle, .unspecified)
+        }
+    }
+
     func testTheHostRendersItemsOrderBadgesInkAndVisibility() {
         let (shell, host, _) = makeShell()
         let order = ["inbox", "chat", "more", "calendar"]

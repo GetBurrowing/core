@@ -1228,10 +1228,32 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
             }
             let style: UIStatusBarStyle = dark ? .lightContent : .darkContent
             guard style != self.webStatusBarStyle else { return }
-            self.webStatusBarStyle = style
-            // Capacitor owns preferredStatusBarStyle; this is its setter.
             self.setStatusBarStyle(style)
         }
+    }
+
+    /// Capacitor's setter of the status bar style, and the one place the
+    /// page's light or dark reaches native: from the sync above, and from the
+    /// web on every theme change (`SystemBars.setStyle`, native_status_bar.js).
+    /// Everything native around the page takes that look, not the phone's:
+    /// the clock, the web view's ground, the cover, and the Duo's side strip.
+    override func setStatusBarStyle(_ statusBarStyle: UIStatusBarStyle) {
+        super.setStatusBarStyle(statusBarStyle)
+        webStatusBarStyle = statusBarStyle
+        let look: UIUserInterfaceStyle
+        switch statusBarStyle {
+        case .lightContent: look = .dark
+        case .darkContent: look = .light
+        default: look = .unspecified
+        }
+        let surface = BurrowColor.surface.uiColor
+        let ground = look == .unspecified ? surface : surface.resolvedColor(with: UITraitCollection(userInterfaceStyle: look))
+        // Colours, not an interface style: the page reads the web view's
+        // style (`prefers-color-scheme`) for "System".
+        for view in [viewIfLoaded, webView, webView?.scrollView] { view?.backgroundColor = ground }
+        cover.overrideUserInterfaceStyle = look
+        refresh.overrideUserInterfaceStyle = look
+        if #available(iOS 18, *) { (duoShell as? DuoShellController)?.setWebStyle(look) }
     }
 
     /// Capacitor reads the plist, whose iPhone list now carries landscape for

@@ -350,6 +350,43 @@ final class DuoShellController: UITabBarController {
         return navigation
     }
 
+    // MARK: The strip's look
+
+    /// The web page's light or dark, `.unspecified` (the phone's) until the
+    /// web sends one.
+    private(set) var webStyle: UIUserInterfaceStyle = .unspecified
+    private weak var observedScene: UIWindowScene?
+
+    /// The side strip (its ground, the clock and the bar's glass) belongs to
+    /// this shell, so the shell takes the page's look: a person can pick a
+    /// mode in Burrow that differs from the phone's. The content keeps the
+    /// phone's look, because the page reads it (`prefers-color-scheme`) for
+    /// "System".
+    func setWebStyle(_ style: UIUserInterfaceStyle) {
+        observePhoneStyle()
+        guard style != webStyle else { return }
+        webStyle = style
+        // The content first, so the page never sees the shell's look.
+        keepPhoneStyle(in: content)
+        overrideUserInterfaceStyle = style
+    }
+
+    private func keepPhoneStyle(in content: UIViewController) {
+        let scene = webStyle == .unspecified ? nil : view.window?.windowScene
+        content.overrideUserInterfaceStyle = scene?.traitCollection.userInterfaceStyle ?? .unspecified
+    }
+
+    /// The shell's own traits no longer report the phone's changes, the
+    /// scene's do.
+    private func observePhoneStyle() {
+        guard let scene = view.window?.windowScene, scene !== observedScene else { return }
+        observedScene = scene
+        scene.registerForTraitChanges([UITraitUserInterfaceStyle.self]) { [weak self] (_: UIWindowScene, _: UITraitCollection) in
+            guard let self else { return }
+            self.keepPhoneStyle(in: self.content)
+        }
+    }
+
     // MARK: Native Back (stage 4)
 
     /// The web's back target, drawn in the selected slot only.
@@ -457,6 +494,7 @@ final class DuoShellController: UITabBarController {
         old.view.removeFromSuperview()
         old.removeFromParent()
         content = replacement
+        keepPhoneStyle(in: replacement)
         placeContent()
     }
 
