@@ -1203,6 +1203,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "task 01a27560 stage 3. `deliver/1`'s `agent_id` is the `agent_id` of the agent host's `agent.state` or `host.inventory` channel payload (via `Reconciler`). Guarded with `Platform.UUID.valid?/1` in `load/1`, returning nil (nothing is sent) instead of raising"},
     {"platform/agent_host/sign_in_notices.ex", :platform_uuid_guard, "-", 2, :safe_internal,
      "the guards themselves (`load/1` for the `:get \"Agent\"` entry above, and `resolve/1`, whose id is only a source_id filter in an Inbox query): `valid?/1` used as a boolean on the original string, safe because it is the strict 36-character check"},
+    {"platform/agent_host/deleted_agents.ex", :platform_uuid_guard, "-", 1, :safe_internal,
+     "task 01a29e24 stage 2. The guard itself, in `deleted_ids/1`, whose ids are the `agent_id`s of the agent host's `host.inventory` and `agent.state` channel payloads (via `Reconciler`): `valid?/1` filters them before `where: d.agent_id in ^ids`, so a malformed id is dropped (nothing is stopped for it) instead of raising. Safe because it is the strict 36-character check"},
     {"platform_web/components/reply_failure_row.ex", :get, "Agent", 1, :must_cast,
      "task 01a10322 stage 4. `agent_id` is read from a chat message's `metadata`, which `ReplyFailure.notify/2` writes but which any message posted through the chat or MCP surface can also carry. Guarded with `Platform.UUID.valid?/1` in `load_agent/1`, returning nil (the row renders \"This agent\" and no action) instead of raising mid-render"},
     {"platform_web/components/reply_failure_row.ex", :platform_uuid_guard, "-", 1, :safe_internal,
@@ -1744,7 +1746,7 @@ defmodule Platform.RepoLookupBoundaryTest do
     # 26 -> 27 for task 01a14a91 stage 2's `set_notification_mode/3`. Its
     # `where:` pins the space id and the caller's own user id, both behind
     # `Platform.UUID.cast/1` (this file's `:platform_uuid_guard` entry).
-    "platform/chat.ex" => 27,
+    "platform/chat.ex" => 25,
     "platform/chat/attachments/tool_handlers.ex" => 1,
     "platform/chat/canvas/versions.ex" => 1,
     # Task 019e2c4b stage 1 — `CanvasAccess.org_readable_space?/2`. Triaged by
