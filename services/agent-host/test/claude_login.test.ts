@@ -138,6 +138,7 @@ describe("code shape and outcome (pure)", () => {
     expect(argv.slice(0, 6)).toEqual(["runuser", "-u", userName(A), "--", "env", "-i"]);
     expect(argv.join(" ")).not.toMatch(/ANTHROPIC|AGENT_HOST_TOKEN|TMUX/);
     expect(argv.slice(-3)).toEqual(["claude", "auth", "login"]);
+    expect(argv).toContain("DISABLE_ERROR_REPORTING=1");
   });
 });
 

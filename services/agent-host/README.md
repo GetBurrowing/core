@@ -157,6 +157,28 @@ nothing.
   comparison with that release's own list; a test fails until it was made.
 - A change here reaches an agent at its next start. Its conversations go on.
 
+## What the programs may send their makers (core task 01a2ad90)
+
+Every agent this host starts, whatever it's paid with:
+
+- **Claude Code** gets `DISABLE_ERROR_REPORTING=1`, in the agent's env file and for its
+  sign-in: no error reports to Anthropic. Usage metrics stay on, because
+  `DISABLE_TELEMETRY` also switches off what Burrow's message channel depends on.
+- **Codex** gets `analytics.enabled = false` in its `config.toml`, written before Codex
+  runs. An owner's own `analytics` entry, of any shape, takes its place: two of them would
+  keep Codex from starting. To switch it on, write `[analytics]` with `enabled = true`.
+
+This host can't tell who runs the server it is on: Burrow, or a customer with an install of
+their own. Both get the same. An agent somebody joined from their own computer never comes
+through this host, and burrow-cli leaves its settings alone.
+
+## PDFs of more than 10 pages
+
+Claude Code reads those a few pages at a time, and turns the pages into pictures with
+`pdftoppm` (Debian's and Ubuntu's `poppler-utils`). The image has it. On a full_machine
+host, which gets only this directory out of the image, `packaging/install-tools.sh`
+installs the package when it's missing, at first boot and at a refresh of the agent host.
+
 ## The sandboxed harness: `openai_compatible` (core task 01a2337d)
 
 An `openai_compatible` agent runs the pi coding agent (pinned in

@@ -26,7 +26,7 @@ import {
   type CodexRelay,
   type CodexStatus,
 } from "../src/codex_login.ts";
-import { COMPARED_WITH, MODELS, SOURCES, assembleModels, modelsFileProblem, setCreditsLines } from "../src/codex_models.ts";
+import { COMPARED_WITH, MODELS, SOURCES, NO_ANALYTICS, assembleModels, modelsFileProblem, setCreditsLines, setNoAnalytics } from "../src/codex_models.ts";
 import { isAgentEnvName } from "../src/ids.ts";
 import { CODEX_BRIDGE, runCodexAgent, type RunnerIo } from "../src/runner.ts";
 
@@ -288,6 +288,8 @@ describe("the description of Burrow's models, for agents on credits (task 01a2ac
     return { home, file, read, opts: { ...opts(home), modelsFile: file } };
   }
   const noSearch = `web_search = "disabled" ${MARK}\n`;
+  /** Not a line of credits: every Codex agent has it (task 01a2ad90). */
+  const quiet = `${NO_ANALYTICS}\n`;
   const relayLines = `openai_base_url = "${RELAY.baseUrl}"\nmodel = "gpt-6.2-sol"\n`;
   const ours = `model_catalog_json = "FILE"\nmodel_reasoning_effort = "medium" ${MARK}\nmodel_context_window = 272000 ${MARK}\n${noSearch}`;
 
@@ -323,12 +325,12 @@ describe("the description of Burrow's models, for agents on credits (task 01a2ac
     const atLogin: (string | null)[] = [];
     const io = { ...c.io, feed: async (...a: Parameters<CodexLoginIo["feed"]>) => (atLogin.push(s.read()), await c.io.feed(...a)) };
     expect(await ensureRelayLogin(A, io, s.opts, SOL)).toBe("ready");
-    expect(atLogin).toEqual([ours]);
-    expect(s.read()).toBe(relayLines + ours);
+    expect(atLogin).toEqual([ours + quiet]);
+    expect(s.read()).toBe(relayLines + ours + quiet);
     expect(c.logs.join()).not.toContain("model list");
     // A restart changes nothing.
     expect(await ensureRelayLogin(A, c.io, s.opts, SOL)).toBe("ready");
-    expect(s.read()).toBe(relayLines + ours);
+    expect(s.read()).toBe(relayLines + ours + quiet);
     expect(statSync(join(s.home, "config.toml")).mode & 0o777).toBe(0o600);
   });
 
@@ -349,8 +351,8 @@ describe("the description of Burrow's models, for agents on credits (task 01a2ac
       const io = { ...c.io, feed: async (...a: Parameters<CodexLoginIo["feed"]>) => (atLogin.push(s.read()), await c.io.feed(...a)) };
       expect(modelsFileProblem("gpt-6.2-sol", s.file)).toBe(why);
       expect(await ensureRelayLogin(A, io, s.opts, SOL)).toBe("ready");
-      expect({ why, atLogin }).toEqual({ why, atLogin: [`${noSearch}${relayLines}approval_policy = "never"\n`] });
-      expect(s.read()).toBe(`${relayLines}${noSearch}approval_policy = "never"\n`);
+      expect({ why, atLogin }).toEqual({ why, atLogin: [`${noSearch}${quiet}${relayLines}approval_policy = "never"\n`] });
+      expect(s.read()).toBe(`${relayLines}${noSearch}${quiet}approval_policy = "never"\n`);
       expect(c.logs.filter((l) => l.includes("without Burrow's model list"))).toEqual([`agent ${A}: Codex runs without Burrow's model list ${s.file}: ${why}`]);
     }
   });
@@ -375,21 +377,24 @@ describe("the description of Burrow's models, for agents on credits (task 01a2ac
     const atStatus: (string | null)[] = [];
     const io = { ...c.io, exitCode: async () => (atStatus.push(s.read()), 0) };
     expect(await ensureCodexLogin(A, io, s.opts)).toBe(true);
-    const left = `${relayLines}# mine\nmodel_verbosity = "low"\n\n[profiles.x]\nmodel_context_window = 272000\n`;
+    const left = `${quiet}${relayLines}# mine\nmodel_verbosity = "low"\n\n[profiles.x]\nmodel_context_window = 272000\n`;
     expect(atStatus).toEqual([left]);
     // And back on credits.
     expect(await ensureRelayLogin(A, c.io, s.opts, SOL)).toBe("ready");
     expect(s.read()).toContain(ours);
   });
 
-  test("C8 an agent with its own login never gets the list, and its config is not touched", async () => {
-    for (const config of [undefined, 'web_search = "live"\nmodel_catalog_json = "/home/me/models.json"\r\nmodel_reasoning_effort = "low"\nmodel_context_window = 400000']) {
+  test("C8 an agent with its own login never gets the list, and an owner's lines stay as they are", async () => {
+    const own = 'web_search = "live"\nmodel_catalog_json = "/home/me/models.json"\r\nmodel_reasoning_effort = "low"\nmodel_context_window = 400000';
+    for (const config of [undefined, own, `${quiet}${own}`, `[analytics]\nenabled = true\n`]) {
       const s = setup(good, config);
       const path = join(s.home, "config.toml");
       const before = config === undefined ? null : statSync(path).ino;
       expect(await ensureCodexLogin(A, { ...fakeCodex().io, exitCode: async () => 0 }, s.opts)).toBe(true);
-      expect(s.read()).toBe(config ?? null);
-      expect(existsSync(path) ? statSync(path).ino : null).toBe(before);
+      const settled = config?.includes("analytics") ?? false;
+      expect(s.read()).toBe(settled ? config! : quiet + (config ?? ""));
+      // A file that needs no change is not written again.
+      if (settled) expect(statSync(path).ino).toBe(before!);
     }
   });
 
@@ -420,5 +425,53 @@ describe("the description of Burrow's models, for agents on credits (task 01a2ac
     const text = setRelayConfig(setCreditsLines("", { list: "/f" }), SOL);
     expect(text).not.toContain("[");
     expect(text).not.toMatch(/provider|retr/);
+  });
+});
+
+describe("Codex sends no analytics, unless the owner says so (task 01a2ad90)", () => {
+  const parsed = (text: string) => (Bun.TOML.parse(text) as { analytics?: { enabled?: unknown } }).analytics;
+
+  test("A1 the line switches it off at the top level, once, and a second start changes nothing", () => {
+    for (const text of ["", 'model = "m"\n', '[profiles.x]\nanalytics = "a table\'s own"\n', "# analytics\n[tools]\nx = 1\n"]) {
+      const once = setNoAnalytics(text);
+      expect(once).toBe(`${NO_ANALYTICS}\n${text}`);
+      expect(parsed(once)).toEqual({ enabled: false });
+      expect(setNoAnalytics(once)).toBe(once);
+    }
+  });
+
+  test("A2 an owner's own entry of any shape stays alone, also when Burrow's line was there first", () => {
+    for (const own of [
+      "[analytics]\nenabled = true\n",
+      "[analytics]\n",
+      "  [ analytics ] # mine\r\nenabled = true\r\n",
+      '["analytics"]\nenabled = true\n',
+      "['analytics']\nenabled = false\n",
+      "[analytics.more]\nx = 1\n",
+      "analytics.enabled = true\n",
+      'analytics . "enabled" = true\n',
+      "analytics = { enabled = true }\n",
+      '"analytics".enabled = true\n',
+      // Burrow's own line, switched on by the owner.
+      `${NO_ANALYTICS.replace("false", "true")}\n`,
+    ]) {
+      const text = `model = "m"\n${own}`;
+      expect({ own, now: setNoAnalytics(text) }).toEqual({ own, now: text });
+      expect({ own, now: setNoAnalytics(`${NO_ANALYTICS}\n${text}`) }).toEqual({ own, now: text });
+    }
+  });
+
+  test("A3 both kinds of agent have it before Codex runs", async () => {
+    for (const relay of [RELAY, null]) {
+      const home = tmpHome();
+      const seen: unknown[] = [];
+      const look = () => seen.push(parsed(readFileSync(join(home, "config.toml"), "utf8")));
+      const io = { ...fakeCodex().io, feed: async () => (look(), 0), exitCode: async () => (look(), 0) };
+      if (relay !== null) await ensureRelayLogin(A, io, opts(home), relay);
+      else await ensureCodexLogin(A, io, opts(home));
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.every((a) => JSON.stringify(a) === '{"enabled":false}')).toBe(true);
+      expect(parsed(readFileSync(join(home, "config.toml"), "utf8"))).toEqual({ enabled: false });
+    }
   });
 });

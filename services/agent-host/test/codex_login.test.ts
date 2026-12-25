@@ -5,8 +5,9 @@
  * agent.start, the restart-on-expiry throttle and the runner's codex loop.
  */
 import { describe, expect, test } from "bun:test";
-import { readFileSync, readdirSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import {
   RESTART_THROTTLE_MS,
   codexEnv,
@@ -25,7 +26,8 @@ import { CODEX_BRIDGE, runCodexAgent, type RunnerIo } from "../src/runner.ts";
 
 const A = "01a10322-e24f-7001-8356-98259d347cbe";
 const TRANSCRIPT = readFileSync(resolve(import.meta.dir, "fixtures/codex-device-auth-0.162.0.txt"), "utf8");
-const OPTS = { codexBin: "codex", codexHome: "/home/agent-98259d347cbe/work/.codex", env: { CODEX_HOME: "/home/agent-98259d347cbe/work/.codex" } };
+const CODEX_HOME = mkdtempSync(join(tmpdir(), "codex-login-"));
+const OPTS = { codexBin: "codex", codexHome: CODEX_HOME, env: { CODEX_HOME } };
 
 describe("parseDeviceAuth (measured transcript)", () => {
   test("POSITIVE CONTROL: the fixture is the coloured output codex prints to a pipe", () => {

@@ -733,6 +733,9 @@ describe("the API key reaches only its own agent's env file", () => {
     expect(file).toContain("ANTHROPIC_API_KEY='sk-ant-api03-ownkey'");
     expect(file).toContain(`BURROW_AGENT_ID=${A}\n`);
     expect(file).not.toContain("SUITE_");
+    // No error reports to Anthropic (task 01a2ad90); a value core sends is the only one.
+    expect(renderEnvFile(A, {}, "claude_code").match(/^DISABLE_.*$/gm)).toEqual(["DISABLE_ERROR_REPORTING=1"]);
+    expect(renderEnvFile(A, { DISABLE_ERROR_REPORTING: "" }, "claude_code").match(/^DISABLE_.*$/gm)).toEqual(["DISABLE_ERROR_REPORTING=''"]);
     // Positive control for the other agent: its file has no key.
     expect(renderEnvFile(B, {})).not.toContain("ANTHROPIC_API_KEY");
   });
@@ -1419,5 +1422,35 @@ describe("a subscription login's expiry, read from the pane (task 01a27560)", ()
     expect(captures.length).toBeGreaterThan(0);
     expect(captures[0]).toEqual(captureArgv(A, 60));
     expect(seen.flat().some((a) => a === "send-keys")).toBe(false);
+  });
+});
+
+describe("pdftoppm, for PDFs of more than 10 pages (task 01a2ad90)", () => {
+  const read = (p: string) => readFileSync(resolve(import.meta.dir, "..", p), "utf8");
+
+  test("the image has it from its packages, before anything is installed by the script", () => {
+    const dockerfile = read("Dockerfile");
+    expect(dockerfile).toMatch(/apt-get install -y --no-install-recommends(?: \\\n| [a-z-]+| )+ poppler-utils /);
+    expect(dockerfile.indexOf("poppler-utils")).toBeLessThan(dockerfile.indexOf("RUN sh ./packaging/install-tools.sh"));
+  });
+
+  test("a full_machine host gets it from install-tools.sh: only when it's missing, and a failure stops nothing", () => {
+    const block = /^if ! command -v pdftoppm [\s\S]*?^fi$/m.exec(read("packaging/install-tools.sh"))![0];
+    const run = (has: boolean, failing: string) => {
+      const bin = mkdtempSync(join(tmpdir(), "poppler-"));
+      const stub = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      stub("timeout", 'shift; exec "$@"');
+      stub("apt-get", `echo "$DEBIAN_FRONTEND $NEEDRESTART_SUSPEND $*" >> ${bin}/calls\ncase "$*" in *" ${failing} "*|*" ${failing}") exit 100;; esac`);
+      if (has) stub("pdftoppm", "");
+      const r = Bun.spawnSync(["/bin/sh", "-c", `set -eu\n${block}\necho after`], { env: { PATH: bin } });
+      const calls = existsSync(join(bin, "calls")) ? readFileSync(join(bin, "calls"), "utf8").trim().split("\n") : [];
+      return { code: r.exitCode, out: r.stdout.toString(), warned: r.stderr.toString().includes("poppler-utils could not be installed"), calls };
+    };
+    const lock = "noninteractive 1 -o DPkg::Lock::Timeout=120";
+    const both = [`${lock} update`, `${lock} install -y --no-install-recommends poppler-utils`];
+    expect(run(true, "-")).toEqual({ code: 0, out: "after\n", warned: false, calls: [] });
+    expect(run(false, "-")).toEqual({ code: 0, out: "after\n", warned: false, calls: both });
+    expect(run(false, "install")).toEqual({ code: 0, out: "after\n", warned: true, calls: both });
+    expect(run(false, "update")).toEqual({ code: 0, out: "after\n", warned: true, calls: both.slice(0, 1) });
   });
 });

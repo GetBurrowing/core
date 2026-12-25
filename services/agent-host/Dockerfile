@@ -23,7 +23,7 @@ FROM ghcr.io/getburrowing/debian:bookworm-slim@sha256:7ff6ba31527b9e336162fa0617
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        systemd systemd-sysv dbus libpam-systemd sudo passwd procps cron \
-       tmux git curl ca-certificates xz-utils unzip less chromium bubblewrap \
+       tmux git curl ca-certificates xz-utils unzip less chromium bubblewrap poppler-utils \
     && rm -rf /var/lib/apt/lists/* \
     && systemctl mask getty.target console-getty.service systemd-firstboot.service \
        systemd-udevd.service systemd-udevd-control.socket systemd-udevd-kernel.socket

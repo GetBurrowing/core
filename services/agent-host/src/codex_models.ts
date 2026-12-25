@@ -157,11 +157,35 @@ export function setCreditsLines(text: string, credits: OnCredits, burrows: strin
   return [...ours, ...kept, ...rest].map((l) => `${l}\n`).join("");
 }
 
-/** {@link setCreditsLines} on `$CODEX_HOME/config.toml`; a file that needs no change is not written. */
+/** Codex sends no analytics to OpenAI (core task 01a2ad90); by itself it does with a person's own login. */
+export const NO_ANALYTICS = "analytics.enabled = false # set by Burrow";
+const ANALYTICS_TABLE = /^\s*\[\s*(?:analytics|"analytics"|'analytics')\s*[.\]]/;
+const ANALYTICS_KEY = /^\s*(?:analytics|"analytics"|'analytics')\s*[.=]/;
+
+/**
+ * `text`, a config.toml, with {@link NO_ANALYTICS}, or without it when the owner has an
+ * `analytics` entry of any shape: that one counts, and a second one would keep Codex
+ * from starting.
+ */
+export function setNoAnalytics(text: string): string {
+  const lines = text.split("\n");
+  const table = lines.findIndex((l) => TABLE.test(l));
+  const top = table === -1 ? lines : lines.slice(0, table);
+  const others = top.filter((l) => l.trimEnd() !== NO_ANALYTICS);
+  if (others.some((l) => ANALYTICS_KEY.test(l)) || lines.some((l) => ANALYTICS_TABLE.test(l))) {
+    return [...others, ...lines.slice(top.length)].join("\n");
+  }
+  return others.length < top.length ? text : `${NO_ANALYTICS}\n${text}`;
+}
+
+/**
+ * {@link setCreditsLines} and {@link setNoAnalytics} on `$CODEX_HOME/config.toml`, before
+ * Codex runs, on credits or not; a file that needs no change is not written.
+ */
 export function writeCreditsLines(codexHome: string, credits: OnCredits, burrows?: string): void {
   const config = join(codexHome, "config.toml");
   const before = existsSync(config) ? readFileSync(config, "utf8") : "";
-  const after = setCreditsLines(before, credits, burrows);
+  const after = setCreditsLines(setNoAnalytics(before), credits, burrows);
   if (after === before) return;
   mkdirSync(codexHome, { recursive: true, mode: 0o700 });
   const tmp = `${config}.tmp.${process.pid}`;
