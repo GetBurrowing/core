@@ -180,4 +180,165 @@ defmodule PlatformWeb.MountTimingTest do
     assert attached?()
     assert Process.get({MountTiming, :acc}) == nil
   end
+
+  # ── Task 01a2abe6 stage 1: calls outside the app, and the by-caller line ──
+
+  defp outside_call(ms) do
+    :telemetry.execute([:finch, :request, :stop], %{duration: ms * @ms}, %{
+      name: SomeFinch,
+      request: %{host: "secret.example", path: "/secret"}
+    })
+  end
+
+  defp query_from(stacktrace, query_ms) do
+    :telemetry.execute(
+      [:platform, :repo, :query],
+      %{query_time: query_ms * @ms, decode_time: 0, queue_time: 0},
+      %{
+        source: "chat_messages",
+        query: "SELECT secret_text FROM chat_messages",
+        params: ["secret param"],
+        stacktrace: stacktrace
+      }
+    )
+  end
+
+  defp lines(log, tag), do: log |> String.split("\n") |> Enum.filter(&(&1 =~ tag))
+
+  defp callers_on do
+    System.put_env("MOUNT_TIMING_CALLERS", "1")
+    on_exit(fn -> System.delete_env("MOUNT_TIMING_CALLERS") end)
+  end
+
+  @count_unread [
+    {Ecto.Adapters.SQL, :execute, 6, [file: ~c"lib/ecto/adapters/sql.ex", line: 1]},
+    {Platform.Repo, :one, 2, [file: ~c"lib/platform/repo.ex", line: 1]},
+    {Platform.Chat, :count_unread, 4, [file: ~c"lib/platform/chat.ex", line: 1]},
+    {Enum, :map, 2, [file: ~c"lib/enum.ex", line: 1]},
+    {Platform.Chat, :unread_counts_for_user, 1, [file: ~c"lib/platform/chat.ex", line: 1]},
+    {PlatformWeb.ShellLive, :on_mount, 4, [file: ~c"lib/shell_live.ex", line: 1]}
+  ]
+
+  @excerpts [
+    {Platform.Repo, :all, 2, []},
+    {Platform.Chat, :last_message_excerpts, 2, []}
+  ]
+
+  test "calls outside the app made during a chat mount are timed and counted" do
+    s = socket(PlatformWeb.ChatLive, true)
+
+    log =
+      capture_log([level: :info], fn ->
+        mount(s, 40)
+        outside_call(25)
+        outside_call(15)
+        query("chat_messages", 30, 2)
+        params(s, 300)
+        render_stop(s)
+      end)
+
+    assert [line] = lines(log, "[lv-mount]")
+    assert line =~ " ext_ms=40.0 ext_calls=2 db_ms=30.0 queue_ms=2.0 queries=1 "
+    refute log =~ "secret"
+  end
+
+  test "a chat mount with no call outside the app reads ext_ms=0.0 ext_calls=0" do
+    s = socket(PlatformWeb.ChatLive, false)
+
+    log =
+      capture_log([level: :info], fn ->
+        mount(s, 10)
+        params(s, 20)
+        request_stop()
+      end)
+
+    assert [line] = lines(log, "[lv-mount]")
+    assert line =~ " ext_ms=0.0 ext_calls=0 "
+  end
+
+  test "a call outside the app with no chat mount being timed leaves nothing behind" do
+    log = capture_log([level: :info], fn -> outside_call(25) end)
+
+    refute log =~ "[lv-mount"
+    assert Process.get({MountTiming, :acc}) == nil
+  end
+
+  test "the by-caller line is off by default" do
+    s = socket(PlatformWeb.ChatLive, true)
+
+    log =
+      capture_log([level: :info], fn ->
+        mount(s, 1)
+        query_from(@count_unread, 5)
+        params(s, 1)
+        render_stop(s)
+      end)
+
+    assert [_line] = lines(log, "[lv-mount]")
+    assert lines(log, "[lv-mount-callers]") == []
+  end
+
+  test "switched on, a second line groups the queries by calling function, slowest first" do
+    callers_on()
+    s = socket(PlatformWeb.ChatLive, true)
+
+    log =
+      capture_log([level: :info], fn ->
+        mount(s, 1)
+        query_from(@excerpts, 9)
+        query_from(@count_unread, 30)
+        query_from(@count_unread, 20)
+        query_from(nil, 5)
+        params(s, 1)
+        render_stop(s)
+      end)
+
+    assert [line] = lines(log, "[lv-mount]")
+    assert line =~ "db_ms=64.0 queue_ms=0.0 queries=4 top=chat_messages:4:64.0"
+
+    assert [callers] = lines(log, "[lv-mount-callers]")
+
+    assert String.ends_with?(
+             callers,
+             "[lv-mount-callers] view=chat connected=true callers=3 " <>
+               "top=Platform.Chat.count_unread/4<PlatformWeb.ShellLive.on_mount/4:2:50.0," <>
+               "Platform.Chat.last_message_excerpts/2:1:9.0,unknown:1:5.0"
+           )
+  end
+
+  test "the by-caller line carries no params, uri or query text" do
+    callers_on()
+    s = socket(PlatformWeb.ChatLive, false)
+
+    log =
+      capture_log([level: :info], fn ->
+        mount(s, 1)
+        query_from(@count_unread, 5)
+        outside_call(1)
+        params(s, 1)
+        request_stop()
+      end)
+
+    assert [_callers] = lines(log, "[lv-mount-callers]")
+    refute log =~ "secret"
+    refute log =~ "SELECT"
+  end
+
+  test "a stacktrace of an unknown shape is counted as unknown and does not detach the handler" do
+    callers_on()
+    s = socket(PlatformWeb.ChatLive, true)
+
+    log =
+      capture_log([level: :info], fn ->
+        mount(s, 1)
+        query_from([:nonsense, {Platform.Chat, :count_unread}], 5)
+        query_from("not a list", 5)
+        params(s, 1)
+        render_stop(s)
+      end)
+
+    assert [callers] = lines(log, "[lv-mount-callers]")
+    assert callers =~ "callers=1 top=unknown:2:10.0"
+    assert attached?()
+  end
 end
