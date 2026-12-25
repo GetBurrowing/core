@@ -39,6 +39,13 @@ export const LOOK_UP =
   "Your conversation was just shortened, and Burrow could not be asked which messages you still owe an answer. " +
   "Look up the chats you were working in with space_get_messages before you go on, and answer what is still open there, once.";
 
+/**
+ * The first line for Codex. Codex 0.162.0 does not run the hook when a helper's
+ * history is shortened, but a helper can start with a copy of the agent's
+ * history, and what this hook printed earlier is in it.
+ */
+export const NOT_FOR_HELPERS = "If you are a helper of another agent, ignore this.";
+
 /** How long no new try is made after one that did not work. */
 export const HOLD_MS = 15 * 60_000;
 const TRIES = 3;
@@ -143,15 +150,15 @@ export function worked(paths: HookPaths): void {
 if (import.meta.main) {
   const [home = "", work = "", verb = ""] = process.argv.slice(2);
   const input = (await Bun.stdin.json().catch(() => ({}))) as { agent_id?: unknown; cwd?: unknown };
+  // A subagent's own history: it holds no chat, and its tries are not the agent's.
+  if (input.agent_id !== undefined) process.exit(0);
   if (verb === "codex-session-start") {
     // Which agent it is stands in no argument: the file is the same for all.
     const own = hookPaths(process.env.HOME ?? "", String(input.cwd ?? ""));
-    if (existsSync(own.record)) console.log(await catchUp(own, { fetch, sleep: (ms) => Bun.sleep(ms), now: Date.now }));
+    if (existsSync(own.record)) console.log(`${NOT_FOR_HELPERS}\n${await catchUp(own, { fetch, sleep: (ms) => Bun.sleep(ms), now: Date.now })}`);
     process.exit(0);
   }
   const paths = hookPaths(home, work);
-  // A subagent's own history: it holds no chat, and its tries are not the agent's.
-  if (input.agent_id !== undefined) process.exit(0);
   if (verb === "session-start") {
     worked(paths);
     console.log(await catchUp(paths, { fetch, sleep: (ms) => Bun.sleep(ms), now: Date.now }));

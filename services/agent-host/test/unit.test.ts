@@ -1631,14 +1631,16 @@ describe("Codex's hook after a shortening (core task 01a2adc3)", () => {
     const core = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r) => new Response(r.headers.get("authorization") === "Bearer tok-CANARY-01a2adc3" ? "answered: one" : "", { status: 200 }) });
     writeFileSync(paths.record, JSON.stringify({ burrowUrl: `http://127.0.0.1:${core.port}` }));
     writeFileSync(paths.credentials, JSON.stringify({ token: "tok-CANARY-01a2adc3" }));
-    const run = async (command: string, who: string, cwd: string) => {
-      const input = JSON.stringify({ hook_event_name: "SessionStart", source: "compact", cwd });
+    const run = async (command: string, who: string, cwd: string, more: object = {}) => {
+      const input = JSON.stringify({ hook_event_name: "SessionStart", source: "compact", cwd, ...more });
       const p = Bun.spawn(["sh", "-c", command], { stdin: new Blob([input]), stdout: "pipe", stderr: "pipe", env: { ...process.env, HOME: who } });
       return { out: await new Response(p.stdout).text(), err: await new Response(p.stderr).text(), code: await p.exited };
     };
     const command = JSON.parse(codexHooks(process.execPath, script)).hooks.SessionStart[0].hooks[0].command;
     try {
-      expect(await run(command, home, `${home}/work`)).toEqual({ out: "answered: one\n", err: "", code: 0 });
+      expect(await run(command, home, `${home}/work`)).toEqual({ out: "If you are a helper of another agent, ignore this.\nanswered: one\n", err: "", code: 0 });
+      // Codex doesn't run it for a helper today; should it ever, the helper's history holds no chat.
+      expect(await run(command, home, `${home}/work`, { agent_id: "helper" })).toEqual({ out: "", err: "", code: 0 });
       // A person on the same machine, and an agent's user in another folder.
       expect(await run(command, `${dir}/person`, `${dir}/person/code`)).toEqual({ out: "", err: "", code: 0 });
       expect(await run(command, home, "/srv/elsewhere")).toEqual({ out: "", err: "", code: 0 });
