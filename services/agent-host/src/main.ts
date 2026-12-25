@@ -26,7 +26,7 @@ import { Host, WATCH_MS } from "./host.ts";
 import { readBuildTree } from "./build.ts";
 import { liveDockerFetch, socketPath } from "./docker.ts";
 import { adoptLegacy, liveLegacyFs } from "./legacy.ts";
-import { knownAgents } from "./agents.ts";
+import { knownAgents, refreshSandboxExecs } from "./agents.ts";
 import { readAgentEnv } from "./auth.ts";
 import { reconcileBwrapProfile, sandboxedAgentEnabled } from "./apparmor.ts";
 import { PhoenixChannel, agentHostUrl, bunSocket } from "./phoenix.ts";
@@ -72,6 +72,9 @@ if (import.meta.main) {
       : undefined;
   const deps = { runner, secrets, runnerCommand, log, bwrapProfile };
   await bwrapProfile?.().catch((e: unknown) => log(`apparmor reconcile failed: ${String(e)}`));
+
+  // Before anything else can restart an agent an older host started (sandbox_exec.ts).
+  await refreshSandboxExecs(deps).catch((e: unknown) => log(`sandbox scripts not refreshed: ${String(e)}`));
 
   // Agents a pre-rename host runs as suite-agent@<id> move to burrow-agent@<id>
   // before any command arrives (legacy.ts). A failure is logged, not fatal.
