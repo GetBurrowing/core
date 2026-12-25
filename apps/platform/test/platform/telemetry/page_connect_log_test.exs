@@ -165,20 +165,30 @@ defmodule Platform.Telemetry.PageConnectLogTest do
         [{"pc_mark[x]", "1"}, {"pc_n", "1.5"}, {"pc_shell[app]", "1"}]
       ]
 
-      log =
-        capture_log(fn ->
-          for transport <- [:websocket, :longpoll], params <- rows do
+      {results, log} =
+        with_log(fn ->
+          for transport <- [:websocket, :longpoll], {params, row} <- Enum.with_index(rows, 1) do
             {response, messages} = connect(transport, port, params, @phone_android)
 
+            # A failing handler cannot fail the connect: `:telemetry` catches it.
             assert_connected(transport, response)
 
-            assert messages == ["page_connect transport=#{transport} client=phone"],
-                   "#{transport} #{inspect(params, printable_limit: 60)}"
+            {transport, row, messages}
           end
         end)
 
-      assert PageConnectLog.handler_id() in handler_ids()
+      # Asserted in this order, and the lines last and all at once, so that a
+      # handler that fails shows as what it is (detached, or its lines missing
+      # row by row) instead of as the first row that differs.
       refute String.contains?(log, @detached)
+      assert PageConnectLog.handler_id() in handler_ids()
+
+      expected =
+        for transport <- [:websocket, :longpoll], row <- 1..length(rows) do
+          {transport, row, ["page_connect transport=#{transport} client=phone"]}
+        end
+
+      assert results == expected
     end
 
     test "T6 the three client kinds", %{port: port} do
