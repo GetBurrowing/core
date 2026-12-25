@@ -18,9 +18,9 @@ defmodule Platform.DatabaseAway.Check do
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
 
   @doc "False also when there is no answer in time."
-  @spec answers?(GenServer.server()) :: boolean()
-  def answers?(server \\ __MODULE__) do
-    GenServer.call(server, :answers?, 8_000)
+  @spec answers?(GenServer.server(), timeout()) :: boolean()
+  def answers?(server \\ __MODULE__, timeout \\ 8_000) do
+    GenServer.call(server, :answers?, timeout)
   catch
     :exit, _ -> false
   end

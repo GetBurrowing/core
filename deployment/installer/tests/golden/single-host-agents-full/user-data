@@ -1105,6 +1105,7 @@ write_files:
           image: "ghcr.io/example/core:core"
           pull_policy: "never"
           restart: "unless-stopped"
+          stop_grace_period: "10s"
           env_file:
             - "secrets.env"
           environment:

@@ -27,6 +27,7 @@ services:
     container_name: "core-platform"
     image: "docker.io/example/suite-core:core"
     restart: "unless-stopped"
+    stop_grace_period: "10s"
     env_file:
       - "secrets.env"
     environment:

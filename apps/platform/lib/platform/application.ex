@@ -25,6 +25,11 @@ defmodule Platform.Application do
     # process too, so that it outlives their keepers; no DB.
     Platform.BackgroundWorkers.init_rests()
 
+    # How the app stops when its container is told to (task 01a2abf5). Its table is
+    # owned by this process as well.
+    Platform.AppStop.init()
+    if Application.get_env(:platform, :drain_on_sigterm, false), do: Platform.AppStop.trap()
+
     # Task 01a08b49 stage 1 — FIRST, ahead of the seven handlers below.
     # `:telemetry` detaches a handler that raises OR exits, VM-wide and for
     # the rest of the run; this listens on `[:telemetry, :handler, :failure]`
@@ -1284,6 +1289,12 @@ defmodule Platform.Application do
 
         List.insert_at(others, insert_at, watcher)
     end
+  end
+
+  @impl true
+  def prep_stop(state) do
+    Platform.AppStop.stopping()
+    state
   end
 
   @impl true

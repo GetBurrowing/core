@@ -5,6 +5,8 @@ Unlike the NIF eval smoke, this runs the image's real migrate-and-start CMD,
 with feedback enabled so extension validation exercises the boot-order guard.
 A background worker that can't start doesn't end the app and doesn't show in
 /health, so the check then asks the running app which of them had to rest.
+At the end it stops the container the way a release does: the app has to end by
+itself, before the grace period is over.
 No customer credentials, host ports or persistent databases are used.
 """
 
@@ -117,6 +119,18 @@ def require_running_workers(app):
     raise RuntimeError(f"the app didn't say which background workers rest (exit {reply.returncode})")
 
 
+# Docker's default grace period, which every install that already runs has.
+GRACE = 10
+
+
+def require_clean_stop(app):
+    """Fail the release when a stop ends in a kill: the signal must reach the app."""
+    docker("stop", "--time", str(GRACE), app)
+    code = docker("inspect", "--format", "{{.State.ExitCode}}", app).stdout.strip()
+    if code != "0":
+        raise RuntimeError(f"the app didn't end by itself when it was stopped (exit {code})")
+
+
 def wait_for(check, seconds, label):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -178,7 +192,11 @@ def boot(image, revision):
         wait_for(ready, 180, "release HTTP health with expected revision")
         time.sleep(SETTLE)
         require_running_workers(app)
-        print(f"RELEASE_BOOT_PASS: {revision}; fresh database; feedback enabled; no worker rests")
+        require_clean_stop(app)
+        print(
+            f"RELEASE_BOOT_PASS: {revision}; fresh database; feedback enabled; "
+            "no worker rests; stops by itself"
+        )
     except Exception:
         # The generated values are not useful credentials, but redact them anyway.
         logs = docker("logs", "--tail", "100", app, check=False)

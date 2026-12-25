@@ -117,7 +117,8 @@ RENDER_NAMES = (
 )
 # Names the goldens may gain over PRE_STAGE2_SHA256: RENDER_NAMES plus core
 # task 01a28642 stage 2's MEETINGS_ENABLED (same function, meetings-on only).
-STRIPPED_NAMES = (*RENDER_NAMES, "MEETINGS_ENABLED")
+# `stop_grace_period` came later, and to every render (core task 01a2abf5).
+STRIPPED_NAMES = (*RENDER_NAMES, "MEETINGS_ENABLED", "stop_grace_period")
 # The fixture's own values, read rather than restated.
 FIXTURE_STT_BASE = load(DO_MEETINGS)["models"]["endpoints"][0]["base_url"]
 with open(DO_MEETINGS_CUSTOMER, encoding="utf-8") as _handle:

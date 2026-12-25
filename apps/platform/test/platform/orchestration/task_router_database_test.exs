@@ -600,6 +600,51 @@ defmodule Platform.Orchestration.TaskRouterDatabaseTest do
     end
   end
 
+  # Task 01a2abf5.
+  describe "when it ends" do
+    setup context do
+      update!(context.task, status: "in_progress")
+      on_exit(&Platform.AppStop.reset/0)
+      Map.put(context, :pid, router!(context))
+    end
+
+    defp said(task) do
+      said = "Task router stopped for task #{task.id}"
+      Repo.aggregate(from(m in Platform.Chat.Message, where: m.content == ^said), :count)
+    end
+
+    # Mutant: silent whatever stops -> red. Waiting for running requests is no stop yet.
+    test "alone, it says so in its task's space", context do
+      Platform.AppStop.drain(0)
+      GenServer.stop(context.pid, :shutdown)
+      assert said(context.task) == 1
+    end
+
+    # Mutant: a line for each running task at every release -> red.
+    test "with the whole app, it doesn't, and doesn't ask the database", context do
+      ExUnit.CaptureLog.capture_log(fn ->
+        Platform.AppStop.stopping(database?: fn -> true end)
+      end)
+
+      test = self()
+      pid = context.pid
+      handler = "queries-#{System.unique_integer([:positive])}"
+
+      :telemetry.attach(
+        handler,
+        [:platform, :repo, :query],
+        fn _, _, _, _ -> if self() == pid, do: send(test, :asked) end,
+        nil
+      )
+
+      GenServer.stop(pid, :shutdown)
+      :telemetry.detach(handler)
+      assert said(context.task) == 0
+      refute_received :asked
+      assert LeaseManager.get(context.task.id) == nil
+    end
+  end
+
   describe "a stage somebody works on" do
     setup context do
       stage = running!(context.stage)

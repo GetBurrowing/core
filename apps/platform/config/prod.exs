@@ -35,6 +35,9 @@ config :platform, PlatformWeb.Endpoint,
     ]
   ]
 
+# A stop of the container waits for running requests (Platform.AppStop, task 01a2abf5).
+config :platform, drain_on_sigterm: true
+
 # Do not print debug messages in production
 config :logger, level: :info
 

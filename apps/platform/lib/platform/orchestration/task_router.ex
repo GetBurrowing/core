@@ -1879,6 +1879,15 @@ defmodule Platform.Orchestration.TaskRouter do
   @impl true
   def terminate(reason, state) do
     clear_liveness(state)
+
+    # The whole app stops, and this router with it: that is no news of its task, which
+    # goes on after the start. `Platform.AppStop` logs how many there were.
+    if Platform.AppStop.stopping?(),
+      do: :ok,
+      else: leave_execution_space(reason, state)
+  end
+
+  defp leave_execution_space(reason, state) do
     revoke_deploy_lease(state)
 
     # Archive execution space on shutdown (best-effort — DB may be unavailable)

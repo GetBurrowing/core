@@ -1687,6 +1687,27 @@ defmodule Platform.Meetings.IntentClassifierTest do
       end)
     end
 
+    # Task 01a2abf5. Its queue ends with the app, so the model call is for nothing and
+    # only holds up the stop. Mutant: flushes all the same -> red.
+    test "a stop of the whole app asks no model any more" do
+      {pid, _name} = start_classifier!(debounce_ms: 5_000)
+      plant_stub_fun(pid, capture_prompt_stub(self()))
+      on_exit(&Platform.AppStop.reset/0)
+
+      capture_log(fn ->
+        _ =
+          broadcast_chunk("room-debounce",
+            segment: %{id: "seg-t2", text: "we should ship it", speaker_name: "alice"}
+          )
+
+        assert Map.has_key?(:sys.get_state(pid).pending, "room-debounce")
+        Platform.AppStop.stopping(database?: fn -> true end)
+        :ok = GenServer.stop(pid, :shutdown, 2_000)
+      end)
+
+      refute_received {:captured_prompt, _}
+    end
+
     test "a gated fragment plus a gated fragment can merge into a kept utterance" do
       _ = attach_terminal_recorder!(:classified)
       {pid, _name} = start_classifier!(debounce_ms: 400)

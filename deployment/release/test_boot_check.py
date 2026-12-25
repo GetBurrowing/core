@@ -15,14 +15,15 @@ class BootCheckTest(unittest.TestCase):
                      '{"status":"unavailable","commit":"abc"}'):
             self.assertFalse(boot_check.healthy(body, "abc"))
 
-    def run_boot(self, running="true", workers="WORKERS_RESTING=[]\n", fails=None):
+    def run_boot(self, running="true", workers="WORKERS_RESTING=[]\n", fails=None,
+                 exit_code="0"):
         calls = []
 
         def fake(*args, **kwargs):
             calls.append(args)
             out = ""
             if args[0] == "inspect":
-                out = running
+                out = exit_code if "{{.State.ExitCode}}" in args else running
             if "curl" in args:
                 out = '{"status":"ok","commit":"abc"}'
             if "rpc" in args:
@@ -56,6 +57,19 @@ class BootCheckTest(unittest.TestCase):
 
     def test_no_answer_about_the_workers_fails_the_release(self):
         self.run_boot(workers="", fails="didn't say")
+
+    def test_stops_the_app_at_last_with_the_grace_period_of_an_install(self):
+        calls = self.run_boot()
+        stop = next(i for i, call in enumerate(calls) if call[0] == "stop")
+        self.assertEqual(calls[stop][:3], ("stop", "--time", "10"))
+        self.assertTrue(any("rpc" in call for call in calls[:stop]))
+        self.assertFalse(any("curl" in call or "rpc" in call for call in calls[stop:]))
+
+    def test_an_app_that_has_to_be_killed_fails_the_release(self):
+        for code in ("137", "1", ""):
+            with self.subTest(code=code):
+                calls = self.run_boot(exit_code=code, fails="didn't end by itself")
+                self.assertEqual(calls[-2][:2], ("rm", "-fv"))
 
     def test_real_image_command_and_disposable_database(self):
         calls = self.run_boot()
@@ -199,7 +213,7 @@ class DatabasePullTest(unittest.TestCase):
                 if len(pulls) <= pull_failures:
                     return 1, "", "Error response from daemon: manifest unknown\n"
             if cmd[1] == "inspect":
-                return 0, "true\n", ""
+                return 0, "0\n" if "{{.State.ExitCode}}" in cmd else "true\n", ""
             if "curl" in cmd:
                 return 0, '{"status":"ok","commit":"abc"}', ""
             if "rpc" in cmd:

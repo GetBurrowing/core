@@ -581,7 +581,12 @@ if config_env() != :test do
     scope: System.get_env("OIDC_SCOPE")
 
   config :platform, PlatformWeb.Endpoint,
-    http: [port: String.to_integer(System.get_env("PORT", "4000"))]
+    http: [
+      port: String.to_integer(System.get_env("PORT", "4000")),
+      # At a stop the server waits this long for a running request, for up to 100 of
+      # them one after the other. `Platform.AppStop` has waited before, for all at once.
+      thousand_island_options: [shutdown_timeout: 1_000]
+    ]
 end
 
 proof_repo_path = System.get_env("PROOF_OF_LIFE_REPO_PATH", "/repos/core")

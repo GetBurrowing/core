@@ -157,6 +157,11 @@ def _compose_service(plan, svc):
     if svc.pull_never:
         out["pull_policy"] = "never"
     out["restart"] = "unless-stopped"
+    if svc.container == "core-platform":
+        # Docker's own default, written down: core fits its stop into it
+        # (Platform.AppStop), because nothing re-renders the file of an install that
+        # already runs. A smaller value cuts core off.
+        out["stop_grace_period"] = "10s"
     if svc.command:
         out["command"] = list(svc.command)
     if svc.mem_limit:

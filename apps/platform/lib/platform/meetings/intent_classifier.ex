@@ -535,14 +535,17 @@ defmodule Platform.Meetings.IntentClassifier do
   # broadcast slightly different payloads.
   def handle_info(_other, state), do: {:noreply, state}
 
-  # Last-chance flush. Node draining, supervisor shutdown, a rolling
-  # deploy: whatever the reason, anything still held classifies now.
+  # Last-chance flush: when this process alone ends, anything still held classifies
+  # now. Not when the whole app stops: the queue it would go into ends too, and the
+  # model call would only hold up the stop.
   @impl GenServer
   def terminate(_reason, state) when is_map(state) do
-    state
-    |> Map.get(:pending, %{})
-    |> Map.keys()
-    |> Enum.reduce(state, fn room_id, acc -> flush_room(acc, room_id) end)
+    unless Platform.AppStop.stopping?() do
+      state
+      |> Map.get(:pending, %{})
+      |> Map.keys()
+      |> Enum.reduce(state, fn room_id, acc -> flush_room(acc, room_id) end)
+    end
 
     :ok
   end
