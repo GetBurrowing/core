@@ -274,8 +274,23 @@ defmodule PlatformWeb.SettingsNavigationTest do
     # Stored on the server, and the Settings row's value follows.
     assert Enum.take(stored(user)["order"], 4) == ["chat", "calendar", "inbox", fifth]
 
-    # Moving down is the opposite step.
+    # Keyboard focus is sent back to the button that was pressed: the patch
+    # moved it in the page, and a moved button loses focus.
+    assert view |> doc() |> q(~s([data-role="nav-focus"])) |> LazyHTML.attribute("data-target") ==
+             ["nav-up-#{fifth}"]
+
+    [marker] = view |> doc() |> q(~s([data-role="nav-focus"])) |> LazyHTML.attribute("id")
+
+    # Moving down is the opposite step, and it sends focus again (a fresh
+    # marker, so the page runs it again).
     press(view, "down", fifth)
+
+    assert view |> doc() |> q(~s([data-role="nav-focus"])) |> LazyHTML.attribute("data-target") ==
+             ["nav-down-#{fifth}"]
+
+    assert [again] = view |> doc() |> q(~s([data-role="nav-focus"])) |> LazyHTML.attribute("id")
+    assert again != marker
+    assert render(view) =~ "phx-mounted"
     assert listed(view, "four") == ~w(chat calendar inbox tasks)
     assert hd(listed(view, "rest")) == fifth
   end
@@ -415,7 +430,14 @@ defmodule PlatformWeb.SettingsNavigationTest do
     press(view, "hide", "calendar")
     refute "calendar" in sidebar(view)
 
+    assert view |> doc() |> q(~s([data-role="nav-focus"])) |> LazyHTML.attribute("data-target") ==
+             ["nav-restore-calendar"]
+
     press(view, "restore", "calendar")
+
+    # Focus went to Restore after Hide, and goes to Hide after Restore.
+    assert view |> doc() |> q(~s([data-role="nav-focus"])) |> LazyHTML.attribute("data-target") ==
+             ["nav-hide-calendar"]
 
     # Back in every list, as the LAST item, not where it was.
     after_restore = listed(view, "four") ++ listed(view, "rest")

@@ -56,10 +56,11 @@ defmodule PlatformWeb.Components.MoreSheet do
 
   Rows are 44px, the touch-target floor, so every row a root admin with
   Mail on sees fits above the bar, with Settings pinned, in Safari's visible
-  390x664 and at 375x667. That is eight rows since Canvases and Experiments
-  left (task 01a2522a), two fewer than the ten the sheet has room for; an
+  390x664 and at 375x667. That is seven rows and "Customize" since Canvases
+  and Experiments left and Tasks became a tab (task 01a2522a), two fewer
+  than the ten the sheet has room for; an
   extension's rows, Games and Locations come on top where they apply. On a shorter screen the list scrolls, and a fade
-  with a chevron (`data-role="more-sheet-cue"`, just before the last row)
+  with a chevron (`data-role="more-sheet-cue"`, just before the last row, "Customize")
   pins to the bottom of the list until the last row scrolls over it. CSS
   only (app.css `.more-sheet-cue`).
 

@@ -999,6 +999,7 @@ defmodule PlatformWeb.SettingsLive do
         open={@sheet == :navigation}
         access_scope={assigns[:access_scope]}
         user={assigns[:current_user_record]}
+        focus={assigns[:nav_focus]}
         title_class={sheet_title_class()}
       />
 

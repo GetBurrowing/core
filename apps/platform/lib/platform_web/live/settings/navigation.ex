@@ -40,6 +40,17 @@ defmodule PlatformWeb.SettingsLive.Navigation do
   is not `disabled`, because a disabled button drops keyboard focus and
   the focus must stay on the moved row's button.
 
+  ## Focus after an action
+
+  A patch that reorders the list moves the pressed button in the page, and
+  a moved button loses focus (LiveView restores it for text inputs only).
+  So each action names the button that should hold focus next
+  (`:nav_focus`): the same move button after a move, the item's Restore or
+  Show after Hide, its Hide after Restore or Show. The sheet renders one
+  hidden marker with a fresh id per action, last in the sheet so the lists
+  are already in their new order when it arrives, and its `phx-mounted`
+  focuses that button. No hook and no stylesheet rule.
+
   ## Inside the iPhone app
 
   The app's own bar can draw only Chat, Calendar and Inbox for now, so one
@@ -52,6 +63,7 @@ defmodule PlatformWeb.SettingsLive.Navigation do
 
   import PlatformWeb.Components.Sheet
 
+  alias Phoenix.LiveView.JS
   alias Platform.Navigation
   alias PlatformWeb.Components.IconRail
 
@@ -110,8 +122,26 @@ defmodule PlatformWeb.SettingsLive.Navigation do
         _ -> nil
       end
 
-    {:noreply, if(saved, do: assign(socket, :current_user_record, saved), else: socket)}
+    if saved do
+      {:noreply,
+       socket
+       |> assign(:current_user_record, saved)
+       |> assign(:nav_focus, next_focus(event, params))}
+    else
+      {:noreply, socket}
+    end
   end
+
+  # The button that holds focus after the action: `{dom id, a fresh number}`.
+  defp next_focus("nav_move", %{"key" => key, "dir" => dir}), do: focus("nav-#{dir}-#{key}")
+  defp next_focus("nav_hide", %{"key" => key}), do: focus({:after_hide, key})
+
+  defp next_focus(event, %{"key" => key}) when event in ~w(nav_show nav_restore),
+    do: focus("nav-hide-#{key}")
+
+  defp next_focus(_event, _params), do: nil
+
+  defp focus(target), do: {target, System.unique_integer([:positive])}
 
   defp change("nav_reset", _params, _scope, _user), do: :reset
   defp change("nav_hide", %{"key" => key}, _scope, _user) when is_binary(key), do: {:hide, key}
@@ -175,6 +205,7 @@ defmodule PlatformWeb.SettingsLive.Navigation do
   attr :open, :boolean, default: false
   attr :access_scope, :any, default: nil
   attr :user, :any, default: nil
+  attr :focus, :any, default: nil, doc: "`:nav_focus`: the button to focus after an action"
   attr :title_class, :string, required: true
 
   @doc "The \"Customize navigation\" sheet."
@@ -186,6 +217,7 @@ defmodule PlatformWeb.SettingsLive.Navigation do
       |> assign(:lists, lists)
       |> assign(:last_key, lists && (lists.four ++ lists.rest) |> List.last() |> key_of())
       |> assign(:first_key, lists && (lists.four ++ lists.rest) |> List.first() |> key_of())
+      |> assign(:focus_id, lists && focus_id(assigns.focus, lists))
 
     ~H"""
     <.sheet
@@ -210,7 +242,7 @@ defmodule PlatformWeb.SettingsLive.Navigation do
         <p class="pb-1 text-[13px] text-subtle" data-role="nav-app-note" data-native-fallback>
           In the iPhone app, the bar shows only Chat, Calendar and Inbox for now. The others are under More.
         </p>
-        <ol aria-labelledby="nav-four-heading" data-role="nav-four">
+        <ol aria-labelledby="nav-four-heading" class="divide-y divide-edge" data-role="nav-four">
           <.item
             :for={{dest, index} <- Enum.with_index(@lists.four, 1)}
             dest={dest}
@@ -227,7 +259,7 @@ defmodule PlatformWeb.SettingsLive.Navigation do
         >
           More destinations
         </h3>
-        <ul aria-labelledby="nav-rest-heading" data-role="nav-rest">
+        <ul aria-labelledby="nav-rest-heading" class="divide-y divide-edge" data-role="nav-rest">
           <.item
             :for={dest <- @lists.rest}
             dest={dest}
@@ -240,7 +272,7 @@ defmodule PlatformWeb.SettingsLive.Navigation do
         <p :if={@lists.hidden == []} class="py-2 text-[13px] text-subtle" data-role="nav-hidden-empty">
           Nothing is hidden.
         </p>
-        <ul aria-labelledby="nav-hidden-heading" data-role="nav-hidden">
+        <ul aria-labelledby="nav-hidden-heading" class="divide-y divide-edge" data-role="nav-hidden">
           <li
             :for={%{dest: dest, action: action} <- @lists.hidden}
             id={"nav-item-#{key_of(dest)}"}
@@ -271,6 +303,18 @@ defmodule PlatformWeb.SettingsLive.Navigation do
         >
           Reset to default
         </button>
+        <%!-- Puts keyboard focus back on the button the action leaves the
+             person at (moduledoc, "Focus after an action"). Last, so the
+             lists above are already in their new order. --%>
+        <span
+          :if={@focus_id}
+          id={"nav-focus-#{elem(@focus, 1)}"}
+          hidden
+          data-role="nav-focus"
+          data-target={@focus_id}
+          phx-mounted={JS.focus(to: ~s([id="#{@focus_id}"]))}
+        >
+        </span>
       </div>
     </.sheet>
     """
@@ -329,6 +373,17 @@ defmodule PlatformWeb.SettingsLive.Navigation do
     """
   end
 
+  defp focus_id(nil, _lists), do: nil
+  defp focus_id({id, _n}, _lists) when is_binary(id), do: id
+
+  # After Hide the item sits under Hidden with one button: Show or Restore.
+  defp focus_id({{:after_hide, key}, _n}, lists) do
+    case Enum.find(lists.hidden, &(key_of(&1.dest) == key)) do
+      nil -> nil
+      %{action: action} -> "nav-#{action}-#{key}"
+    end
+  end
+
   defp key_of(nil), do: nil
   defp key_of(dest), do: to_string(dest.key)
 
@@ -339,7 +394,7 @@ defmodule PlatformWeb.SettingsLive.Navigation do
     do: "pt-3 pb-1 text-xs font-semibold uppercase tracking-[.08em] text-subtle"
 
   defp item_class,
-    do: "flex min-h-11 items-center gap-1 border-b border-edge text-[15px] text-base-content"
+    do: "flex min-h-11 items-center gap-1 text-[15px] text-base-content"
 
   # 44px in both directions: the phone's touch target.
   defp button_class,
