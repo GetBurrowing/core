@@ -66,7 +66,7 @@ enum IntentAppHooks {
         SpotlightIndex.removeAll(host: host)
         PersonalIndexRefresh().forget(host: host)
         ShortcutParameterRefresh.shared.forget(host: host)
-        EntityCatalog.spaceIDsBySegment[host] = nil
+        EntityCatalog.clearSpaceIDs(host: host)
         LastMeetingSpaceStore().remove(for: host)
         if #available(iOS 27, *) { PeopleCache.shared.removeAll(host: host) }
         return Task { await donations.forget(host: host) }
