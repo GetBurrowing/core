@@ -156,7 +156,7 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       assert has_element?(view, "#ba-life", "Next: sign in")
     end
 
-    test "hosted, usage suspended: the stopped row, aria-disabled, its action apart", %{
+    test "hosted, usage suspended: the stopped row, aria-disabled, without a button", %{
       conn: conn,
       admin: a,
       member: m
@@ -168,10 +168,13 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
 
       assert ways(view) == ["stopped"]
       assert has_element?(view, ~s{#ba-ways-stopped[aria-disabled="true"][disabled]})
-      assert text(view, "#ba-ways-stopped-line") =~ "an invoice is unpaid"
-      assert has_element?(view, ~s{a#ba-ways-stopped-action[href="/admin#agent-usage"]})
-      # The action is not inside the radio's label.
-      assert view |> q("label #ba-ways-stopped-action") |> Enum.count() == 0
+
+      # No button to pay: there is nowhere in Burrow to pay an invoice.
+      assert text(view, "#ba-ways-stopped-line") ==
+               "Agent usage is off for this install because an invoice is unpaid. " <>
+                 "Agents and transcription are stopped. They start again once it's paid."
+
+      refute render(view) =~ "Pay invoice"
       assert has_element?(view, "#ba-life", "Save #{n} for later")
       refute has_element?(view, "#ba-ways-none")
 
@@ -180,7 +183,6 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       assert text(mview, "#ba-ways-stopped-line") ==
                "New agents can't reply right now. Ask an admin."
 
-      refute has_element?(mview, "#ba-ways-stopped-action")
       refute has_element?(mview, "#ba-life")
     end
 
@@ -528,10 +530,10 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
 
       assert text(view, "#ba-ways-stopped-line") ==
                "Agent usage is off for this install because an invoice is unpaid. " <>
-                 "Agents and transcription are stopped."
+                 "Agents and transcription are stopped. They start again once it's paid."
 
       refute render(view) =~ "buy credits"
-      refute has_element?(view, "#ba-ways-stopped-action")
+      refute render(view) =~ "Pay invoice"
 
       chooser = chooser!(a, saved!(a))
       assert chooser_ways(chooser) == ["install", "stopped"]

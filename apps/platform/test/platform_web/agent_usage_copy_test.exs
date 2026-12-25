@@ -36,34 +36,11 @@ defmodule PlatformWeb.AgentUsageCopyTest do
     :agent_usage_off
   ]
 
-  setup do
-    saved =
-      for key <- [:agent_usage_provider, :agent_credits_contact],
-          do: {key, Application.fetch_env(:platform, key)}
+  test "what ends an invoice stop or a declined card" do
+    assert Copy.ends_line(:pay_invoice) == "They start again once it's paid."
 
-    on_exit(fn ->
-      for {key, value} <- saved do
-        case value do
-          {:ok, v} -> Application.put_env(:platform, key, v)
-          :error -> Application.delete_env(:platform, key)
-        end
-      end
-    end)
-
-    Application.put_env(:platform, :agent_usage_provider, "Acme Hosting")
-    Application.delete_env(:platform, :agent_credits_contact)
-    :ok
-  end
-
-  # Mutant: the hosting provider is named, or a contact that is set nowhere -> red.
-  test "what ends an invoice stop or a declined card, whatever contact is set" do
-    for contact <- [nil, "help@example.test"] do
-      if contact, do: Application.put_env(:platform, :agent_credits_contact, contact)
-      assert Copy.ends_line(:pay_invoice) == "They start again once it's paid."
-
-      assert Copy.ends_line(:update_card) ==
-               "The owner can update the card with the link in the newest email about this Burrow."
-    end
+    assert Copy.ends_line(:update_card) ==
+             "The owner can update the card with the link in the newest email about this Burrow."
   end
 
   describe "chat refusals" do
@@ -111,7 +88,7 @@ defmodule PlatformWeb.AgentUsageCopyTest do
                }
 
       assert Copy.refusal(:price_not_configured, "Ada", :admin, %{}).text ==
-               "Ada can't reply: its model isn't available on this install. Contact Acme Hosting."
+               "Ada can't reply: its model isn't available on this install."
 
       assert Copy.refusal(:agent_paused, "Ada", :admin, %{
                "reason" => "spend",
@@ -181,8 +158,8 @@ defmodule PlatformWeb.AgentUsageCopyTest do
   describe "credits, the ceiling and the warnings" do
     test "the ceiling line, verbatim" do
       assert Copy.ceiling_line(%{"ceiling_millicredits" => 50_000}) ==
-               "Your limit is at the ceiling of 50 credits set by the install's owner. Ask the owner to raise it " <>
-                 "on the install-status page; the link is in the email they got when the install was set up."
+               "Your limit is at the ceiling of 50 credits set by the install's owner. " <>
+                 "The owner can raise it with the link in the newest email about this Burrow."
     end
 
     test "50% and 90% notices and the 90% strap" do
@@ -348,7 +325,10 @@ defmodule PlatformWeb.AgentUsageCopyTest do
       Copy.strap(%{@postpaid | "used_pct" => 91}),
       Enum.map([:prepaid, :postpaid, :unknown], &Copy.unavailable_line/1),
       Enum.map([:pay_invoice, :update_card], &Copy.ends_line/1),
-      Enum.map([:raise_limit, :add_credits, :pay_invoice, :update_card], &Copy.action_label/1),
+      Enum.map(
+        [:raise_limit, :add_credits, :pay_invoice, :update_card, :contact_support],
+        &Copy.action_label/1
+      ),
       for(usage <- [@postpaid, at_ceiling, %{}], do: Copy.ceiling_line(usage)),
       for(pct <- [50, 90], usage <- [@postpaid, at_ceiling, %{}], do: Copy.notice(pct, usage)),
       for(way <- ["install", "metered", "federate"], do: CharacterWays.way_line(way, "Ada"))

@@ -6,21 +6,10 @@ defmodule Platform.Chat.ReplyFailureProviderLineTest do
   members alike, with no Retry. Without it, step 3's generic line. The
   withdrawn / unpriced model keeps step 3's "not set up" lines.
   """
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias Platform.Chat.ReplyFailure
   alias PlatformWeb.AgentUsageCopy, as: Copy
-
-  setup do
-    previous = Application.get_env(:platform, :agent_usage_provider)
-    Application.put_env(:platform, :agent_usage_provider, "Acme Hosting")
-
-    on_exit(fn ->
-      if previous,
-        do: Application.put_env(:platform, :agent_usage_provider, previous),
-        else: Application.delete_env(:platform, :agent_usage_provider)
-    end)
-  end
 
   describe "the posted record (ReplyFailure.cause_line/3)" do
     test "names the provider when the refusal did" do
@@ -71,7 +60,7 @@ defmodule Platform.Chat.ReplyFailureProviderLineTest do
       ctx = %{"provider_label" => "OpenAI"}
 
       assert Copy.refusal(:price_not_configured, "Gpt", :admin, ctx).text ==
-               "Gpt can't reply: its model isn't available on this install. Contact Acme Hosting."
+               "Gpt can't reply: its model isn't available on this install."
 
       assert Copy.refusal(:price_not_configured, "Gpt", :member, ctx).text ==
                "Gpt can't reply: its model isn't available right now."

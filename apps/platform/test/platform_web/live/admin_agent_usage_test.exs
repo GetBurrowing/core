@@ -170,7 +170,7 @@ defmodule PlatformWeb.AdminAgentUsageTest do
     refute has_element?(view, "[data-role=agent-usage-raise-limit]")
 
     assert view |> element("[data-role=agent-usage-ceiling-line]") |> render() =~
-             "Your limit is at the ceiling of 50 credits set by the install&#39;s owner. Ask the owner to raise it on the install-status page"
+             "Your limit is at the ceiling of 50 credits set by the install&#39;s owner. The owner can raise it with the link in the newest email about this Burrow."
   end
 
   test "90%: the warning strap; 100%: the stopped line", %{admin: admin} do
@@ -268,30 +268,17 @@ defmodule PlatformWeb.AdminAgentUsageTest do
 
   describe "task 01a22918 stage 4: transcription refusals, suspension, credits off" do
     test "credits off on a hosted install: the device-only lines, no figure", %{admin: admin} do
-      Application.put_env(:platform, :agent_credits_contact, "help@example.test")
-      on_exit(fn -> Application.delete_env(:platform, :agent_credits_contact) end)
       link!(%{agent_credits: false, token: nil}, @postpaid)
 
       {:ok, view, _html} = live(authed(admin), "/admin")
       panel = view |> element("[data-role=agent-usage-panel]") |> render()
 
       assert panel =~ "Transcription runs on each person&#39;s device."
-
-      assert panel =~
-               "Burrow credits turn on server transcription. To turn them on, contact help@example.test."
-
+      assert panel =~ "Burrow credits turn on server transcription."
       refute panel =~ ~r/\d credits?/
       refute panel =~ "own key"
-      refute_received {:gateway_get, _, _}
-    end
-
-    test "credits off with no contact configured drops the contact sentence", %{admin: admin} do
-      Application.delete_env(:platform, :agent_credits_contact)
-      link!(%{agent_credits: false, token: nil}, @postpaid)
-      {:ok, view, _html} = live(authed(admin), "/admin")
-      panel = view |> element("[data-role=agent-usage-panel]") |> render()
-      assert panel =~ "Burrow credits turn on server transcription."
       refute panel =~ "contact"
+      refute_received {:gateway_get, _, _}
     end
 
     test "a self-hosted install shows no credits-off lines", %{admin: admin} do
@@ -320,8 +307,6 @@ defmodule PlatformWeb.AdminAgentUsageTest do
     end
 
     test "a standing out_of_credits refusal reads as out of Burrow credits", %{admin: admin} do
-      Application.delete_env(:platform, :agent_credits_contact)
-
       state =
         link!(
           %{refusal: %{code: :out_of_credits, action: "buy_agent_credits", notice: nil}},
@@ -333,9 +318,6 @@ defmodule PlatformWeb.AdminAgentUsageTest do
 
       assert view |> element("[data-role=agent-usage-stopped]") |> render() =~
                "Out of Burrow credits. Agents and transcription are stopped until credits are added."
-
-      # What to do about it: credits_buying_test.exs.
-      refute render(view) =~ "install-status page"
     end
 
     test "the dictation cap: the proposed line, owner-raised", %{admin: admin} do
@@ -352,7 +334,7 @@ defmodule PlatformWeb.AdminAgentUsageTest do
 
       assert view |> element("[data-role=agent-usage-stopped]") |> render() =~
                "Monthly transcription limit of 20 credits reached. Transcription is stopped until 1 December. " <>
-                 "Ask the install&#39;s owner to raise it on the install-status page"
+                 "The owner can raise it with the link in the newest email about this Burrow."
 
       # One action per stop: the agent limit's Raise limit does not help here.
       refute has_element?(view, "[data-role=agent-usage-raise-limit]")

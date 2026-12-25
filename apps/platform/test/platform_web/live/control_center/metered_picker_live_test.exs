@@ -69,15 +69,6 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
         else: Application.delete_env(:platform, :agent_host_token)
     end)
 
-    previous_provider = Application.get_env(:platform, :agent_usage_provider)
-    Application.put_env(:platform, :agent_usage_provider, "Acme Hosting")
-
-    on_exit(fn ->
-      if previous_provider,
-        do: Application.put_env(:platform, :agent_usage_provider, previous_provider),
-        else: Application.delete_env(:platform, :agent_usage_provider)
-    end)
-
     :ok = Reconciler.host_joined(self(), %{"profile" => "contained"})
     %{admin: user!("admin"), member: user!("member")}
   end
@@ -239,7 +230,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerLiveTest do
       assert has_element?(
                view,
                "[data-role=models-none]",
-               "No models are available on this install yet. Contact Acme Hosting."
+               "No models are available on this install yet."
              )
 
       AgentUsage.reset_cache()

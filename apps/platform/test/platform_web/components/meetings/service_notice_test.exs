@@ -450,8 +450,7 @@ defmodule PlatformWeb.Components.Meetings.ServiceNoticeTest do
         {:gateway_provider_unavailable, %{}, {"Transcription stopped. #{@c}", nil},
          "Transcription stopped. #{@c}"},
         {:price_not_configured, %{},
-         {"Transcription isn't set up for this install yet. #{@c} " <>
-            "Contact #{PlatformWeb.AgentUsageCopy.provider()} to finish setting it up.", nil},
+         {"Transcription isn't set up for this install yet. #{@c}", nil},
          "Transcription isn't available yet. #{@c}"},
         {:invalid_gateway_token, %{}, {"Transcription stopped. #{@c}", nil},
          "Transcription stopped. #{@c}"}

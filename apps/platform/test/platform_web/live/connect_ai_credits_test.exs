@@ -44,6 +44,7 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
     Req.Test.stub(AgentUsage, fn conn ->
       case {conn.request_path, models} do
         {"/api/gateway/v1/models", nil} -> Plug.Conn.send_resp(conn, 500, "")
+        {"/api/gateway/v1/models", []} -> Req.Test.json(conn, %{"models" => []})
         {"/api/gateway/v1/models", _} -> Req.Test.json(conn, offer())
         {"/api/gateway/v1/balance", _} -> Req.Test.json(conn, balance)
         _ -> Plug.Conn.send_resp(conn, 404, "")
@@ -102,6 +103,22 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
     view |> form("#connect-credits-form", %{"model" => model}) |> render_submit()
     render_async(view)
     view
+  end
+
+  # Mutant: no button -> red. The other places: support_contact_test.exs.
+  test "no models: Contact support, where Burrow Cloud sent an address", %{admin: admin} do
+    link = "#{@card} [data-role=picker-contact-support]"
+
+    for address <- ["mailto:help@example.test", nil] do
+      AgentUsage.reset_cache()
+      hosted!(%{support_contact: address}, @prepaid, [])
+      view = open!(admin)
+      assert text(view, @card) =~ "No models are available on this install yet."
+
+      if address,
+        do: assert(has_element?(view, ~s(#{link}[href="#{address}"]), "Contact support")),
+        else: refute(text(view, @card) =~ ~r/contact/i)
+    end
   end
 
   # T1. Mutant: the card after the options -> red.
