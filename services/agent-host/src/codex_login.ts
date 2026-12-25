@@ -40,7 +40,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { MODELS_FILE, modelsFileProblem, writeModelLines } from "./codex_models.ts";
+import { MODELS_FILE, modelsFileProblem, writeCreditsLines } from "./codex_models.ts";
 
 /** Status file shapes this module writes (the agent host reads them, agents.ts `observe`). */
 export type CodexStatus =
@@ -180,8 +180,8 @@ export async function startDeviceLogin(agentId: string, io: CodexLoginIo, opts: 
  * when the unit is stopping. For an agent with its own login only.
  */
 export async function ensureCodexLogin(agentId: string, io: CodexLoginIo, opts: CodexLoginOptions): Promise<boolean> {
-  // An agent that left credits has Codex's own list of models again, before Codex runs.
-  writeModelLines(opts.codexHome, null, opts.modelsFile);
+  // An agent that left credits has Codex's own list of models and its web search again, before Codex runs.
+  writeCreditsLines(opts.codexHome, null, opts.modelsFile);
   let lastStart: number | null = null;
   for (;;) {
     if (io.stopping()) return false;
@@ -226,7 +226,8 @@ export function writeStatusFile(path: string, status: CodexStatus): void {
  *   3. skips the device login.
  *
  * Before step 1 it points Codex at the description of Burrow's models, or takes
- * that line out again when the file is no good (codex_models.ts).
+ * that line out again when the file is no good, and switches Codex's web search
+ * off, which core's relay does not have (codex_models.ts).
  *
  * MEASURED on codex-cli 0.162.0 (throwaway node:22 container, fresh HOME and
  * CODEX_HOME, against a local fake Responses server, 2026-11-30; transcript
@@ -329,7 +330,7 @@ export async function ensureRelayLogin(
   const file = opts.modelsFile ?? MODELS_FILE;
   const problem = modelsFileProblem(relay.model, file);
   if (problem !== null) io.log(`agent ${agentId}: Codex runs without Burrow's model list ${file}: ${problem}`);
-  writeModelLines(opts.codexHome, problem === null ? file : null, file);
+  writeCreditsLines(opts.codexHome, { list: problem === null ? file : null }, file);
   const exitCode = await io.feed([opts.codexBin, "login", "--with-api-key"], opts.env, `${relay.key}\n`);
   if (io.stopping()) return "stopping";
   if (exitCode !== 0 || !(await codexLoggedIn(io, opts))) {

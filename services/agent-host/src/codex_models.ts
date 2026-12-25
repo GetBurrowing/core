@@ -21,6 +21,11 @@
  * not accepted". So {@link modelsFileProblem} looks at it before the login, and
  * without a good file the agent runs as it did before, with one log line.
  *
+ * WEB SEARCH is off on credits, with or without the list: Codex sends a search to
+ * `<openai_base_url>/alpha/search`, which core's relay does not have, and
+ * describes the tool to the model all the same, in every request. When credits
+ * can search, that line goes.
+ *
  * THE BUILD. `bun run src/codex_models.ts --build <dir>` fetches the two source
  * files by commit, checks them and writes the list with OpenAI's licence and
  * notice (Dockerfile). full_machine copies the agent host's directory out of
@@ -95,46 +100,55 @@ export function modelsFileProblem(model: string, path: string = MODELS_FILE): st
   return null;
 }
 
-/** At the end of the two lines an owner may also write: this one is Burrow's. */
+/** At the end of the lines an owner may also write: this one is Burrow's. */
 const MARK = "# set by Burrow while on credits";
 const TABLE = /^\s*\[/;
 const line = (key: string) => new RegExp(`^\\s*(?:${key}|"${key}"|'${key}')\\s*=\\s*(.*?)\\s*$`);
 const CATALOG = line("model_catalog_json");
 const EFFORT_LINE = line("model_reasoning_effort");
 const WINDOW_LINE = line("model_context_window");
+const SEARCH_LINE = line("web_search");
+
+export type OnCredits = { list: string | null } | null;
 
 /**
- * `text`, a config.toml, with Burrow's model lines for the list at `path`, or,
- * with null, without them. Only lines before the first table are looked at.
+ * `text`, a config.toml, with Burrow's lines for an agent on credits, and for
+ * `list` unless that is null (no good file); with null, without any of them.
+ * `burrows` is where the list would be. Only lines before the first table count.
  *
  * An effort of the owner's wins. So does a window of the owner's up to
  * {@link CONTEXT_WINDOW}; a larger one is replaced, as Codex cut it to that
- * before.
+ * before. A `web_search` of the owner's is replaced: it can't work on credits.
  */
-export function setModelLines(text: string, path: string | null, burrows: string = path ?? MODELS_FILE): string {
+export function setCreditsLines(text: string, credits: OnCredits, burrows: string = credits?.list ?? MODELS_FILE): string {
+  const path = credits?.list ?? null;
   const lines = text === "" ? [] : text.replace(/\n$/, "").split("\n");
   const table = lines.findIndex((l) => TABLE.test(l));
   const top = table === -1 ? lines : lines.slice(0, table);
   const rest = table === -1 ? [] : lines.slice(table);
   const kept = top.filter((l) => {
-    if (l.trimEnd().endsWith(MARK)) return false;
+    if (l.trimEnd().endsWith(MARK) || (credits !== null && SEARCH_LINE.test(l))) return false;
     const catalog = CATALOG.exec(l);
     if (catalog) return path === null && !catalog[1]!.includes(burrows);
     const window = path === null ? null : WINDOW_LINE.exec(l);
     return !window || Number.parseInt(window[1]!.replaceAll("_", ""), 10) <= CONTEXT_WINDOW;
   });
-  if (path === null) return kept.length === top.length ? text : [...kept, ...rest].map((l) => `${l}\n`).join("");
-  const ours = [`model_catalog_json = ${JSON.stringify(path)}`];
-  if (!kept.some((l) => EFFORT_LINE.test(l))) ours.push(`model_reasoning_effort = ${JSON.stringify(EFFORT)} ${MARK}`);
-  if (!kept.some((l) => WINDOW_LINE.test(l))) ours.push(`model_context_window = ${CONTEXT_WINDOW} ${MARK}`);
+  if (credits === null && kept.length === top.length) return text;
+  const ours: string[] = [];
+  if (path !== null) {
+    ours.push(`model_catalog_json = ${JSON.stringify(path)}`);
+    if (!kept.some((l) => EFFORT_LINE.test(l))) ours.push(`model_reasoning_effort = ${JSON.stringify(EFFORT)} ${MARK}`);
+    if (!kept.some((l) => WINDOW_LINE.test(l))) ours.push(`model_context_window = ${CONTEXT_WINDOW} ${MARK}`);
+  }
+  if (credits !== null) ours.push(`web_search = "disabled" ${MARK}`);
   return [...ours, ...kept, ...rest].map((l) => `${l}\n`).join("");
 }
 
-/** {@link setModelLines} on `$CODEX_HOME/config.toml`; a file that needs no change is not written. */
-export function writeModelLines(codexHome: string, path: string | null, burrows: string = path ?? MODELS_FILE): void {
+/** {@link setCreditsLines} on `$CODEX_HOME/config.toml`; a file that needs no change is not written. */
+export function writeCreditsLines(codexHome: string, credits: OnCredits, burrows?: string): void {
   const config = join(codexHome, "config.toml");
   const before = existsSync(config) ? readFileSync(config, "utf8") : "";
-  const after = setModelLines(before, path, burrows);
+  const after = setCreditsLines(before, credits, burrows);
   if (after === before) return;
   mkdirSync(codexHome, { recursive: true, mode: 0o700 });
   const tmp = `${config}.tmp.${process.pid}`;

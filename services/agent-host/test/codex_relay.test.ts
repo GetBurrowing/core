@@ -26,7 +26,7 @@ import {
   type CodexRelay,
   type CodexStatus,
 } from "../src/codex_login.ts";
-import { COMPARED_WITH, MODELS, SOURCES, assembleModels, modelsFileProblem, setModelLines } from "../src/codex_models.ts";
+import { COMPARED_WITH, MODELS, SOURCES, assembleModels, modelsFileProblem, setCreditsLines } from "../src/codex_models.ts";
 import { isAgentEnvName } from "../src/ids.ts";
 import { CODEX_BRIDGE, runCodexAgent, type RunnerIo } from "../src/runner.ts";
 
@@ -216,7 +216,7 @@ describe("ensureRelayLogin", () => {
     const home = tmpHome();
     const c = fakeCodex();
     expect(await ensureRelayLogin(A, c.io, opts(home), RELAY)).toBe("ready");
-    expect(readFileSync(join(home, "config.toml"), "utf8")).toBe(`openai_base_url = "${RELAY.baseUrl}"\nmodel = "fake-gpt"\n`);
+    expect(readFileSync(join(home, "config.toml"), "utf8")).toStartWith(`openai_base_url = "${RELAY.baseUrl}"\nmodel = "fake-gpt"\n`);
     expect(c.calls.some((x) => x.argv.includes("--device-auth"))).toBe(false);
     expect(c.statuses).toEqual([{ state: "starting" }]);
   });
@@ -287,8 +287,9 @@ describe("the description of Burrow's models, for agents on credits (task 01a2ac
     const read = () => (existsSync(path) ? readFileSync(path, "utf8").replaceAll(file, "FILE") : null);
     return { home, file, read, opts: { ...opts(home), modelsFile: file } };
   }
+  const noSearch = `web_search = "disabled" ${MARK}\n`;
   const relayLines = `openai_base_url = "${RELAY.baseUrl}"\nmodel = "gpt-6.2-sol"\n`;
-  const ours = `model_catalog_json = "FILE"\nmodel_reasoning_effort = "medium" ${MARK}\nmodel_context_window = 272000 ${MARK}\n`;
+  const ours = `model_catalog_json = "FILE"\nmodel_reasoning_effort = "medium" ${MARK}\nmodel_context_window = 272000 ${MARK}\n${noSearch}`;
 
   test("C1 every GPT model on sale has an entry", () => {
     // Typed out, not read from the source: a model added to the offer is added in both.
@@ -346,23 +347,23 @@ describe("the description of Burrow's models, for agents on credits (task 01a2ac
       const io = { ...c.io, feed: async (...a: Parameters<CodexLoginIo["feed"]>) => (atLogin.push(s.read()), await c.io.feed(...a)) };
       expect(modelsFileProblem("gpt-6.2-sol", s.file)).toBe(why);
       expect(await ensureRelayLogin(A, io, s.opts, SOL)).toBe("ready");
-      expect({ why, atLogin }).toEqual({ why, atLogin: [`${relayLines}approval_policy = "never"\n`] });
-      expect(s.read()).toBe(`${relayLines}approval_policy = "never"\n`);
+      expect({ why, atLogin }).toEqual({ why, atLogin: [`${noSearch}${relayLines}approval_policy = "never"\n`] });
+      expect(s.read()).toBe(`${relayLines}${noSearch}approval_policy = "never"\n`);
       expect(c.logs.filter((l) => l.includes("without Burrow's model list"))).toEqual([`agent ${A}: Codex runs without Burrow's model list ${s.file}: ${why}`]);
     }
   });
 
   test("C6 the owner's effort wins, and a smaller window; a larger window does not", () => {
     const owner = 'model_reasoning_effort = "high"\nmodel_context_window = 100_000\n';
-    expect(setModelLines(owner, "/f")).toBe(`model_catalog_json = "/f"\n${owner}`);
-    expect(setModelLines("model_context_window = 500000\n", "/f")).toBe(
-      `model_catalog_json = "/f"\nmodel_reasoning_effort = "medium" ${MARK}\nmodel_context_window = 272000 ${MARK}\n`,
+    expect(setCreditsLines(owner, { list: "/f" })).toBe(`model_catalog_json = "/f"\n${noSearch}${owner}`);
+    expect(setCreditsLines("model_context_window = 500000\n", { list: "/f" })).toBe(
+      `model_catalog_json = "/f"\nmodel_reasoning_effort = "medium" ${MARK}\nmodel_context_window = 272000 ${MARK}\n${noSearch}`,
     );
     // A table's keys are its own.
     const table = '[profiles.x]\nmodel_reasoning_effort = "high"\nmodel_catalog_json = "/mine"\n';
-    expect(setModelLines(table, "/f")).toBe(`${ours.replace("FILE", "/f")}${table}`);
+    expect(setCreditsLines(table, { list: "/f" })).toBe(`${ours.replace("FILE", "/f")}${table}`);
     // One key twice is a config Codex refuses.
-    const twice = setModelLines('"model_catalog_json" = "/mine"\nmodel = "m"\n', "/f");
+    const twice = setCreditsLines('"model_catalog_json" = "/mine"\nmodel = "m"\n', { list: "/f" });
     expect(twice.match(/model_catalog_json/g)).toHaveLength(1);
   });
 
@@ -380,7 +381,7 @@ describe("the description of Burrow's models, for agents on credits (task 01a2ac
   });
 
   test("C8 an agent with its own login never gets the list, and its config is not touched", async () => {
-    for (const config of [undefined, 'model_catalog_json = "/home/me/models.json"\r\nmodel_reasoning_effort = "low"\nmodel_context_window = 400000']) {
+    for (const config of [undefined, 'web_search = "live"\nmodel_catalog_json = "/home/me/models.json"\r\nmodel_reasoning_effort = "low"\nmodel_context_window = 400000']) {
       const s = setup(good, config);
       const path = join(s.home, "config.toml");
       const before = config === undefined ? null : statSync(path).ino;
@@ -390,8 +391,16 @@ describe("the description of Burrow's models, for agents on credits (task 01a2ac
     }
   });
 
+  test("C10 web search is off on credits, once, whatever the owner wrote, and with no list too", () => {
+    for (const list of ["/f", null]) {
+      const text = setCreditsLines('web_search = "live"\n[tools]\nweb_search = true\n', { list });
+      expect(text.match(/^web_search.*$/gm)).toEqual([noSearch.trim(), "web_search = true"]);
+      expect(text.indexOf(noSearch)).toBeLessThan(text.indexOf("[tools]"));
+    }
+  });
+
   test("C9 no provider entry and no retry key is ever written", () => {
-    const text = setRelayConfig(setModelLines("", "/f"), SOL);
+    const text = setRelayConfig(setCreditsLines("", { list: "/f" }), SOL);
     expect(text).not.toContain("[");
     expect(text).not.toMatch(/provider|retr/);
   });

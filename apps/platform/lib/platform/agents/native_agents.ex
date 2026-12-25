@@ -58,6 +58,12 @@ defmodule Platform.Agents.NativeAgents do
   @managed_by "install"
   # Where a character's inlined section starts in its instructions file.
   @character_heading "## Who you are\n"
+  @no_web_search """
+
+  ## Searching the web
+
+  You can't search the web here. Say so if somebody asks for it.
+  """
   # The one list of harnesses (task 01a2337d), read from `AgentRuntime`.
   @harnesses AgentRuntime.valid_harnesses()
   @created_event "platform.agents.native_runtime_created"
@@ -982,7 +988,8 @@ defmodule Platform.Agents.NativeAgents do
   `%{"key", "content", "version"}`. Every agent's instructions file carries
   the handoff rule (`Platform.Agents.Manners.ensure/1`, added only if
   absent). For the Burrow agent (`Platform.Agents.Burrow`) it also carries a
-  generated owner / admins section, read from the database on every call.
+  generated owner / admins section, read from the database on every call. A
+  Codex agent on credits is told that it can't search the web.
   """
   @spec start_files(Agent.t()) :: [map()]
   def start_files(%Agent{} = agent) do
@@ -995,6 +1002,10 @@ defmodule Platform.Agents.NativeAgents do
             Platform.Agents.Burrow.Starter.instructions_section(agent),
         else: ""
 
+    # Codex has no web search on credits; its agent host switches the tool off
+    # (task 01a2ac68). Not stored, so it is gone when the agent leaves credits.
+    search = if codex_on_credits?(agent), do: @no_web_search, else: ""
+
     # The instructions file of the harness the agent actually runs (task 01a19505).
     key = runtime_instructions_key(agent)
 
@@ -1005,12 +1016,16 @@ defmodule Platform.Agents.NativeAgents do
       content =
         cond do
           f.file_key != key -> f.content
-          burrow? -> Manners.ensure(f.content) <> section
-          true -> Manners.ensure(f.content)
+          true -> Manners.ensure(f.content) <> search <> section
         end
 
       %{"key" => f.file_key, "content" => content, "version" => f.version}
     end
+  end
+
+  defp codex_on_credits?(agent) do
+    NativeLogin.metered?(agent) and
+      match?(%AgentRuntime{harness: "codex"}, get_managed_runtime(agent))
   end
 
   defp runtime_instructions_key(agent) do
