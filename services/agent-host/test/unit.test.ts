@@ -1641,7 +1641,7 @@ describe("Codex's hook after a shortening (core task 01a2adc3)", () => {
     };
     const command = JSON.parse(codexHooks(process.execPath, script)).hooks.SessionStart[0].hooks[0].command;
     try {
-      expect(await run(command, home, `${home}/work`)).toEqual({ out: "If you are a helper of another agent, ignore this.\nanswered: one\n", err: "", code: 0 });
+      expect(await run(command, home, `${home}/work`)).toEqual({ out: "If you are a helper, subagent or fork of another agent, ignore this.\nanswered: one\n", err: "", code: 0 });
       // Codex doesn't run it for a helper today; should it ever, the helper's history holds no chat.
       expect(await run(command, home, `${home}/work`, { agent_id: "helper" })).toEqual({ out: "", err: "", code: 0 });
       // A person on the same machine, and an agent's user in another folder.
