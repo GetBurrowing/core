@@ -207,6 +207,29 @@ defmodule Platform.Meetings.OnDeviceVoiceTest do
       assert {:ok, %{state: "done", sentences: ["All done."]}} =
                Platform.Mobile.VoiceTurns.await_reply(user, "ct-pr2", 0, 50)
     end
+
+    # Task 01a29e0c: this notice has no headline, so the line is the whole text.
+    test "the notice of an answer that was cut off ends the turn like any other",
+         %{voice: voice, agent: agent, user: user} do
+      {:ok, voice, turn} = OnDeviceVoice.send_turn(voice, "what is left", "ct-cut")
+
+      {:ok, notice} =
+        ReplyFailure.notify(
+          %{agent: agent, message: turn},
+          {:failed_call, :answer_cut_off, %{}}
+        )
+
+      line =
+        "Helper Agent ran out of room before finishing an answer. " <>
+          "Try asking for one part at a time."
+
+      assert OnDeviceVoice.reply_failure?(voice, notice)
+      assert OnDeviceVoice.posted_reply(voice).id == notice.id
+      assert OnDeviceVoice.failure_line(notice) == line
+
+      assert {:ok, %{state: "failed", final: true, reason: "answer_cut_off"}} =
+               Platform.Mobile.VoiceTurns.await_reply(user, "ct-cut", 0, 50)
+    end
   end
 
   describe "answerable?/1" do

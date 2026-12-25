@@ -31,7 +31,7 @@ defmodule PlatformWeb.ChatLiveAgentBusyTest do
   alias Platform.Agents.{Agent, NativeAgents}
   alias Platform.Chat
   alias Platform.Chat.ReplyFailure
-  alias Platform.Chat.ReplyFailure.Watchdog
+  alias Platform.Chat.ReplyFailure.{FailedCalls, Watchdog}
   alias Platform.Federation.RuntimePresence
   alias Platform.Repo
 
@@ -270,6 +270,49 @@ defmodule PlatformWeb.ChatLiveAgentBusyTest do
 
       {:ok, third, _html} = live(conn, ~p"/chat/#{space.slug}")
       assert busy_lines(render(third)) == []
+    end
+
+    test "an answer that was cut off: its one line ends busy, in a second window too", ctx do
+      %{conn: conn, space: space, agent: agent, message: message} = ctx
+      previous = Application.fetch_env(:platform, :reply_failure_engine_retry)
+      Application.put_env(:platform, :reply_failure_engine_retry, cut_ms: 1_000)
+
+      on_exit(fn ->
+        FailedCalls.reset()
+
+        case previous do
+          {:ok, value} -> Application.put_env(:platform, :reply_failure_engine_retry, value)
+          :error -> Application.delete_env(:platform, :reply_failure_engine_retry)
+        end
+      end)
+
+      {:ok, view, _html} = live(conn, ~p"/chat/#{space.slug}")
+      {:ok, second, _html} = live(conn, ~p"/chat/#{space.slug}")
+      busy_on_page!(view, agent, message)
+      assert [{["busy"], _}] = busy_lines(render(second))
+
+      call = FailedCalls.started(agent.id, [message.id])
+      assert FailedCalls.failed(call, :cut_off, :answer_cut_off, %{}) == :wait
+      # Still busy: Claude Code may yet recover.
+      assert [{["busy"], _}] = busy_lines(render(view))
+
+      for page <- [view, second] do
+        assert_eventually(fn -> has_element?(page, ~s([data-role="reply-failure"])) end)
+        assert_eventually(fn -> busy_lines(render(page)) == [] end)
+        row = page |> element(~s([data-role="reply-failure"])) |> render()
+
+        assert row |> LazyHTML.from_fragment() |> LazyHTML.query("p") |> LazyHTML.text() ==
+                 "Bea ran out of room before finishing an answer. " <>
+                   "Try asking for one part at a time."
+      end
+
+      check!(agent, message)
+      Process.sleep(300)
+      for page <- [view, second], do: assert(busy_lines(render(page)) == [])
+
+      {:ok, third, _html} = live(conn, ~p"/chat/#{space.slug}")
+      assert busy_lines(render(third)) == []
+      assert has_element?(third, ~s([data-role="reply-failure"]))
     end
   end
 

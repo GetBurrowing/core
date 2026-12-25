@@ -248,6 +248,9 @@ defmodule Platform.Role do
     # the LLM relay's request path; its only timer prunes old minute keys and
     # never touches the DB (task 01a22e24 stage 3).
     Platform.Hosting.AgentGuard,
+    # ETS owner: the LLM relay's counts of cut-off answers, read and written on
+    # its request path; its only timer prunes old rows (task 01a29e24).
+    Platform.Hosting.CutAnswerLimit,
     # Inert: a Registry and an empty DynamicSupervisor; an accumulator starts
     # only on a voice_ask_agent call on this node (task 01a17b10 stage 4).
     Platform.Meetings.VoiceAsk.Supervisor,

@@ -186,6 +186,7 @@ defmodule Platform.RoleTest do
                Platform.Rollup.Sweeper,
                Platform.Rollup.Curation,
                Platform.Hosting.AgentGuard,
+               Platform.Hosting.CutAnswerLimit,
                Platform.Meetings.VoiceAsk.Supervisor,
                Platform.Meetings.VoiceFrontDoor.TaskSupervisor,
                Platform.Meetings.IntentQueue.Supervisor,
