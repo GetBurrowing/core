@@ -1564,7 +1564,7 @@ describe("around a shortened history (core task 01a2ac7d)", () => {
 
   test("the hook as Claude Code runs it: text on stdout, 2 to block, and a subagent's shortening is left alone", async () => {
     connect();
-    const core = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r) => new Response(r.headers.get("authorization") === "Bearer tok-CANARY-01a2ac7d" ? "open: one" : "", { status: 200 }) });
+    const core = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r) => new Response(r.headers.get("authorization") === "Bearer tok-CANARY-01a2ac7d" ? "open: one" : "", { status: new URL(r.url).pathname.startsWith("/older/") ? 404 : 200 }) });
     writeFileSync(paths.record, JSON.stringify({ burrowUrl: `http://127.0.0.1:${core.port}` }));
     const run = async (verb: string, input: object) => {
       const p = Bun.spawn([process.execPath, "run", resolve(import.meta.dir, "../src/compact_hook.ts"), home, `${home}/work`, verb], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "pipe" });
