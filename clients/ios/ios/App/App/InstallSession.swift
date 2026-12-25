@@ -65,7 +65,8 @@ struct InstallLauncher {
 /// opens, the server says 401, or something else is opened. The first failure
 /// is quiet when it came quickly, so one lost request shows nothing.
 ///
-/// Main thread only. The clock and the timer are injected for the tests.
+/// Main thread only, the answers to `start` too. The clock and the timer are
+/// injected for the tests.
 final class InstallOpener {
     typealias Start = (Install, URL?, @escaping (LaunchStep) -> Void) -> Void
 
@@ -175,20 +176,18 @@ final class InstallOpener {
         asking = true
         loading = false
         start(target.install, target.destination) { [weak self] step in
-            self?.onMain {
-                guard let self, self.turn == turn else { return }
-                self.asking = false
-                switch step {
-                case .load(let url):
-                    self.loading = true
-                    self.redeemed = false
-                    self.onLoad(url)
-                case .signIn:
-                    self.cancel()
-                    self.onSignIn(target.install, target.destination)
-                case .cantReach:
-                    self.failed(after: self.now().timeIntervalSince(began))
-                }
+            guard let self, self.turn == turn else { return }
+            self.asking = false
+            switch step {
+            case .load(let url):
+                self.loading = true
+                self.redeemed = false
+                self.onLoad(url)
+            case .signIn:
+                self.cancel()
+                self.onSignIn(target.install, target.destination)
+            case .cantReach:
+                self.failed(after: self.now().timeIntervalSince(began))
             }
         }
     }
@@ -203,10 +202,6 @@ final class InstallOpener {
             guard let self, self.turn == turn else { return }
             self.ask()
         }
-    }
-
-    private func onMain(_ block: @escaping () -> Void) {
-        if Thread.isMainThread { block() } else { DispatchQueue.main.async(execute: block) }
     }
 }
 

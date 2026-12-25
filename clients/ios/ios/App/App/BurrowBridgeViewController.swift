@@ -464,7 +464,11 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
 
     private func makeOpener() -> InstallOpener {
         let launcher = InstallLauncher()
-        let opener = InstallOpener(start: { launcher.start(install: $0, destination: $1, completion: $2) })
+        let opener = InstallOpener(start: { install, url, answer in
+            // Always a turn later: the sign-in sheet can't present from within
+            // viewDidAppear of a cold start with no bearer.
+            launcher.start(install: install, destination: url) { step in DispatchQueue.main.async { answer(step) } }
+        })
         opener.onLoad = { [weak self] url in self?.loadTraced(URLRequest(url: url), reason: "install-launch", opening: true) }
         opener.onSignIn = { [weak self] install, url in
             self?.removeCantReach()
