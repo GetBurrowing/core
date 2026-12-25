@@ -80,6 +80,7 @@ defmodule Platform.Files.CatalogEmitter do
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Files
   alias Platform.Files.Cataloger
 
@@ -218,7 +219,15 @@ defmodule Platform.Files.CatalogEmitter do
         {:noreply, %{state | ineligible: state.ineligible + 1}}
 
       true ->
-        {:noreply, catalog(state, file_id, project_id, dedup?)}
+        lost = "no card for file #{file_id}"
+
+        # The row keeps its nil `card_file_key`, which the backfill looks for.
+        case BackgroundSweep.turn(__MODULE__, lost, fn ->
+               catalog(state, file_id, project_id, dedup?)
+             end) do
+          {:ok, state} -> {:noreply, state}
+          :database_away -> {:noreply, %{state | errors: state.errors + 1}}
+        end
     end
   end
 
@@ -257,6 +266,8 @@ defmodule Platform.Files.CatalogEmitter do
     Cataloger.catalog_file(file, dedup: dedup?)
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+
       Logger.error(
         "[Files.CatalogEmitter] card pass raised for file #{file.id}: " <>
           Exception.format(:error, error, __STACKTRACE__)
@@ -265,6 +276,8 @@ defmodule Platform.Files.CatalogEmitter do
       %{state | errors: state.errors + 1}
   catch
     kind, reason ->
+      BackgroundSweep.pass_on_away(kind, reason, __STACKTRACE__)
+
       Logger.error(
         "[Files.CatalogEmitter] card pass exited for file #{file.id}: " <>
           "#{inspect(kind)} #{inspect(reason)}"

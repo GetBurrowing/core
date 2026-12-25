@@ -289,6 +289,74 @@ defmodule Platform.HabitsTest do
       assert id == b.id
       assert Repo.aggregate(Pattern, :count) == 1
     end
+
+    # Mutant: the control's half-life for a value that can't be read -> red.
+    test "a person whose own half-life can't be read keeps every signal", ctx do
+      now = DateTime.utc_now()
+
+      {:ok, experiment} =
+        Platform.Experiments.create_experiment(%{
+          slug: "half-life-#{System.unique_integer([:positive])}",
+          name: "Half-life",
+          surface_key: "habits.learned_defaults",
+          surface_target: @action
+        })
+
+      # Member One is in the arm that remembers for a year.
+      {:ok, variant} =
+        Platform.Experiments.add_variant(experiment, %{
+          slug: "year",
+          payload: %{"half_life_days" => 365},
+          weight: 1
+        })
+
+      {:ok, _} =
+        Platform.Experiments.Assignments.assign_once(experiment, {"user", ctx.one.id})
+
+      half_life! = fn payload ->
+        Repo.update_all(from(v in Platform.Experiments.Variant, where: v.id == ^variant.id),
+          set: [payload: payload]
+        )
+      end
+
+      half_life!.(%{"half_life_days" => "a year"})
+      old!([ctx.one, ctx.two], ctx, now)
+      assert {:ok, 1} = Habits.prune_signals(now: now)
+      assert owners() == [ctx.one.id]
+
+      Repo.update_all(Platform.Experiments.Assignment, set: [variant_slug: "gone"])
+      assert {:ok, 0} = Habits.prune_signals(now: now)
+
+      # Nor the default for everybody.
+      default = %SurfaceDefault{
+        surface_key: "habits.learned_defaults",
+        surface_target: @action,
+        seq: 1,
+        kind: "promote",
+        payload: %{"half_life_days" => 0}
+      }
+
+      Repo.insert!(default)
+      old!([ctx.two], ctx, now)
+      assert {:ok, 0} = Habits.prune_signals(now: now)
+      assert Enum.sort(owners()) == Enum.sort([ctx.one.id, ctx.two.id])
+
+      Repo.delete_all(SurfaceDefault)
+      Repo.update_all(Platform.Experiments.Assignment, set: [variant_slug: "year"])
+      half_life!.(%{"half_life_days" => 365})
+      assert {:ok, 1} = Habits.prune_signals(now: now)
+      assert owners() == [ctx.one.id]
+      half_life!.(%{"half_life_days" => 30})
+      assert {:ok, 1} = Habits.prune_signals(now: now)
+    end
+
+    # One signal each, 200 days old: gone after 6 x 30 days, kept for 6 x 365.
+    defp old!(people, ctx, now) do
+      for person <- people, do: record!(person, ctx.room_x, ctx.agent, "chosen", "rank")
+      Repo.update_all(Signal, set: [inserted_at: DateTime.add(now, -200, :day)])
+    end
+
+    defp owners, do: Repo.all(from(s in Signal, select: s.actor_user_id))
   end
 
   describe "emission seam" do

@@ -48,7 +48,9 @@ defmodule Platform.Goals.Clock do
             end
           end
         rescue
-          error -> Logger.error("Goals clock failed: #{Exception.message(error)}")
+          error ->
+            Platform.BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+            Logger.error("Goals clock failed: #{Exception.message(error)}")
         end
       end
     end

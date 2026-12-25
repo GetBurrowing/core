@@ -34,6 +34,8 @@ defmodule Platform.Habits do
 
   import Ecto.Query
 
+  require Logger
+
   alias Platform.Accounts
   alias Platform.Experiments.Subject
   alias Platform.Experiments.Surfaces
@@ -101,21 +103,7 @@ defmodule Platform.Habits do
   """
   @spec variant(binary()) :: map()
   def variant(user_id) do
-    resolved =
-      Surfaces.resolve(
-        LearnedDefaults.key(),
-        LearnedDefaults.target(),
-        Subject.new("user", user_id)
-      )
-
-    raw =
-      case resolved do
-        {:variant, _experiment, _slug, payload} -> payload
-        {:default, payload} -> payload
-        _ -> nil
-      end
-
-    case raw && LearnedDefaults.validate_payload(raw) do
+    case payload(resolution(&Surfaces.resolve/3, user_id)) do
       {:ok, payload} -> payload
       _ -> LearnedDefaults.control()
     end
@@ -124,6 +112,15 @@ defmodule Platform.Habits do
   catch
     _, _ -> LearnedDefaults.control()
   end
+
+  defp resolution(read, user_id),
+    do: read.(LearnedDefaults.key(), LearnedDefaults.target(), Subject.new("user", user_id))
+
+  defp payload({:variant, _experiment, _slug, payload}),
+    do: LearnedDefaults.validate_payload(payload)
+
+  defp payload({:default, payload}), do: LearnedDefaults.validate_payload(payload)
+  defp payload(:none), do: {:ok, LearnedDefaults.control()}
 
   # ── Emission seam ──────────────────────────────────────────────────────────
 
@@ -537,6 +534,10 @@ defmodule Platform.Habits do
   (§ 8), per user, with the half-life of the variant in force for that
   user. Pattern rows (the ladder state) are kept.
 
+  A user whose own half-life couldn't be read, for whatever reason, keeps
+  every signal until a later sweep can read it: `variant/1`'s control would
+  delete what a longer one keeps. The others are swept.
+
   Options: `:now` (a `DateTime`, default now). Returns `{:ok, deleted}`.
   """
   @spec prune_signals(keyword()) :: {:ok, non_neg_integer()}
@@ -553,20 +554,38 @@ defmodule Platform.Habits do
       )
       |> Repo.all()
 
-    deleted =
-      Enum.reduce(users, 0, fn user_id, sum ->
-        half_life = variant(user_id)["half_life_days"]
-        cutoff = DateTime.add(now, -@retention_half_lives * half_life * @seconds_per_day, :second)
-
-        {n, _} =
-          owned(:signals, user_id)
-          |> where([s], s.inserted_at < ^cutoff)
-          |> Repo.delete_all()
-
-        sum + n
+    {deleted, kept} =
+      Enum.reduce(users, {0, 0}, fn user_id, {deleted, kept} ->
+        case half_life(user_id) do
+          {:ok, days} -> {deleted + prune_user(user_id, days, now), kept}
+          :error -> {deleted, kept + 1}
+        end
       end)
 
+    if kept > 0,
+      do: Logger.warning("[habits] retention unreadable for #{kept} user(s), nothing deleted")
+
     {:ok, deleted}
+  end
+
+  defp prune_user(user_id, half_life, now) do
+    cutoff = DateTime.add(now, -@retention_half_lives * half_life * @seconds_per_day, :second)
+
+    {deleted, _} =
+      owned(:signals, user_id)
+      |> where([s], s.inserted_at < ^cutoff)
+      |> Repo.delete_all()
+
+    deleted
+  end
+
+  defp half_life(user_id) do
+    with {:ok, resolution} <- resolution(&Surfaces.read/3, user_id),
+         {:ok, %{"half_life_days" => days}} <- payload(resolution) do
+      {:ok, days}
+    else
+      {:error, _reason} -> :error
+    end
   end
 
   # ── Query builders ─────────────────────────────────────────────────────────

@@ -313,6 +313,9 @@ defmodule Platform.Tasks.OwedFixStages do
     end
   rescue
     e ->
+      # With the database away the sweep is run again as a whole.
+      Platform.BackgroundSweep.pass_on_away(e, __STACKTRACE__)
+
       Logger.error(
         "[OwedFixStages] boot sweep: task #{task_id} gate #{gate_id} raised: " <>
           Exception.format(:error, e, __STACKTRACE__)

@@ -234,6 +234,42 @@ defmodule Platform.Memory.Insights.DigestTest do
       refute medium_briefing.id in selected
     end
 
+    # Mutant: the control's "medium" for a threshold that can't be read -> red.
+    test "nothing is acted on while the arm's threshold can't be read" do
+      experiment =
+        running_experiment!(%{"min_confidence" => "high", "auto_apply_min_confidence" => "high"})
+
+      enable_dissemination!(%{apply_page_edits: true, file_tasks: true})
+      dreamer = dreaming_agent!()
+      person = person!()
+      {edit, task} = unattended_pair!(person, dreamer, %{confidence: "high"})
+      unattended_pair!(person, dreamer, %{confidence: "medium"})
+      insight!(addressee: person)
+
+      # A lost database, and any other fault.
+      for code <- ["57P01", "42P01"] do
+        Platform.DatabaseFaults.unreadable!("experiment_variants", code)
+        assert Digest.select() == %{}
+        Platform.DatabaseFaults.readable!("experiment_variants")
+      end
+
+      treatment = from(v in Variant, where: v.experiment_id == ^experiment.id)
+
+      Repo.update_all(treatment,
+        set: [payload: %{"min_confidence" => "high", "auto_apply_min_confidence" => "most"}]
+      )
+
+      assert Digest.select() == %{}
+
+      Repo.update_all(treatment,
+        set: [payload: %{"min_confidence" => "high", "auto_apply_min_confidence" => "high"}]
+      )
+
+      selected = ids(Digest.select(), person)
+      assert length(selected) == 3
+      assert edit.id in selected and task.id in selected
+    end
+
     test "a page_edit not authored by the dreaming agent is not selected" do
       enable_dissemination!(%{apply_page_edits: true, file_tasks: true})
       dreamer = dreaming_agent!()

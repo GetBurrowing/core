@@ -37,6 +37,7 @@ defmodule Platform.Sharing.UsageBatcher do
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Feedback.GithubPublisher.Broker
   alias Platform.Sharing
   alias Platform.Sharing.UsageEvents
@@ -77,9 +78,18 @@ defmodule Platform.Sharing.UsageBatcher do
 
   @impl true
   def handle_continue(:refresh, state) do
-    UsageEvents.set_counting(switch_on?())
-    schedule(state.interval)
+    refresh()
+    schedule_first(state.interval)
     {:noreply, state}
+  end
+
+  # Nothing is counted until the switch could be read, so it doesn't wait for the
+  # next flush, which can be an hour away.
+  defp refresh do
+    case BackgroundSweep.turn(__MODULE__, "switch not read", &switch_on?/0) do
+      {:ok, on?} -> UsageEvents.set_counting(on?)
+      :database_away -> Process.send_after(self(), :refresh, BackgroundSweep.again_ms())
+    end
   end
 
   @impl true
@@ -95,10 +105,28 @@ defmodule Platform.Sharing.UsageBatcher do
     {:noreply, state}
   end
 
+  def handle_info(:refresh, state) do
+    refresh()
+    {:noreply, state}
+  end
+
   @impl true
   def terminate(_reason, _state), do: UsageEvents.detach()
 
+  # A switch that couldn't be read is not a switch that is off: the counts, the
+  # counting and the window stay for the next flush.
   defp do_flush(state, opts) do
+    case BackgroundSweep.turn(__MODULE__, fn -> flush_window(state, opts) end) do
+      {:ok, flushed} -> flushed
+      :database_away -> {{:error, :database_away}, state}
+    end
+  rescue
+    error ->
+      Logger.warning("[Sharing.UsageBatcher] flush failed: #{inspect(error.__struct__)}")
+      {{:error, :exception}, state}
+  end
+
+  defp flush_window(state, opts) do
     on? = switch_on?()
     UsageEvents.set_counting(on?)
     started = state.window_start
@@ -111,10 +139,6 @@ defmodule Platform.Sharing.UsageBatcher do
     else
       {:off, %{state | window_start: ended}}
     end
-  rescue
-    error ->
-      Logger.warning("[Sharing.UsageBatcher] flush failed: #{inspect(error.__struct__)}")
-      {{:error, :exception}, state}
   end
 
   defp send_body(%{"counts" => counts} = body, state, ended)
@@ -176,12 +200,17 @@ defmodule Platform.Sharing.UsageBatcher do
   defp switch_on? do
     Sharing.enabled?(:usage_counts)
   rescue
-    _ -> false
+    error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+      false
   end
 
   defp install_id, do: to_string(Sharing.get().sharing_install_id)
 
   defp now, do: DateTime.utc_now() |> DateTime.truncate(:second)
+
+  defp schedule_first(:manual), do: :ok
+  defp schedule_first(ms), do: schedule(BackgroundSweep.first_delay(ms))
 
   defp schedule(:manual), do: :ok
   defp schedule(ms), do: Process.send_after(self(), :flush, ms)

@@ -39,14 +39,17 @@ defmodule Platform.Rollup.Curation do
   Nothing from a request or response body, and no token, is logged.
   """
 
-  use GenServer
+  # A normal end is "not this install's role" (`Supervision.confirm/4`): not started
+  # again, and not counted as a restart.
+  use GenServer, restart: :transient
 
   import Ecto.Query
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Repo
-  alias Platform.Rollup.{CurationState, Entries, Entry, EntrySection, FeedItem, Link}
+  alias Platform.Rollup.{CurationState, Entries, Entry, EntrySection, FeedItem, Link, Supervision}
 
   @state_name "curation"
   @default_curate_ms 5 * 60 * 1000
@@ -75,13 +78,7 @@ defmodule Platform.Rollup.Curation do
   # ── Client API ────────────────────────────────────────────────────────
 
   @doc "Starts the worker, or `:ignore` unless this install is rollup headquarters."
-  def start_link(opts \\ []) do
-    if safe_role() == :parent do
-      GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
-    else
-      :ignore
-    end
-  end
+  def start_link(opts \\ []), do: Supervision.start_link(__MODULE__, :parent, opts)
 
   @doc """
   Run one curation pass now, in the caller's process. The operator and
@@ -89,7 +86,7 @@ defmodule Platform.Rollup.Curation do
   """
   @spec curate_now(keyword()) :: result()
   def curate_now(opts \\ []) do
-    case Link.state() do
+    case Link.state!() do
       {:parent, answer} ->
         base_url = get_in(answer, ["curator", "base_url"])
         token = Link.curator_token()
@@ -148,24 +145,32 @@ defmodule Platform.Rollup.Curation do
         Application.get_env(:platform, :rollup_curate_ms, @default_curate_ms)
 
     schedule(Keyword.get(opts, :first_curate_ms, 5_000))
-    {:ok, %{interval: interval}}
+    {:ok, %{interval: interval, role: Keyword.get(opts, :role, :parent)}}
   end
 
   @impl GenServer
-  def handle_info(:curate, state) do
-    delay =
-      case safe_curate() do
-        {:ok, %{more: true}} -> 1_000
-        {:ok, _} -> state.interval
-        {:paused, _} -> backoff_ms(status().failures)
-        _ -> state.interval
-      end
+  def handle_info(:curate, %{role: :unread} = state),
+    do: Supervision.confirm(__MODULE__, :parent, :curate, state)
 
-    schedule(delay)
+  def handle_info(:curate, state) do
+    case BackgroundSweep.turn(__MODULE__, fn -> curate_and_wait(state.interval) end) do
+      {:ok, delay} -> schedule(delay)
+      :database_away -> schedule(state.interval)
+    end
+
     {:noreply, state}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  defp curate_and_wait(interval) do
+    case safe_curate() do
+      {:ok, %{more: true}} -> 1_000
+      {:ok, _} -> interval
+      {:paused, _} -> backoff_ms(status().failures)
+      _ -> interval
+    end
+  end
 
   @doc "The delay before the next attempt after `failures` failures in a row."
   @spec backoff_ms(non_neg_integer()) :: pos_integer()
@@ -476,17 +481,12 @@ defmodule Platform.Rollup.Curation do
     curate_now()
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
       Logger.warning("[rollup] curation_failed #{inspect(error.__struct__)}")
       :error
   end
 
   defp schedule(ms), do: Process.send_after(self(), :curate, ms)
-
-  defp safe_role do
-    Link.role()
-  rescue
-    _ -> :none
-  end
 
   defp now(opts), do: Keyword.get(opts, :now) || DateTime.utc_now()
 
