@@ -606,7 +606,8 @@ Stage 4 implements step 2 in `.github/workflows/ci.yml`:
 - `latest`, `<sha>` and `<short_sha>` are the with-Play image, as are `play`, `play-<sha>`
   and `play-<short_sha>`;
 - `core`, `core-<sha>` and `core-<short_sha>` are the without-Play image, pushed first so
-  that `latest` is the last tag to move.
+  that `latest` is the last tag to move. (Since task 01a2accc no moving tag moves before
+  every image exists: `release-tags` in `ci.yml` moves them all, `latest` last.)
 
 So **the merge changes no install's product surface, and no quadlet has to change before
 it.** Install A keeps Play because the flag is set. Install B and Install C keep it off, because

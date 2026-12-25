@@ -727,6 +727,12 @@ if config_env() != :test do
     disposition_mode: System.get_env("FEEDBACK_INTAKE_DISPOSITION", "comment")
 end
 
+# ── Privacy policy link (task 01a2ab82) ───────────────────────────────────────
+#
+# PRIVACY_POLICY_URL is the page the "Privacy policy" row in Settings opens.
+# Unset, or not an http(s) address: `Platform.PrivacyPolicy.default_url/0`.
+config :platform, :privacy_policy_url, System.get_env("PRIVACY_POLICY_URL")
+
 # ── Sharing with Burrow (task 01a1b678 stage 1) ───────────────────────────────
 # USAGE_COUNTS, FRICTION_REPORTS and HELP_CHANNEL_REPORTS seed the owner's
 # switches in the `install_sharing` row ONCE, on its first read; the

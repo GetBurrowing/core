@@ -462,8 +462,25 @@ struct EntityCatalog {
     var env: IntentEnvironment = .current
 
     /// `/chat/<segment>` -> space uuid, per host, from the last spaces
-    /// fetch: lets the web view's current page name its entity.
-    static var spaceIDsBySegment: [String: [String: String]] = [:]
+    /// fetch: lets the web view's current page name its entity. Several
+    /// fetches run side by side after a sign-in, so the table is reached only
+    /// through the three functions below, behind its lock (task 01a2ab9c:
+    /// two unprotected writes at once crashed the app).
+    private static let spaceIDsLock = NSLock()
+    private static var spaceIDsBySegment: [String: [String: String]] = [:]
+
+    private static func setSpaceIDs(_ spaces: [BurrowSpace], host: String) {
+        let ids = Dictionary(spaces.map { ($0.linkSegment, $0.id) }, uniquingKeysWith: { first, _ in first })
+        spaceIDsLock.withLock { spaceIDsBySegment[host] = ids }
+    }
+
+    static func spaceIDs(host: String) -> [String: String] {
+        spaceIDsLock.withLock { spaceIDsBySegment[host] ?? [:] }
+    }
+
+    static func clearSpaceIDs(host: String) {
+        spaceIDsLock.withLock { spaceIDsBySegment[host] = nil }
+    }
 
     /// Resolves `<host>|<uuid>` ids: each known host is loaded once with
     /// its own bearer; unknown hosts and unmatched ids are dropped.
@@ -487,7 +504,7 @@ struct EntityCatalog {
     func spaces(hosts: [String]) async -> [SpaceEntity] {
         await load("spaces", hosts: hosts) { host in
             let spaces = try await env.client.spaces(host: host)
-            Self.spaceIDsBySegment[host] = Dictionary(spaces.map { ($0.linkSegment, $0.id) }, uniquingKeysWith: { first, _ in first })
+            Self.setSpaceIDs(spaces, host: host)
             let entities = spaces.map { SpaceEntity($0, host: host, env: env) }
             IntentHooks.didFetchEntities?("spaces", host, entities.map { "\($0.id)\t\($0.name)" })
             if #available(iOS 18, *) { SpotlightIndexer.index(entities, host: host) }
@@ -537,7 +554,7 @@ struct EntityCatalog {
     func spaceRows(hosts: [String]) async -> [(host: String, space: BurrowSpace)] {
         await load("spaces", hosts: hosts) { host in
             let spaces = try await env.client.spaces(host: host)
-            Self.spaceIDsBySegment[host] = Dictionary(spaces.map { ($0.linkSegment, $0.id) }, uniquingKeysWith: { first, _ in first })
+            Self.setSpaceIDs(spaces, host: host)
             IntentHooks.didFetchEntities?("spaces", host, spaces.map { "\(EntityRef(host: host, uuid: $0.id).id)\t\($0.name)" })
             PersonalIndex.index(spaces: spaces, host: host, env: env)
             return spaces.map { (host: host, space: $0) }
