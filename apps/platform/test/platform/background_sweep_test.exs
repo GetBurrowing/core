@@ -45,8 +45,9 @@ defmodule Platform.BackgroundSweepTest do
                    end)
         end)
 
-      assert log =~ "[#{inspect(__MODULE__)}] database away, turn skipped " <>
-                      "exception=DBConnection.ConnectionError"
+      assert log =~
+               "[#{inspect(__MODULE__)}] database away, turn skipped " <>
+                 "exception=DBConnection.ConnectionError"
 
       refute log =~ "secret"
     end

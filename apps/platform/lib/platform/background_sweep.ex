@@ -51,7 +51,8 @@ defmodule Platform.BackgroundSweep do
   is `:rand.uniform/1`, a number in `1..n`.
   """
   @spec first_delay(pos_integer(), (pos_integer() -> pos_integer())) :: pos_integer()
-  def first_delay(interval, draw \\ &:rand.uniform/1) when is_integer(interval) and interval > 0 do
+  def first_delay(interval, draw \\ &:rand.uniform/1)
+      when is_integer(interval) and interval > 0 do
     half = div(interval, 2)
     interval - half + draw.(half + 1) - 1
   end

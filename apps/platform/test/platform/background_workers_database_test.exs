@@ -93,8 +93,16 @@ defmodule Platform.BackgroundWorkersDatabaseTest do
   # As measured: they turn together, and more than 3 restarts within 5 s end a
   # supervisor with the default limits, which the application's has.
   test "all of them turning while the database is away leave their supervisor alone" do
-    children = for {w, arg, _, _} <- @workers, do: %{id: w, start: {GenServer, :start_link, [w, arg]}}
-    supervisor = start_supervised!(%{id: :parent, type: :supervisor, start: {Supervisor, :start_link, [children, [strategy: :one_for_one]]}})
+    children =
+      for {w, arg, _, _} <- @workers, do: %{id: w, start: {GenServer, :start_link, [w, arg]}}
+
+    supervisor =
+      start_supervised!(%{
+        id: :parent,
+        type: :supervisor,
+        start: {Supervisor, :start_link, [children, [strategy: :one_for_one]]}
+      })
+
     before = Supervisor.which_children(supervisor)
 
     for {worker, _, message, _} <- @workers do
