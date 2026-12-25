@@ -110,10 +110,19 @@ defmodule PlatformWeb.AgentLlmRelayController do
   and "overloaded" count as failed calls (below).
 
   Memory: such a call is held here about three times over, and an install can have
-  4 GB for everything. So a body above `@large` waits for the one that is on its
-  way, half a minute or so, before its first byte is read (`one_large/5`). Then the
-  answer is that the service is overloaded, which both engines try again by
-  themselves. A body whose length nobody said may not grow beyond `@large`.
+  4 GB for everything. So while one body above `@large` is on its way, the answer to
+  the next is that the service is overloaded, before it is kept anywhere
+  (`one_large/4`). Both engines try that again by themselves, after `@come_back`
+  seconds, and after two minutes at most the turn fails and the person reads so. Core
+  does not wait itself, because that would come on top of every try.
+
+  Claude Code 2.1.354 ends it after its 11 tries. Codex 0.162.0 makes 30, or 15 to
+  shorten its history, so core ends it: from `@give_up_ms` on the answer is a 429,
+  which Codex does not try again. Never `context_length_exceeded` here: Codex would
+  shorten a history that nothing is wrong with. Tried with four agents that need the
+  place for 20 s each: with 4 s between tries one gave up, with 8 s all got through.
+
+  A body whose length nobody said may not grow beyond `@large`.
 
   ## Failed calls on the Claude route (task 01a29c1b)
 
@@ -211,6 +220,9 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # Above the gateway's own limit, see "A conversation that is too large".
   @max_body 60 * 1024 * 1024
   @large 25 * 1024 * 1024
+  # Seconds, see the moduledoc.
+  @come_back %{anthropic: 10, openai: 8}
+  @give_up_ms 110_000
   @max_tap 1024 * 1024
   @timeout_ms 600_000
   @anthropic_version "2023-06-01"
@@ -251,6 +263,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # The spaces its messages were written in.
   @spaces :agent_llm_relay_spaces
 
+  plug(:sendable_status)
   plug(:verify_key)
 
   @doc "The refusal table: gateway code -> {status, error type, chat cause}."
@@ -297,6 +310,27 @@ defmodule PlatformWeb.AgentLlmRelayController do
     end
   end
 
+  # Every answer of this controller goes through here just before it is sent. A provider can
+  # answer a number that the web server doesn't know (522 and the like, from the machines in
+  # front of it), and sending that raises. 529 has a name, see config.exs. An unknown 4xx
+  # stays a refusal, a 400: a 502 would be tried again and refused each time. 499 only says
+  # that a connection was cut off. burrow-cloud's gateway does the same.
+  defp sendable_status(conn, _opts) do
+    register_before_send(conn, fn conn ->
+      cond do
+        sendable?(conn.status) -> conn
+        conn.status in 400..498 -> %{conn | status: 400}
+        true -> %{conn | status: 502}
+      end
+    end)
+  end
+
+  defp sendable?(status) do
+    is_binary(Plug.Conn.Status.reason_phrase(status))
+  rescue
+    ArgumentError -> false
+  end
+
   # ── Relay ─────────────────────────────────────────────────────────────
 
   defp relay(conn, path, kind) do
@@ -308,37 +342,70 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   defp relay_for(conn, agent, path, kind) do
     with :ok <- not_paused(agent),
-         :ok <- available(),
-         {:ok, call} <- admit(agent) do
-      one_large(conn, agent, call, kind, fn -> relay_admitted(conn, agent, call, path, kind) end)
+         :ok <- available() do
+      one_large(conn, agent, kind, &relay_admitted(conn, agent, &1, path, kind))
     else
-      {:waiting, code} -> refuse_waiting(conn, agent, code, :anthropic)
       {:refuse, code} -> refuse(conn, agent, code)
     end
   end
 
-  # One large body at a time, see the moduledoc. The lock goes with its process.
-  defp one_large(conn, agent, call, kind, fun) do
+  # One large body at a time, see the moduledoc. The lock goes with its process. The
+  # guard only hears of a call that has its place: a try that core itself turned away is
+  # nothing the agent did.
+  defp one_large(conn, agent, kind, send_on) do
+    dialect = if kind == :responses, do: :openai, else: :anthropic
+
     if (content_length(conn) || 0) <= @large do
-      fun.()
+      admitted(conn, agent, dialect, send_on)
     else
-      tries = Application.get_env(:platform, :agent_llm_relay_large_tries, 12)
+      own = {{__MODULE__, :large}, self()}
 
-      case :global.trans({{__MODULE__, :large}, self()}, fun, [node()], tries) do
+      with_place = fn ->
+        AgentGuard.forget_turned_away(agent.id, thread(conn))
+        admitted(conn, agent, dialect, send_on)
+      end
+
+      case :global.trans(own, with_place, [node()], 0) do
         :aborted ->
-          AgentGuard.failed(call)
-          Logger.warning("[agent_llm_relay] another large request is on its way")
-
           conn
           |> drop_body([], @max_body)
           |> own_failure(agent, kind, :retry)
-          |> overloaded(if(kind == :responses, do: :openai, else: :anthropic))
+          |> no_place(agent, dialect)
 
         conn ->
           # The web server keeps this process for the connection's next request.
           :erlang.garbage_collect()
           conn
       end
+    end
+  end
+
+  defp no_place(conn, agent, dialect) do
+    waited = AgentGuard.turned_away(agent.id, thread(conn))
+
+    Logger.warning(
+      "[agent_llm_relay] no place for a large request agent=#{agent.id} for_ms=#{waited}"
+    )
+
+    if dialect == :openai and waited >= @give_up_ms do
+      # The next message has its own two minutes.
+      AgentGuard.forget_turned_away(agent.id, thread(conn))
+      message = "The model service is overloaded. Try again later."
+      openai_error(conn, 429, "server_error", "overloaded", message)
+    else
+      overloaded(conn, dialect)
+    end
+  end
+
+  # Codex has a conversation for each chat, and says which. The hash: an agent can put
+  # anything there.
+  defp thread(conn), do: :erlang.phash2(header(conn, "thread-id"))
+
+  defp admitted(conn, agent, dialect, send_on) do
+    case admit(agent) do
+      {:ok, call} -> send_on.(call)
+      {:waiting, code} -> refuse_waiting(conn, agent, code, dialect)
+      {:refuse, code} -> refuse(conn, agent, code, dialect)
     end
   end
 
@@ -393,7 +460,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   end
 
   defp overloaded(conn, dialect) do
-    conn = put_resp_header(conn, "retry-after", "10")
+    conn = put_resp_header(conn, "retry-after", "#{@come_back[dialect]}")
     message = "The model service is overloaded. Try again."
 
     if dialect == :anthropic,
@@ -453,13 +520,9 @@ defmodule PlatformWeb.AgentLlmRelayController do
   defp responses_for(conn, agent) do
     with :ok <- codex(agent),
          :ok <- not_paused(agent),
-         :ok <- available(),
-         {:ok, call} <- admit(agent) do
-      one_large(conn, agent, call, :responses, fn -> responses_admitted(conn, agent, call) end)
+         :ok <- available() do
+      one_large(conn, agent, :responses, &responses_admitted(conn, agent, &1))
     else
-      {:waiting, code} ->
-        refuse_waiting(conn, agent, code, :openai)
-
       {:refuse, code} ->
         refuse(conn, agent, code, :openai)
 

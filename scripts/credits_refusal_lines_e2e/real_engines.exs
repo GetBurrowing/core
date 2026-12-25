@@ -626,9 +626,8 @@ defmodule Rig.Real do
 
     with_agent(name, engine, "the one place for large requests is taken", fn agent ->
       Rig.Cloud.script(agent.id, [:real_answer])
-      Application.put_env(:platform, :agent_llm_relay_large_tries, 0)
       lock = {{PlatformWeb.AgentLlmRelayController, :large}, :rig}
-      refused = fn since -> Enum.count(Rig.Relay.rows(agent.id), &(&1.at >= since and &1.status in [503, 529])) end
+      refused = fn since -> Enum.count(Rig.Relay.rows(agent.id), &(&1.at >= since and &1.status in [429, 503, 529])) end
       read = fn space, message -> for({id, line} <- told(space), id == message.id, do: line) ++ mine(space, agent, message) end
 
       for {what, tries} <- [{"every try is refused", nil}, {"refused twice, then let in", 2}] do
