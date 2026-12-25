@@ -356,16 +356,7 @@ defmodule Platform.BackgroundWorkersDatabaseTest do
   end
 
   test "a calendar that was due in the outage is tried in the next turn" do
-    n = System.unique_integer([:positive])
-
-    user =
-      Repo.insert!(
-        Platform.Accounts.User.changeset(%Platform.Accounts.User{}, %{
-          email: "away-#{n}@example.com",
-          name: "Away",
-          oidc_sub: "oidc-away-#{n}"
-        })
-      )
+    user = user!()
 
     # An address that is refused before anything is sent.
     row =
@@ -443,6 +434,65 @@ defmodule Platform.BackgroundWorkersDatabaseTest do
     assert_received {:event, %{key: ^key}}
     turn!(pid, :tick)
     refute_received {:event, _}
+  end
+
+  # Mutant: the control's half-life for a person whose own couldn't be read -> red.
+  test "a person whose retention couldn't be read keeps every signal, the others' go" do
+    [one, two] = [user!(), user!()]
+    ago = DateTime.add(DateTime.utc_now(), -200, :day)
+
+    {:ok, experiment} =
+      Platform.Experiments.create_experiment(%{
+        slug: "away-half-life",
+        name: "Away",
+        surface_key: "habits.learned_defaults",
+        surface_target: "chat.message_attention"
+      })
+
+    {:ok, _} =
+      Platform.Experiments.add_variant(experiment, %{
+        slug: "year",
+        payload: %{"half_life_days" => 365},
+        weight: 1
+      })
+
+    {:ok, _} = Platform.Experiments.Assignments.assign_once(experiment, {"user", one.id})
+
+    pid = start!(Platform.Habits.Pruner, [])
+
+    # The arm is read for those who are in one.
+    for code <- ["57P01", "42P01"] do
+      for user <- [one, two] do
+        {:ok, _} =
+          Platform.Habits.record(%{
+            actor_user_id: user.id,
+            space_id: nil,
+            action: "chat.message_attention",
+            target_type: "agent",
+            target_id: Ecto.UUID.generate(),
+            outcome: "chosen",
+            rung: "rank"
+          })
+      end
+
+      Repo.update_all(Platform.Habits.Signal, set: [inserted_at: ago])
+      kept = signals_of(one)
+      unreadable!("experiment_variants", code)
+      turn = turn!(pid, :tick)
+      readable!("experiment_variants")
+
+      assert turn.down == nil
+      assert Enum.any?(turn.lines, fn {_, line} -> line =~ "unreadable for 1 user(s)" end)
+      assert signals_of(one) == kept
+      assert signals_of(two) == 0
+      turn!(pid, :tick)
+      assert signals_of(one) == kept
+    end
+  end
+
+  defp signals_of(user) do
+    import Ecto.Query
+    Repo.aggregate(from(s in Platform.Habits.Signal, where: s.actor_user_id == ^user.id), :count)
   end
 
   test "a sharing switch that couldn't be read is not a switch that is off" do
@@ -585,17 +635,21 @@ defmodule Platform.BackgroundWorkersDatabaseTest do
     {pid, duty, ~U[2026-03-02 07:30:00.000000Z]}
   end
 
-  defp account! do
+  defp user! do
     n = System.unique_integer([:positive])
 
-    user =
-      Repo.insert!(
-        Platform.Accounts.User.changeset(%Platform.Accounts.User{}, %{
-          email: "away-#{n}@example.com",
-          name: "Away",
-          oidc_sub: "oidc-away-#{n}"
-        })
-      )
+    Repo.insert!(
+      Platform.Accounts.User.changeset(%Platform.Accounts.User{}, %{
+        email: "away-#{n}@example.com",
+        name: "Away",
+        oidc_sub: "oidc-away-#{n}"
+      })
+    )
+  end
+
+  defp account! do
+    n = System.unique_integer([:positive])
+    user = user!()
 
     org_id = Platform.Tenancy.get_org_by_slug!("initech").id
 

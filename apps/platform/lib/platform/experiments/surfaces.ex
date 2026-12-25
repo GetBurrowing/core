@@ -138,26 +138,35 @@ defmodule Platform.Experiments.Surfaces do
   """
   @spec resolve(String.t(), String.t(), Subject.t(), keyword()) :: resolution()
   def resolve(surface_key, target, %Subject{} = subject, opts \\ []) do
+    case read(surface_key, target, subject, opts) do
+      {:ok, resolution} -> resolution
+      {:error, reason} -> fall_through(surface_key, target, reason, opts)
+    end
+  end
+
+  @doc """
+  As `resolve/4`, but says so when what the subject gets couldn't be read:
+  `{:error, reason}` instead of falling through to the default. For a caller
+  that can't undo what it does with a wrong answer, such as deleting.
+  """
+  @spec read(String.t(), String.t(), Subject.t(), keyword()) ::
+          {:ok, resolution()} | {:error, term()}
+  def read(surface_key, target, %Subject{} = subject, opts \\ []) do
     case get(surface_key) do
       nil ->
-        :none
+        {:ok, :none}
 
       surface ->
         case resolve_assignment(surface_key, target, subject, opts) do
-          {:ok, experiment, variant_slug} ->
-            variant_resolution(surface, experiment, variant_slug, surface_key, target, opts)
-
-          :no_experiment ->
-            default_resolution(surface_key, target, opts)
-
-          {:error, reason} ->
-            fall_through(surface_key, target, reason, opts)
+          {:ok, experiment, variant_slug} -> read_variant(surface, experiment, variant_slug)
+          :no_experiment -> {:ok, default_resolution(surface_key, target, opts)}
+          {:error, reason} -> {:error, reason}
         end
     end
   rescue
-    error -> fall_through(surface_key, target, error, opts)
+    error -> {:error, error}
   catch
-    kind, reason -> fall_through(surface_key, target, {kind, reason}, opts)
+    kind, reason -> {:error, {kind, reason}}
   end
 
   @doc """
@@ -304,14 +313,14 @@ defmodule Platform.Experiments.Surfaces do
     not is_nil(e.org_id) or not is_nil(e.project_id) or (e.assignment_policy || %{}) != %{}
   end
 
-  defp variant_resolution(surface, experiment, variant_slug, surface_key, target, opts) do
+  defp read_variant(surface, experiment, variant_slug) do
     case Repo.one(
            from(v in Variant,
              where: v.experiment_id == ^experiment.id and v.slug == ^variant_slug
            )
          ) do
       nil ->
-        fall_through(surface_key, target, {:variant_missing, variant_slug}, opts)
+        {:error, {:variant_missing, variant_slug}}
 
       %Variant{} = variant ->
         raw =
@@ -321,10 +330,10 @@ defmodule Platform.Experiments.Surfaces do
 
         case surface.validate_payload(raw || %{}) do
           {:ok, payload} ->
-            {:variant, experiment, variant_slug, payload}
+            {:ok, {:variant, experiment, variant_slug, payload}}
 
           {:error, reasons} ->
-            fall_through(surface_key, target, {:invalid_payload, variant_slug, reasons}, opts)
+            {:error, {:invalid_payload, variant_slug, reasons}}
         end
     end
   end
