@@ -358,7 +358,8 @@ defmodule Rig.Real do
     wrong = &(finish.(&1) <> "Something went wrong before #{&1} could finish.")
     broke = &(finish.(&1) <> "#{&1} can't reply: this install has no agent credits left. Ask an admin.")
 
-    with_agent("Ada", engine, "one agent for all", fn agent ->
+    # The passes of one run share a database, so each has a name of its own.
+    with_agent(if(engine == :codex, do: "Gil", else: "Fay"), engine, "one agent for all", fn agent ->
       # What a person has read under a message: the lines, and the agent's posts.
       run = fn title, text, refuse?, mode ->
         say()
@@ -423,7 +424,6 @@ defmodule Rig.Real do
       check("Pat has the answer", mine(space_p, agent, first) == ["On it."], mine(space_p, agent, first))
       check("one line, under Robin's message", theirs == [second.id], theirs)
       still_answers(agent, pat, "4")
-      if engine == :claude, do: pane(agent)
     end)
   end
 
@@ -451,7 +451,7 @@ defmodule Rig.Real do
 
     kinds = kinds ++ if(engine == :codex, do: [{"the gateway's context_length_exceeded", :context_length}], else: [])
 
-    with_agent("Ada", engine, "one agent for all", fn agent ->
+    with_agent(if(engine == :codex, do: "Ida", else: "Hal"), engine, "one agent for all", fn agent ->
       for {what, mode} <- kinds do
         say()
         say("- #{what}")
