@@ -242,7 +242,7 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
       end
 
       # A real client says how long its body is, a test's doesn't.
-      conn = fn megabytes ->
+      with_length = fn megabytes ->
         put_req_header(build_conn(), "content-length", "#{megabytes * 1024 * 1024 + 500}")
       end
 
@@ -264,11 +264,11 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
         end
       )
 
-      conn = post_responses(conn.(33), key, thread.(33))
+      conn = post_responses(with_length.(33), key, thread.(33))
       assert {conn.status, conn.resp_body} == {200, told}
       assert_received {:sent, bytes} when bytes > 33 * 1024 * 1024
 
-      conn = post_responses(conn.(61), key, thread.(61))
+      conn = post_responses(with_length.(61), key, thread.(61))
       assert conn.status == 200
       assert ["text/event-stream" <> _] = get_resp_header(conn, "content-type")
 

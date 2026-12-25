@@ -325,7 +325,8 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
   } do
     Application.put_env(:platform, :agent_llm_relay_large_tries, 0)
     on_exit(fn -> Application.delete_env(:platform, :agent_llm_relay_large_tries) end)
-    lock = {{@relay, :large}, self()}
+    # Not `self()`: that is the caller here, who may take its own lock again.
+    lock = {{@relay, :large}, :another_call}
     gateway_works()
 
     for route <- routes(owner) do
