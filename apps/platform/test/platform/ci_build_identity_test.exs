@@ -98,6 +98,34 @@ defmodule Platform.CiBuildIdentityTest do
     |> Enum.join("\n")
   end
 
+  # Task 01a2ae17. `github.event.pull_request` is empty outside a pull request,
+  # so a push falls back to its own run id: no run on main can be cancelled.
+  describe "a newer push" do
+    test "cancels the older run of its pull request only, never one on main" do
+      code = @ci_workflow |> File.read!() |> code_only()
+
+      blocks = Regex.scan(~r/^( *)concurrency:\n((?:\1  .*\n)+)/m, code)
+
+      assert [["", workflow] | in_jobs] =
+               Enum.map(blocks, fn [_, indent, body] -> [indent, body] end),
+             "ci.yml has no `concurrency` block for the whole workflow."
+
+      assert workflow ==
+               "  group: ci-${{ github.event.pull_request.number || github.run_id }}\n" <>
+                 "  cancel-in-progress: true\n"
+
+      # Every occurrence is one of the blocks read here, and no job's group can
+      # be the workflow's: that would make a run wait for itself, or cancel it.
+      assert length(blocks) == length(Regex.scan(~r/concurrency:/, code))
+
+      for [_indent, body] <- in_jobs do
+        assert [_, group] = Regex.run(~r/^\s+group: (.+)$/m, body)
+        refute group =~ ~r/^["']?(ci-|\$)/, "a job's group `#{group}` can meet the workflow's."
+        assert body =~ "cancel-in-progress: false"
+      end
+    end
+  end
+
   describe "the build-and-push job" do
     test "is push-only, so github.sha is the commit being built", %{job: job} do
       assert code_only(job) =~ ~r/^    if: github\.event_name == 'push'\s*$/m,
