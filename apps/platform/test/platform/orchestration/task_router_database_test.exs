@@ -373,6 +373,136 @@ defmodule Platform.Orchestration.TaskRouterDatabaseTest do
     end
   end
 
+  describe "a stage somebody works on" do
+    setup context do
+      stage = running!(context.stage)
+      task = update!(context.task, status: "in_progress")
+      Phoenix.PubSub.subscribe(Platform.PubSub, "runtime:#{context.assignee.id}")
+      context = %{context | stage: stage, task: task}
+      Map.put(context, :pid, router!(context))
+    end
+
+    defp event!(context, type, payload) do
+      {:ok, _} =
+        Platform.Orchestration.record_runtime_event(%{
+          "task_id" => context.task.id,
+          "phase" => "execution",
+          "runtime_id" => context.assignee.id,
+          "event_type" => type,
+          "payload" => Map.put_new(payload, "stage_id", context.stage.id)
+        })
+    end
+
+    # Every other query works, so sending goes on after this one. The reads of the
+    # stored acknowledgement in a dispatch: how often nobody answered, and whether
+    # somebody works on it.
+    # Mutant: a lost read of the acknowledgement is none -> red.
+    for {query, n} <- [{"count of unanswered sendings", 1}, {"acknowledgement", 2}] do
+      test "isn't sent again when only its #{query} couldn't be read", context do
+        event!(context, "execution.acked", %{})
+        assert dispatches() == 1
+        lose_read!(unquote(n))
+        turn = turn!(context.pid, :dispatch_now)
+        assert reads!() == unquote(n)
+
+        assert turn.down == nil
+        assert turn.state.held == [:dispatch_now]
+        assert dispatches() == 0
+        turn!(context.pid, :handle_held)
+        assert dispatches() == 0
+      end
+    end
+
+    # The `n`th query that comes across the acknowledgement fails.
+    defp lose_read!(n) do
+      Repo.query!("CREATE SEQUENCE ack_reads")
+
+      Repo.query!("""
+      CREATE FUNCTION ack_read(type text) RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN
+        IF type = 'execution.acked' AND nextval('ack_reads') = #{n} THEN
+          RAISE EXCEPTION 'away' USING ERRCODE = '57P01';
+        END IF;
+        RETURN true;
+      END $$
+      """)
+
+      Repo.query!("ALTER TABLE runtime_events RENAME TO runtime_events_real")
+
+      Repo.query!(
+        "CREATE VIEW runtime_events AS SELECT * FROM runtime_events_real WHERE ack_read(event_type)"
+      )
+    end
+
+    defp reads! do
+      %{rows: [[reads]]} = Repo.query!("SELECT last_value FROM ack_reads")
+      Repo.query!("DROP VIEW runtime_events")
+      Repo.query!("ALTER TABLE runtime_events_real RENAME TO runtime_events")
+      reads
+    end
+
+    # Mutant: the silence isn't read back -> red.
+    test "keeps its alarm silenced over a restart, that stage's and no longer", context do
+      now = DateTime.utc_now()
+      silence = &event!(context, "execution.alarm_silenced", &1)
+      in_an_hour = DateTime.add(now, 3_600)
+
+      silence.(%{"silenced_until" => DateTime.to_iso8601(in_an_hour)})
+
+      silence.(%{
+        "silenced_until" => DateTime.to_iso8601(DateTime.add(now, 7_200)),
+        "stage_id" => Ecto.UUID.generate()
+      })
+
+      GenServer.stop(context.pid)
+      pid = router!(context)
+      assert LeaseManager.get(context.task.id).silenced_until == in_an_hour
+
+      # The newest one counts, and it is over.
+      silence.(%{"silenced_until" => DateTime.to_iso8601(DateTime.add(now, -60))})
+      GenServer.stop(pid)
+      router!(context)
+      assert LeaseManager.get(context.task.id).silenced_until == nil
+    end
+
+    # Mutant: only a router that lost a turn renews its alarms -> red.
+    test "has a new time for its alarm after an outage its router didn't notice", context do
+      Application.put_env(:platform, :note_database_away, true)
+
+      on_exit(fn ->
+        Application.put_env(:platform, :note_database_away, false)
+        Application.delete_env(:platform, :database_away_at)
+      end)
+
+      away = fn -> raise DBConnection.ConnectionError, "away" end
+
+      for {check, at, window_s} <- [
+            {:check_no_ack, :no_ack_at, 300},
+            {:check_safety_net, :safety_net_at, 90 * 60}
+          ] do
+        Application.delete_env(:platform, :database_away_at)
+        lease!(context, window_s + 1)
+        assert Platform.BackgroundSweep.turn(:another_worker, away) == :database_away
+
+        turn = turn!(context.pid, check)
+        assert [{^check, ms}] = turn.timers
+        assert ms in ((window_s - 10) * 1_000)..(window_s * 1_000)
+
+        # Once: a database that stumbles again doesn't hold it back.
+        lease = LeaseManager.get(context.task.id)
+        overdue = Map.put(lease, at, DateTime.add(DateTime.utc_now(), -1))
+        :ets.insert(:orchestration_lease_manager, {context.task.id, overdue})
+        assert Platform.BackgroundSweep.turn(:another_worker, away) == :database_away
+        assert turn!(context.pid, check).timers == []
+
+        # An outage before the stage was sent is none of its business.
+        earlier = DateTime.add(DateTime.utc_now(), -window_s - 60)
+        Application.put_env(:platform, :database_away_at, earlier)
+        lease!(context, window_s + 1)
+        assert turn!(context.pid, check).timers == []
+      end
+    end
+  end
+
   # It is marked first and goes off once, so nobody would ever be told.
   # Mutant: it stays marked -> red.
   test "an alarm that lost the database before it was written down goes off later", context do

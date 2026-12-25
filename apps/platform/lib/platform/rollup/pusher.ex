@@ -25,7 +25,7 @@ defmodule Platform.Rollup.Pusher do
   require Logger
 
   alias Platform.BackgroundSweep
-  alias Platform.Rollup.{Feed, Ledger, Link}
+  alias Platform.Rollup.{Feed, Ledger, Link, Supervision}
 
   @default_push_ms 15 * 60 * 1000
   @timeout_ms 10_000
@@ -42,13 +42,7 @@ defmodule Platform.Rollup.Pusher do
   # ── Client API ────────────────────────────────────────────────────────
 
   @doc "Starts the pusher, or `:ignore` unless this install is a rollup location."
-  def start_link(opts \\ []) do
-    if safe_role() == :child do
-      GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
-    else
-      :ignore
-    end
-  end
+  def start_link(opts \\ []), do: Supervision.start_link(__MODULE__, :child, opts)
 
   @doc """
   Push once, now, in the caller's process. Returns the outcome recorded in
@@ -82,10 +76,13 @@ defmodule Platform.Rollup.Pusher do
         Application.get_env(:platform, :rollup_push_ms, @default_push_ms)
 
     schedule(Keyword.get(opts, :first_push_ms, 1_000))
-    {:ok, %{interval: interval}}
+    {:ok, %{interval: interval, role: Keyword.get(opts, :role, :child)}}
   end
 
   @impl GenServer
+  def handle_info(:push, %{role: :unread} = state),
+    do: Supervision.confirm(__MODULE__, :child, :push, state)
+
   def handle_info(:push, state) do
     BackgroundSweep.turn(__MODULE__, fn ->
       _ = safe_push()
@@ -182,12 +179,6 @@ defmodule Platform.Rollup.Pusher do
   end
 
   defp schedule(ms), do: Process.send_after(self(), :push, ms)
-
-  defp safe_role do
-    Link.role()
-  rescue
-    _ -> :none
-  end
 
   defp log(outcome), do: Logger.warning("[rollup] push #{outcome}")
 end

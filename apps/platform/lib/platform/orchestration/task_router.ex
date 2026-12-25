@@ -1002,6 +1002,8 @@ defmodule Platform.Orchestration.TaskRouter do
   # `fire_or_reschedule_no_ack/3`, which re-checks `lease.no_ack_at` exactly as
   # `:check_safety_net` re-checks `safety_net_at`.
   defp handle_message(:check_no_ack, %State{task_id: task_id} = state) do
+    LeaseManager.renew_after_outage(task_id, BackgroundSweep.away_at())
+
     case LeaseManager.get(task_id) do
       nil ->
         # Lease was cleared (stage transition, human gate, termination) —
@@ -1166,6 +1168,8 @@ defmodule Platform.Orchestration.TaskRouter do
   # deadline. Otherwise fire one loud `execution.safety_net_fired` runtime_event
   # + post `execution.blocked needs_human=true`. Also idempotency-gated.
   defp handle_message(:check_safety_net, %State{task_id: task_id} = state) do
+    LeaseManager.renew_after_outage(task_id, BackgroundSweep.away_at())
+
     case LeaseManager.get(task_id) do
       nil ->
         {:noreply, state}
@@ -3019,9 +3023,14 @@ defmodule Platform.Orchestration.TaskRouter do
         false
     end
   rescue
-    error -> live_ack_fail_open(state.task_id, error)
+    error ->
+      # With the database away the turn is handled again, not sent on.
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+      live_ack_fail_open(state.task_id, error)
   catch
-    kind, reason -> live_ack_fail_open(state.task_id, {kind, reason})
+    kind, reason ->
+      BackgroundSweep.pass_on_away(kind, reason, __STACKTRACE__)
+      live_ack_fail_open(state.task_id, {kind, reason})
   end
 
   # No resolved stage (the planning dispatch) can have a stage-scoped ack, so
@@ -3297,9 +3306,13 @@ defmodule Platform.Orchestration.TaskRouter do
       Platform.Orchestration.unanswered_dispatch_streak(state.task_id, stage_id, runtime_id)
     end
   rescue
-    error -> redispatch_fail_open(state.task_id, error)
+    error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+      redispatch_fail_open(state.task_id, error)
   catch
-    kind, reason -> redispatch_fail_open(state.task_id, {kind, reason})
+    kind, reason ->
+      BackgroundSweep.pass_on_away(kind, reason, __STACKTRACE__)
+      redispatch_fail_open(state.task_id, {kind, reason})
   end
 
   defp redispatch_streak(_state, _stage), do: nil
@@ -3701,6 +3714,12 @@ defmodule Platform.Orchestration.TaskRouter do
       # wait for that begins now, not when a router that is gone sent it first. How
       # often that can happen is bounded by `redispatch_cap/0`.
       if opts[:sent?] && is_nil(acked_at), do: LeaseManager.renew(task_id)
+    end
+
+    # A silence outlives the lease it was written on. One that is over is refused.
+    if restore? do
+      if until = RuntimeSupervision.alarm_silenced_until(task_id, stage.id),
+        do: LeaseManager.silence(task_id, until, "restored")
     end
 
     timeouts =

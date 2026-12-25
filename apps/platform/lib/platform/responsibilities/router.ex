@@ -123,6 +123,7 @@ defmodule Platform.Responsibilities.Router do
 
   alias Platform.BackgroundSweep
   alias Platform.Chat.Message
+  alias Platform.DatabaseAway
   alias Platform.ExternalAgents.Dispatcher, as: ExternalDispatcher
   alias Platform.Orchestration.PromptTemplates
   alias Platform.Repo
@@ -224,6 +225,7 @@ defmodule Platform.Responsibilities.Router do
           check_interval_ms: pos_integer(),
           registry_snapshot: [Responsibility.t()],
           by_trigger: snapshot(),
+          not_loaded: [atom()],
           cron_next_fire: %{binary() => DateTime.t()},
           cron_last_fire: %{binary() => DateTime.t()},
           subscribed_topics: MapSet.t(binary()),
@@ -263,7 +265,7 @@ defmodule Platform.Responsibilities.Router do
     # not an Application env hook.
     event_row_reader = Keyword.get(opts, :event_row_reader, &Responsibilities.get_by_key/1)
 
-    {snapshot, by_trigger} = walk_registry()
+    {snapshot, by_trigger, not_loaded} = walk_registry()
 
     cron_next_fire = compute_initial_cron_schedule(by_trigger.cron, now_fn.())
 
@@ -293,6 +295,7 @@ defmodule Platform.Responsibilities.Router do
       check_interval_ms: check_interval_ms,
       registry_snapshot: snapshot,
       by_trigger: by_trigger,
+      not_loaded: not_loaded,
       cron_next_fire: cron_next_fire,
       cron_last_fire: %{},
       subscribed_topics: subscribed_topics,
@@ -483,7 +486,7 @@ defmodule Platform.Responsibilities.Router do
   end
 
   def handle_call(:reload_cron, _from, state) do
-    {:reply, :ok, state |> reload_cron_bucket() |> reload_event_topic_bucket()}
+    {:reply, :ok, reload(state, [:cron, :event_topic])}
   end
 
   @impl GenServer
@@ -511,9 +514,10 @@ defmodule Platform.Responsibilities.Router do
   # Every reload re-reads the `event_topics` bucket too (task 01a1eaf6 stage 4
   # review): a writer that changes an event_topic row's `trigger_config`
   # (a provisioning function writing a `space_id` onto an event_topic row)
-  # used to leave this process firing its boot-time copy until a restart. `:all` is the explicit spelling for such writers.
+  # used to leave this process firing its boot-time copy until a restart. `:all`
+  # is the explicit spelling for such writers, and re-reads the other two too.
   def handle_info({:responsibilities_changed, kind}, state) when kind in [:cron, :all] do
-    {:noreply, state |> reload_cron_bucket() |> reload_event_topic_bucket()}
+    {:noreply, reload(state, if(kind == :all, do: @trigger_kinds, else: [:cron, :event_topic]))}
   end
 
   # Chat ingest fan-out: a sibling subscriber to AttentionRouter. The
@@ -696,6 +700,8 @@ defmodule Platform.Responsibilities.Router do
     end
   rescue
     _ -> [held]
+  catch
+    :exit, reason -> if DatabaseAway.away?(:exit, reason), do: [held], else: exit(reason)
   end
 
   defp config_topic(%Responsibility{trigger_config: config}) do
@@ -731,7 +737,10 @@ defmodule Platform.Responsibilities.Router do
   #
   # A duty that is due while the database is away stays due: the pass stops
   # there, with one line logged, and the next tick begins again with that duty.
+  # Rows the start couldn't read are read first.
   defp run_cron_tick(state, %DateTime{} = now) do
+    state = reload(state, state.not_loaded)
+
     {new_next, new_last} =
       Enum.reduce_while(
         state.by_trigger.cron,
@@ -794,45 +803,46 @@ defmodule Platform.Responsibilities.Router do
     end
   end
 
-  # Replace the cron bucket with a fresh read. Unchanged rows (same
-  # `trigger_config`) keep their `cron_next_fire` entry, so a pending fire
-  # is not pushed to the next slot; new or changed rows are rescheduled
-  # from `state.now_fn`. `Cron.next_fire_after/3` starts at the NEXT
-  # minute boundary, so a recompute cannot return the minute that just
-  # fired. Ids no longer returned drop out of `cron_next_fire`;
-  # `cron_last_fire` is carried forward as-is so the debounce survives.
-  #
-  # A read that raises keeps the current bucket: unlike boot, a failed
-  # reload must not read as "no cron rows" and silence every schedule.
-  defp reload_cron_bucket(state) do
-    case read_cron_rows() do
-      {:ok, rows} -> apply_cron_reload(state, rows)
-      :error -> state
-    end
+  # Reads `kinds` again. A read that fails keeps the current bucket: it must not
+  # read as "no rows" and silence every duty. A kind whose rows could never be
+  # read since the start stays in `not_loaded` for the next tick.
+  defp reload(state, kinds) do
+    Enum.reduce(kinds, state, fn kind, state ->
+      case read_rows(kind) do
+        {:ok, rows} ->
+          put_rows(%{state | not_loaded: List.delete(state.not_loaded, kind)}, kind, rows)
+
+        :error ->
+          state
+      end
+    end)
+  end
+
+  defp put_rows(state, :cron, rows), do: apply_cron_reload(state, rows)
+  defp put_rows(state, :event_topic, rows), do: apply_event_topic_reload(state, rows)
+
+  defp put_rows(state, :chat_pattern, rows),
+    do: %{
+      put_bucket(state, :chat_pattern, rows)
+      | compiled_chat_patterns: compile_chat_patterns(rows)
+    }
+
+  defp put_rows(state, :webhook, rows), do: put_bucket(state, :webhook, rows)
+
+  defp put_bucket(state, kind, rows) do
+    old_ids = MapSet.new(Map.fetch!(state.by_trigger, bucket_key(kind)), & &1.id)
+
+    %{
+      state
+      | by_trigger: Map.put(state.by_trigger, bucket_key(kind), rows),
+        registry_snapshot:
+          Enum.reject(state.registry_snapshot, &MapSet.member?(old_ids, &1.id)) ++ rows
+    }
   end
 
   # Replaces the `event_topics` bucket with the enabled rows as they are now,
-  # subscribing to any topic a new or changed row declares and dropping
-  # topics no row declares any more. A failed read keeps the current bucket.
-  defp reload_event_topic_bucket(state) do
-    case safe_read_event_rows() do
-      {:ok, rows} -> apply_event_topic_reload(state, rows)
-      :error -> state
-    end
-  end
-
-  defp safe_read_event_rows do
-    {:ok, Responsibilities.get_by_trigger(:event_topic)}
-  rescue
-    error ->
-      Logger.warning(
-        "[ResponsibilityRouter] event_topic reload read failed, keeping current bucket: " <>
-          Exception.message(error)
-      )
-
-      :error
-  end
-
+  # subscribing to any topic a new or changed row declares and dropping topics no
+  # row declares any more.
   defp apply_event_topic_reload(state, rows) do
     old_rows = state.by_trigger.event_topics
     wanted = rows |> Enum.map(&config_topic/1) |> Enum.reject(&is_nil/1) |> MapSet.new()
@@ -866,18 +876,12 @@ defmodule Platform.Responsibilities.Router do
     }
   end
 
-  defp read_cron_rows do
-    {:ok, Responsibilities.get_by_trigger(:cron)}
-  rescue
-    error ->
-      Logger.warning(
-        "[ResponsibilityRouter] cron reload read failed, keeping current bucket: " <>
-          Exception.message(error)
-      )
-
-      :error
-  end
-
+  # Unchanged rows (same `trigger_config`) keep their `cron_next_fire` entry, so
+  # a pending fire is not pushed to the next slot; new or changed rows are
+  # rescheduled from `state.now_fn`. `Cron.next_fire_after/3` starts at the NEXT
+  # minute boundary, so a recompute cannot return the minute that just fired.
+  # Ids no longer returned drop out of `cron_next_fire`; `cron_last_fire` is
+  # carried forward as-is so the debounce survives.
   defp apply_cron_reload(state, rows) do
     now = state.now_fn.()
     old_rows = state.by_trigger.cron
@@ -2915,24 +2919,34 @@ defmodule Platform.Responsibilities.Router do
   # documented in `Platform.Responsibilities.get_by_trigger/1`.
   defp walk_registry do
     if Code.ensure_loaded?(Platform.Responsibilities.Registry) do
+      read = Map.new(@trigger_kinds, &{&1, read_rows(&1)})
+      not_loaded = Enum.filter(@trigger_kinds, &(read[&1] == :error))
+
       by_trigger =
-        Map.new(@trigger_kinds, fn kind ->
-          {bucket_key(kind), safe_get_by_trigger(kind)}
+        Map.new(read, fn
+          {kind, {:ok, rows}} -> {bucket_key(kind), rows}
+          {kind, :error} -> {bucket_key(kind), []}
         end)
 
       snapshot =
         @trigger_kinds
         |> Enum.flat_map(fn kind -> Map.fetch!(by_trigger, bucket_key(kind)) end)
 
-      {snapshot, by_trigger}
+      {snapshot, by_trigger, not_loaded}
     else
       Logger.info("[ResponsibilityRouter] registry not loaded, idling")
-      {[], empty_buckets()}
+      {[], empty_buckets(), []}
     end
   end
 
-  defp safe_get_by_trigger(kind) do
-    Responsibilities.get_by_trigger(kind)
+  # `:error` for a read that failed, whatever the reason: never "no rows".
+  defp read_rows(kind) do
+    case BackgroundSweep.turn(__MODULE__, "#{kind} rows not read", fn ->
+           Responsibilities.get_by_trigger(kind)
+         end) do
+      {:ok, rows} -> {:ok, rows}
+      :database_away -> :error
+    end
   rescue
     error ->
       Logger.warning(
@@ -2940,7 +2954,7 @@ defmodule Platform.Responsibilities.Router do
           Exception.message(error)
       )
 
-      []
+      :error
   end
 
   # The state's by_trigger map uses plural keys for the three multi-row

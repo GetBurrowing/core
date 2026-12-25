@@ -47,7 +47,7 @@ defmodule Platform.Rollup.Curation do
 
   alias Platform.BackgroundSweep
   alias Platform.Repo
-  alias Platform.Rollup.{CurationState, Entries, Entry, EntrySection, FeedItem, Link}
+  alias Platform.Rollup.{CurationState, Entries, Entry, EntrySection, FeedItem, Link, Supervision}
 
   @state_name "curation"
   @default_curate_ms 5 * 60 * 1000
@@ -76,13 +76,7 @@ defmodule Platform.Rollup.Curation do
   # ── Client API ────────────────────────────────────────────────────────
 
   @doc "Starts the worker, or `:ignore` unless this install is rollup headquarters."
-  def start_link(opts \\ []) do
-    if safe_role() == :parent do
-      GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
-    else
-      :ignore
-    end
-  end
+  def start_link(opts \\ []), do: Supervision.start_link(__MODULE__, :parent, opts)
 
   @doc """
   Run one curation pass now, in the caller's process. The operator and
@@ -149,10 +143,13 @@ defmodule Platform.Rollup.Curation do
         Application.get_env(:platform, :rollup_curate_ms, @default_curate_ms)
 
     schedule(Keyword.get(opts, :first_curate_ms, 5_000))
-    {:ok, %{interval: interval}}
+    {:ok, %{interval: interval, role: Keyword.get(opts, :role, :parent)}}
   end
 
   @impl GenServer
+  def handle_info(:curate, %{role: :unread} = state),
+    do: Supervision.confirm(__MODULE__, :parent, :curate, state)
+
   def handle_info(:curate, state) do
     case BackgroundSweep.turn(__MODULE__, fn -> curate_and_wait(state.interval) end) do
       {:ok, delay} -> schedule(delay)
@@ -488,12 +485,6 @@ defmodule Platform.Rollup.Curation do
   end
 
   defp schedule(ms), do: Process.send_after(self(), :curate, ms)
-
-  defp safe_role do
-    Link.role()
-  rescue
-    _ -> :none
-  end
 
   defp now(opts), do: Keyword.get(opts, :now) || DateTime.utc_now()
 

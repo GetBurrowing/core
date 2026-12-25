@@ -78,14 +78,18 @@ defmodule Platform.Sharing.UsageBatcher do
 
   @impl true
   def handle_continue(:refresh, state) do
-    case BackgroundSweep.turn(__MODULE__, &switch_on?/0) do
-      {:ok, on?} -> UsageEvents.set_counting(on?)
-      # The next flush reads the switch.
-      :database_away -> :ok
-    end
-
+    refresh()
     schedule_first(state.interval)
     {:noreply, state}
+  end
+
+  # Nothing is counted until the switch could be read, so it doesn't wait for the
+  # next flush, which can be an hour away.
+  defp refresh do
+    case BackgroundSweep.turn(__MODULE__, "switch not read", &switch_on?/0) do
+      {:ok, on?} -> UsageEvents.set_counting(on?)
+      :database_away -> Process.send_after(self(), :refresh, BackgroundSweep.again_ms())
+    end
   end
 
   @impl true
@@ -98,6 +102,11 @@ defmodule Platform.Sharing.UsageBatcher do
   def handle_info(:flush, state) do
     {_result, state} = do_flush(state, [])
     schedule(state.interval)
+    {:noreply, state}
+  end
+
+  def handle_info(:refresh, state) do
+    refresh()
     {:noreply, state}
   end
 

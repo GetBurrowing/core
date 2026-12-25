@@ -140,17 +140,28 @@ defmodule Platform.Orchestration.TaskRouterWatcher do
   def init(_opts) do
     Tasks.subscribe_board()
 
-    # BEFORE the routers start (task 01a19f54 stage 3): see
-    # `boot_catch_up_owed_fix_stages/0` for why the order matters.
-    boot_catch_up_owed_fix_stages()
-
-    started = boot_reconcile()
-
-    Logger.info("[TaskRouterWatcher] boot: started #{started} routers")
-
-    schedule_reconcile(BackgroundSweep.first_delay(@reconcile_interval_ms))
-
+    boot()
     {:ok, %{}}
+  end
+
+  defp boot do
+    case BackgroundSweep.turn(__MODULE__, "no routers yet", &start_all/0) do
+      {:ok, _} ->
+        schedule_reconcile(BackgroundSweep.first_delay(@reconcile_interval_ms))
+
+      :database_away ->
+        Process.send_after(self(), :boot, BackgroundSweep.again_ms())
+    end
+  end
+
+  # BEFORE the routers start (task 01a19f54 stage 3): see
+  # `boot_catch_up_owed_fix_stages/0` for why the order matters. It is the reason
+  # why a boot that met no database is made up for as a whole, and not by the
+  # next reconcile tick.
+  defp start_all do
+    boot_catch_up_owed_fix_stages()
+    started = boot_reconcile()
+    Logger.info("[TaskRouterWatcher] boot: started #{started} routers")
   end
 
   # Boot-time reconciliation. Isolated from `init/1` and guarded because a
@@ -176,19 +187,17 @@ defmodule Platform.Orchestration.TaskRouterWatcher do
   # exactly as before. The guards only ever fire under the test sandbox, so
   # production behaviour is unchanged.
   #
-  # A production database that is away doesn't fail the start either: the next
-  # reconcile tick starts the routers that are missing.
+  # A production database that is away doesn't fail the start either: `init/1`
+  # makes up for the whole boot later.
   defp boot_reconcile do
-    case BackgroundSweep.turn(__MODULE__, &start_routers/0) do
-      {:ok, started} -> started
-      :database_away -> 0
-    end
+    start_routers()
   rescue
     DBConnection.OwnershipError ->
       Logger.debug("[TaskRouterWatcher] boot reconcile skipped: sandbox connection not owned")
       0
   catch
-    :exit, _reason ->
+    :exit, reason ->
+      BackgroundSweep.pass_on_away(:exit, reason, __STACKTRACE__)
       Logger.debug("[TaskRouterWatcher] boot reconcile skipped: Repo connection unavailable")
       0
   end
@@ -228,11 +237,13 @@ defmodule Platform.Orchestration.TaskRouterWatcher do
       :ok
 
     e ->
+      BackgroundSweep.pass_on_away(e, __STACKTRACE__)
       Logger.warning("[TaskRouterWatcher] owed-fix-stage sweep raised: #{Exception.message(e)}")
 
       :ok
   catch
-    :exit, _reason ->
+    :exit, reason ->
+      BackgroundSweep.pass_on_away(:exit, reason, __STACKTRACE__)
       Logger.debug("[TaskRouterWatcher] owed-fix-stage sweep skipped: Repo unavailable")
       :ok
   end
@@ -257,6 +268,11 @@ defmodule Platform.Orchestration.TaskRouterWatcher do
       :database_away -> Process.send_after(self(), message, BackgroundSweep.again_ms())
     end
 
+    {:noreply, state}
+  end
+
+  def handle_info(:boot, state) do
+    boot()
     {:noreply, state}
   end
 

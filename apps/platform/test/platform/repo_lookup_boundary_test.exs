@@ -2206,7 +2206,10 @@ defmodule Platform.RepoLookupBoundaryTest do
     # `runtime_id` (a string column) and a correlation_id read off the latest
     # persisted dispatch_attempt row; its only caller passes the router's own
     # task id and the LeaseManager owner. Guarded by `is_binary` clauses.
-    "platform/orchestration/runtime_supervision.ex" => 12,
+    # 12 -> 13 with task 01a2aa81 stage 2: `alarm_silenced_until/2` reads a stage's
+    # last silence for the router that writes its lease anew. Its `e.task_id ==
+    # ^task_id` is the router's own task id; the stage id is compared as jsonb text.
+    "platform/orchestration/runtime_supervision.ex" => 13,
     # 0 -> 1 for task 01a136c1 stage 1: `open_stack_deployer_blocked_event?/1`
     # (the unstamped-member sweep's open-blocker check) takes the latest
     # stack_deployer `execution.blocked` time with `select: max(...)`. Triaged

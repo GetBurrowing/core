@@ -25,6 +25,10 @@ defmodule Platform.BackgroundSweep do
   hands a missing database on with `pass_on_away/3`: only the turn knows that
   nothing was read, and "couldn't read" is never "nothing stored".
 
+  The same for a process that works by events: the event is lost, or kept where
+  the process has a place for it, and the process stays. What a process reads when
+  it starts, it reads again later (`again_ms/0`) if the database was away.
+
   Workers with an interval of 5 minutes or more start with `first_delay/2`, so
   they don't all ask the database in the same second after a boot.
 
@@ -92,6 +96,8 @@ defmodule Platform.BackgroundSweep do
   catch
     kind, reason ->
       if DatabaseAway.away?(kind, reason) do
+        note_away()
+
         Logger.warning(
           "[#{inspect(worker)}] database away, #{lost} " <>
             "exception=#{inspect(away_name(kind, reason))}"
@@ -101,6 +107,19 @@ defmodule Platform.BackgroundSweep do
       else
         :erlang.raise(kind, reason, __STACKTRACE__)
       end
+  end
+
+  @doc """
+  When a worker last found the database away, or nil. Some of them ask it every
+  few seconds, so this tells of an outage to those that had nothing to ask.
+  """
+  @spec away_at() :: DateTime.t() | nil
+  def away_at, do: Application.get_env(:platform, :database_away_at)
+
+  # Off in the tests, where a database is taken away on purpose.
+  defp note_away do
+    if Application.get_env(:platform, :note_database_away, true),
+      do: Application.put_env(:platform, :database_away_at, DateTime.utc_now())
   end
 
   @doc """

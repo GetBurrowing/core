@@ -90,6 +90,7 @@ defmodule Platform.Responsibilities.Registry do
   require Logger
 
   alias Platform.Agents.Agent
+  alias Platform.BackgroundSweep
   alias Platform.Extensions
   alias Platform.Repo
   alias Platform.Responsibilities
@@ -101,6 +102,8 @@ defmodule Platform.Responsibilities.Registry do
           errors: [{module(), term()}],
           prompt_template_orphans: [Responsibilities.prompt_template_audit_entry()]
         }
+
+  @nothing_registered %{ok: [], errors: [], prompt_template_orphans: []}
 
   @typedoc "Internal state."
   @type state :: %{providers: [module()], last_results: results()}
@@ -134,11 +137,24 @@ defmodule Platform.Responsibilities.Registry do
         |> Keyword.get(:providers, [])
       end)
 
-    if Keyword.get(opts, :sync_extensions, true), do: sync_extensions()
+    sync? = Keyword.get(opts, :sync_extensions, true)
+    state = %{providers: providers, last_results: @nothing_registered}
 
-    results = do_register(providers)
+    case register(sync?, state) do
+      {:ok, state} ->
+        {:ok, state}
 
-    {:ok, %{providers: providers, last_results: results}}
+      :database_away ->
+        Process.send_after(self(), {:register, sync?}, BackgroundSweep.again_ms())
+        {:ok, state}
+    end
+  end
+
+  defp register(sync?, state) do
+    BackgroundSweep.turn(__MODULE__, "responsibilities not registered yet", fn ->
+      if sync?, do: sync_extensions()
+      %{state | last_results: do_register(state.providers)}
+    end)
   end
 
   # ── public convenience ────────────────────────────────────────────────────
@@ -198,6 +214,28 @@ defmodule Platform.Responsibilities.Registry do
     {:reply, state.last_results, state}
   end
 
+  # The registration the database was away for at the start. The Router read its
+  # rows in the meantime, without the ones written only now.
+  @impl true
+  def handle_info({:register, sync?}, state) do
+    case register(sync?, state) do
+      {:ok, state} ->
+        Phoenix.PubSub.broadcast(
+          Platform.PubSub,
+          Platform.Responsibilities.Router.changed_topic(),
+          {:responsibilities_changed, :all}
+        )
+
+        {:noreply, state}
+
+      :database_away ->
+        Process.send_after(self(), {:register, sync?}, BackgroundSweep.again_ms())
+        {:noreply, state}
+    end
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
   # ── internals ─────────────────────────────────────────────────────────────
 
   # Run register_all and log one line per provider. We rely on
@@ -241,10 +279,12 @@ defmodule Platform.Responsibilities.Registry do
     Platform.Roles.ExtensionSync.sync()
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
       Logger.error("[ResponsibilityRegistry] extension sync failed: " <> Exception.message(error))
       :error
   catch
     kind, reason ->
+      BackgroundSweep.pass_on_away(kind, reason, __STACKTRACE__)
       Logger.error("[ResponsibilityRegistry] extension sync #{kind}: #{inspect(reason)}")
       :error
   end

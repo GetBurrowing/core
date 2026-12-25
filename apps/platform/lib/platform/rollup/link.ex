@@ -92,6 +92,10 @@ defmodule Platform.Rollup.Link do
     end
   end
 
+  @doc "As `role/0`, raising like `state!/0`."
+  @spec role!() :: :none | :child | :parent
+  def role!, do: role_of(state!())
+
   defp public_state(held) do
     case held do
       %{"role" => "child", "answer" => %{} = answer} = held ->
@@ -107,12 +111,10 @@ defmodule Platform.Rollup.Link do
 
   @doc "The role alone: `:none`, `:child` or `:parent`."
   @spec role() :: :none | :child | :parent
-  def role do
-    case state() do
-      {role, _} -> role
-      :none -> :none
-    end
-  end
+  def role, do: role_of(state())
+
+  defp role_of({role, _answer}), do: role
+  defp role_of(:none), do: :none
 
   @doc "Is this install rollup headquarters? (The Locations rail item's switch.)"
   @spec parent?() :: boolean()

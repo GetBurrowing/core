@@ -15,6 +15,8 @@ defmodule Platform.DatabaseFaults do
     * `:pool_gone`: the only connection is taken, and the pool stops while the
       worker waits for it. The waiting process gets an exit, not an exception.
 
+  `start_away!/3` does the same with a process's start.
+
   `unreadable!/3` instead makes ONE table of the test's own transaction fail with
   a SQLSTATE of choice, for a turn that reads something else first.
 
@@ -91,6 +93,48 @@ defmodule Platform.DatabaseFaults do
     if down == nil, do: use_repo!(pid, Repo)
 
     Map.merge(collected(pid, seen), %{down: down, before: before, state: state})
+  end
+
+  @doc """
+  Starts `module` with `arg`, not linked and not named, with `fault` while its
+  `init/1` runs and the working Repo after it. Returns `%{pid:, state:, lines:,
+  timers:}`.
+  """
+  def start_away!(module, arg, fault) do
+    {repo, meanwhile} = fault!(fault)
+    test = self()
+
+    pid =
+      :proc_lib.spawn(fn ->
+        receive do
+          :go -> :ok
+        end
+
+        Repo.put_dynamic_repo(repo)
+        started = module.init(arg)
+        Repo.put_dynamic_repo(Repo)
+        send(test, {:started, self(), started})
+        with {:ok, state} <- started, do: :gen_server.enter_loop(module, [], state)
+      end)
+
+    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    ref = Process.monitor(pid)
+    seen = watch!(pid)
+    send(pid, :go)
+    meanwhile.(pid)
+
+    state =
+      receive do
+        {:started, ^pid, {:ok, state}} -> state
+        {:started, ^pid, other} -> flunk("#{inspect(module)} started with #{inspect(other)}")
+        {:DOWN, ^ref, _, _, reason} -> flunk("the start ended with #{inspect(reason, limit: 5)}")
+      after
+        20_000 -> flunk("#{inspect(module)} didn't start")
+      end
+
+    Process.demonitor(ref, [:flush])
+    unwatch!(pid, seen)
+    Map.merge(collected(pid, seen), %{pid: pid, state: state})
   end
 
   # Answers the worker's own state.
