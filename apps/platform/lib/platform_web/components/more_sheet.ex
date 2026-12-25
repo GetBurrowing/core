@@ -12,11 +12,10 @@ defmodule PlatformWeb.Components.MoreSheet do
   four (`Platform.Navigation`). With nothing saved that is Voice, then every
   extension row the actor may see, then Email, Files, Agents, Skills, Org
   memory, Changelog; Chat, Calendar, Inbox and Tasks are tabs in the bar,
-  not rows here. An Inbox row carries the Inbox count badge. Skills is drawn as the
-  child of Agents when it comes directly after it
-  (`IconRail.child_keys/1`): indented, with a smaller icon, still a 44px
-  row with the same focus ring. Without an Agents row it is an ordinary
-  row. Experiments is not a row: it is under Settings > Admin.
+  not rows here. An Inbox row carries the Inbox count badge. Every row is
+  drawn the same way: one left edge, one icon size, 44px high. Skills comes
+  after Agents in the default order and is a row like the others.
+  Experiments is not a row: it is under Settings > Admin.
   Games, after Files, opens the Files browser filtered to games
   (`/files?tab=browse&type=game`, rung 21), and is present only while the
   game_stream kind is registered and only for a person who turned it on.
@@ -28,6 +27,9 @@ defmodule PlatformWeb.Components.MoreSheet do
   those rows everywhere except under
   `html[data-native-tab-bar]:not([data-native-tab-catalog~="2"])`; an app
   build that can draw any key sets that attribute and they stay hidden.
+  Such a row is marked current on its own page exactly as an ordinary row
+  is. A bar item is never also an ordinary row, and one key is current at
+  a time, so no page marks two rows.
 
   The list ends with "Customize", on the sheet and on the page: a link to
   the screen where the person arranges their own navigation
@@ -223,14 +225,23 @@ defmodule PlatformWeb.Components.MoreSheet do
       <.link
         :for={dest <- @fallback_rows}
         navigate={dest.path}
-        class="more-sheet-row focus-visible-ring"
+        class={[
+          "more-sheet-row focus-visible-ring",
+          dest.key == @current_key && "more-sheet-row--current"
+        ]}
         data-native-fallback
         data-destination={dest.key}
         data-nav-label={dest.label}
+        aria-current={if dest.key == @current_key, do: "page"}
         aria-label={dest.label}
       >
         <IconRail.dest_icon dest={dest} class="more-sheet-icon size-5" />
         <span class={["min-w-0", @label_class]}>{dest.label}</span>
+        <.icon
+          :if={dest.key == @current_key}
+          name="hero-check"
+          class="more-sheet-check ml-auto size-5 shrink-0"
+        />
       </.link>
       <%= for {dest, index} <- Enum.with_index(@rows) do %>
         <.more_cue :if={@variant == :sheet and not @customize? and index == @last_index} />
@@ -238,12 +249,10 @@ defmodule PlatformWeb.Components.MoreSheet do
           navigate={dest.path}
           class={[
             "more-sheet-row focus-visible-ring",
-            dest.key in @child_keys && "more-sheet-row--child",
             dest.key == @current_key && "more-sheet-row--current"
           ]}
           data-destination={dest.key}
           data-nav-label={dest.label}
-          data-nav-child={dest.key in @child_keys && "true"}
           aria-current={if dest.key == @current_key, do: "page"}
           aria-label={
             if dest.key == :inbox,
@@ -364,11 +373,15 @@ defmodule PlatformWeb.Components.MoreSheet do
       rows: rows,
       fallback_rows: fallback_rows,
       inbox_count: assigns[:inbox_unread_count] || 0,
-      child_keys: IconRail.child_keys(rows),
       last_index: length(rows) - 1,
       customize?: assigns[:gaming] != true,
+      # Over the fallback rows too: inside an app that lists a bar item
+      # here, that row is the one for its page.
       current_key:
-        IconRail.more_sheet_current_key(rows, IconRail.nav_path(assigns[:current_path])),
+        IconRail.more_sheet_current_key(
+          fallback_rows ++ rows,
+          IconRail.nav_path(assigns[:current_path])
+        ),
       name: display_name(assigns[:current_user], assigns[:user]),
       avatar_url: Map.get(assigns[:user] || %{}, :avatar_url),
       avatar_seed: Map.get(assigns[:user] || %{}, :id)
