@@ -103,6 +103,10 @@ clients/android/scripts/rig/rig.sh emulator-down
   the associated data fails 1.
 - `NavigationPolicyTest`, `AuthCallbackTest` (rejects anything but exactly
   `burrow://auth/callback`), `AppApiClientTest`, `InstallSessionTest`.
+- `InstallOpenerTest`: opening an install that can't be reached. Only a 401
+  forgets the bearer and signs in; anything else keeps it, shows "Can't
+  reach ..." and asks again after 1, 2, 4, 8, 15 and then every 30 s, for
+  the page that was wanted (a notification's too).
 - `WebLoadErrorTest`, `WebLoadErrorViewTest`: the native load-error view
   (iOS `WebLoadErrorView` copy, verbatim) shows only for a main-frame failure
   of the install host; WebView's own error-page finish keeps it, a good
@@ -514,10 +518,13 @@ verifier never leaves this process's memory. The WebView itself cannot drive
 the callback: `NavigationPolicy` blocks `burrow:`, `intent:`, `file:` and
 `content:` navigations.
 
-**Relaunch.** `_platform_session` has no `max_age`, so the WebView's session
-dies with the process. With a stored bearer, `InstallLauncher` calls `POST
-/api/app/handoff` and loads the returned URL, so a cold start needs no
-passkey ceremony. A 401 removes the bearer and runs the sign-in.
+**Relaunch.** `_platform_session` has no `max_age`. Chromium's Android WebView
+keeps such cookies on disk and restores them, but nothing here counts on it:
+with a stored bearer, `InstallLauncher` calls `POST /api/app/handoff` and loads
+the returned URL, so a cold start needs no passkey ceremony. ONLY a 401 removes
+the bearer and runs the sign-in. Any other failure (offline, a timeout, a 5xx,
+an error answer to the one-time URL) keeps it: `InstallOpener` asks again with
+growing pauses, for the page that was wanted, and shows "Can't reach ...".
 
 **Sign-out.** The web "Log out" (`/auth/logout` in the main frame) runs
 `NativeSignOut`: `DELETE /api/app/devices/:app_install_id`, `DELETE
