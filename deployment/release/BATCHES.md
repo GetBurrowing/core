@@ -58,3 +58,20 @@ stable never moves as part of the cut. Preserve failed refs as evidence.
 This changes the **core app release channel**, not the install's service
 topology. Adding or changing services still requires a separate supported
 installer migration mechanism; candidate tags do not solve that design gap.
+
+## How a main build moves its tags
+
+`edge`, `latest` and the other tags a main build moves are not part of batches,
+and move at the very end of the CI run (job `Move release tags`,
+`release_tags.py`): only when every image exists, the agent-host image named in
+core's label included, and only forward.
+
+- **The run is red and says "no release tag moved":** the tags still name the
+  release before. Fix the cause and rerun the failed jobs, or push the next
+  commit; a missing agent-host image is built then, whatever the push changed.
+- **It says "Moved: ... Not moved: ...":** rerun that job. Tags that already
+  carry the commit count as done.
+- **A run was cancelled by hand while `Move release tags` waited:** rerun it.
+  GitHub itself cancels no waiting one (`queue: max`).
+- **"on another line" or "not in this checkout's history":** a tag carries a
+  commit that is not on main's line. Somebody has to look; nothing moves until then.

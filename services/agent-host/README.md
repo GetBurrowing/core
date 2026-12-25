@@ -220,11 +220,14 @@ agent is root over the agent container (every agent's home), and not over the
 host or Postgres, because under rootless podman container root is not host
 root.
 
-The image is pushed by CI (`build-and-push-agent-host`) as
-`ghcr.io/getburrowing/burrow-agent-host:latest` and `:<sha>`, and under its
-pre-rename name `suite-agent-host` (GHCR and Docker Hub) for hosts installed
-before the rename, only when a push to main changes `services/agent-host/**`,
-because every push restarts every agent on an `AutoUpdate=registry` host.
+On a push to main, CI (`build-and-push-agent-host`) builds the image if there is
+none yet for this directory's git tree, and tags it
+`ghcr.io/getburrowing/burrow-agent-host:tree-<tree id>` and `:<sha>`. An image
+that exists is not pushed again, because every push restarts every agent on an
+`AutoUpdate=registry` host. `latest`, and `suite-agent-host:latest` for hosts
+installed before the rename, move with core's tags at the end of the run
+(`release-tags`, `deployment/release/release_tags.py`): so a restart comes after
+the tests, and not at all if anything in that run failed.
 
 ## Operator login
 
