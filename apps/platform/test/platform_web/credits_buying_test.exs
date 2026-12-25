@@ -710,7 +710,13 @@ defmodule PlatformWeb.CreditsBuyingTest do
       start_supervised!({CloudLink, poll_ms: 3_600_000, pace: [{100, 60_000}]})
       _ = :sys.get_state(CloudLink)
       other = Platform.TenancyFixtures.root_admin!()
-      pages = [open!(hd(buyers), "/admin"), open!(other, "/admin"), open!(other, "/control/usage")]
+
+      pages = [
+        open!(hd(buyers), "/admin"),
+        open!(other, "/admin"),
+        open!(other, "/control/usage")
+      ]
+
       for page <- pages, do: assert(card(page) == {"", ["Add credits"]})
       for buyer <- buyers, do: assert(buyer |> authed() |> buy() |> redirected_to() == @purchase)
       {pages, fn id, state -> Agent.update(latest, fn _ -> %{id: id, state: state} end) end}
