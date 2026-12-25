@@ -26,6 +26,7 @@ defmodule PlatformWeb.ControlCenter.AgentData do
   }
 
   alias Platform.AgentHost
+  alias Platform.AgentHost.DeletedAgents
   alias Platform.Agents.NativeAgents
   alias Platform.Agents.AgentRuntime
   alias Platform.Chat
@@ -749,6 +750,15 @@ defmodule PlatformWeb.ControlCenter.AgentData do
 
   # ── Agent deletion ────────────────────────────────────────────────
 
+  @doc """
+  Delete `agent` with its participants, DMs and sessions, revoke its runtimes
+  and, if this install runs it, have its host stop it
+  (`Platform.AgentHost.DeletedAgents.delete/2`).
+
+  `:ok` too when the agent was already deleted, for example from another
+  window. `{:error, :not_found}` when its row is gone without a record.
+  """
+  @spec delete_agent(Agent.t()) :: :ok | {:error, term()}
   def delete_agent(%Agent{} = agent) do
     :ok = AgentServer.stop_agent(agent)
 
@@ -822,9 +832,9 @@ defmodule PlatformWeb.ControlCenter.AgentData do
       #     is on_delete: :nilify_all, so without this the runtime stays
       #     active with a live token and no agent. Must run before step 6.
       |> Federation.revoke_runtimes_for_agent_multi(agent)
-      # 6. Delete the agent record
-      |> Multi.delete(:agent, agent)
-      |> Repo.transaction()
+      # 6. Record the delete, delete the agent row, commit, then tell the
+      #    host to stop the agent (task 01a29e24).
+      |> DeletedAgents.delete(agent)
 
     case result do
       {:ok, %{revoke_runtimes: revoked_runtimes}} ->
@@ -836,7 +846,10 @@ defmodule PlatformWeb.ControlCenter.AgentData do
         cleanup_in_memory_state(agent.id, runtime_ids, participant_space_ids)
         :ok
 
-      {:error, _step, reason, _changes} ->
+      {:error, :already_gone} ->
+        if DeletedAgents.recorded?(agent.id), do: :ok, else: {:error, :not_found}
+
+      {:error, reason} ->
         {:error, reason}
     end
   end

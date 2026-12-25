@@ -12,6 +12,7 @@ defmodule PlatformWeb.RuntimeRevokeOnAgentDeleteTest do
 
   import Ecto.Query
 
+  alias Platform.AgentHost.DeletedAgents
   alias Platform.Agents.{Agent, AgentRuntime}
   alias Platform.ExternalAgents
   alias Platform.Federation
@@ -251,6 +252,7 @@ defmodule PlatformWeb.RuntimeRevokeOnAgentDeleteTest do
       assert row.agent_id == agent.id
       refute Map.has_key?(row.metadata || %{}, "revoked_agent_id")
       assert Repo.get(Agent, agent.id)
+      refute DeletedAgents.recorded?(agent.id)
       assert_accepted_everywhere(runtime.runtime_id, token)
     end
   end
@@ -278,6 +280,7 @@ defmodule PlatformWeb.RuntimeRevokeOnAgentDeleteTest do
       assert {:ok, %Agent{}} = ExternalAgents.delete_external_agent(agent)
 
       assert Repo.get(Agent, agent.id) == nil
+      assert DeletedAgents.recorded?(agent.id)
       assert_revoked_for(runtime, agent.id)
       assert_refused_everywhere(runtime.runtime_id, token)
     end
