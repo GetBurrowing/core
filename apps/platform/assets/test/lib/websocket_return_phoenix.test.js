@@ -131,6 +131,8 @@ import {
   WS_RETURN_TEST_MS,
   WS_RETURN_FIRST_PAUSE_MS,
   WS_RETURN_MAX_PAUSE_MS,
+  WS_RETURN_VISIBLE_AFTER_MS,
+  WS_RETURN_IDLE_MS,
 } from "../../js/lib/websocket_return.js"
 
 const {win, doc, server} = env
@@ -215,6 +217,8 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
   let socket, store, started, results, held, busy, nav, reconnectNow, back, chan, chanErrors
   // Every transport started, with the time.
   const startedAt = []
+  // When the last LongPoll connection opened.
+  let longPollOpenedAt = null
   // reconnect_now's own isHeld (a reload held for a running upload).
   let heldForUpload = false
   // True while Phoenix's Socket itself is making a transport (not the test).
@@ -259,7 +263,12 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
       isHeld: () => held,
       isBusy: () => busy,
       onResult: (what, info) => results.push([what, info, Date.now()]),
+      // The one try while visible is off except where a test is about it.
+      visibleAfterMs: null,
       ...returnOptions,
+    })
+    socket.onOpen(() => {
+      if (socket.transport === LongPoll) longPollOpenedAt = Date.now()
     })
     reconnectNow = installReconnectNow({
       socket: () => socket,
@@ -268,6 +277,7 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
       WebSocketClass: FakeWebSocket,
       isHeld: () => heldForUpload,
       onLongPollWake: (reason) => back.wake(reason),
+      onLongPollOpen: () => back.opened(),
     })
   }
 
@@ -1087,6 +1097,222 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
       show()
       run(3000)
       expect(started).toEqual(["ws"])
+      expectBackOnTheWebSocket()
+    })
+  })
+
+  describe("one try while visible, 3 to 8 s after LongPoll has opened", () => {
+    let rnd
+
+    // On LongPoll, visible, nobody wakes the page; websockets work again.
+    function leftOnLongPoll(options = {}) {
+      pageOnLongPoll({...options, returnOptions: {visibleAfterMs: WS_RETURN_VISIBLE_AFTER_MS, random: () => rnd, ...(options.returnOptions || {})}})
+    }
+    const sinceOpen = (ms) => run(longPollOpenedAt + ms - Date.now())
+
+    beforeEach(() => {
+      rnd = 0
+    })
+
+    it("the constants: 3 to 8 seconds, and 60 seconds without input", () => {
+      expect(WS_RETURN_VISIBLE_AFTER_MS).toEqual([3000, 8000])
+      expect(WS_RETURN_IDLE_MS).toBe(60_000)
+    })
+
+    it.each([
+      [0, 3000],
+      [0.5, 5500],
+      [0.998, 7990],
+    ])("random %f: nothing until %i ms after the poll opened, then one test and the page is back on the websocket, with no wake", (r, ms) => {
+      rnd = r
+      leftOnLongPoll()
+      const conn = socket.conn
+      sinceOpen(ms - 1)
+      expect(FakeWebSocket.made.length).toBe(0)
+      expectUndisturbedOnLongPoll(conn)
+      run(1)
+      expect(steps()).toEqual(["testing"])
+      expect(results[0][1].reason).toBe("visible_page")
+      run(3000)
+      expect(steps()).toEqual(["testing", "works", "switched"])
+      expectBackOnTheWebSocket()
+    })
+
+    it("off unless asked for: with visibleAfterMs null nothing is tested without a wake", () => {
+      pageOnLongPoll()
+      run(60_000)
+      expect(FakeWebSocket.made.length).toBe(0)
+    })
+
+    it.each(["keydown", "pointerdown", "touchstart"])("the person has used the page since the poll opened (%s): no test until 60 s have passed without input", (type) => {
+      leftOnLongPoll()
+      const conn = socket.conn
+      sinceOpen(1000)
+      doc.fire(type)
+      const inputAt = Date.now()
+      sinceOpen(3000)
+      expect(FakeWebSocket.made.length).toBe(0)
+      run(inputAt + WS_RETURN_IDLE_MS - 1 - Date.now())
+      expect(FakeWebSocket.made.length).toBe(0)
+      expectUndisturbedOnLongPoll(conn)
+      run(1)
+      expect(steps()).toEqual(["testing"])
+      run(3000)
+      expectBackOnTheWebSocket()
+    })
+
+    it("more input while waiting moves the test on: always 60 s after the last one", () => {
+      leftOnLongPoll()
+      sinceOpen(1000)
+      doc.fire("keydown")
+      run(30_000)
+      doc.fire("pointerdown")
+      const lastAt = Date.now()
+      run(40_000) // 70 s after the first input, 40 s after the last
+      expect(FakeWebSocket.made.length).toBe(0)
+      run(lastAt + WS_RETURN_IDLE_MS - 1 - Date.now())
+      expect(FakeWebSocket.made.length).toBe(0)
+      run(1)
+      expect(steps()).toEqual(["testing"])
+    })
+
+    it("input from BEFORE the poll opened does not delay it", () => {
+      leftOnLongPoll()
+      hide() // drops the try of the first opening
+      doc.visibilityState = "visible"
+      doc.fire("keydown")
+      run(1000)
+      back.opened() // a poll opens now
+      const openedAt = Date.now()
+      run(2999)
+      expect(FakeWebSocket.made.length).toBe(0)
+      run(1)
+      expect(steps()).toEqual(["testing"])
+      expect(Date.now() - openedAt).toBe(3000)
+    })
+
+    it("input while the test runs: no switch, and the test comes again 60 s after that input", () => {
+      leftOnLongPoll()
+      FakeWebSocket.openMs = 500
+      const conn = socket.conn
+      sinceOpen(3100)
+      doc.fire("keydown")
+      const inputAt = Date.now()
+      run(2000)
+      expect(steps()).toEqual(["testing", "works", "not_switched"])
+      expect(results.at(-1)[1].why).toBe("input")
+      expectUndisturbedOnLongPoll(conn)
+      run(inputAt + WS_RETURN_IDLE_MS - 1 - Date.now())
+      expect(tests().length).toBe(1)
+      run(1)
+      expect(tests().length).toBe(2)
+      run(3000)
+      expectBackOnTheWebSocket()
+    })
+
+    it("a wake's test is not held back by input: the wake is the moment", () => {
+      leftOnLongPoll()
+      doc.fire("keydown")
+      sleepThenWake(1000)
+      doc.fire("keydown")
+      run(3000)
+      expectBackOnTheWebSocket()
+    })
+
+    it("only one: where websockets are blocked the one test fails and nothing more is tested without a wake", () => {
+      leftOnLongPoll({memorized: true})
+      FakeWebSocket.plan = () => "blocked"
+      const conn = socket.conn
+      run(3 * 60 * 60_000)
+      expect(steps()).toEqual(["testing", "failed"])
+      expect(FakeWebSocket.made.length).toBe(1)
+      expectUndisturbedOnLongPoll(conn)
+    })
+
+    it("the page is hidden when the time comes (no event seen): no test", () => {
+      leftOnLongPoll()
+      doc.visibilityState = "hidden"
+      run(10_000)
+      expect(FakeWebSocket.made.length).toBe(0)
+    })
+
+    it("the page went to the background before the time came: the try is dropped, also when it is visible again without a wake", () => {
+      leftOnLongPoll()
+      sinceOpen(1000)
+      hide()
+      run(500)
+      doc.visibilityState = "visible" // no event: nothing but the old timer could act
+      run(60_000)
+      expect(FakeWebSocket.made.length).toBe(0)
+    })
+
+    it("a poll that opens while the page is hidden arms nothing; the wake tests", () => {
+      leftOnLongPoll()
+      hide()
+      back.opened()
+      doc.visibilityState = "visible"
+      run(60_000)
+      expect(FakeWebSocket.made.length).toBe(0)
+      doc.visibilityState = "hidden"
+      show()
+      run(3000)
+      expectBackOnTheWebSocket()
+    })
+
+    it("an upload running when the time comes: no test and no second try; the next wake tests", () => {
+      leftOnLongPoll()
+      busy = true
+      run(60_000)
+      expect(FakeWebSocket.made.length).toBe(0)
+      expect(results.at(-1).slice(0, 2)).toEqual(["skipped", {reason: "visible_page", why: "upload"}])
+      busy = false
+      run(60_000)
+      expect(FakeWebSocket.made.length).toBe(0)
+      sleepThenWake()
+      run(3000)
+      expectBackOnTheWebSocket()
+    })
+
+    it("the pause after a failed test holds for it too", () => {
+      leftOnLongPoll({memorized: true})
+      FakeWebSocket.plan = () => "blocked"
+      hide()
+      show()
+      run(1000) // the wake's test failed: a minute's pause
+      expect(steps()).toEqual(["testing", "failed"])
+      back.opened()
+      run(10_000)
+      expect(tests().length).toBe(1)
+      expect(results.at(-1).slice(0, 2)).toEqual(["skipped", {reason: "visible_page", why: "waiting"}])
+    })
+
+    it("a server restart where the poll gets through before the websocket: the page is on LongPoll for 3 to 8 s, then back, without a wake", () => {
+      rnd = 0.5
+      build({returnOptions: {visibleAfterMs: WS_RETURN_VISIBLE_AFTER_MS, random: () => rnd}})
+      socket.connect()
+      run(100)
+      chan = socket.channel("room:1", {})
+      chan.join()
+      run(50)
+      // Down: websocket closed with 1012, everything refused.
+      FakeWebSocket.plan = () => "blocked"
+      server.down = true
+      socket.conn.readyState = CLOSED
+      socket.conn.onclose({code: 1012})
+      run(10_000)
+      // Coming back: polls are answered, websockets a moment later.
+      server.down = false
+      run(6000)
+      expect(onLongPoll()).toBe(true)
+      expect(socket.isConnected()).toBe(true)
+      FakeWebSocket.plan = () => "works"
+      FakeWebSocket.made = []
+      results.length = 0
+      sinceOpen(5499)
+      expect(FakeWebSocket.made.length).toBe(0)
+      run(1)
+      expect(steps()).toEqual(["testing"])
+      run(3000)
       expectBackOnTheWebSocket()
     })
   })
