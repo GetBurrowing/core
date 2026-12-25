@@ -37,6 +37,10 @@ defmodule Platform.BackgroundSweep do
 
   @default_max_ms 300_000
 
+  @doc "How long something that needed the database waits for the next try."
+  @spec again_ms() :: pos_integer()
+  def again_ms, do: 30_000
+
   @doc """
   The delay before a worker's first sweep: a uniform integer in
   `[base_ms, 2 * base_ms]`. Zero only when `base_ms` is zero.
@@ -77,17 +81,19 @@ defmodule Platform.BackgroundSweep do
   @doc """
   Runs one turn of `worker`: `{:ok, result}`, or `:database_away` when the
   database went missing on the way (`Platform.DatabaseAway`). That logs one line
-  with the name of the error only, because a message can carry row values.
+  with the name of the error only, because a message can carry row values, and
+  with `lost`: what didn't happen, for an event with its name and its id.
   Everything else is raised on with its own stack.
   """
-  @spec turn(term(), (-> result)) :: {:ok, result} | :database_away when result: term()
-  def turn(worker, fun) when is_function(fun, 0) do
+  @spec turn(term(), String.t(), (-> result)) :: {:ok, result} | :database_away
+        when result: term()
+  def turn(worker, lost \\ "turn skipped", fun) when is_function(fun, 0) do
     {:ok, fun.()}
   catch
     kind, reason ->
       if DatabaseAway.away?(kind, reason) do
         Logger.warning(
-          "[#{inspect(worker)}] database away, turn skipped " <>
+          "[#{inspect(worker)}] database away, #{lost} " <>
             "exception=#{inspect(away_name(kind, reason))}"
         )
 
