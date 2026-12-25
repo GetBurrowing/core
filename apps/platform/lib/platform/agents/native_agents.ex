@@ -50,7 +50,7 @@ defmodule Platform.Agents.NativeAgents do
 
   require Logger
 
-  alias Platform.Agents.{Agent, AgentRuntime, Manners, MemoryContext, WorkspaceFile}
+  alias Platform.Agents.{Agent, AgentRuntime, Manners, MemoryContext, NativeLogin, WorkspaceFile}
   alias Platform.Federation
   alias Platform.Repo
   alias Platform.Tenancy
