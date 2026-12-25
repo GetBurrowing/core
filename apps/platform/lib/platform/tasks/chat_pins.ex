@@ -350,6 +350,54 @@ defmodule Platform.Tasks.ChatPins do
     end
   end
 
+  @doc """
+  `%{space_id => display name}` for a list of task conversations, in ONE
+  query whatever the length of the list (none for an empty list, or when no
+  space carries a task id).
+
+  Each name is what `display_name_for_space/1` answers for that space: the
+  task's title, else `space.name` (no `task_id` in the metadata, the task
+  gone, an empty title). The chat list asks once for all of a person's
+  pinned task conversations instead of once per row (task 01a2abe6 stage 5:
+  the page's query count must not depend on the number of spaces).
+
+  One difference, on input the pinned list cannot produce: a `task_id` that
+  is not a UUID makes `display_name_for_space/1` raise (the query pins a
+  UUID column) and answers `space.name` here.
+  """
+  @spec display_names_for_spaces([Space.t()]) :: %{optional(binary()) => String.t() | nil}
+  def display_names_for_spaces(spaces) when is_list(spaces) do
+    task_ids =
+      for %Space{metadata: %{"task_id" => task_id}} <- spaces,
+          Platform.UUID.valid?(task_id),
+          uniq: true,
+          do: String.downcase(task_id)
+
+    titles =
+      case task_ids do
+        [] ->
+          %{}
+
+        _ ->
+          from(t in TaskSchema, where: t.id in ^task_ids, select: {t.id, t.title})
+          |> Repo.all()
+          |> Map.new()
+      end
+
+    Map.new(spaces, fn %Space{} = space ->
+      case space_task_title(space, titles) do
+        title when is_binary(title) and title != "" -> {space.id, title}
+        _ -> {space.id, space.name}
+      end
+    end)
+  end
+
+  defp space_task_title(%Space{metadata: %{"task_id" => task_id}}, titles)
+       when is_binary(task_id),
+       do: Map.get(titles, String.downcase(task_id))
+
+  defp space_task_title(%Space{}, _titles), do: nil
+
   # ── internals ──────────────────────────────────────────────────────────────
 
   # Accept both atom-keyed (%{kind: "user", id: "..."}) and string-keyed

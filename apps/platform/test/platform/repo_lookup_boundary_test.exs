@@ -1077,6 +1077,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "load_live_task/1 (task 01a1559a stage 1, the task load that used to live in the deleted task-binding module) checks Platform.UUID.valid?/1 on the task_id before the lookup — a raw task_attach_canvas / task_detach_canvas / task_list_canvases MCP tool argument — folding a malformed id into the same {:error, :task_not_found} an absent or soft-deleted row returns"},
     {"platform/tasks/chat_pins.ex", :get_by, "ChatPin", 1, :safe_internal,
      "keyed `task_id:` + `participant_kind:` + `participant_id:`; `get_pin/3` is only reached from `pin/3`, whose ids the mention resolver already matched to rows"},
+    {"platform/tasks/chat_pins.ex", :platform_uuid_guard, "-", 1, :safe_internal,
+     "task 01a2abe6 stage 5: `display_names_for_spaces/1` keeps only the `metadata[\"task_id\"]` values that pass Platform.UUID.valid?/1 before its one `t.id in ^task_ids` query; a space whose value is malformed answers its own name, never a raise. The chat list passes it `list_pinned_task_spaces_for/1`'s rows, whose metadata id already equals a pin's UUID column"},
     {"platform/tasks/context_hydrator.ex", :get, "Task", 1, :safe_internal,
      "load_task/1 checks Platform.UUID.valid?/1 on the run-dispatch task_id, folding a malformed id into the existing {:error, :task_not_found}"},
     {"platform/tasks/deploy_merge_reconciler.ex", :platform_uuid_guard, "-", 1, :safe_internal,

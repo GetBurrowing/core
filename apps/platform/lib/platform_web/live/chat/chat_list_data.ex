@@ -271,6 +271,8 @@ defmodule PlatformWeb.ChatLive.ChatListData do
   `%{space_id => %{name: String.t(), agent: nil | %{name, avatar_url, slot},
   human: nil | %{avatar_url: String.t()}}}` for the DMs and group
   conversations (pinned ones included) and the pinned task conversations.
+  A pinned task conversation's name is its task's title
+  (`Platform.Tasks.ChatPins.display_names_for_spaces/1`, one read for all).
 
   A conversation's name comes from `Chat.display_name_for_space/3`, the same
   function the drawer's `sidebar_row_label/2` ends in, fed one batched
@@ -312,10 +314,16 @@ defmodule PlatformWeb.ChatLive.ChatListData do
          }}
       end)
 
+    # One read for the titles of all pinned task conversations, not one per
+    # row (task 01a2abe6 stage 5).
+    task_names =
+      assigns[:pinned_task_spaces]
+      |> List.wrap()
+      |> Platform.Tasks.ChatPins.display_names_for_spaces()
+
     task_identities =
-      Map.new(List.wrap(assigns[:pinned_task_spaces]), fn space ->
-        {space.id,
-         %{name: Platform.Tasks.ChatPins.display_name_for_space(space), agent: nil, human: nil}}
+      Map.new(task_names, fn {space_id, name} ->
+        {space_id, %{name: name, agent: nil, human: nil}}
       end)
 
     Map.merge(task_identities, conversation_identities)

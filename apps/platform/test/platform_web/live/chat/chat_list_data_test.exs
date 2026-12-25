@@ -204,6 +204,61 @@ defmodule PlatformWeb.ChatLive.ChatListDataIdentitiesTest do
     ChatListData.load_identities(%{user_id: viewer.id, dm_conversations: spaces})
   end
 
+  # Task 01a2abe6 stage 5: the pinned task conversations' names come from one
+  # read for all of them; each is what the per-space lookup answers.
+  test "pinned task conversations: the task's title, the same as one lookup per space" do
+    viewer = user!(nil)
+    {:ok, project} = Platform.Tasks.create_project(%{name: "List identities #{viewer.id}"})
+
+    spaces =
+      for i <- 1..3 do
+        {:ok, task} =
+          Platform.Tasks.create_task(%{project_id: project.id, title: "Pinned task #{i}"})
+
+        %Platform.Chat.Space{
+          id: Ecto.UUID.generate(),
+          kind: "execution",
+          name: "task-exec-#{i}",
+          metadata: %{"task_id" => task.id}
+        }
+      end
+
+    orphan = %Platform.Chat.Space{
+      id: Ecto.UUID.generate(),
+      kind: "execution",
+      name: "task-exec-orphan",
+      metadata: %{"task_id" => Ecto.UUID.generate()}
+    }
+
+    dm = dm!(viewer, user!(nil).id, nil)
+
+    ids =
+      ChatListData.load_identities(%{
+        user_id: viewer.id,
+        dm_conversations: [dm],
+        pinned_task_spaces: spaces ++ [orphan]
+      })
+
+    for space <- spaces ++ [orphan] do
+      assert ids[space.id] == %{
+               name: Platform.Tasks.ChatPins.display_name_for_space(space),
+               agent: nil,
+               human: nil
+             }
+    end
+
+    assert Enum.map(spaces, &ids[&1.id].name) == [
+             "Pinned task 1",
+             "Pinned task 2",
+             "Pinned task 3"
+           ]
+
+    assert ids[orphan.id].name == "task-exec-orphan"
+    # The direct message keeps its own entry beside them.
+    assert Map.has_key?(ids, dm.id)
+    assert map_size(ids) == 5
+  end
+
   test "the other person's image: participant first, then the user, never the viewer's" do
     viewer = user!("/viewer.png")
     other = user!("/other-user.png")

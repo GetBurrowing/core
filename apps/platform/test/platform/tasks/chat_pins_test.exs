@@ -386,4 +386,136 @@ defmodule Platform.Tasks.ChatPinsTest do
       assert ChatPins.display_name_for_space(space) == "task-exec-deadbeef"
     end
   end
+
+  # Task 01a2abe6 stage 5: the chat list asks for all pinned task
+  # conversations' names at once. The proof is equality with the per-space
+  # function, which stays as it is for its other callers.
+  describe "display_names_for_spaces/1" do
+    defp count_queries(fun) do
+      tag = make_ref()
+      test_pid = self()
+      id = "chat-pins-names-#{System.unique_integer([:positive])}"
+
+      :ok =
+        :telemetry.attach(
+          id,
+          [:platform, :repo, :query],
+          fn _event, _measurements, _metadata, _config ->
+            if self() == test_pid, do: send(test_pid, {tag, :query})
+            :ok
+          end,
+          nil
+        )
+
+      try do
+        result = fun.()
+        {result, drain_queries(tag, 0)}
+      after
+        :telemetry.detach(id)
+      end
+    end
+
+    defp drain_queries(tag, n) do
+      receive do
+        {^tag, :query} -> drain_queries(tag, n + 1)
+      after
+        0 -> n
+      end
+    end
+
+    defp titled_task!(project, title) do
+      {:ok, task} = Tasks.create_task(%{project_id: project.id, title: title})
+      task
+    end
+
+    defp task_space(name, metadata),
+      do: %Space{id: Ecto.UUID.generate(), kind: "execution", name: name, metadata: metadata}
+
+    test "answers what display_name_for_space/1 answers for each space, in one query", %{
+      project: project,
+      task: task
+    } do
+      other = titled_task!(project, "A second task #{System.unique_integer([:positive])}")
+      viewer = %{kind: "user", id: "names-viewer@example.com"}
+      {:ok, %{space: pinned}} = ChatPins.pin(task.id, viewer, viewer.id)
+
+      second = task_space("task-exec-second", %{"task_id" => other.id})
+      # The id in capitals: the query matches it all the same.
+      capitals = task_space("task-exec-capitals", %{"task_id" => String.upcase(other.id)})
+      gone = task_space("task-exec-gone", %{"task_id" => Ecto.UUID.generate()})
+      nameless = %Space{id: Ecto.UUID.generate(), kind: "execution", name: nil, metadata: %{}}
+
+      spaces = [
+        pinned,
+        second,
+        # Two spaces of one task.
+        task_space("task-exec-twin", %{"task_id" => task.id}),
+        capitals,
+        task_space("task-exec-no-key", %{}),
+        task_space("task-exec-no-metadata", nil),
+        gone,
+        task_space("task-exec-not-a-string", %{"task_id" => 7}),
+        %Space{id: Ecto.UUID.generate(), kind: "channel", name: "A channel", metadata: %{}},
+        nameless
+      ]
+
+      reference = Map.new(spaces, &{&1.id, ChatPins.display_name_for_space(&1)})
+      {names, queries} = count_queries(fn -> ChatPins.display_names_for_spaces(spaces) end)
+
+      assert names == reference
+      assert queries == 1
+
+      # The comparison is of real answers: titles where a task resolves, the
+      # space's own name where none does.
+      assert names[pinned.id] == task.title
+      assert names[second.id] == other.title
+      assert names[capitals.id] == other.title
+      assert names[gone.id] == "task-exec-gone"
+      assert Map.fetch!(names, nameless.id) == nil
+      assert map_size(names) == length(spaces)
+    end
+
+    test "one query for one space and for fifty; none when there is nothing to look up", %{
+      project: project
+    } do
+      spaces =
+        for i <- 1..50 do
+          task = titled_task!(project, "Names task #{i}")
+          task_space("task-exec-#{i}", %{"task_id" => task.id})
+        end
+
+      {one, one_queries} =
+        count_queries(fn -> ChatPins.display_names_for_spaces([hd(spaces)]) end)
+
+      {fifty, fifty_queries} = count_queries(fn -> ChatPins.display_names_for_spaces(spaces) end)
+
+      assert map_size(one) == 1
+      assert map_size(fifty) == 50
+      assert fifty == Map.new(spaces, &{&1.id, ChatPins.display_name_for_space(&1)})
+      assert {one_queries, fifty_queries} == {1, 1}
+
+      # The counter can fail: the per-space function runs one query a space.
+      {_, per_space} =
+        count_queries(fn -> Enum.each(spaces, &ChatPins.display_name_for_space/1) end)
+
+      assert per_space == 50
+
+      assert count_queries(fn -> ChatPins.display_names_for_spaces([]) end) == {%{}, 0}
+
+      keyless = task_space("task-exec-none", %{})
+
+      assert count_queries(fn -> ChatPins.display_names_for_spaces([keyless]) end) ==
+               {%{keyless.id => "task-exec-none"}, 0}
+    end
+
+    test "the one named difference: an id that is no UUID answers the space's name" do
+      space = task_space("task-exec-malformed", %{"task_id" => "not-a-uuid"})
+
+      assert ChatPins.display_names_for_spaces([space]) == %{space.id => "task-exec-malformed"}
+      # The per-space function raises on it. The pinned list cannot hold
+      # such a space: `list_pinned_task_spaces_for/1` joins the metadata's
+      # id to a pin's UUID column.
+      assert_raise Ecto.Query.CastError, fn -> ChatPins.display_name_for_space(space) end
+    end
+  end
 end
