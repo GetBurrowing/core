@@ -368,6 +368,47 @@ defmodule PlatformWeb.SettingsNavigationTest do
     refute has_element?(view, ~s(#nav-up-#{first}[aria-disabled="true"]))
   end
 
+  test "at the ends only the arrow is dimmed, never the button (its focus ring stays at full strength)" do
+    user = person!()
+    view = open!(user)
+    all = listed(view, "four") ++ listed(view, "rest")
+    first = hd(all)
+    last = List.last(all)
+    second = Enum.at(all, 1)
+
+    classes = fn selector ->
+      view |> doc() |> q(selector) |> LazyHTML.attribute("class") |> Enum.flat_map(&String.split/1)
+    end
+
+    dimmed? = fn selector -> Enum.any?(classes.(selector), &(&1 =~ "opacity")) end
+
+    for id <- ["nav-up-#{first}", "nav-down-#{last}"] do
+      # Still announced as unavailable, exactly as before.
+      assert has_element?(view, ~s(##{id}[aria-disabled="true"]))
+      # The arrow inside carries the dimming.
+      assert "opacity-40" in classes.(~s(##{id} > span[aria-hidden="true"]))
+      # The button itself carries no opacity class of any kind (an
+      # `aria-disabled:opacity-*` on it would fade the focus ring with it).
+      assert classes.("##{id}") != []
+      refute dimmed?.("##{id}")
+    end
+
+    # Control: a button that can move has a full-strength arrow.
+    for id <- ["nav-down-#{first}", "nav-up-#{second}", "nav-up-#{last}"] do
+      refute has_element?(view, ~s(##{id}[aria-disabled]))
+      assert classes.(~s(##{id} > span[aria-hidden="true"])) == [] or
+               not dimmed?.(~s(##{id} > span[aria-hidden="true"]))
+
+      refute dimmed?.("##{id}")
+    end
+
+    # The same two, and only they, across the whole list.
+    assert view
+           |> doc()
+           |> q(~s([data-role="nav-item"] span.opacity-40))
+           |> Enum.count() == 2
+  end
+
   # ── hiding and restoring ─────────────────────────────────────────────────
 
   test "hide removes the row from sidebar, bar and More, and the address still opens" do
