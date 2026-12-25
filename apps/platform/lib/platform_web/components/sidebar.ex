@@ -5,19 +5,32 @@ defmodule PlatformWeb.Components.Sidebar do
   collapse control and the utility bar at `lg`. Spec: master-desktop.html
   (`#side`, L569-590).
 
-  ## Rows: the v4 rail, then More
+  ## Rows: the person's four, then More
 
-  The module rows are prototype 01a178d2 v4's rail
-  (`IconRail.desktop_rail_destinations/1`: Chat, Voice, Tasks, Calendar;
-  Meetings left in task 01a1b8a5 stage 4), then a "More" label, then `IconRail.desktop_more_rows/2`:
-  Inbox with its count badge (`IconRail.inbox_badge/1`, the phone tab's
-  badge on the row's icon: 1-9, then 9+, nothing at 0), the extension rows, then the rest of the More
-  sheet's order. The phone bar keeps its own four tabs (the product lead's rule, task
-  01a18d9f stage 5), so the two lists are split, but they go through the
-  same Scope filter and cover the same destinations: a module the actor may
-  not open leaves no gap, and an extension's row arrives through
-  `Platform.Extensions.rail_items/0` without core naming the extension.
-  `rows/2` is that list.
+  The top group is the person's first four destinations
+  (`IconRail.desktop_rail_destinations/2`: Chat, Calendar, Inbox, Tasks
+  with nothing saved), the same four as the phone bar's tabs. Then a "More"
+  label, then `IconRail.desktop_more_rows/3`: everything after the four, in
+  the person's order (`Platform.Navigation`). An extension's row arrives
+  through `Platform.Extensions.rail_items/0` without core naming the
+  extension, and can be one of the four. A module the actor may not open
+  leaves no gap. `rows/3` is that list.
+
+  What rides a row follows the row wherever it is drawn: Inbox carries its
+  count badge (`IconRail.inbox_badge/1`, the phone tab's badge on the row's
+  icon: 1-9, then 9+, nothing at 0), Chat its unread count, Calendar the
+  live-call dot. A person who hid Inbox has no Inbox row and so no badge
+  here.
+
+  Skills is drawn as the child of Agents when it comes directly after it in
+  the same group (`IconRail.child_keys/1` reads the order as drawn):
+  indented, with a smaller icon, same paint and focus ring. Moved away from
+  Agents, or without an Agents row, it is an ordinary row. Nothing stores
+  that relation. Experiments is not a row: it is under Settings > Admin,
+  and Settings is the current row on it.
+
+  Beside the "More" label sits "Customize", a link to the screen where the
+  person arranges all of this (`PlatformWeb.SettingsLive.Navigation`).
 
   The current row is `IconRail.more_sheet_current_key/2` over every row, so
   the longest-prefix rule decides (`/control/usage` is Settings, not
@@ -84,7 +97,8 @@ defmodule PlatformWeb.Components.Sidebar do
   attr :mask_chip_open, :boolean, default: false
 
   def sidebar(assigns) do
-    {tabs, more} = rows(assigns[:access_scope], Map.get(assigns, :root_user, false))
+    {tabs, more} =
+      rows(assigns[:access_scope], Map.get(assigns, :root_user, false), assigns[:user])
 
     {tabs, more} =
       if assigns.gaming do
@@ -99,6 +113,7 @@ defmodule PlatformWeb.Components.Sidebar do
       assigns
       |> assign(:tabs, tabs)
       |> assign(:more, more)
+      |> assign(:child_keys, IconRail.child_keys(tabs) ++ IconRail.child_keys(more))
       |> assign(
         :current_key,
         IconRail.more_sheet_current_key(tabs ++ more, IconRail.nav_path(assigns.current_path))
@@ -150,49 +165,68 @@ defmodule PlatformWeb.Components.Sidebar do
         class="-mx-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2"
         aria-label="Main navigation"
       >
-        <.row
-          :for={dest <- @tabs}
-          dest={dest}
-          icon={IconRail.tab_icon(dest.key, false)}
-          current?={dest.key == @current_key}
-        >
-          <span
-            :if={dest.key == :chat and @chat_badge}
-            id="chat-badge"
-            data-role="chat-badge"
-            class="ml-auto inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-primary px-[5px] text-xs font-bold leading-none tabular-nums text-primary-content"
-            aria-label={"#{@chat_unread_count} unread messages"}
-          >
-            {@chat_badge}
-          </span>
-          <%!-- The live-call dot rode the Meetings row until that row was
-               retired (task 01a1b8a5 stage 4); calls are Calendar events
-               now, so it rides Calendar. --%>
-          <span
-            :if={dest.key == :calendar and @meeting_active}
-            data-role="live-call-dot"
-            class="ml-auto size-[7px] shrink-0 rounded-full bg-success"
-            title="live call"
-          >
-          </span>
-        </.row>
-
+        <%!-- The person's four, set apart by a light bracket (direction
+             canvas 01a2aa49): the same four the phone bar shows. The game
+             dock keeps its plain rows. --%>
         <div
-          :if={@more != [] && !@gaming}
-          class="px-2 pt-3 pb-1 text-xs font-[650] uppercase tracking-[.08em] text-subtle"
-          data-role="sidebar-more-label"
+          :if={@tabs != []}
+          class={[
+            "flex shrink-0 flex-col gap-0.5",
+            !@gaming && "-mx-[5px] rounded-box border border-edge p-1"
+          ]}
+          role="group"
+          aria-label={if @gaming, do: "Workspace", else: "Your four"}
+          data-role="sidebar-four"
         >
-          More
+          <div
+            :if={!@gaming}
+            class="px-2 pt-0.5 text-xs text-subtle"
+            data-role="sidebar-four-label"
+            aria-hidden="true"
+          >
+            Your four
+          </div>
+          <.nav_row
+            :for={dest <- @tabs}
+            dest={dest}
+            icon={IconRail.tab_icon(dest, false)}
+            icon_url={if !IconRail.tab_icon?(dest.key), do: Map.get(dest, :icon_url)}
+            {row_state(assigns, dest)}
+          />
         </div>
 
-        <.row
+        <%!-- The divider between the four and the rest is this line's top
+             border. "Customize" opens the screen where the person arranges
+             their own navigation (`SettingsLive.Navigation`); it is there
+             even when nothing is left for More. --%>
+        <div
+          :if={!@gaming}
+          class="mt-2 flex shrink-0 items-center border-t border-edge px-2 pt-3 pb-1 text-xs text-subtle"
+          data-role="sidebar-more-head"
+        >
+          <span
+            :if={@more != []}
+            class="font-[650] uppercase tracking-[.08em]"
+            data-role="sidebar-more-label"
+          >
+            More
+          </span>
+          <.link
+            navigate={PlatformWeb.SettingsLive.Navigation.path()}
+            class="ml-auto rounded-box px-1 lg:hover:text-base-content focus-visible-ring"
+            data-role="sidebar-customize"
+          >
+            Customize
+          </.link>
+        </div>
+
+        <.nav_row
           :for={dest <- @more}
           :if={!@gaming}
           dest={dest}
           icon={IconRail.dest_hero_icon(dest)}
           icon_url={Map.get(dest, :icon_url)}
-          current?={dest.key == @current_key}
-          inbox_count={if dest.key == :inbox, do: @inbox_unread_count}
+          {row_state(assigns, dest)}
         />
         <details
           :if={@gaming && @more != []}
@@ -201,13 +235,12 @@ defmodule PlatformWeb.Components.Sidebar do
           open={Enum.any?(@more, &(&1.key == @current_key))}
         >
           <summary>More<.icon name="hero-chevron-down" class="size-4" /></summary>
-          <.row
+          <.nav_row
             :for={dest <- @more}
             dest={dest}
             icon={IconRail.dest_hero_icon(dest)}
             icon_url={Map.get(dest, :icon_url)}
-            current?={dest.key == @current_key}
-            inbox_count={if dest.key == :inbox, do: @inbox_unread_count}
+            {row_state(assigns, dest)}
           />
         </details>
       </nav>
@@ -308,12 +341,73 @@ defmodule PlatformWeb.Components.Sidebar do
     """
   end
 
+  # What a row carries besides its icon and label, wherever it is drawn:
+  # current, child of the row before it, and the count or dot that follows
+  # the destination (Inbox, Chat, Calendar).
+  defp row_state(assigns, dest) do
+    %{
+      current?: dest.key == assigns.current_key,
+      child?: dest.key in assigns.child_keys,
+      inbox_count: if(dest.key == :inbox, do: assigns.inbox_unread_count),
+      chat_badge: if(dest.key == :chat, do: assigns.chat_badge),
+      chat_unread_count: assigns.chat_unread_count,
+      live_call?: dest.key == :calendar and assigns.meeting_active
+    }
+  end
+
+  attr :dest, :map, required: true
+  attr :icon, :string, required: true
+  attr :icon_url, :string, default: nil
+  attr :current?, :boolean, default: false
+  attr :child?, :boolean, default: false
+  attr :inbox_count, :any, default: nil
+  attr :chat_badge, :any, default: nil
+  attr :chat_unread_count, :any, default: 0
+  attr :live_call?, :boolean, default: false
+
+  defp nav_row(assigns) do
+    ~H"""
+    <.row
+      dest={@dest}
+      icon={@icon}
+      icon_url={@icon_url}
+      current?={@current?}
+      child?={@child?}
+      inbox_count={@inbox_count}
+    >
+      <span
+        :if={@chat_badge}
+        id="chat-badge"
+        data-role="chat-badge"
+        class="ml-auto inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-primary px-[5px] text-xs font-bold leading-none tabular-nums text-primary-content"
+        aria-label={"#{@chat_unread_count} unread messages"}
+      >
+        {@chat_badge}
+      </span>
+      <%!-- The live-call dot rode the Meetings row until that row was
+           retired (task 01a1b8a5 stage 4); calls are Calendar events
+           now, so it rides Calendar. --%>
+      <span
+        :if={@live_call?}
+        data-role="live-call-dot"
+        class="ml-auto size-[7px] shrink-0 rounded-full bg-success"
+        title="live call"
+      >
+      </span>
+    </.row>
+    """
+  end
+
   defp kbd_class, do: "rounded border border-edge px-[5px] font-mono text-xs text-subtle"
 
   attr :dest, :map, required: true
   attr :icon, :string, required: true
   attr :icon_url, :string, default: nil, doc: "a runtime plugin's own SVG (ADR 0065)"
   attr :current?, :boolean, default: false
+
+  attr :child?, :boolean,
+    default: false,
+    doc: "drawn under the row before it: indented, smaller icon (`IconRail.child_keys/1`)"
 
   attr :inbox_count, :any,
     default: nil,
@@ -327,6 +421,7 @@ defmodule PlatformWeb.Components.Sidebar do
       navigate={@dest.path}
       class={[
         "sidebar-row focus-visible-ring",
+        @child? && "sidebar-row--child",
         if(@current?,
           do: "sidebar-row--current bg-base-300 text-base-content",
           else: "text-subtle lg:hover:bg-base-300 lg:hover:text-base-content"
@@ -335,13 +430,14 @@ defmodule PlatformWeb.Components.Sidebar do
       data-destination={@dest.key}
       data-module-id={@dest.key}
       data-nav-label={@dest.label}
+      data-nav-child={@child? && "true"}
       aria-label={@inbox_count && IconRail.inbox_aria_label(@dest.label, @inbox_count)}
       aria-current={if @current?, do: "page"}
     >
       <span class="icon-badge-anchor">
         <IconRail.dest_icon
           dest={%{hero_icon: @icon, icon_url: @icon_url}}
-          class="size-[18px] shrink-0"
+          class={if @child?, do: "size-[14px] shrink-0", else: "size-[18px] shrink-0"}
         />
         <IconRail.inbox_badge :if={@inbox_count} id_prefix="inbox-badge" count={@inbox_count} />
       </span>
@@ -352,21 +448,21 @@ defmodule PlatformWeb.Components.Sidebar do
   end
 
   @doc """
-  The sidebar's rows for an actor: `{rail_rows, more_rows}`. Rail rows are
-  `IconRail.desktop_rail_destinations/1`; More rows are
-  `IconRail.desktop_more_rows/2`. With a Scope both are filtered through it;
-  without one the rail rows are unfiltered and the More rows use the legacy
-  `root_user` filter, as the phone does.
+  The sidebar's rows for an actor: `{top_group, more_rows}`, the person's
+  first four and the rest (`IconRail.navigation/2`). With a Scope both are
+  filtered through it; without one they are unfiltered, as the phone's are.
+  `user` is the viewer's `%User{}`; nil is "nothing saved".
   """
-  @spec rows(Platform.Access.Scope.t() | nil, boolean()) :: {[map()], [map()]}
-  def rows(scope, root_user) do
-    {IconRail.desktop_rail_destinations(scope), IconRail.desktop_more_rows(scope, root_user)}
+  @spec rows(Platform.Access.Scope.t() | nil, boolean(), term()) :: {[map()], [map()]}
+  def rows(scope, _root_user, user \\ nil) do
+    %{four: four, rest: rest} = IconRail.navigation(scope, user)
+    {four, rest}
   end
 
-  @doc "The keys `rows/2` renders, in order (rail rows, then More rows)."
-  @spec row_keys(Platform.Access.Scope.t() | nil, boolean()) :: [atom()]
-  def row_keys(scope, root_user) do
-    {tabs, more} = rows(scope, root_user)
+  @doc "The keys `rows/3` renders, in order (top group, then More rows)."
+  @spec row_keys(Platform.Access.Scope.t() | nil, boolean(), term()) :: [atom()]
+  def row_keys(scope, root_user, user \\ nil) do
+    {tabs, more} = rows(scope, root_user, user)
     Enum.map(tabs ++ more, & &1.key)
   end
 
