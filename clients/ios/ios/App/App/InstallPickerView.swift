@@ -19,6 +19,7 @@ enum InstallCopy {
     static func cantReach(_ host: String) -> String { "Can't reach \(host)" }
     static let tryAgain = "Try again"
     static let chooseAnother = "Choose another install"
+    static let signInAgain = "Sign in again"
     static let remove = "Remove"
     /// A stale row's host line: its count is the last one known (task 01a1261e).
     static let couldNotUpdate = "Could not update"
@@ -488,6 +489,9 @@ struct CantReachView: View {
     let host: String
     let tryAgain: () -> Void
     let chooseAnother: () -> Void
+    /// Only over a signed-in install that can't be opened: the bearer is
+    /// kept, so this is the way out when it really is broken.
+    var signInAgain: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -505,6 +509,9 @@ struct CantReachView: View {
             VStack(spacing: 8) {
                 BurrowButton(title: InstallCopy.tryAgain, style: .primary, action: tryAgain)
                 BurrowButton(title: InstallCopy.chooseAnother, style: .outlined, action: chooseAnother)
+                if let signInAgain {
+                    BurrowButton(title: InstallCopy.signInAgain, style: .outlined, action: signInAgain)
+                }
             }
             .padding(.bottom, 16)
         }
