@@ -95,7 +95,9 @@ describe("native tab bar contract: Swift sources vs the hook", () => {
   it("data-inbox-badge is badge_text/1 on the bridge, sent as inbox_badge, read as a String", () => {
     const bridge = iconRail.match(/<span\s+id="native-tab-bridge"[\s\S]*?<\/span>\s*<\/span>/)
     expect(bridge).not.toBeNull()
-    expect(bridge[0]).toContain("data-inbox-badge={badge_text(@inbox_unread_count)}")
+    // The count the navigation shows: the viewer's unread count, or 0 for a
+    // person who hid Inbox (task 01a2522a stage 3).
+    expect(bridge[0]).toContain("data-inbox-badge={badge_text(@nav_inbox_count)}")
     expect(bridge[0]).toContain("data-inbox-unread={to_string(@inbox_unread?)}")
     expect(hookJs).toContain('el.getAttribute("data-inbox-badge")')
     expect(tabBarSwift).toMatch(/payload\["inbox_badge"\] as\? String/)
@@ -108,8 +110,13 @@ describe("native tab bar contract: Swift sources vs the hook", () => {
     expect(hookJs).toContain("detail.reselect !== true")
   })
 
-  it("native's catalog is IconRail.mobile_tab_keys/0 ++ [:more], in order", () => {
-    const m = iconRail.match(/def mobile_tab_keys, do: \[([^\]]*)\]/)
+  // Task 01a2522a stage 3: the web bar is each person's own four, so it is no
+  // longer the native catalog. The web keeps the catalog's keys as
+  // IconRail.native_catalog_keys/0: a bar item outside them is listed again
+  // in More inside the app (data-native-fallback), and the bridge tells the
+  // app More is selected for it.
+  it("native's catalog is IconRail.native_catalog_keys/0 ++ [:more], in order", () => {
+    const m = iconRail.match(/def native_catalog_keys, do: \[([^\]]*)\]/)
     expect(m).not.toBeNull()
     const webKeys = m[1].split(",").map((k) => k.trim().replace(/^:/, ""))
     expect(iconRail).toContain('<> ",more"')
@@ -117,6 +124,10 @@ describe("native tab bar contract: Swift sources vs the hook", () => {
     expect(webKeys).toEqual(["chat", "calendar", "inbox"])
     expect(nativeKeys).toEqual([...webKeys, "more"])
     expect(hookJs).toContain('detail.key === "more"')
+    expect(iconRail).toContain("data-active-key={@native_active_key}")
+    expect(appCss).toContain(
+      'html[data-native-tab-bar]:not([data-native-tab-catalog~="2"]) [data-native-fallback] {\n  display: flex !important;\n}',
+    )
   })
 
   it("the hook hides at the width where the web shows its desktop rail (Tailwind lg, 1024px)", () => {
