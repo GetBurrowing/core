@@ -377,7 +377,11 @@ defmodule PlatformWeb.SettingsNavigationTest do
     second = Enum.at(all, 1)
 
     classes = fn selector ->
-      view |> doc() |> q(selector) |> LazyHTML.attribute("class") |> Enum.flat_map(&String.split/1)
+      view
+      |> doc()
+      |> q(selector)
+      |> LazyHTML.attribute("class")
+      |> Enum.flat_map(&String.split/1)
     end
 
     dimmed? = fn selector -> Enum.any?(classes.(selector), &(&1 =~ "opacity")) end
@@ -396,6 +400,7 @@ defmodule PlatformWeb.SettingsNavigationTest do
     # Control: a button that can move has a full-strength arrow.
     for id <- ["nav-down-#{first}", "nav-up-#{second}", "nav-up-#{last}"] do
       refute has_element?(view, ~s(##{id}[aria-disabled]))
+
       assert classes.(~s(##{id} > span[aria-hidden="true"])) == [] or
                not dimmed?.(~s(##{id} > span[aria-hidden="true"]))
 

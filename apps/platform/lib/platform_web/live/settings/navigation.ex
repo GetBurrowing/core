@@ -38,7 +38,8 @@ defmodule PlatformWeb.SettingsLive.Navigation do
   Every control is a button with an accessible name ("Move Files up"). At
   the ends a move button is `aria-disabled` and its event does nothing; it
   is not `disabled`, because a disabled button drops keyboard focus and
-  the focus must stay on the moved row's button.
+  the focus must stay on the moved row's button. Only the arrow inside it
+  is dimmed there, so the button's focus ring keeps its full strength.
 
   ## Focus after an action
 
@@ -344,7 +345,7 @@ defmodule PlatformWeb.SettingsLive.Navigation do
         data-role="nav-up"
         class={[button_class(), move_class()]}
       >
-        <span aria-hidden="true">↑</span>
+        <span aria-hidden="true" class={@first? && end_class()}>↑</span>
       </button>
       <button
         id={"nav-down-#{@key}"}
@@ -357,7 +358,7 @@ defmodule PlatformWeb.SettingsLive.Navigation do
         data-role="nav-down"
         class={[button_class(), move_class()]}
       >
-        <span aria-hidden="true">↓</span>
+        <span aria-hidden="true" class={@last? && end_class()}>↓</span>
       </button>
       <button
         id={"nav-hide-#{@key}"}
@@ -402,6 +403,10 @@ defmodule PlatformWeb.SettingsLive.Navigation do
     do:
       "inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-box text-[15px] focus-visible-ring"
 
-  defp move_class,
-    do: "text-subtle lg:hover:text-base-content aria-disabled:opacity-40"
+  defp move_class, do: "text-subtle lg:hover:text-base-content"
+
+  # At the two ends of the list only the arrow is dimmed. The button keeps
+  # its full strength, because an opacity on the button fades its focus ring
+  # with it (measured about 1.9:1 against the 3:1 minimum).
+  defp end_class, do: "opacity-40"
 end
