@@ -16,6 +16,10 @@ defmodule Platform.BackgroundWorkers do
   (`Platform.BackgroundSweep.turn/3`). This is for the fault nobody thought of, and
   such a fault still ends the worker and shows in the log each time.
 
+  Because the pages come up and `/health` stays green without that worker, `resting/1`
+  says who had to rest. The release's boot check asks it
+  (`deployment/release/boot_check.py`): a worker that can't start is a failed release.
+
   Every id in `Platform.Role.background_ids/0` is either in `ids/0` or in `stays/0`,
   which gives the reason (`test/platform/background_workers_test.exs`). A web node has
   no background children, so no keepers either. The processes of module apps and of
@@ -106,6 +110,9 @@ defmodule Platform.BackgroundWorkers do
     :feedback_installation_label_log => @boot_task
   }
 
+  @rests :background_worker_rests
+  @recent_s 5 * 60
+
   @doc "The child ids that get a keeper."
   @spec ids() :: [term()]
   def ids, do: @ids
@@ -152,6 +159,43 @@ defmodule Platform.BackgroundWorkers do
       _ -> nil
     end
   end
+
+  @doc """
+  The workers that rest, or rested within the last 5 minutes, and since when. One that
+  fails again and again is in it also while it runs between two rests, and `since` is
+  its first rest of that row. In memory only, but a keeper's own end forgets nothing.
+  """
+  @spec resting(DateTime.t()) :: [%{id: term(), since: DateTime.t(), last: DateTime.t()}]
+  def resting(now \\ DateTime.utc_now()) do
+    rests =
+      for {id, since, last} <- :ets.tab2list(@rests),
+          recent?(last, now),
+          do: %{id: id, since: since, last: last}
+
+    Enum.sort_by(rests, & &1.since, DateTime)
+  end
+
+  @doc false
+  def note_rest(id, now \\ DateTime.utc_now()) do
+    since =
+      case :ets.lookup(@rests, id) do
+        [{_, since, last}] -> if recent?(last, now), do: since, else: now
+        [] -> now
+      end
+
+    :ets.insert(@rests, {id, since, now})
+  end
+
+  defp recent?(last, now), do: DateTime.diff(now, last) < @recent_s
+
+  @doc false
+  def init_rests do
+    if :ets.whereis(@rests) == :undefined, do: :ets.new(@rests, [:named_table, :public])
+    :ok
+  end
+
+  @doc false
+  def forget_rests, do: :ets.delete_all_objects(@rests)
 
   @doc """
   Where every background process hangs, read from what runs: `{app, child id, place}`.

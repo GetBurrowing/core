@@ -66,6 +66,7 @@ defmodule Platform.BackgroundWorkers.Keeper do
         "Only this one rests; it starts again in #{state.pause_ms} ms"
     )
 
+    Platform.BackgroundWorkers.note_rest(state.worker.id)
     Process.send_after(self(), :start, state.pause_ms)
     %{state | supervisor: nil}
   end

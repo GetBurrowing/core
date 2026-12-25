@@ -283,6 +283,69 @@ defmodule Platform.BackgroundWorkersTest do
     end
   end
 
+  describe "resting/1" do
+    setup do
+      BackgroundWorkers.forget_rests()
+      on_exit(&BackgroundWorkers.forget_rests/0)
+    end
+
+    defp in_s(seconds), do: DateTime.add(DateTime.utc_now(), seconds)
+
+    test "is empty while every worker runs", %{table: table} do
+      parent!([worker(:fine, table)], [:fine])
+      assert BackgroundWorkers.resting() == []
+    end
+
+    @tag :capture_log
+    test "names a worker that can't start, since its first rest", %{table: table} do
+      :ets.insert(table, {:late, :fails})
+      before = DateTime.utc_now()
+      parent!([worker(:late, table), worker(:fine, table)], [:late, :fine], 20)
+      assert [%{id: :late, since: since, last: first}] = BackgroundWorkers.resting()
+      assert DateTime.compare(since, before) != :lt
+
+      # It goes on failing: still since the first time.
+      assert_eventually(fn ->
+        [%{id: :late, since: ^since, last: last}] = BackgroundWorkers.resting()
+        DateTime.after?(last, first)
+      end)
+    end
+
+    # Mutants: only the ones that rest right now, the keeper keeps it to itself, each
+    # rest begins anew -> red.
+    @tag :capture_log
+    test "keeps one that runs again between two rests, for 5 minutes", %{table: table} do
+      parent = parent!([worker(:crashing, table)], [:crashing])
+      gives_up!(parent, :crashing, table)
+      :ets.delete(table, :crashing)
+      comes_back!(parent, :crashing)
+      assert [%{id: :crashing, since: since}] = BackgroundWorkers.resting()
+
+      gives_up!(parent, :crashing, table)
+      assert [%{since: ^since}] = BackgroundWorkers.resting()
+
+      # The keeper's own end forgets nothing.
+      :ets.delete(table, :crashing)
+      [{_, keeper, _, _}] = Supervisor.which_children(parent)
+      Process.exit(keeper, :kill)
+
+      assert_eventually(fn ->
+        [{_, pid, _, _}] = Supervisor.which_children(parent)
+        is_pid(pid) and pid != keeper
+      end)
+
+      comes_back!(parent, :crashing)
+      assert [%{since: ^since}] = BackgroundWorkers.resting()
+
+      # Recovered.
+      assert [%{id: :crashing}] = BackgroundWorkers.resting(in_s(290))
+      assert BackgroundWorkers.resting(in_s(301)) == []
+      BackgroundWorkers.note_rest(:crashing, in_s(400))
+      assert [%{since: again}] = BackgroundWorkers.resting(in_s(400))
+      assert DateTime.after?(again, since)
+    end
+  end
+
   describe "the tasks that run once at the start" do
     @seeds [:meetings_sender_seed, :default_space_seed, :cohost_profile_import]
 

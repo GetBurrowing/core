@@ -21,6 +21,10 @@ defmodule Platform.Application do
     # owned by this start process; no DB.
     Platform.Terminal.init_refusals()
 
+    # Which background workers had to rest (task 01a2aa81). Owned by this start
+    # process too, so that it outlives their keepers; no DB.
+    Platform.BackgroundWorkers.init_rests()
+
     # Task 01a08b49 stage 1 — FIRST, ahead of the seven handlers below.
     # `:telemetry` detaches a handler that raises OR exits, VM-wide and for
     # the rest of the run; this listens on `[:telemetry, :handler, :failure]`

@@ -15,7 +15,7 @@ class BootCheckTest(unittest.TestCase):
                      '{"status":"unavailable","commit":"abc"}'):
             self.assertFalse(boot_check.healthy(body, "abc"))
 
-    def run_boot(self, running="true"):
+    def run_boot(self, running="true", workers="WORKERS_RESTING=[]\n", fails=None):
         calls = []
 
         def fake(*args, **kwargs):
@@ -25,15 +25,37 @@ class BootCheckTest(unittest.TestCase):
                 out = running
             if "curl" in args:
                 out = '{"status":"ok","commit":"abc"}'
+            if "rpc" in args:
+                out = workers
             return subprocess.CompletedProcess(args, 0, out, "")
 
-        with patch.object(boot_check, "docker", side_effect=fake), patch("builtins.print"):
-            if running == "true":
+        with patch.object(boot_check, "docker", side_effect=fake), patch("builtins.print"), \
+             patch.object(boot_check.time, "sleep") as sleep:
+            if fails:
+                with self.assertRaisesRegex(RuntimeError, fails):
+                    boot_check.boot("registry/image@sha256:abc", "abc")
+            elif running == "true":
                 boot_check.boot("registry/image@sha256:abc", "abc")
             else:
                 with self.assertRaisesRegex(RuntimeError, "exited before"):
                     boot_check.boot("registry/image@sha256:abc", "abc")
+        self.waited = [call.args[0] for call in sleep.call_args_list]
         return calls
+
+    def test_asks_for_resting_workers_once_the_app_had_time_to_fail(self):
+        calls = self.run_boot()
+        ask = next(i for i, call in enumerate(calls) if "rpc" in call)
+        self.assertTrue(any("curl" in call for call in calls[:ask]))
+        self.assertIn(boot_check.SETTLE, self.waited)
+
+    def test_a_resting_worker_fails_the_release_and_is_named(self):
+        calls = self.run_boot(workers="WORKERS_RESTING=[Platform.Mail.Outbox]\n",
+                              fails="can't run: \\[Platform.Mail.Outbox\\]")
+        self.assertTrue(any(call[0] == "logs" for call in calls))
+        self.assertEqual(calls[-2][:2], ("rm", "-fv"))
+
+    def test_no_answer_about_the_workers_fails_the_release(self):
+        self.run_boot(workers="", fails="didn't say")
 
     def test_real_image_command_and_disposable_database(self):
         calls = self.run_boot()
@@ -180,6 +202,8 @@ class DatabasePullTest(unittest.TestCase):
                 return 0, "true\n", ""
             if "curl" in cmd:
                 return 0, '{"status":"ok","commit":"abc"}', ""
+            if "rpc" in cmd:
+                return 0, "WORKERS_RESTING=[]\n", ""
             return 0, "", ""
 
         run, calls = fake_run(handler)
@@ -197,7 +221,7 @@ class DatabasePullTest(unittest.TestCase):
     def test_one_failed_pull_is_retried_once_then_boot_proceeds(self):
         out, calls, pulls, sleep = self.boot(pull_failures=1)
         self.assertEqual(len(pulls), 2)
-        sleep.assert_called_once_with(5)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, boot_check.SETTLE])
         self.assertIn("manifest unknown", out)
         self.assertIn("database image pull failed, retrying once in 5s", out)
         self.assertIn("RELEASE_BOOT_PASS: abc", out)
@@ -211,7 +235,7 @@ class DatabasePullTest(unittest.TestCase):
     def test_database_run_never_pulls_on_its_own(self):
         out, calls, pulls, sleep = self.boot(pull_failures=0)
         self.assertEqual(len(pulls), 1)
-        sleep.assert_not_called()
+        sleep.assert_called_once_with(boot_check.SETTLE)
         db_run = next(cmd for cmd in calls if cmd[1] == "run" and boot_check.POSTGRES in cmd)
         self.assertEqual(db_run[2:4], ["--pull", "never"])
 
