@@ -236,7 +236,8 @@ defmodule Rig.Model do
       |> Enum.reverse()
       |> Enum.split_while(&(not is_map(&1) or &1["role"] != "user"))
 
-    answered? = Enum.any?(after_message, &(&1["type"] == "function_call_output"))
+    # By the reply tool, and no other.
+    answered? = Enum.any?(after_message, &(&1["type"] == "function_call" and &1["name"] =~ @reply))
     n = System.unique_integer([:positive])
 
     call =
@@ -971,7 +972,7 @@ defmodule Rig.Real do
       check("Codex went on after the whole call, and answered: 3 calls", length(calls) == 3, length(calls))
       check("Pat has the answer and no line", {told(space), mine(space, agent, message)} == {[], ["On it."]}, texts(space))
       outputs = calls |> List.last() |> Map.get(:input) |> Enum.count(&(&1["type"] == "function_call_output"))
-      check("the second call holds the result of one tool call", outputs == 2, outputs)
+      check("the last call holds two results: of the whole call and of the reply", outputs == 2, outputs)
       lost = calls |> List.last() |> Map.get(:input) |> lost_reasoning()
       check("no reasoning in it has lost its item", lost == 0, lost)
       whole = effect(pat, agent, space, "whole")
