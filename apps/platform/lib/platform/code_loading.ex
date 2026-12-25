@@ -154,7 +154,11 @@ defmodule Platform.CodeLoading do
 
   # What the list is made from: every module file with its size.
   defp beams(root) do
-    dirs = Path.wildcard(Path.join(root, "{lib/*/ebin,releases/*/consolidated}"))
+    dirs =
+      Enum.flat_map(
+        ["lib/*/ebin", "releases/*/consolidated"],
+        &Path.wildcard(Path.join(root, &1))
+      )
 
     Enum.sort(
       for dir <- dirs, file <- File.ls!(dir), String.ends_with?(file, ".beam") do
