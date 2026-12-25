@@ -269,6 +269,10 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
     :ok
   end
 
+  @doc "The ids of all of `agent_id`'s waiting messages. Scans the table."
+  @spec waiting_ids(binary()) :: [binary()]
+  def waiting_ids(agent_id) when is_binary(agent_id), do: waiting_ids(agent_id, :all)
+
   @doc """
   `agent_id`'s live waiting records among `message_ids`, left where they are.
   One keyed lookup per id, like `mark_seen/3`: it runs on every model call.

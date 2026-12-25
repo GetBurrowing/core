@@ -27,7 +27,9 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
 
   A declined-chat notice (`cause: "chat_declined"`, task 01a1b20f) is one
   line, "<Name> doesn't take chat messages.", with no action and no
-  hand-off: nothing is broken, so there is nothing to fix.
+  hand-off: nothing is broken, so there is nothing to fix. A conversation that has
+  become too large (`cause: "conversation_too_large"`, task 01a29e21) has none
+  either: its second line says what the person can do.
   """
   use Phoenix.Component
   use PlatformWeb, :verified_routes
@@ -140,7 +142,8 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
       |> assign(:cause, cause)
       |> assign(:line1, line1)
       |> assign(:line2, line2)
-      |> assign(:declined?, declined?)
+      # Nobody can fix these with a button on the agent's page.
+      |> assign(:no_fix?, declined? or cause == "conversation_too_large")
       |> assign(:can_manage?, NativeAgents.can_manage?(assigns.viewer_user_id, agent))
       |> assign(:native?, NativeAgents.managed?(agent))
       |> assign(:action_path, action_path(cause, agent))
@@ -169,7 +172,7 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
         <p class="font-semibold">{@line1}</p>
         <p :if={@line2}>{@line2}</p>
         <.link
-          :if={!@declined? && @can_manage? && @agent}
+          :if={!@no_fix? && @can_manage? && @agent}
           navigate={@action_path}
           data-role="reply-failure-action"
           class={[
@@ -181,7 +184,7 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
           {action_label(@cause, @name, @native?, @runtime_down?)}
         </.link>
         <p
-          :if={!@declined? && !@can_manage?}
+          :if={!@no_fix? && !@can_manage?}
           data-role="reply-failure-handoff"
           class="mt-1 text-xs leading-4 text-subtle"
         >
@@ -249,7 +252,13 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
   end
 
   defp restart_cause?(cause),
-    do: cause not in ["needs_login", "stopped", "chat_declined" | @usage_causes]
+    do:
+      cause not in [
+        "needs_login",
+        "stopped",
+        "chat_declined",
+        "conversation_too_large" | @usage_causes
+      ]
 
   # The posted text is the record of what was true when it was posted; fall
   # back to the canvas copy when the body is not the two-line shape.

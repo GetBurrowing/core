@@ -319,6 +319,172 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
     end
   end
 
+  # Task 01a2adac. Mutants: no lock; a lock that outlives its call; the body read first.
+  test "one large request at a time: the next is told to try again, and reads nothing", %{
+    owner: owner
+  } do
+    # Not `self()`: that is the caller here, who may take its own lock again.
+    lock = {{@relay, :large}, :another_call}
+    gateway_works()
+
+    for route <- routes(owner) do
+      # Said to be large: the length decides, before a byte is read.
+      large = fn ->
+        route
+        |> authorized()
+        |> put_req_header("content-length", "#{26 * 1024 * 1024}")
+        |> post(path(route.name), "[]")
+      end
+
+      assert :global.set_lock(lock, [node()], 0)
+      conn = large.()
+      assert conn.status == if(route.name == :responses, do: 503, else: 529)
+
+      assert get_resp_header(conn, "retry-after") ==
+               if(route.name == :responses, do: ["8"], else: ["10"])
+
+      assert get_resp_header(conn, "x-should-retry") == []
+      assert {gateway_calls(), guard_count(route.agent)} == {0, nil}
+      # Any other call goes on.
+      assert call(route).status == 200
+      assert gateway_calls() == 1
+
+      :global.del_lock(lock, [node()])
+      # Read now, and refused for what it is; twice, so the lock was given back.
+      for _ <- 1..2, do: assert(large.().status == 400)
+    end
+  end
+
+  # The statuses of a large request of `thread` at these seconds.
+  defp large_at(route, seconds, thread \\ "t") do
+    for second <- seconds do
+      move_clock!(second)
+      {second, large(route, thread).status}
+    end
+  end
+
+  defp large(route, thread \\ "t") do
+    route
+    |> authorized()
+    |> put_req_header("content-length", "#{26 * 1024 * 1024}")
+    |> put_req_header("thread-id", thread)
+    |> post(path(route.name), "[]")
+  end
+
+  defp taken!, do: assert(:global.set_lock({{@relay, :large}, :another_call}, [node()], 0))
+  defp free!, do: :global.del_lock({{@relay, :large}, :another_call}, [node()])
+  defp always(status, seconds), do: for(second <- seconds, do: {second, status})
+
+  # Mutants: Codex never told to stop; the next message told at its first try.
+  test "Codex is told to stop after 110 seconds without a place, and the next message begins anew",
+       %{owner: owner} do
+    taken!()
+    codex = route(:responses, owner)
+    tries = [0, 25, 50, 75, 100, 109]
+    assert large_at(codex, tries) == always(503, tries)
+    assert large_at(codex, [110]) == [{110, 429}]
+    next = [111, 136, 161, 186, 211, 220]
+    assert large_at(codex, next) == always(503, next)
+    assert large_at(codex, [221]) == [{221, 429}]
+  end
+
+  # Mutant: the answer for a thread that is too large. Codex would shorten its history.
+  test "being told to stop says nothing about the conversation", %{owner: owner} do
+    taken!()
+    codex = route(:responses, owner)
+    for second <- [0, 28, 56, 84], do: large_at(codex, [second])
+    move_clock!(112)
+    conn = large(codex)
+
+    assert %{"error" => %{"code" => "overloaded"}} = json_response(conn, 429)
+    refute conn.resp_body =~ "context"
+    # Nothing that asks it to come back.
+    assert get_resp_header(conn, "retry-after") == []
+  end
+
+  # At the pauses it really makes. Mutants: Claude never told to stop; told before its time;
+  # the memory shorter than its pauses; the next message told at its first try.
+  test "Claude Code is told to stop as well, by the header, and the next message begins anew",
+       %{owner: owner} do
+    taken!()
+    claude = route(:messages, owner)
+
+    for start <- [0, 150], second <- [0, 12, 23, 35, 46, 58, 76, 109, 145] do
+      move_clock!(start + second)
+      conn = large(claude)
+
+      assert %{"error" => %{"type" => "overloaded_error"}} = json_response(conn, 529)
+      headers = for name <- ["x-should-retry", "retry-after"], do: get_resp_header(conn, name)
+      expected = if second == 145, do: [["false"], []], else: [[], ["10"]]
+      assert {second, headers} == {second, expected}
+    end
+  end
+
+  # Mutant: a place that does not end the count.
+  test "a conversation that got its place begins anew", %{owner: owner} do
+    taken!()
+    codex = route(:responses, owner)
+    large_at(codex, [0, 25, 50, 75])
+    free!()
+    # Read, and refused for what it is.
+    assert large_at(codex, [90]) == [{90, 400}]
+    taken!()
+    tries = [95, 120, 145, 170, 195, 204]
+    assert large_at(codex, tries) == always(503, tries)
+  end
+
+  # Mutant: remembered for ever. A message an hour later would end at its first try.
+  test "a minute without a try and it begins anew, a slow upload does not", %{owner: owner} do
+    taken!()
+    codex = route(:responses, owner)
+    # 60 s are remembered, 61 are not.
+    tries = [0, 60, 121, 181, 230]
+    assert large_at(codex, tries) == always(503, tries)
+    assert large_at(codex, [231]) == [{231, 429}]
+    assert large_at(codex, [3_800]) == [{3_800, 503}]
+  end
+
+  # Mutant: one clock for all of an agent's conversations.
+  test "each conversation of an agent has its own two minutes", %{owner: owner} do
+    taken!()
+    codex = route(:responses, owner)
+    for second <- [0, 28, 56, 84], do: large_at(codex, [second], "one")
+    assert large_at(codex, [105], "two") == [{105, 503}]
+    # First the new one: an answer that ends the wait would hide a shared clock.
+    assert large_at(codex, [111], "two") == [{111, 503}]
+    assert large_at(codex, [112], "one") == [{112, 429}]
+  end
+
+  # One message makes Codex try 30 times. Mutant: the guard asked before the place.
+  test "a try without a place is nothing the agent did: the guard never hears of it", %{
+    owner: owner
+  } do
+    # Five of either would stop the agent.
+    guard!(max_requests_per_min: 5, max_failed: 5)
+    lock = {{@relay, :large}, :another_call}
+    gateway_works()
+
+    for route <- routes(owner) do
+      assert :global.set_lock(lock, [node()], 0)
+
+      for _ <- 1..30 do
+        conn =
+          route
+          |> authorized()
+          |> put_req_header("content-length", "#{26 * 1024 * 1024}")
+          |> post(path(route.name), "[]")
+
+        assert conn.status == if(route.name == :responses, do: 503, else: 529)
+      end
+
+      :global.del_lock(lock, [node()])
+      assert guard_count(route.agent) == nil
+      refute AgentGuard.paused?(Repo.reload!(route.agent))
+      assert call(route).status == 200
+      assert guard_count(route.agent) == 1
+    end
+  end
+
   test "core's own answers after the guard are free: nothing was sent", %{owner: owner} do
     gateway_works()
 
@@ -330,7 +496,10 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
       end
 
       free.(post_raw(route, "[]"), 400)
-      free.(post_raw(route, String.duplicate("x", 33 * 1024 * 1024)), 413)
+
+      # Codex is told in a stream, see the relay's "A conversation that is too large".
+      too_large = if route.name == :responses, do: 200, else: 413
+      free.(post_raw(route, String.duplicate("x", 61 * 1024 * 1024)), too_large)
 
       free.(call_unreadable(route), 400)
 

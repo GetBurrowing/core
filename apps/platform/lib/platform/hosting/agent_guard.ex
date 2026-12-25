@@ -65,6 +65,15 @@ defmodule Platform.Hosting.AgentGuard do
   database, a call refused during it counts nowhere and does not make it longer,
   and the agent starts at 0 after it. A paused agent reads as paused.
 
+  ## A large request that found no place (task 01a2adac)
+
+  The relay lets one large request through at a time and turns the next away before
+  this guard admits it, so such a try counts nowhere. `turned_away/2` only remembers
+  since when a conversation has been turned away, so that the relay can end it. It is
+  forgotten when the conversation gets its place (`forget_turned_away/2`) or has not
+  asked for 60 s: a later message begins anew. Measured between two tries: Codex 10 s
+  at 34 MB, Claude Code up to 38 s.
+
   ## Restarts and nodes
 
   Counters live in an ETS table owned by this process, per node. A restart
@@ -258,6 +267,36 @@ defmodule Platform.Hosting.AgentGuard do
     end
   end
 
+  # Longer than the pauses of an engine between two tries (Claude Code: up to 40 s) and the
+  # sending of a large body.
+  @turned_away_ms 60_000
+
+  @doc """
+  Note that a large request of `agent_id`'s conversation `thread` was turned away.
+  Answers for how many milliseconds that has been going on, 0 for the first.
+  """
+  @spec turned_away(binary(), term()) :: non_neg_integer()
+  def turned_away(agent_id, thread) do
+    key = {:turned_away, agent_id, thread}
+    now = monotonic_ms()
+
+    since =
+      with true <- table?(),
+           [{_key, since, last}] when now - last <= @turned_away_ms <- :ets.lookup(@table, key),
+           do: since,
+           else: (_ -> now)
+
+    _ = insert({key, since, now})
+    now - since
+  end
+
+  @doc "The conversation has its place, or was told to stop: what `turned_away/2` knew is over."
+  @spec forget_turned_away(binary(), term()) :: :ok
+  def forget_turned_away(agent_id, thread) do
+    if table?(), do: :ets.delete(@table, {:turned_away, agent_id, thread})
+    :ok
+  end
+
   @doc "Test seam: forget every counter for `agent_id`."
   @spec clear(binary()) :: :ok
   def clear(agent_id) do
@@ -269,6 +308,7 @@ defmodule Platform.Hosting.AgentGuard do
       :ets.match_delete(@table, {{:call, agent_id, :_}, :_})
       :ets.match_delete(@table, {{:failed, agent_id, :_}, :_})
       :ets.delete(@table, {:wait, agent_id})
+      :ets.match_delete(@table, {{:turned_away, agent_id, :_}, :_, :_})
     end
 
     :ok
@@ -397,7 +437,9 @@ defmodule Platform.Hosting.AgentGuard do
         {{{:rpm, :_, :"$1"}, :_}, [{:<, :"$1", minute - 1}], [true]},
         {{{:call, :_, :_}, :"$1"}, [{:<, :"$1", minute - @call_minutes}], [true]},
         {{{:failed, :_, :"$1"}, :_}, [{:<, :"$1", failed_step()}], [true]},
-        {{{:wait, :_}, :"$1", :_}, [{:"=<", :"$1", monotonic_ms()}], [true]}
+        {{{:wait, :_}, :"$1", :_}, [{:"=<", :"$1", monotonic_ms()}], [true]},
+        {{{:turned_away, :_, :_}, :_, :"$1"}, [{:<, :"$1", monotonic_ms() - @turned_away_ms}],
+         [true]}
       ])
 
     Process.send_after(self(), :prune, 60_000)

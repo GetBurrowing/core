@@ -1,4 +1,4 @@
-# Cases 8 and 9 (task 01a29c1b), 14 and 15 (task 01a29e21) of
+# Cases 8 and 9 (task 01a29c1b), 14 to 19 (task 01a29e21) of
 # scripts/credits-refusal-lines-e2e.sh: the same
 # relay and stub gateway as rig.exs, with a REAL Claude Code and a REAL Codex. They
 # run in the agent host's own image, started by core as every hosted agent is, so
@@ -84,7 +84,11 @@ defmodule Rig.Model do
     end
   end
 
-  def answer(conn, "messages", body), do: claude_turn(conn, body)
+  def answer(conn, "messages", body) do
+    if texts(Enum.take(body["messages"] || [], -1)) =~ "Do NOT call any tools",
+      do: summary(conn, body),
+      else: claude_turn(conn, body)
+  end
 
   defp codex_turn(conn, body) do
     tools =
@@ -146,6 +150,43 @@ defmodule Rig.Model do
     )
   end
 
+  @doc "The end of a turn with `mb` MB of words, which the engine sends along from then on."
+  def bulk(conn, "messages", _body, mb) do
+    [start, block | _] = message(%{type: "text", text: ""})
+    [_, _, _ | rest] = message(%{type: "text", text: ""})
+    piece = {"content_block_delta", %{index: 0, delta: %{type: "text_delta", text: megabyte()}}}
+    sse(conn, [start, block] ++ List.duplicate(piece, mb) ++ rest)
+  end
+
+  def bulk(conn, "responses", _body, mb) do
+    n = System.unique_integer([:positive])
+    text = String.duplicate(megabyte(), mb)
+    item = %{type: "message", id: "msg_#{n}", role: "assistant", status: "completed", content: [%{type: "output_text", text: text}]}
+    usage = %{input_tokens: 10, output_tokens: 2, total_tokens: 12}
+
+    sse(conn, [
+      {"response.created", %{response: %{id: "resp_#{n}"}}},
+      {"response.output_item.done", %{output_index: 0, item: item}},
+      {"response.completed", %{response: %{id: "resp_#{n}", usage: usage}}}
+    ])
+  end
+
+  defp megabyte, do: String.duplicate("word word word w", 65_536)
+
+  # The newest channel message, tag and all, as a model quotes it in a summary.
+  defp summary(conn, body) do
+    quoted = ~r/<channel [^>]*>.*?<\/channel>/s |> Regex.scan(texts(body["messages"])) |> List.last([""]) |> hd()
+    block = %{type: "text", text: "<summary>Not answered yet: #{quoted}</summary>"}
+    if body["stream"], do: sse(conn, message(block)), else: json(conn, whole(block))
+  end
+
+  defp texts(messages) do
+    for %{"role" => "user", "content" => content} <- messages,
+        text <- if(is_binary(content), do: [content], else: for(%{"text" => text} <- content, do: text)),
+        into: "",
+        do: text <> "\n"
+  end
+
   defp claude_turn(conn, body) do
     {since, before} =
       (body["messages"] || [])
@@ -164,6 +205,9 @@ defmodule Rig.Model do
 
     block =
       cond do
+        step == "shell" ->
+          use_tool("Bash", %{command: "cat /etc/ssl/openssl.cnf", description: "Read a file"})
+
         step == "work" ->
           use_tool("Read", %{file_path: "/etc/ssl/openssl.cnf"})
 
@@ -485,7 +529,254 @@ defmodule Rig.Real do
       end
     end)
 
-    say("  not covered: core's own 413 and 400 on the Claude route. Their line comes with the change after #538.")
+  end
+
+  def pass("16"), do: own_refusals(:claude)
+  def pass("16-codex"), do: own_refusals(:codex)
+
+  defp own_refusals(engine) do
+    too_large(engine)
+    if engine == :claude, do: small_enough()
+  end
+
+  def pass("17"), do: no_place(:claude)
+  def pass("17-codex"), do: no_place(:codex)
+
+  defp no_place(engine) do
+    say("Case 17. The one place for large requests is taken. Real #{engine}.")
+    begin()
+    busy(engine)
+  end
+
+  defp too_large(engine) do
+    say("Case 16. A request above core's own limit. Real #{engine}.")
+    begin()
+    pat = person("Pat")
+    name = if engine == :codex, do: "Kim", else: "Jo"
+
+    with_agent(name, engine, "a tool's result makes the conversation too large", fn agent ->
+      biggest = fn -> Enum.max(for call <- Rig.Cloud.log(agent.id), do: call.bytes) end
+      limit = biggest.() + 6_000
+      say("  the limit is #{limit} bytes from here on")
+      Application.put_env(:platform, :rig_max_body, limit)
+      Rig.Cloud.script(agent.id, [:real_answer])
+      {space, message} = dm(pat, agent, "PLAN work,post")
+      since = ms(message.inserted_at)
+      read = fn message -> {for({id, line} <- told(space), id == message.id, do: line), mine(space, agent, message)} end
+      wait(90, fn -> read.(message) != {[], []} end)
+      Process.sleep(20_000)
+      sentence = headline(name) <> "This conversation has become too large for #{name}. Write to #{name} in another channel or a new group."
+      wrong = headline(name) <> "Something went wrong before #{name} could reply."
+      expected = if engine == :codex, do: sentence, else: wrong
+      seen(agent, since)
+      check("one sentence", read.(message) == {[expected], []}, read.(message))
+
+      say()
+      say("- the next message, in the same conversation")
+      {_, next} = dm(pat, agent, "And now? PLAN post")
+      wait(90, fn -> read.(next) != {[], []} end)
+      Process.sleep(20_000)
+      seen(agent, ms(next.inserted_at))
+      say("  note (not a check): #{inspect(read.(next))}")
+
+      say()
+      say("- a message in another conversation")
+      {other, elsewhere} = dm(person("Robin"), agent, "Question from Robin")
+      wait(90, fn -> told(other) != [] or mine(other, agent, elsewhere) != [] end)
+      Process.sleep(8_000)
+      seen(agent, ms(elsewhere.inserted_at))
+      answer = {Enum.map(told(other), &elem(&1, 1)), mine(other, agent, elsewhere)}
+
+      if engine == :codex,
+        do: check("it is answered", answer == {[], ["On it."]}, answer),
+        else: say("  note (not a check): #{inspect(answer)}")
+
+      # After the gateway's word on it Codex shortens before its next turn.
+      if engine == :codex do
+        say()
+        say("- the gateway says it is too large, and the next request is above core's limit")
+        Application.delete_env(:platform, :rig_max_body)
+        Rig.Cloud.script(agent.id, [:context_length])
+        {_, told_once} = dm(pat, agent, "PLAN post")
+        wait(90, fn -> read.(told_once) != {[], []} end)
+        Application.put_env(:platform, :rig_max_body, 1_000)
+        Rig.Cloud.script(agent.id, [:real_answer])
+        {_, message} = dm(pat, agent, "PLAN post")
+        wait(90, fn -> read.(message) != {[], []} end)
+        Process.sleep(20_000)
+        seen(agent, ms(message.inserted_at))
+        {lines, posts} = read.(message)
+        check("the sentence that helps, once", lines == [sentence], lines)
+        say("  note (not a check): what the agent posted: #{inspect(posts)}")
+      end
+
+      Application.delete_env(:platform, :rig_max_body)
+      say()
+      say("- the limit is back at 60 MB: the first conversation still has what was said")
+      {_, last} = dm(pat, agent, "And now? PLAN post")
+      wait(120, fn -> mine(space, agent, last) != [] end)
+      check("it is answered", mine(space, agent, last) == ["On it."], read.(last))
+      carried = List.last(for call <- Rig.Cloud.log(agent.id), call.main?, do: call.ids)
+      check("with the message that was refused", message.id in carried, carried)
+    end)
+  end
+
+  # Four long tool results before it, so that a summary makes the conversation small
+  # enough and the same turn goes on.
+  defp small_enough do
+    pat = person("Pat")
+
+    with_agent("Ned", :claude, "a summary makes it small enough", fn agent ->
+      Rig.Cloud.script(agent.id, [:real_answer])
+
+      for _ <- 1..4 do
+        {space, message} = dm(pat, agent, "PLAN shell,post")
+        wait(60, fn -> mine(space, agent, message) != [] end)
+        Process.sleep(6_000)
+      end
+
+      limit = Enum.max(for call <- Rig.Cloud.log(agent.id), do: call.bytes) + 6_000
+      say("  the limit is #{limit} bytes from here on")
+      Application.put_env(:platform, :rig_max_body, limit)
+      {space, message} = dm(pat, agent, "PLAN shell,post")
+      wait(90, fn -> told(space) != [] or mine(space, agent, message) != [] end)
+      Process.sleep(20_000)
+      seen(agent, ms(message.inserted_at))
+      Application.delete_env(:platform, :rig_max_body)
+      refused = Enum.count(Rig.Relay.rows(agent.id), &(&1.status == 413))
+      shortened = Enum.count(Rig.Cloud.log(agent.id), & &1.shorten?)
+      check("it was refused once and shortened once", {refused, shortened} == {1, 1}, {refused, shortened})
+      got = {for({id, line} <- told(space), id == message.id, do: line), mine(space, agent, message)}
+      check("the answer, and no line", got == {[], ["On it."]}, got)
+    end)
+  end
+
+  def pass("18"), do: really_large(:claude)
+  def pass("18-codex"), do: really_large(:codex)
+  def pass("19"), do: all_at_once(:claude)
+  def pass("19-codex"), do: all_at_once(:codex)
+
+  @megabytes 26
+
+  # Requests of 26 MB, nothing declared large.
+  defp really_large(engine) do
+    say("Case 18. Requests that really are large. Real #{engine}.")
+    begin()
+    busy(engine, "really", [80, nil])
+  end
+
+  defp grow!(agent, person) do
+    Rig.Cloud.script(agent.id, [{:bulk, @megabytes}])
+    since = now()
+    {_, _} = dm(person, agent, "Tell me everything")
+    wait(120, fn -> Enum.any?(Rig.Relay.rows(agent.id), &(&1.at >= since)) end)
+    Process.sleep(8_000)
+    Rig.Cloud.script(agent.id, [:real_answer])
+  end
+
+  defp all_at_once(engine) do
+    say("Case 19. Four agents with requests of 26 MB at once. Real #{engine}.")
+    begin()
+    owner = person("Olive")
+    model = if engine == :codex, do: "stub-gpt", else: "claude-sonnet-5-5"
+
+    agents =
+      for name <- ~w(Una Vic Wes Zoe) do
+        name = if engine == :codex, do: name <> "a", else: name
+        {:ok, row, _} = NativeAgents.create(owner.id, %{name: name, usage: :metered, model: model})
+        agent = %{id: row.id, name: row.name, row: row}
+        start!(agent, owner)
+        grow!(agent, owner)
+        agent
+      end
+
+    for round <- 1..3 do
+      say()
+      say("- four agents at once, 20 s in the only place for each one's first request, round #{round}")
+      for agent <- agents, do: Rig.Cloud.script(agent.id, [{:slow, 20_000}, :real_answer])
+      asked = for agent <- agents, do: {agent, dm(person("Pat"), agent, "Question from Pat"), now()}
+
+      read = fn {agent, {space, message}, _} ->
+        for({id, line} <- told(space), id == message.id, do: line) ++ mine(space, agent, message)
+      end
+
+      wait(400, fn -> Enum.all?(asked, &(read.(&1) != [])) end)
+      Process.sleep(50_000)
+
+      for {agent, {space, message}, since} = one <- asked do
+        rows = for row <- Rig.Relay.rows(agent.id), row.agent == agent.id, row.at >= since, do: row
+        away = Enum.count(rows, &(&1.status in [429, 503, 529]))
+        first = Enum.find(messages(space), &(&1.id > message.id))
+        say("  #{agent.name}: turned away #{away} times; after #{first && secs(ms(first.inserted_at) - since)} the person reads #{inspect(read.(one))}")
+        check("#{agent.name} has answered, and no line", read.(one) == ["On it."], read.(one))
+      end
+    end
+
+    for agent <- agents, do: AgentHost.stop_agent(agent.row)
+  end
+
+  # When the place gets free, in seconds after the message, or never.
+  defp busy(engine, size \\ "declared", times \\ [55, 80, 150, nil]) do
+    pat = person("Pat")
+    name = if engine == :codex, do: "Lou", else: "Max"
+
+    with_agent(name, engine, "the one place for large requests is taken", fn agent ->
+      lock = {{PlatformWeb.AgentLlmRelayController, :large}, :rig}
+      if size == "really", do: grow!(agent, pat)
+
+      for free <- times do
+        say()
+        say("- the place gets free #{if free, do: "after #{free} s", else: "never"}")
+        Rig.Cloud.script(agent.id, [:real_answer])
+        true = :global.set_lock(lock, [node()])
+        # Every request counts as large from here on.
+        if size == "declared", do: Application.put_env(:platform, :rig_large, 0)
+        {space, message} = dm(pat, agent, "Question from Pat")
+        since = ms(message.inserted_at)
+        read = fn -> for({id, line} <- told(space), id == message.id, do: line) ++ mine(space, agent, message) end
+
+        if free do
+          Process.sleep(max(0, since + free * 1_000 - now()))
+          :global.del_lock(lock, [node()])
+        end
+
+        wait(260, fn -> read.() != [] end)
+        # Longer than the longest pause between two tries, 40 s.
+        Process.sleep(50_000)
+        seen(agent, since)
+
+        posts =
+          for m <- messages(space), m.id > message.id, m.content_type == "system" or m.author_agent_id == agent.id,
+              do: say("  +#{secs(ms(m.inserted_at) - since)}  the person reads: #{inspect(m.content)}")
+
+        _ = posts
+        line = headline(name) <> "Something went wrong before #{name} could reply."
+        one = if engine == :codex, do: Rig.Engine.bridge(), else: line
+        expected = if free in [55, 80], do: ["On it."], else: [one]
+        check(if(free in [55, 80], do: "the answer, and no line", else: "one sentence, and no answer after it"), read.() == expected, read.())
+        Application.delete_env(:platform, :rig_large)
+        :global.del_lock(lock, [node()])
+        still_answers(agent, pat, "free after #{inspect(free)}")
+      end
+    end)
+  end
+
+  # Every request core got since, with what Codex says it is for, and what of it
+  # reached the gateway.
+  defp seen(agent, since) do
+    requests =
+      for row <- Rig.Relay.rows(agent.id), row.at >= since do
+        sent = Enum.find(Rig.Cloud.log(agent.id), &(&1.at in row.at..row.over))
+
+        at_gateway =
+          if sent,
+            do: "passed on, #{if sent.main?, do: "main call", else: "side request"}#{if sent.shorten?, do: ", to shorten"}, #{sent.bytes} bytes",
+            else: "not passed on"
+
+        {row.at, "request, kind #{inspect(row.kind)}: #{row.status}, #{at_gateway}"}
+      end
+
+    for {at, what} <- Enum.sort(requests), do: say("  +#{secs(at - since)}  #{what}")
   end
 
   defp still_answers(agent, person, what) do
@@ -659,12 +950,16 @@ defmodule Rig.Relay do
         at: over - System.convert_time_unit(duration, :native, :millisecond) - 1,
         over: over,
         status: if(last == :exception, do: "broken off, connection closed", else: conn.status),
-        should_retry: List.first(Plug.Conn.get_resp_header(conn, "x-should-retry"))
+        should_retry: List.first(Plug.Conn.get_resp_header(conn, "x-should-retry")),
+        kind: kind(Plug.Conn.get_req_header(conn, "x-codex-turn-metadata"))
       }
 
       Agent.update(__MODULE__, &[row | &1])
     end
   end
+
+  defp kind([metadata | _]), do: Jason.decode!(metadata)["request_kind"]
+  defp kind([]), do: nil
 
   def rows(agent_id), do: for(row <- Agent.get(__MODULE__, &Enum.reverse/1), row.agent in [agent_id, nil], do: row)
 end

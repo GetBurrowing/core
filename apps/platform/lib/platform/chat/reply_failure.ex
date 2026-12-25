@@ -220,7 +220,7 @@ defmodule Platform.Chat.ReplyFailure do
   # read as `agent_usage_off`.
   @usage_causes ~w(monthly_cap_reached out_of_credits price_not_configured
                    gateway_provider_unavailable agent_paused agent_usage_off)a
-  @causes ~w(needs_login stopped crashed unknown)a ++ @usage_causes
+  @causes ~w(needs_login stopped crashed unknown conversation_too_large)a ++ @usage_causes
   @default_dedupe_s 300
   @default_auth_recheck_s 300
 
@@ -229,6 +229,7 @@ defmodule Platform.Chat.ReplyFailure do
           | :stopped
           | :crashed
           | :unknown
+          | :conversation_too_large
           | :monthly_cap_reached
           | :out_of_credits
           | :price_not_configured
@@ -502,6 +503,28 @@ defmodule Platform.Chat.ReplyFailure do
       )
 
       :ok
+  end
+
+  @doc """
+  The ids of the messages in `space_id` that wait for `agent_id` and that somebody
+  addressed to it. Never raises.
+  """
+  @spec waiting_in_space(binary(), binary()) :: [binary()]
+  def waiting_in_space(agent_id, space_id) do
+    ids =
+      for %{message_id: id, reason: reason} <-
+            Dedupe.waiting(agent_id, Dedupe.waiting_ids(agent_id)),
+          addressed_reason?(reason),
+          do: id
+
+    Repo.all(from(m in Message, where: m.id in ^ids and m.space_id == ^space_id, select: m.id))
+  rescue
+    error ->
+      Logger.warning(
+        "[ReplyFailure] waiting_in_space failed for agent=#{agent_id}: #{Exception.message(error)}"
+      )
+
+      []
   end
 
   @doc """
@@ -1090,6 +1113,12 @@ defmodule Platform.Chat.ReplyFailure do
 
   def cause_line(:agent_usage_off, _name),
     do: "Agent usage is off for this install. Ask an admin."
+
+  # A Codex thread per channel, and this one does not come back (task 01a2adac).
+  def cause_line(:conversation_too_large, name) do
+    "This conversation has become too large for #{name}. " <>
+      "Write to #{name} in another channel or a new group."
+  end
 
   def cause_line(_unknown, name), do: "Something went wrong before #{name} could reply."
 
