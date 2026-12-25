@@ -21,6 +21,22 @@
 # Everything here must keep working at the BASE sha: it uses only APIs that
 # existed before the rollup (users, org memberships, wiki pages, ConnTest,
 # LiveViewTest and `Platform.Hosting.CloudLink`).
+#
+# REFRESH on main (a change to any stored page): copy this file to
+# `apps/platform/test/rollup_goldens_capture_test.exs` at the new tip, run the
+# same command, and replace `<config>/*.txt` with what it wrote. Never edit a
+# golden by hand.
+#
+# ATTRIBUTE ORDER is not part of a stored page. A component's extra
+# attributes (`{@rest}` in `<.link>` and every component with a global attr)
+# reach the renderer as a map, and a small map with atom keys iterates in the
+# order those atoms were first created in the running VM. That order follows
+# which module happened to load first, so the same page can come out as
+# `class=... data-destination=...` in one run and `data-destination=...
+# class=...` in the next, with the same names and the same values. `record/2`
+# therefore writes each start tag's attributes sorted (`sort_attributes/1`),
+# on both sides of the comparison. Names, values, the set of attributes, the
+# tags and all text are still compared exactly.
 
 defmodule Platform.RollupGoldens do
   @moduledoc false
@@ -56,6 +72,11 @@ defmodule Platform.RollupGoldens do
     {~r/(data-phx-id=")[^"]*(")/, "\\1MASKED\\2"},
     {~r/(data-phx-parent-id=")[^"]*(")/, "\\1MASKED\\2"}
   ]
+
+  # One well-formed attribute: a bare name or `name="value"`. A start tag
+  # with anything else in it (a single-quoted value, an unquoted value, a
+  # stray `<`) does not match `start_tag/0` and is left exactly as rendered.
+  @attribute ~S{[^\s"'<>/=]+(?:="[^"]*")?}
 
   def configs, do: @configs
   def admin_id, do: @admin_id
@@ -221,7 +242,7 @@ defmodule Platform.RollupGoldens do
     dead ++ connected ++ not_found
   end
 
-  defp record(status, body), do: "status: #{status}\n" <> mask(body)
+  defp record(status, body), do: "status: #{status}\n" <> (body |> mask() |> sort_attributes())
 
   @doc "Apply the closed mask list."
   def mask(body) when is_binary(body) do
@@ -229,6 +250,39 @@ defmodule Platform.RollupGoldens do
       Regex.replace(re, acc, replacement)
     end)
   end
+
+  @doc """
+  Write the attributes of every start tag in sorted order (see the header:
+  attribute order is not part of a page). Only the order changes: every
+  attribute is kept whole, name and value, and nothing outside a start tag is
+  touched. Script and style elements are copied through as they are.
+  """
+  def sort_attributes(body) when is_binary(body) do
+    raw_text = raw_text()
+    start_tag = start_tag()
+    attribute = Regex.compile!(@attribute)
+
+    raw_text
+    |> Regex.split(body, include_captures: true)
+    |> Enum.map_join(fn part ->
+      if Regex.match?(raw_text, part) do
+        part
+      else
+        Regex.replace(start_tag, part, fn _tag, name, attributes, self_closing ->
+          sorted = attribute |> Regex.scan(attributes) |> List.flatten() |> Enum.sort()
+          "<" <> name <> " " <> Enum.join(sorted, " ") <> self_closing <> ">"
+        end)
+      end
+    end)
+  end
+
+  defp start_tag do
+    Regex.compile!(~S{<([A-Za-z][A-Za-z0-9:-]*)((?:\s+} <> @attribute <> ~S{)+)\s*(/?)>})
+  end
+
+  # Inline script and style bodies are text, not markup: `a<b && c>d` must
+  # not be read as a tag.
+  defp raw_text, do: ~r{<(script|style)\b[^>]*>.*?</\1>}s
 
   defp slug(path) do
     path
