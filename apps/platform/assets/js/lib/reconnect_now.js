@@ -63,6 +63,10 @@
 //     return from LongPoll to the websocket above: Phoenix's wake reconnect
 //     stays on LongPoll, so the look drops that poll and connects on the
 //     websocket, as before.
+//   * A teardown Phoenix has under way counts as a connection about to
+//     start. Phoenix closes the old conn and waits in steps of 150 ms (up to
+//     1.5 s) for it to report closed before it connects. The look does
+//     nothing during that wait and looks once more when the teardown is over.
 //   * `resume` and `online` do nothing while the page is hidden; the
 //     `visibilitychange` that follows does the work.
 //   * `resume` or `online` can reach the page in an EARLIER task than the
@@ -78,6 +82,10 @@
 
 export const MIN_GAP_MS = 1000
 export const FRESH_OPEN_MS = 1000
+// Phoenix's teardown waits at most 1.5 s for the send buffer and 1.5 s for
+// the close (4 steps of 150 ms * tries, each). A teardown older than this was
+// stopped by a frozen page and is no longer waited for.
+export const TEARDOWN_MAX_MS = 4000
 // How long `resume` or `online` waits for the `visibilitychange` of the same
 // wake. 100 ms: the two reach the page as separate messages of one return to
 // the foreground, milliseconds apart, and a person does not notice 100 ms in
@@ -92,6 +100,7 @@ export function installReconnectNow({
   isHeld = () => false,
   minGapMs = MIN_GAP_MS,
   freshOpenMs = FRESH_OPEN_MS,
+  teardownMaxMs = TEARDOWN_MAX_MS,
   visibleWaitMs = VISIBLE_WAIT_MS,
   WebSocketClass = typeof WebSocket === "undefined" ? null : WebSocket,
   defer = (fn, ms) => setTimeout(fn, ms),
@@ -99,16 +108,20 @@ export function installReconnectNow({
   let lastAttempt = -Infinity
   let openStartedAt = -Infinity
   let stamped = null
+  let teardowns = 0
+  let teardownStartedAt = -Infinity
   // The wake being handled: when its first event came, and why.
   let wake = null
   let lookQueued = false
+  let lookOwed = false
   // False from a `visibilitychange` to hidden until the one to visible.
   let visibleSeen = doc.visibilityState !== "hidden"
   let waitQueued = false
 
   // Stamp every transport open Phoenix starts (its own backoff retries
   // included), so "connecting" can be told apart from a stuck retry loop and
-  // a look can tell that a new connection has been started.
+  // a look can tell that a new connection has been started. Count Phoenix's
+  // teardowns the same way: each one ends by calling its callback.
   function stamp(s) {
     if (!s || stamped === s || typeof s.transportConnect !== "function") return
     stamped = s
@@ -117,8 +130,30 @@ export function installReconnectNow({
       openStartedAt = now()
       return original.apply(this, args)
     }
+    if (typeof s.teardown !== "function") return
+    const originalTeardown = s.teardown
+    s.teardown = function countedTeardown(callback, ...rest) {
+      teardowns += 1
+      teardownStartedAt = now()
+      let done = false
+      const finished = () => {
+        if (done) return
+        done = true
+        teardowns -= 1
+        try {
+          if (callback) callback()
+        } finally {
+          if (teardowns === 0 && lookOwed) {
+            lookOwed = false
+            look()
+          }
+        }
+      }
+      return originalTeardown.call(this, finished, ...rest)
+    }
   }
 
+  const teardownUnderWay = () => teardowns > 0 && now() - teardownStartedAt < teardownMaxMs
   const hidden = () => doc.visibilityState === "hidden"
 
   const getSocket = () => {
@@ -179,6 +214,11 @@ export function installReconnectNow({
     if (!wake) return false
     if (hidden()) {
       wake = null
+      return false
+    }
+    getSocket()
+    if (teardownUnderWay()) {
+      lookOwed = true
       return false
     }
     const {reason, at} = wake

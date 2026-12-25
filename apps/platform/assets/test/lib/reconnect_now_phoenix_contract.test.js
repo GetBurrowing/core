@@ -13,7 +13,7 @@ import {Socket, LongPoll} from "../../../deps/phoenix"
  * two in step (grep reconnect_now.js for `s.` and `c.`).
  */
 
-const SOCKET_METHODS = ["connect", "connectionState", "isConnected", "getSession", "replaceTransport", "transportConnect"]
+const SOCKET_METHODS = ["connect", "connectionState", "isConnected", "getSession", "replaceTransport", "transportConnect", "teardown"]
 const SOCKET_FIELDS = ["closeWasClean", "primaryPassedHealthCheck", "transport", "reconnectTimer"]
 
 function socket() {
@@ -41,6 +41,14 @@ describe("the Phoenix internals reconnect_now.js relies on", () => {
     s.transportConnect()
     expect(s.conn).toBeInstanceOf(FakeTransport)
     for (const h of ["onopen", "onerror", "onmessage", "onclose"]) expect(typeof s.conn[h]).toBe("function")
+  })
+
+  it("teardown ends by calling its callback, at once when there is no conn (reconnect_now counts teardowns by it)", () => {
+    const s = socket()
+    let calls = 0
+    s.teardown(() => (calls += 1))
+    expect(calls).toBe(1)
+    expect(String(Socket.prototype.teardown)).toContain("waitForSocketClosed")
   })
 
   it("connect does nothing while a conn exists (why the connect after a teardown cannot double an attempt made meanwhile)", () => {
