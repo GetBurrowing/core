@@ -35,11 +35,11 @@ defmodule Platform.SandboxHelpersRunTeardownTest do
       SandboxHelpers.run_teardown(owner, fn -> raise "step failed on purpose" end)
     end
 
-    refute Process.alive?(owner)
-
-    # "The next test gets its connection."
+    # "The next test gets its connection." Asked first, so that a release that
+    # did not happen fails here with the `already_shared` it would cause.
     next = start_shared_owner()
     assert Process.alive?(next)
+    refute Process.alive?(owner)
     Sandbox.stop_owner(next)
   end
 

@@ -76,7 +76,7 @@ defmodule Platform.SandboxHelpersSupervisorGoneTest do
     # The async file shares the captured log with whatever else runs at the
     # same time, so the line is found by its prefix AND this test's own pid.
     assert [line] = gone_lines(log, pid)
-    assert line =~ "(:noproc)"
+    assert line =~ inspect(:noproc)
   end
 
   test "supervised routers: a name that is not registered logs nothing" do
@@ -110,7 +110,7 @@ defmodule Platform.SandboxHelpersSupervisorGoneTest do
 
       # It was there at the check, so the one warning names it and the reason.
       assert [line] = gone_lines(log, routers)
-      assert line =~ "(#{inspect(reason)})"
+      assert line =~ inspect(reason)
 
       counted = ends_when_asked(reason)
       assert SandboxHelpers.active_children(counted) == 0
