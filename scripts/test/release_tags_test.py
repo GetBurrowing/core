@@ -541,9 +541,13 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn("RELEASE_IMAGES", read(CI))
 
     def test_no_other_step_names_a_moving_tag(self):
+        # Except to read: the two builds take layers from the last release's image.
+        read_only = r"(?m)^ +type=registry,ref=ghcr\.io/getburrowing/core:(core|play)-edge$"
+        rest, reads = re.subn(read_only, "", self.ci)
+        self.assertEqual(reads, 2)
         for tag in MOVED:
             with self.subTest(tag=tag):
-                self.assertNotRegex(self.ci, re.escape(tag) + r"(?![\w-])")
+                self.assertNotRegex(rest, re.escape(tag) + r"(?![\w-])")
 
 
 class RetryTest(unittest.TestCase):
