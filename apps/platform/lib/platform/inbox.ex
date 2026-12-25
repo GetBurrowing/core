@@ -52,7 +52,7 @@ defmodule Platform.Inbox do
   The badge scope ALSO excludes a `chat_mention` whose message is already at
   or below the viewer's cursor, so a cursor path that forgets to call the
   dismissal cannot leave the badge up. Reading in chat is the same rule
-  `reconcile_for_user/1` applies at mount (`Platform.Chat.message_read_by_user?/2`).
+  `reconcile_for_user/1` applies at mount, with the same query.
 
   Viewing the `/inbox` list marks nothing. A non-action row seen only in the
   list keeps its per-row dot and stays counted until it is opened or
@@ -765,7 +765,9 @@ defmodule Platform.Inbox do
   # Correlated on the outer `:inbox_item` row: its source message exists and
   # sits at or below the row owner's read cursor in the message's space. The
   # same rule as `Platform.Chat.message_read_by_user?/2`. A primary-key lookup
-  # on the message, then the participant row by (space, user).
+  # on the message, then the participant row by (space, user). The badge,
+  # `dismiss_read_mentions/2` and `reconcile_for_user/1` all decide "read"
+  # with this one query.
   defp read_in_chat_subquery do
     from(m in Message,
       join: p in Participant,
@@ -1542,7 +1544,11 @@ defmodule Platform.Inbox do
       `task_review` (the per-task rollup, `source_id` = task id), plain `task`,
       or the legacy per-request `review_request` (`source_id` = request id).
     * `chat_mention` (`source_type: "chat_message"`) — stale iff the user has
-      read the message, per `Platform.Chat.message_read_by_user?/2`.
+      read the message: it exists and sits at or below the user's read cursor
+      in its space. Decided for ALL of the user's mention rows by one query
+      (`read_mention_ids/2`, on the set form of the rule the badge and
+      `dismiss_read_mentions/2` use), not row by row. A message that is gone,
+      a space the user is not in, and a nil cursor each keep the row.
     * `task_plan_review` (`source_type: "task"`, `source_id` = TASK id) — stale
       iff the task has no plan in `pending_review`. This covers BOTH producers
       of the kind: the plan-settled emit and
@@ -1567,9 +1573,22 @@ defmodule Platform.Inbox do
       See `Platform.Meetings.MeetingBriefings.inbox_row_stale?/2`.
     * `task_sponsor_assigned` — deliberately NO clause; see `row_stale?/1`.
 
-  Cost: one indexed load of the user's live rows (indexed on `user_id`), then a
-  single indexed EXISTS or id comparison per row. No preloads, no aggregates,
-  no N+1 joins — this runs on a shell-mount path.
+  Cost, in queries, because this runs on a shell-mount path, in both mounts
+  of every page (task 01a2abe6 stage 4):
+
+    * one indexed load of the user's live rows (indexed on `user_id`);
+    * one more for every `chat_mention` row together, when the user has any
+      (a primary-key lookup on the message and the participant row by
+      (space, user) for each, inside that one query). Before task 01a2abe6
+      this was two queries for EACH mention row;
+    * the rows of the other reconcilable kinds are still checked one by one,
+      each with its kind's own small indexed lookups;
+    * two per row it dismisses (`mark_dismissed/2`: the owned-row lookup and
+      the update), so that each row's own broadcast goes out.
+
+  So the count does not grow with the user's chat mentions. It still grows
+  with the live rows of the other reconcilable kinds and with the rows found
+  stale.
 
   Best-effort by design (`rescue -> :ok`): reconciliation is a convenience over
   the durable rows, and a reconciler that raises must never take down the mount
@@ -1577,9 +1596,11 @@ defmodule Platform.Inbox do
   """
   @spec reconcile_for_user(Ecto.UUID.t()) :: :ok
   def reconcile_for_user(user_id) when is_binary(user_id) do
-    Repo.all(from(i in Item, where: i.user_id == ^user_id and is_nil(i.dismissed_at)))
-    |> Enum.each(fn item ->
-      if row_stale?(item), do: mark_dismissed(item.id, user_id)
+    items = Repo.all(from(i in Item, where: i.user_id == ^user_id and is_nil(i.dismissed_at)))
+    read_mentions = read_mention_ids(user_id, items)
+
+    Enum.each(items, fn item ->
+      if stale?(item, read_mentions), do: mark_dismissed(item.id, user_id)
     end)
 
     :ok
@@ -1589,13 +1610,51 @@ defmodule Platform.Inbox do
 
   def reconcile_for_user(_), do: :ok
 
+  # The ids of `user_id`'s live `chat_mention` rows whose message the user has
+  # read in chat, in ONE query however many such rows there are. "Read" is
+  # `read_in_chat_subquery/0`, the one set form of the rule: no second
+  # definition of it here. An inner join, so every case in which read cannot
+  # be positively established yields no row and the mention SURVIVES: the
+  # message is gone, the user has no participant row in its space, the cursor
+  # is nil (`m.id <= NULL` is not true). `source_id` is a `uuid` column
+  # compared with a `uuid` key, so no stored value can make the query fail
+  # for the rows beside it.
+  #
+  # Not asked at all when the user has no mention row, so a user without
+  # mentions pays what they paid before.
+  defp read_mention_ids(user_id, items) do
+    if Enum.any?(items, &chat_mention_row?/1) do
+      from(i in Item,
+        as: :inbox_item,
+        where: i.user_id == ^user_id and is_nil(i.dismissed_at),
+        where: i.kind == "chat_mention" and i.source_type == "chat_message",
+        where: exists(subquery(read_in_chat_subquery())),
+        select: i.id
+      )
+      |> Repo.all()
+      |> MapSet.new()
+    else
+      MapSet.new()
+    end
+  end
+
+  defp chat_mention_row?(%Item{kind: "chat_mention", source_type: "chat_message"}), do: true
+  defp chat_mention_row?(%Item{}), do: false
+
+  # A chat mention is stale iff the one query above found it read; every
+  # other kind keeps its own `row_stale?/1` clause.
+  defp stale?(%Item{kind: "chat_mention", source_type: "chat_message"} = item, read_mentions),
+    do: MapSet.member?(read_mentions, item.id)
+
+  defp stale?(%Item{} = item, _read_mentions), do: row_stale?(item)
+
   # Whether a live row's subject is positively confirmed resolved. One head per
   # reconcilable kind; everything else falls to the catch-all and SURVIVES.
   defp row_stale?(%Item{kind: "review_request_pending"} = item), do: review_row_stale?(item)
 
-  defp row_stale?(%Item{kind: "chat_mention", source_type: "chat_message"} = item) do
-    Platform.Chat.message_read_by_user?(item.source_id, item.user_id)
-  end
+  # `chat_mention` has no clause here: `stale?/2` answers it from the one
+  # query of `read_mention_ids/2`. A per-row clause would put two queries per
+  # mention row back on every mount (task 01a2abe6 stage 4).
 
   # The existence check is not redundant. `plan_pending_review?/1` and
   # `meeting_live?/1` each answer `false` for TWO different worlds — the subject

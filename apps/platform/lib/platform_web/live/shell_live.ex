@@ -1611,11 +1611,11 @@ defmodule PlatformWeb.ShellLive do
   # the count itself needs only the id.
   #
   # Cost, stated so a reviewer does not have to go find it:
-  # `Chat.unread_counts_for_user/1` is one `Repo.all` plus one `count` per
-  # participant row (N+1). Acceptable at the coalesced rate this is called at
-  # (see `queue_chat_unread_refresh/1`); collapsing it into one grouped
-  # aggregate is a real follow-up and belongs inside that function, never in a
-  # fork of it.
+  # `Chat.unread_counts_for_user/1` is ONE query for all of the person's
+  # spaces since task 01a2abe6 stage 2 (it was one `count` per participant
+  # row), and `total_unread_for_viewer/1` adds the query for the rows it
+  # sums. Any further change to the count belongs inside that function, never
+  # in a fork of it.
   defp compute_chat_unread(%{id: user_id} = user) when is_binary(user_id) do
     Chat.total_unread_for_viewer(user)
   rescue
