@@ -1575,7 +1575,7 @@ describe("around a shortened history (core task 01a2ac7d)", () => {
       expect(await run("pre-compact", { trigger: "auto", agent_id: "sub" })).toEqual({ out: "", code: 0 });
       expect((await run("pre-compact", { trigger: "auto" })).code).toBe(0);
       expect((await run("pre-compact", { trigger: "auto" })).code).toBe(2);
-      expect(await run("session-start", { source: "compact" })).toEqual({ out: "open: one\n", code: 0 });
+      expect(await run("session-start", { source: "compact" })).toEqual({ out: "If you are a helper of another agent, ignore this.\nopen: one\n", code: 0 });
       expect((await run("pre-compact", { trigger: "auto" })).code).toBe(0);
       expect(await run("session-start", { source: "compact", agent_id: "sub" })).toEqual({ out: "", code: 0 });
     } finally {

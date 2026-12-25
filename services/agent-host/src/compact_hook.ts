@@ -33,6 +33,12 @@ export const LOOK_UP =
   "Your conversation was just shortened, and Burrow could not be asked which messages you still owe an answer. " +
   "Look up the chats you were working in with space_get_messages before you go on, and answer what is still open there, once.";
 
+/**
+ * The first line of the text. The hook stops for a helper, but Claude Code's
+ * fork starts with the agent's whole history, and an earlier text is in it.
+ */
+export const NOT_FOR_HELPERS = "If you are a helper of another agent, ignore this.";
+
 /** How long no new try is made after one that did not work. */
 export const HOLD_MS = 15 * 60_000;
 const TRIES = 3;
@@ -142,7 +148,7 @@ if (import.meta.main) {
   if (input.agent_id !== undefined) process.exit(0);
   if (verb === "session-start") {
     worked(paths);
-    console.log(await catchUp(paths, { fetch, sleep: (ms) => Bun.sleep(ms), now: Date.now }));
+    console.log(`${NOT_FOR_HELPERS}\n${await catchUp(paths, { fetch, sleep: (ms) => Bun.sleep(ms), now: Date.now })}`);
   } else if (verb === "pre-compact" && !mayTry(paths, Date.now())) {
     console.error("Burrow: the last try to shorten this conversation failed; the next one is in a quarter of an hour.");
     process.exit(2);
