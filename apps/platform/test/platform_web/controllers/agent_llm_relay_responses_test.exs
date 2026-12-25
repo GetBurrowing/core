@@ -229,6 +229,48 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
       assert [_] = calls()
     end
 
+    # Task 01a2adac. Above the gateway's 25 MB the gateway answers, and its answer makes
+    # Codex shorten the thread; above this relay's own limit the relay says the same.
+    # Tried with the real Codex 0.162.0: a 413 silences it for good.
+    test "a thread that is too large: Codex is told that its context is full", %{
+      agent: agent,
+      key: key
+    } do
+      thread = fn megabytes ->
+        content = String.duplicate("a", megabytes * 1024 * 1024)
+        codex_body(%{"input" => [%{"type" => "message", "role" => "user", "content" => content}]})
+      end
+
+      told = ~s(event: response.failed\ndata: {"type":"response.failed"}\n\n)
+      gateway_answers(fn conn -> sse(conn, told) end)
+      conn = post_responses(build_conn(), key, thread.(33))
+      assert {conn.status, conn.resp_body} == {200, told}
+      assert [_] = calls()
+
+      conn = post_responses(build_conn(), key, thread.(61))
+      assert conn.status == 200
+      assert ["text/event-stream" <> _] = get_resp_header(conn, "content-type")
+
+      assert [
+               {"response.created", %{"status" => "in_progress", "id" => id}},
+               {"response.failed",
+                %{
+                  "status" => "failed",
+                  "id" => id,
+                  "error" => %{"code" => "context_length_exceeded", "message" => _}
+                }}
+             ] =
+               for(
+                 event <- String.split(conn.resp_body, "\n\n", trim: true),
+                 ["event: " <> type, "data: " <> data] = String.split(event, "\n"),
+                 %{"type" => ^type, "response" => response} = Jason.decode!(data),
+                 do: {type, response}
+               )
+
+      assert calls() == []
+      assert AgentGuard.window_spend(agent.id) == 0
+    end
+
     test "a non-streamed answer's usage is tapped too", %{conn: conn, agent: agent, key: key} do
       gateway_answers(fn conn ->
         Req.Test.json(conn, %{
