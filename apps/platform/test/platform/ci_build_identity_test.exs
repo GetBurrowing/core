@@ -518,4 +518,3 @@ defmodule Platform.CiBuildIdentityTest do
     |> Enum.reject(&(&1 == ""))
   end
 end
-
