@@ -8,7 +8,8 @@
  * 0.162.0 knows GPT-6 Luna, and not Sol, Terra and Astra below.
  *
  * THE FIX. The image carries a list with OpenAI's OWN entries for our models,
- * unchanged, taken from Codex's source ({@link SOURCES}), and an agent on
+ * taken from Codex's source ({@link SOURCES}) and unchanged but for one tool
+ * ({@link WITHOUT}), and an agent on
  * credits gets `model_catalog_json`, a documented key, in its `config.toml`.
  * It is never a `[model_providers.openai]` entry and never a retry key.
  *
@@ -49,7 +50,7 @@ export const SOURCES = {
 const LICENSE_SHA = "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc";
 const NOTICE_SHA = "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915";
 /** The list the build must arrive at. */
-const MODELS_FILE_SHA = "c022a0f68f02e00341ae41f8fb37eafd3c12a51fe74c00d875f267f2743ea5e6";
+const MODELS_FILE_SHA = "e4a0f6ab426246cb8a092b8a14c74d3f14dadf70278e9c84b829fe8b43029255";
 
 /**
  * Every GPT model on sale on credits, and the Codex release its entry is from.
@@ -99,6 +100,14 @@ export function modelsFileProblem(model: string, path: string = MODELS_FILE): st
   if (!models.some((m) => (m as { slug?: unknown } | null)?.slug === model)) return `it has no entry for ${model}`;
   return null;
 }
+
+/**
+ * The one thing taken out of the entries: Codex's own tool for a message to its
+ * user, which Sol and Astra have. It names no chat, so such a message reaches
+ * nobody in Burrow while the agent believes it has answered. No setting of 0.162.0
+ * switches it off: its feature flag only adds it for models without it.
+ */
+export const WITHOUT = "send_message_to_user_async";
 
 /** At the end of the lines an owner may also write: this one is Burrow's. */
 const MARK = "# set by Burrow while on credits";
@@ -173,12 +182,13 @@ export function withEffort<T>(run: (argv: string[]) => T, codexHome: string): (a
 
 type Release = keyof typeof SOURCES;
 
-/** The list from the two source files: the entries as they are, in {@link MODELS}' order. */
+/** The list from the two source files: the entries, without {@link WITHOUT}, in {@link MODELS}' order. */
 export function assembleModels(sources: Record<Release, string>): string {
   const models = Object.entries(MODELS).map(([slug, release]) => {
-    const entry = (JSON.parse(sources[release]) as { models: { slug: string }[] }).models.find((m) => m.slug === slug);
+    const entry = (JSON.parse(sources[release]) as { models: { slug: string; experimental_supported_tools?: string[] }[] }).models.find((m) => m.slug === slug);
     if (entry === undefined) throw new Error(`${release} has no ${slug}`);
-    return entry;
+    const tools = entry.experimental_supported_tools;
+    return tools === undefined ? entry : { ...entry, experimental_supported_tools: tools.filter((t) => t !== WITHOUT) };
   });
   return JSON.stringify({ models });
 }
@@ -219,7 +229,7 @@ async function build(dir: string): Promise<void> {
   writeFileSync(join(dir, "NOTICE"), notice);
   writeFileSync(
     join(dir, "SOURCE"),
-    `codex-models.json: entries of codex-rs/models-manager/models.json of https://github.com/openai/codex,\nCopyright 2025 OpenAI, Apache License 2.0 (LICENSE, NOTICE). Selected, otherwise unchanged:\n${from.join("\n")}\n`,
+    `codex-models.json: entries of codex-rs/models-manager/models.json of https://github.com/openai/codex,\nCopyright 2025 OpenAI, Apache License 2.0 (LICENSE, NOTICE).\nCHANGED by Burrow: these entries only, and "${WITHOUT}" is taken out of their\nexperimental_supported_tools. Everything else is as OpenAI published it.\n${from.join("\n")}\n`,
   );
   console.error(`codex-models: ${Object.keys(MODELS).join(", ")} in ${dir}`);
 }

@@ -307,11 +307,13 @@ describe("the description of Burrow's models, for agents on credits (task 01a2ac
     }
   });
 
-  test("C3 the list has OpenAI's entries as they are, each from its release; a missing one fails the build", () => {
-    const entry = (slug: string, from: string) => ({ slug, from, nested: { b: [1, null], a: "\u00e9" } });
+  test("C3 the list has OpenAI's entries, each from its release, without the tool that reaches nobody; a missing one fails the build", () => {
+    const entry = (slug: string, from: string) => ({ slug, from, nested: { b: [1, null], a: "\u00e9" }, experimental_supported_tools: ["clock", "send_message_to_user_async", "z"] });
     const source = (from: string) => JSON.stringify({ models: ["other", ...Object.keys(MODELS)].map((s) => entry(s, from)) }, null, 2);
     const sources = Object.fromEntries(Object.keys(SOURCES).map((r) => [r, source(r)])) as Record<keyof typeof SOURCES, string>;
-    expect(JSON.parse(assembleModels(sources))).toEqual({ models: Object.entries(MODELS).map(([s, r]) => entry(s, r)) });
+    expect(JSON.parse(assembleModels(sources))).toEqual({
+      models: Object.entries(MODELS).map(([s, r]) => ({ ...entry(s, r), experimental_supported_tools: ["clock", "z"] })),
+    });
     expect(() => assembleModels({ ...sources, "rust-v0.180.0": '{"models":[]}' })).toThrow("rust-v0.180.0 has no gpt-6.2-sol");
   });
 
