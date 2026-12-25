@@ -102,4 +102,23 @@ class WebLoadErrorViewTest {
         view(page, shell).switchButton.performClick()
         assertEquals(listOf("switch"), shell.calls)
     }
+
+    @Test
+    fun `can't reach names the install and offers three ways on`() {
+        val calls = mutableListOf<String>()
+        val view =
+            CantReachView(
+                RuntimeEnvironment.getApplication(),
+                host,
+                tryAgain = { calls += "again" },
+                chooseAnother = { calls += "another" },
+                signInAgain = { calls += "sign in" },
+            )
+        assertEquals(listOf("Can't reach $host", "Try again", "Choose another install", "Sign in again"), texts(view))
+        assertTrue("nothing under the view takes a tap", view.isClickable)
+        view.tryAgainButton.performClick()
+        view.chooseAnotherButton.performClick()
+        view.signInAgainButton.performClick()
+        assertEquals(listOf("again", "another", "sign in"), calls)
+    }
 }

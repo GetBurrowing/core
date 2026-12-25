@@ -66,6 +66,11 @@ and move at the very end of the CI run (job `Move release tags`,
 `release_tags.py`): only when every image exists, the agent-host image named in
 core's label included, and only forward.
 
+The images are built beside the tests, by digest only. No tag exists before
+every test is green, the fixed ones (`core-<sha>`, `play-<sha>`) included: they
+mean "tested". The one exception is the agent host's `tree-<id>`, which names a
+content, not a commit.
+
 - **The run is red and says "no release tag moved":** the tags still name the
   release before. Fix the cause and rerun the failed jobs, or push the next
   commit; a missing agent-host image is built then, whatever the push changed.

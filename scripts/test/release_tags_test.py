@@ -39,13 +39,19 @@ MOVED = [  # literal, not read from the script
 NEEDS = [
     "test",
     "test-with-play",
+    "test-with-social-checks",
+    "test-with-social-shard",
     "test-with-social",
     "test-with-goals",
     "build-and-push",
     "publish-manifest",
     "build-and-push-play",
+    "tag-play",
     "build-and-push-agent-host",
 ]
+
+# Whatever must be green before any tag says "tested".
+TESTS = {"test", "test-with-play", "test-with-social", "test-with-goals"}
 
 IMAGETOOLS = r"""
 import sys, urllib.request
@@ -66,6 +72,11 @@ except OSError as err:
 def read(path):
     with open(path, encoding="utf-8") as handle:
         return handle.read()
+
+
+def fixed(sha):
+    """The agent host's own fixed tags for a commit, set before anything moves."""
+    return [f"burrow-agent-host:{sha}", f"suite-agent-host:{sha}"]
 
 
 def sha256(body):
@@ -220,7 +231,7 @@ class ReleaseTagsTest(unittest.TestCase):
     def test_every_moving_tag_moves_and_latest_is_the_last(self):
         self.release(self.a, "one")
         self.assertEqual(self.move(self.a), 0, self.err)
-        self.assertEqual(self.registry.puts, MOVED)
+        self.assertEqual(self.registry.puts, fixed(self.a) + MOVED)
         self.assert_released(self.a, "one")
 
     def test_the_tags_the_updaters_follow_move_only_here_and_only_after_everything(self):
@@ -259,7 +270,7 @@ class ReleaseTagsTest(unittest.TestCase):
         self.assertEqual(self.run_script("agent-host-needed", self.tree("one")), 0)
         self.assertEqual(self.out, "needed=false\n")
         self.assertEqual(self.move(self.b), 0, self.err)
-        self.assertEqual(self.registry.puts, MOVED[2:])
+        self.assertEqual(self.registry.puts, fixed(self.b) + MOVED[2:])
         self.assert_released(self.b, "one")
 
     def test_a_revert_points_latest_at_the_older_image_without_a_build(self):
@@ -324,6 +335,16 @@ class ReleaseTagsTest(unittest.TestCase):
         self.assertEqual(self.move(self.a, needs=needs), 1)
         self.assertIn("not finished: test (failure).", self.err)
 
+    def test_a_red_test_sets_no_tag_at_all(self):
+        # Every image is there, the builds ran beside the tests.
+        self.release(self.a, "one")
+        before = dict(self.registry.tags)
+        for job in ("test", "test-with-social-shard", "test-with-social-checks"):
+            with self.subTest(red=job):
+                self.assertEqual(self.move(self.a, needs={job: {"result": "failure"}}), 1)
+                self.assertEqual(self.registry.tags, before)
+                self.assertIn(f"{job} (failure)", self.err)
+
     # --- only forward ------------------------------------------------------------
 
     def test_an_older_run_that_ends_late_moves_nothing_back(self):
@@ -331,7 +352,7 @@ class ReleaseTagsTest(unittest.TestCase):
         self.release(self.b, "two")
         self.assertEqual(self.move(self.b), 0, self.err)
         self.assertEqual(self.move(self.a), 0, self.err)
-        self.assertEqual(self.registry.puts, [])
+        self.assertEqual(self.registry.puts, fixed(self.a))
         self.assert_released(self.b, "two")
         self.assertIn("a newer commit's release is already out", self.err)
 
@@ -375,7 +396,7 @@ class ReleaseTagsTest(unittest.TestCase):
         self.release(self.a, "one")
         self.registry.put_faults["core:play-edge"] = [503, 503]
         self.assertEqual(self.move(self.a), 0, self.err)
-        self.assertEqual(self.registry.puts, MOVED)
+        self.assertEqual(self.registry.puts, fixed(self.a) + MOVED)
         self.assertEqual(self.err.count("trying again"), 2)
 
     def test_after_breaking_off_halfway_the_same_job_finishes_the_rest(self):
@@ -384,8 +405,8 @@ class ReleaseTagsTest(unittest.TestCase):
         self.release(self.b, "two")
         self.registry.put_faults["core:core-edge"] = [503] * 5
         self.assertEqual(self.move(self.b), 1)
-        self.assertEqual(self.registry.puts, MOVED[:3])
-        self.assertIn("Moved: " + ", ".join(MOVED[:3]), self.err)
+        self.assertEqual(self.registry.puts, fixed(self.b) + MOVED[:3])
+        self.assertIn("Moved: " + ", ".join(fixed(self.b) + MOVED[:3]), self.err)
         self.assertIn("Not moved: " + ", ".join(MOVED[3:]), self.err)
         self.assertIn("Run this job again", self.err)
         # The tags that already carry this commit are done, not an error.
@@ -422,11 +443,10 @@ class ReleaseTagsTest(unittest.TestCase):
 
     def test_an_image_published_meanwhile_by_another_run_stays(self):
         mine = self.registry.image({"built": "by this run"})
-        args = ("agent-host-tag", self.tree("one"), mine, self.a)
+        args = ("agent-host-tag", self.tree("one"), mine)
         self.assertEqual(self.run_script(*args), 0, self.err)
         tree_tag = f"burrow-agent-host:tree-{self.tree('one')}"
-        tags = [f"burrow-agent-host:{self.a}", f"suite-agent-host:{self.a}", tree_tag]
-        self.assertEqual(self.registry.puts, tags)
+        self.assertEqual(self.registry.puts, [tree_tag])
         theirs = self.publish_host("one")
         self.registry.puts.clear()
         self.assertEqual(self.run_script(*args), 0, self.err)
@@ -466,15 +486,68 @@ class WorkflowTest(unittest.TestCase):
         )
         self.assertIn('release_tags.py move "$GITHUB_SHA"', self.job)
 
+    def jobs(self):
+        """{job id: text} of ci.yml, comments dropped."""
+        parts = re.split(r"^  ([a-z][\w-]*):\n", self.ci.split("\njobs:\n", 1)[1], flags=re.M)
+        return dict(zip(parts[1::2], parts[2::2], strict=True))
+
+    def needs(self, job):
+        inline = re.search(r"^    needs: \[?([^\]\n]+)\]?$", job, re.M)
+        if inline:
+            return set(re.split(r",\s*", inline[1]))
+        listed = re.search(r"^    needs:\n((?:      - \S+\n)+)", job, re.M)
+        return set(re.findall(r"- (\S+)", listed[1])) if listed else set()
+
+    def test_every_job_that_sets_a_tag_waits_for_every_test(self):
+        jobs = self.jobs()
+        writers = {
+            name
+            for name, text in jobs.items()
+            if re.search(r"imagetools create|release_tags\.py (?!agent-host-needed)", text)
+            or re.search(r"^\s+tags:", text, re.M)
+        }
+        self.assertEqual(
+            writers, {"publish-manifest", "tag-play", "release-tags", "build-and-push-agent-host"}
+        )
+        for name in ("publish-manifest", "tag-play", "release-tags"):
+            with self.subTest(job=name):
+                self.assertLessEqual(TESTS, self.needs(jobs[name]))
+        # A failed need skips a job unless its `if` says otherwise. Only the last
+        # job does, and the script refuses there.
+        for name in ("publish-manifest", "tag-play"):
+            self.assertRegex(jobs[name], r"(?m)^    if: github\.event_name == 'push'$")
+        # The exception: the agent host's tree tag, and no other.
+        host = jobs["build-and-push-agent-host"]
+        self.assertEqual(
+            re.findall(r"release_tags\.py (\S+)", host), ["agent-host-needed", "agent-host-tag"]
+        )
+        self.assertIn('agent-host-tag "$TREE" "$DIGEST"\n', host)
+
+    def test_the_images_are_built_beside_the_tests_and_by_digest_only(self):
+        jobs = self.jobs()
+        for name in ("build-and-push", "build-and-push-play"):
+            with self.subTest(job=name):
+                self.assertEqual(self.needs(jobs[name]), set())
+                self.assertIn("push-by-digest=true", jobs[name])
+                self.assertIn("deployment/release/boot_check.py", jobs[name])
+        self.assertIn(
+            "ghcr.io/getburrowing/core@${{ needs.build-and-push-play.outputs.digest }}",
+            jobs["tag-play"],
+        )
+
     def test_the_tags_are_on_ghcr(self):
         self.assertIn('or "ghcr.io/getburrowing")', read(SCRIPT))
         self.assertNotIn("docker.io", read(SCRIPT))
         self.assertNotIn("RELEASE_IMAGES", read(CI))
 
     def test_no_other_step_names_a_moving_tag(self):
+        # Except to read: the two builds take layers from the last release's image.
+        read_only = r"(?m)^ +type=registry,ref=ghcr\.io/getburrowing/core:(core|play)-edge$"
+        rest, reads = re.subn(read_only, "", self.ci)
+        self.assertEqual(reads, 2)
         for tag in MOVED:
             with self.subTest(tag=tag):
-                self.assertNotRegex(self.ci, re.escape(tag) + r"(?![\w-])")
+                self.assertNotRegex(rest, re.escape(tag) + r"(?![\w-])")
 
 
 class RetryTest(unittest.TestCase):

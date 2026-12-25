@@ -5314,6 +5314,22 @@ body, .font-suite {
   display: none;
 }
 
+/* A bar item the app's native bar cannot draw (task 01a2522a stage 3). The
+   web sends the person's four keys; an app build whose catalog lacks one
+   drops it, so the More lists render that item again as a row carrying
+   the data-native-fallback attribute. Hidden everywhere, and shown only inside an
+   app with the native bar that has not announced the wider catalog
+   (data-native-tab-catalog~="2", set by a build that can draw any key).
+   !important because the row's own display rule is a class of the same
+   weight declared later in this file. */
+[data-native-fallback] {
+  display: none !important;
+}
+
+html[data-native-tab-bar]:not([data-native-tab-catalog~="2"]) [data-native-fallback] {
+  display: flex !important;
+}
+
 @media (max-width: 1023.98px) {
   :root[data-native-tab-bar]:has([data-bottom-rail]:not([data-web-tabs])) {
     --bottom-nav-height: var(--native-tab-bar-height, 0px);

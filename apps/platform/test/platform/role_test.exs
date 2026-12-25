@@ -166,6 +166,7 @@ defmodule Platform.RoleTest do
                Platform.Chat.RecentElsewhere.Index,
                Platform.Chat.ContextSummaryCache,
                Platform.Chat.ReplyFailure.Dedupe,
+               Platform.Chat.ReplyFailure.FailedCalls,
                Platform.Chat.ReplyFailure.Watchdog,
                Platform.AgentHost.Reconciler,
                Platform.AgentHost.FakeHost,

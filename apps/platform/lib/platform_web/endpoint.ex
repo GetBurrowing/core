@@ -36,7 +36,19 @@ defmodule PlatformWeb.Endpoint do
   # dead render reads the header off the conn either way; without this the
   # CONNECTED mount would read nil and quietly replace the browser-specific
   # instruction with the generic one a moment after the page settles.
+  #
+  # `max_channels_per_transport`: Phoenix lets one connection hold 100
+  # channels unless the socket says otherwise, and refuses a join past that.
+  # On `/live` every LiveView on the page is one channel (nested views too),
+  # and so is every upload entry in flight. Counted on 25 Dec 2026 (task
+  # 01a2abf4): a plugin page holds one channel per canvas block plus two
+  # (120 blocks = 122 channels) and core does not cap the blocks; every other
+  # page counted holds 11 or fewer. 250 gives that page room. The option
+  # covers both transports of this socket. The other three sockets hold three
+  # channels at most and keep Phoenix's default;
+  # `test/platform_web/channels/socket_limits_test.exs` pins all four.
   socket("/live", Phoenix.LiveView.Socket,
+    max_channels_per_transport: 250,
     # `compress: true` lets Bandit negotiate permessage-deflate (Phoenix's
     # default is false). Join replies for chat/tasks are 190-433 KiB of JSON
     # (docs/perf/tab-switch-baseline.md). Do not strip it from /live.

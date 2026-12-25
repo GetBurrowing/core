@@ -1205,6 +1205,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "task 01a27560 stage 3. `deliver/1`'s `agent_id` is the `agent_id` of the agent host's `agent.state` or `host.inventory` channel payload (via `Reconciler`). Guarded with `Platform.UUID.valid?/1` in `load/1`, returning nil (nothing is sent) instead of raising"},
     {"platform/agent_host/sign_in_notices.ex", :platform_uuid_guard, "-", 2, :safe_internal,
      "the guards themselves (`load/1` for the `:get \"Agent\"` entry above, and `resolve/1`, whose id is only a source_id filter in an Inbox query): `valid?/1` used as a boolean on the original string, safe because it is the strict 36-character check"},
+    {"platform/agent_host/deleted_agents.ex", :platform_uuid_guard, "-", 1, :safe_internal,
+     "task 01a29e24 stage 2. The guard itself, in `deleted_ids/1`, whose ids are the `agent_id`s of the agent host's `host.inventory` and `agent.state` channel payloads (via `Reconciler`): `valid?/1` filters them before `where: d.agent_id in ^ids`, so a malformed id is dropped (nothing is stopped for it) instead of raising. Safe because it is the strict 36-character check"},
     {"platform_web/components/reply_failure_row.ex", :get, "Agent", 1, :must_cast,
      "task 01a10322 stage 4. `agent_id` is read from a chat message's `metadata`, which `ReplyFailure.notify/2` writes but which any message posted through the chat or MCP surface can also carry. Guarded with `Platform.UUID.valid?/1` in `load_agent/1`, returning nil (the row renders \"This agent\" and no action) instead of raising mid-render"},
     {"platform_web/components/reply_failure_row.ex", :platform_uuid_guard, "-", 1, :safe_internal,
@@ -1243,8 +1245,8 @@ defmodule Platform.RepoLookupBoundaryTest do
     # failures, each naming the file, derived from source rather than from
     # anyone remembering to write a behavioural test.
 
-    {"platform/accounts.ex", :platform_uuid_guard, "-", 7, :safe_internal,
-     "Accounts.get_user/1's guard, added by stage 2 of task 019fa129. Tracked as its own key so re-simplifying it back to a bare cast trips BOTH the unclassified-site test and the count-drift test. Count 1 -> 3 at task 01a1557a-e538 stage 1: `notification_level/1` (by id) guards before `where: u.id == ^user_id`, and `notification_levels/1` drops non-UUID ids before `where: u.id in ^ids`; both are public and take ids that are not read off a loaded row (Platform.Push and the AttentionRouter pass recipient ids). Count 3 -> 4 at task 01a19555: `clear_theme_preference/1` casts a binary user id with Platform.UUID.cast/1 before its `where: u.id == ^user_id` delete, so a malformed id returns `{:error, :not_found}` instead of raising. Count 4 -> 5 at task 01a1b6fd stage 1: `put_float_new_messages/2` guards its binary user id with Platform.UUID.valid?/1 before the single-key `jsonb_set` `update_all` on `where: u.id == ^user_id`, so a malformed id returns `{:error, :not_found}` instead of raising Count 5 -> 6 at task 01a1934d stage 2: `delete_own_account/2` checks the `%User{}` id with Platform.UUID.valid?/1 before its `where: u.id == ^id` FOR UPDATE `Repo.one` (this file's `@repo_one_counts` entry); a malformed id answers {:error, :not_found}. Count 6 -> 7 at task 01a2805f stage 1: `put_meeting_ring/2` guards its binary user id with Platform.UUID.valid?/1 before the single-key `jsonb_set` `update_all` on `where: u.id == ^user_id`, so a malformed id returns `{:error, :not_found}` instead of raising."},
+    {"platform/accounts.ex", :platform_uuid_guard, "-", 8, :safe_internal,
+     "Accounts.get_user/1's guard, added by stage 2 of task 019fa129. Tracked as its own key so re-simplifying it back to a bare cast trips BOTH the unclassified-site test and the count-drift test. Count 1 -> 3 at task 01a1557a-e538 stage 1: `notification_level/1` (by id) guards before `where: u.id == ^user_id`, and `notification_levels/1` drops non-UUID ids before `where: u.id in ^ids`; both are public and take ids that are not read off a loaded row (Platform.Push and the AttentionRouter pass recipient ids). Count 3 -> 4 at task 01a19555: `clear_theme_preference/1` casts a binary user id with Platform.UUID.cast/1 before its `where: u.id == ^user_id` delete, so a malformed id returns `{:error, :not_found}` instead of raising. Count 4 -> 5 at task 01a1b6fd stage 1: `put_float_new_messages/2` guards its binary user id with Platform.UUID.valid?/1 before the single-key `jsonb_set` `update_all` on `where: u.id == ^user_id`, so a malformed id returns `{:error, :not_found}` instead of raising Count 5 -> 6 at task 01a1934d stage 2: `delete_own_account/2` checks the `%User{}` id with Platform.UUID.valid?/1 before its `where: u.id == ^id` FOR UPDATE `Repo.one` (this file's `@repo_one_counts` entry); a malformed id answers {:error, :not_found}. Count 6 -> 7 at task 01a2805f stage 1: `put_meeting_ring/2` guards its binary user id with Platform.UUID.valid?/1 before the single-key `jsonb_set` `update_all` on `where: u.id == ^user_id`, so a malformed id returns `{:error, :not_found}` instead of raising. Count 7 -> 8 at task 01a2522a stage 3: `update_nav_preference/2` guards its binary user id with Platform.UUID.valid?/1 before its `where: u.id == ^user_id` FOR UPDATE `Repo.one` (this file's `@repo_one_counts` entry) and the single-key `jsonb_set` `update_all` that follows; a malformed id returns `{:error, :not_found}` instead of raising."},
     {"platform/changelog.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "Changelog.get_entry/1's guard on an entry id with no in-repo caller pinning its provenance"},
     {"platform/chat.ex", :platform_uuid_guard, "-", 35, :safe_internal,
@@ -1742,7 +1744,7 @@ defmodule Platform.RepoLookupBoundaryTest do
     # 26 -> 27 for task 01a14a91 stage 2's `set_notification_mode/3`. Its
     # `where:` pins the space id and the caller's own user id, both behind
     # `Platform.UUID.cast/1` (this file's `:platform_uuid_guard` entry).
-    "platform/chat.ex" => 27,
+    "platform/chat.ex" => 25,
     "platform/chat/attachments/tool_handlers.ex" => 1,
     "platform/chat/canvas/versions.ex" => 1,
     # Task 019e2c4b stage 1 — `CanvasAccess.org_readable_space?/2`. Triaged by
@@ -2275,7 +2277,10 @@ defmodule Platform.RepoLookupBoundaryTest do
     # 1 -> 2 for task 01a1934d stage 2's `delete_own_account/2`: its locking
     # `where: u.id == ^id` sits behind the Platform.UUID.valid?/1 guard counted
     # under this file's :platform_uuid_guard key.
-    "platform/accounts.ex" => 2,
+    # 2 -> 3 for task 01a2522a stage 3's `update_nav_preference/2`: its locking
+    # `where: u.id == ^user_id` read of the stored navigation order sits behind
+    # the same Platform.UUID.valid?/1 guard (counted under that key, 7 -> 8).
+    "platform/accounts.ex" => 3,
     # 0 → 1 for task 019ffe52's `anchor_participant_id/1`, which resolves the
     # `chat_participants` row a user-level push subscription is filed against.
     # Triaged by hand as this map asks: the `where:` clause pins

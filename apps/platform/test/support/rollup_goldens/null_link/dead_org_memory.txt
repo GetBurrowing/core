@@ -2,30 +2,30 @@ status: 200
  <!DOCTYPE html>
 
 
-<html lang="en" class="" style="background-color: #191b20" data-theme="dark">
+<html class="" data-theme="dark" lang="en" style="background-color: #191b20">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content" name="viewport">
 
-    <meta name="csrf-token" content="MASKED">
+    <meta content="MASKED" name="csrf-token">
 
     <title data-default="Burrow">
       Org memory
     </title>
-    <link rel="manifest" href="/manifest.json">
-    <meta name="mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <meta name="apple-mobile-web-app-title" content="Burrow">
-    <link rel="icon" type="image/x-icon" href="/images/favicon.ico">
-    <link rel="icon" type="image/png" sizes="32x32" href="/images/favicon-32.png">
-    <link rel="icon" type="image/png" sizes="16x16" href="/images/favicon-16.png">
-    <link rel="apple-touch-icon" sizes="180x180" href="/images/apple-touch-icon.png">
-    <meta name="theme-color" content="#191b20">
+    <link href="/manifest.json" rel="manifest">
+    <meta content="yes" name="mobile-web-app-capable">
+    <meta content="black-translucent" name="apple-mobile-web-app-status-bar-style">
+    <meta content="Burrow" name="apple-mobile-web-app-title">
+    <link href="/images/favicon.ico" rel="icon" type="image/x-icon">
+    <link href="/images/favicon-32.png" rel="icon" sizes="32x32" type="image/png">
+    <link href="/images/favicon-16.png" rel="icon" sizes="16x16" type="image/png">
+    <link href="/images/apple-touch-icon.png" rel="apple-touch-icon" sizes="180x180">
+    <meta content="#191b20" name="theme-color">
     <meta name="vapid-public-key">
-    <meta name="webmcp-enabled" content="false">
+    <meta content="false" name="webmcp-enabled">
 
-    <meta name="reconnect-escalation" data-attempts="11" data-seconds="10">
-    <link phx-track-static rel="stylesheet" href="/assets/css/app.css">
+    <meta data-attempts="11" data-seconds="10" name="reconnect-escalation">
+    <link href="/assets/css/app.css" phx-track-static rel="stylesheet">
 
 
     
@@ -168,7 +168,7 @@ status: 200
     </script>
   </head>
   <body>
-    <div id="phx-MASKED" data-phx-main data-phx-session="MASKED" data-phx-static="MASKED">
+    <div data-phx-main data-phx-session="MASKED" data-phx-static="MASKED" id="phx-MASKED">
 
 <div class="app-shell-root flex h-[100dvh] overflow-hidden bg-base-100 safe-area-top">
 
@@ -183,9 +183,9 @@ status: 200
 [data-theme=dark] [data-scope="hooli"]{--scope-tint-100:#2f2e24;--scope-tint-200:#1b1908;--scope-label-100:#debb19;--scope-label-200:#debb19;--scope-edge-100:#debb19;--scope-edge-200:#debb19;--scope-edge-hover-100:#dcba14;--scope-edge-hover-200:#dcba14}
 </style>
 
-  <div id="route-resume" phx-hook="RouteResume" class="hidden"></div>
+  <div class="hidden" id="route-resume" phx-hook="RouteResume"></div>
 
-  <div id="tab-switch-cache" phx-hook="TabSwitchCache" class="hidden" aria-hidden="true" data-current="context" data-user="01a23287-0000-7000-8000-00000000ad01" data-masked="false">
+  <div aria-hidden="true" class="hidden" data-current="context" data-masked="false" data-user="01a23287-0000-7000-8000-00000000ad01" id="tab-switch-cache" phx-hook="TabSwitchCache">
   <template data-skeleton="chat">
     <div class="tsc-head">
       <div class="tsc-sk h-4 w-24"></div>
@@ -427,144 +427,166 @@ status: 200
   </template>
 </div>
 
-  <div id="app-badge" phx-hook="AppBadge" class="hidden"></div>
+  <div class="hidden" id="app-badge" phx-hook="AppBadge"></div>
 
-  <div id="push-subscribe" phx-hook="PushSubscribe" data-permission="unknown" class="hidden">
+  <div class="hidden" data-permission="unknown" id="push-subscribe" phx-hook="PushSubscribe">
   </div>
 
-  <aside id="sidebar" class="sidebar hidden lg:flex w-[var(--sidebar-width)] shrink-0 min-h-0 flex-col gap-0.5 border-r border-edge bg-base-200 px-2 py-3" aria-label="Sidebar" data-sidebar>
-  <div id="sidebar-brand" class="flex h-9 shrink-0 items-center gap-2 px-2 pb-1" data-role="sidebar-brand">
+  <aside aria-label="Sidebar" class="sidebar hidden lg:flex w-[var(--sidebar-width)] shrink-0 min-h-0 flex-col gap-0.5 border-r border-edge bg-base-200 px-2 py-3" data-sidebar id="sidebar">
+  <div class="flex h-9 shrink-0 items-center gap-2 px-2 pb-1" data-role="sidebar-brand" id="sidebar-brand">
     
-    <button id="sidebar-install-switch" type="button" data-role="sidebar-install-switch" data-variant="sidebar" data-install-name="Burrow" data-current-unread="0" phx-hook="NativeInstallSwitch" aria-label="Switch install, current: Burrow" class="flex min-w-0 shrink items-center gap-2 rounded-md px-1.5 py-1 -ml-1.5 text-base-content lg:hover:bg-base-300 aria-expanded:bg-base-300 focus-visible-ring">
-  <img src="/images/burrow-mark.svg" alt="Burrow" class="size-5 shrink-0">
+    <button aria-label="Switch install, current: Burrow" class="flex min-w-0 shrink items-center gap-2 rounded-md px-1.5 py-1 -ml-1.5 text-base-content lg:hover:bg-base-300 aria-expanded:bg-base-300 focus-visible-ring" data-current-unread="0" data-install-name="Burrow" data-role="sidebar-install-switch" data-variant="sidebar" id="sidebar-install-switch" phx-hook="NativeInstallSwitch" type="button">
+  <img alt="Burrow" class="size-5 shrink-0" src="/images/burrow-mark.svg">
   <span class="min-w-0 truncate text-sm font-semibold text-base-content">Burrow</span>
-  <span class="hero-chevron-down size-4 shrink-0 text-subtle" aria-hidden="true"></span>
-  <span data-role="install-unread-dot" class="hidden size-2 shrink-0 rounded-full bg-primary" aria-hidden="true">
+  <span aria-hidden="true" class="hero-chevron-down size-4 shrink-0 text-subtle"></span>
+  <span aria-hidden="true" class="hidden size-2 shrink-0 rounded-full bg-primary" data-role="install-unread-dot">
   </span>
 </button>
-<div id="sidebar-install-switch-menu" data-role="install-switch-menu" phx-update="ignore"></div>
+<div data-role="install-switch-menu" id="sidebar-install-switch-menu" phx-update="ignore"></div>
     <span class="flex-1"></span>
     
-    <button id="cmdk-btn" type="button" title="Jump anywhere (⌘K)" aria-label="Command palette" phx-click="[[&quot;push&quot;,{&quot;target&quot;:&quot;#command-palette&quot;,&quot;event&quot;:&quot;palette_open&quot;}]]" class="inline-flex size-[34px] shrink-0 items-center justify-center rounded-full text-subtle lg:hover:bg-base-300 lg:hover:text-base-content focus-visible-ring">
+    <button aria-label="Command palette" class="inline-flex size-[34px] shrink-0 items-center justify-center rounded-full text-subtle lg:hover:bg-base-300 lg:hover:text-base-content focus-visible-ring" id="cmdk-btn" phx-click="[[&quot;push&quot;,{&quot;target&quot;:&quot;#command-palette&quot;,&quot;event&quot;:&quot;palette_open&quot;}]]" title="Jump anywhere (⌘K)" type="button">
       <span class="hero-magnifying-glass size-4"></span>
     </button>
   </div>
 
   
 
-  <nav id="sidebar-nav" class="-mx-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2" aria-label="Main navigation">
-    <a href="/chat" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="chat" data-module-id="chat" data-nav-label="Chat">
+  <nav aria-label="Main navigation" class="-mx-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2" id="sidebar-nav">
+    
+    <div aria-label="Your four" class="flex shrink-0 flex-col gap-0.5 -mx-[5px] rounded-box border border-edge p-1" data-role="sidebar-four" role="group">
+      <div aria-hidden="true" class="px-2 pt-0.5 text-xs text-subtle" data-role="sidebar-four-label">
+        Your four
+      </div>
+      <a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="chat" data-module-id="chat" data-nav-label="Chat" data-phx-link-state="push" data-phx-link="redirect" href="/chat">
   <span class="icon-badge-anchor">
     <span class="hero-chat-bubble-oval-left-ellipsis size-[18px] shrink-0"></span>
     
   </span>
   <span class="min-w-0 truncate">Chat</span>
   
-      
-      
-      
-    
-</a><a href="/voice" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="voice" data-module-id="voice" data-nav-label="Voice">
-  <span class="icon-badge-anchor">
-    <span class="hero-microphone size-[18px] shrink-0"></span>
-    
-  </span>
-  <span class="min-w-0 truncate">Voice</span>
   
-      
-      
-      
-    
-</a><a href="/tasks" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="tasks" data-module-id="tasks" data-nav-label="Tasks">
-  <span class="icon-badge-anchor">
-    <span class="hero-list-bullet size-[18px] shrink-0"></span>
-    
-  </span>
-  <span class="min-w-0 truncate">Tasks</span>
   
-      
-      
-      
-    
-</a><a href="/calendar" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="calendar" data-module-id="calendar" data-nav-label="Calendar">
+  
+
+</a><a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="calendar" data-module-id="calendar" data-nav-label="Calendar" data-phx-link-state="push" data-phx-link="redirect" href="/calendar">
   <span class="icon-badge-anchor">
     <span class="hero-calendar size-[18px] shrink-0"></span>
     
   </span>
   <span class="min-w-0 truncate">Calendar</span>
   
-      
-      
-      
-    
-</a>
+  
+  
+  
 
-    <div class="px-2 pt-3 pb-1 text-xs font-[650] uppercase tracking-[.08em] text-subtle" data-role="sidebar-more-label">
-      More
-    </div>
-
-    <a href="/inbox" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" aria-label="Inbox" data-destination="inbox" data-module-id="inbox" data-nav-label="Inbox">
+</a><a aria-label="Inbox" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="inbox" data-module-id="inbox" data-nav-label="Inbox" data-phx-link-state="push" data-phx-link="redirect" href="/inbox">
   <span class="icon-badge-anchor">
     <span class="hero-inbox size-[18px] shrink-0"></span>
     
   </span>
   <span class="min-w-0 truncate">Inbox</span>
   
-</a><a href="/files" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="files" data-module-id="files" data-nav-label="Files">
+  
+  
+  
+
+</a><a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="tasks" data-module-id="tasks" data-nav-label="Tasks" data-phx-link-state="push" data-phx-link="redirect" href="/tasks">
+  <span class="icon-badge-anchor">
+    <span class="hero-list-bullet size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Tasks</span>
+  
+  
+  
+  
+
+</a>
+    </div>
+
+    
+    <div class="mt-2 flex shrink-0 items-center border-t border-edge px-2 pt-3 pb-1 text-xs text-subtle" data-role="sidebar-more-head">
+      <span class="font-[650] uppercase tracking-[.08em]" data-role="sidebar-more-label">
+        More
+      </span>
+      <a class="ml-auto rounded-box px-1 lg:hover:text-base-content focus-visible-ring" data-phx-link-state="push" data-phx-link="redirect" data-role="sidebar-customize" href="/settings?sheet=navigation">
+        Customize
+      </a>
+    </div>
+
+    <a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="voice" data-module-id="voice" data-nav-label="Voice" data-phx-link-state="push" data-phx-link="redirect" href="/voice">
+  <span class="icon-badge-anchor">
+    <span class="hero-microphone size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Voice</span>
+  
+  
+  
+  
+
+</a><a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="files" data-module-id="files" data-nav-label="Files" data-phx-link-state="push" data-phx-link="redirect" href="/files">
   <span class="icon-badge-anchor">
     <span class="hero-document-text size-[18px] shrink-0"></span>
     
   </span>
   <span class="min-w-0 truncate">Files</span>
   
-</a><a href="/files?tab=browse&amp;type=canvas" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="canvases" data-module-id="canvases" data-nav-label="Canvases">
-  <span class="icon-badge-anchor">
-    <span class="hero-rectangle-group size-[18px] shrink-0"></span>
-    
-  </span>
-  <span class="min-w-0 truncate">Canvases</span>
   
-</a><a href="/skills" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="skills" data-module-id="skills" data-nav-label="Skills">
-  <span class="icon-badge-anchor">
-    <span class="hero-book-open size-[18px] shrink-0"></span>
-    
-  </span>
-  <span class="min-w-0 truncate">Skills</span>
   
-</a><a href="/org_memory" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring sidebar-row--current bg-base-300 text-base-content" aria-current="page" data-destination="context" data-module-id="context" data-nav-label="Org memory">
-  <span class="icon-badge-anchor">
-    <span class="hero-building-library size-[18px] shrink-0"></span>
-    
-  </span>
-  <span class="min-w-0 truncate">Org memory</span>
   
-</a><a href="/control" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="agents" data-module-id="agents" data-nav-label="Agents">
+
+</a><a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="agents" data-module-id="agents" data-nav-label="Agents" data-phx-link-state="push" data-phx-link="redirect" href="/control">
   <span class="icon-badge-anchor">
     <span class="hero-cpu-chip size-[18px] shrink-0"></span>
     
   </span>
   <span class="min-w-0 truncate">Agents</span>
   
-</a><a href="/control/experiments" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="experiments" data-module-id="experiments" data-nav-label="Experiments">
+  
+  
+  
+
+</a><a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="skills" data-module-id="skills" data-nav-label="Skills" data-phx-link-state="push" data-phx-link="redirect" href="/skills">
   <span class="icon-badge-anchor">
-    <span class="hero-beaker size-[18px] shrink-0"></span>
+    <span class="hero-book-open size-[18px] shrink-0"></span>
     
   </span>
-  <span class="min-w-0 truncate">Experiments</span>
+  <span class="min-w-0 truncate">Skills</span>
   
-</a><a href="/changelog" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="changelog" data-module-id="changelog" data-nav-label="Changelog">
+  
+  
+  
+
+</a><a aria-current="page" class="sidebar-row focus-visible-ring sidebar-row--current bg-base-300 text-base-content" data-destination="context" data-module-id="context" data-nav-label="Org memory" data-phx-link-state="push" data-phx-link="redirect" href="/org_memory">
+  <span class="icon-badge-anchor">
+    <span class="hero-building-library size-[18px] shrink-0"></span>
+    
+  </span>
+  <span class="min-w-0 truncate">Org memory</span>
+  
+  
+  
+  
+
+</a><a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="changelog" data-module-id="changelog" data-nav-label="Changelog" data-phx-link-state="push" data-phx-link="redirect" href="/changelog">
   <span class="icon-badge-anchor">
     <span class="hero-newspaper size-[18px] shrink-0"></span>
     
   </span>
   <span class="min-w-0 truncate">Changelog</span>
   
+  
+  
+  
+
 </a>
     
   </nav>
 
   <div class="flex shrink-0 flex-col gap-0.5 pt-2">
-    <a href="/settings" data-phx-link="redirect" data-phx-link-state="push" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="settings" data-module-id="settings" data-nav-label="Settings">
+    <a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="settings" data-module-id="settings" data-nav-label="Settings" data-phx-link-state="push" data-phx-link="redirect" href="/settings">
   <span class="icon-badge-anchor">
     <span class="hero-cog-6-tooth size-[18px] shrink-0"></span>
     
@@ -574,106 +596,106 @@ status: 200
 </a>
 
     <div class="relative">
-      <button id="mode-toggle" type="button" phx-hook="ModeToggle" data-resolved="dark" class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content">
+      <button class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-resolved="dark" id="mode-toggle" phx-hook="ModeToggle" type="button">
         
-        <svg data-mode-icon="dark" class="size-[18px] shrink-0 " viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg aria-hidden="true" class="size-[18px] shrink-0 " data-mode-icon="dark" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" stroke="currentColor" viewBox="0 0 24 24">
           <path d="M12 3a9 9 0 1 0 9 9c0-.5 0-1-.1-1.4A5.5 5.5 0 0 1 13.4 3.1C13 3 12.5 3 12 3z"></path>
         </svg>
-        <span data-mode-icon="light" class="hero-sun size-[18px] shrink-0 hidden" aria-hidden="true">
+        <span aria-hidden="true" class="hero-sun size-[18px] shrink-0 hidden" data-mode-icon="light">
         </span>
-        <span id="mode-label" data-mode-label class="min-w-0 truncate">
+        <span class="min-w-0 truncate" data-mode-label id="mode-label">
           Light mode
         </span>
       </button>
-      <div id="theme-picker" class="max-lg:hidden">
-  <div id="theme-picker-popover" role="dialog" aria-label="Theme" class="absolute left-0 bottom-full mb-1 z-50 w-72 max-w-[calc(100vw-1rem)] rounded-box border border-edge bg-base-100 p-3 shadow-lg hidden">
-    <div id="theme-picker-popover-body" phx-hook="ThemePicker" phx-update="ignore" class="theme-picker flex flex-col gap-4">
+      <div class="max-lg:hidden" id="theme-picker">
+  <div aria-label="Theme" class="absolute left-0 bottom-full mb-1 z-50 w-72 max-w-[calc(100vw-1rem)] rounded-box border border-edge bg-base-100 p-3 shadow-lg hidden" id="theme-picker-popover" role="dialog">
+    <div class="theme-picker flex flex-col gap-4" id="theme-picker-popover-body" phx-hook="ThemePicker" phx-update="ignore">
   <div class="flex flex-col gap-1.5">
-    <p id="theme-picker-popover-body-mode-label" class="text-xs font-medium text-base-content">Mode</p>
-    <div role="radiogroup" aria-labelledby="theme-picker-popover-body-mode-label" data-theme-group="mode" class="grid grid-cols-3 gap-1 rounded-field bg-base-200 p-1">
-      <button type="button" role="radio" data-theme-option="mode" data-value="light" aria-checked="false" tabindex="-1" class="rounded-field px-2 py-1 text-sm text-base-content hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+    <p class="text-xs font-medium text-base-content" id="theme-picker-popover-body-mode-label">Mode</p>
+    <div aria-labelledby="theme-picker-popover-body-mode-label" class="grid grid-cols-3 gap-1 rounded-field bg-base-200 p-1" data-theme-group="mode" role="radiogroup">
+      <button aria-checked="false" class="rounded-field px-2 py-1 text-sm text-base-content hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-theme-option="mode" data-value="light" role="radio" tabindex="-1" type="button">
         Light
-      </button><button type="button" role="radio" data-theme-option="mode" data-value="dark" aria-checked="true" tabindex="0" class="rounded-field px-2 py-1 text-sm text-base-content hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+      </button><button aria-checked="true" class="rounded-field px-2 py-1 text-sm text-base-content hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-theme-option="mode" data-value="dark" role="radio" tabindex="0" type="button">
         Dark
-      </button><button type="button" role="radio" data-theme-option="mode" data-value="system" aria-checked="false" tabindex="-1" class="rounded-field px-2 py-1 text-sm text-base-content hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+      </button><button aria-checked="false" class="rounded-field px-2 py-1 text-sm text-base-content hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-theme-option="mode" data-value="system" role="radio" tabindex="-1" type="button">
         System
       </button>
     </div>
   </div>
 
   <div class="flex flex-col gap-1.5">
-    <p id="theme-picker-popover-body-preset-label" class="text-xs font-medium text-base-content">Theme</p>
-    <div role="radiogroup" aria-labelledby="theme-picker-popover-body-preset-label" data-theme-group="preset" class="flex flex-col gap-0.5">
-      <button type="button" role="radio" data-theme-option="preset" data-value="burrow" aria-checked="true" tabindex="0" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
-  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="burrow" data-theme="dark" aria-hidden="true">
+    <p class="text-xs font-medium text-base-content" id="theme-picker-popover-body-preset-label">Theme</p>
+    <div aria-labelledby="theme-picker-popover-body-preset-label" class="flex flex-col gap-0.5" data-theme-group="preset" role="radiogroup">
+      <button aria-checked="true" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-theme-option="preset" data-value="burrow" role="radio" tabindex="0" type="button">
+  <span aria-hidden="true" class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-preset="burrow" data-theme-chip data-theme="dark">
     <span class="size-3 shrink-0 rounded-full bg-primary"></span>
     <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
   </span>
   <span class="flex-1">Burrow</span>
-  <span data-role="theme-install-default" class="badge badge-sm shrink-0 whitespace-nowrap rounded-selector border-edge bg-base-100 text-xs font-medium text-base-content">
+  <span class="badge badge-sm shrink-0 whitespace-nowrap rounded-selector border-edge bg-base-100 text-xs font-medium text-base-content" data-role="theme-install-default">
     Install default
   </span>
-  <span data-theme-check class="hero-check size-4 shrink-0 text-primary " aria-hidden="true">
+  <span aria-hidden="true" class="hero-check size-4 shrink-0 text-primary " data-theme-check>
   </span>
-</button><button type="button" role="radio" data-theme-option="preset" data-value="burrow-midnight" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
-  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="burrow-midnight" data-theme="dark" aria-hidden="true">
+</button><button aria-checked="false" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-theme-option="preset" data-value="burrow-midnight" role="radio" tabindex="-1" type="button">
+  <span aria-hidden="true" class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-preset="burrow-midnight" data-theme-chip data-theme="dark">
     <span class="size-3 shrink-0 rounded-full bg-primary"></span>
     <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
   </span>
   <span class="flex-1">Burrow midnight</span>
   
-  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  <span aria-hidden="true" class="hero-check size-4 shrink-0 text-primary invisible" data-theme-check>
   </span>
-</button><button type="button" role="radio" data-theme-option="preset" data-value="burrow-sand" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
-  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="burrow-sand" data-theme="dark" aria-hidden="true">
+</button><button aria-checked="false" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-theme-option="preset" data-value="burrow-sand" role="radio" tabindex="-1" type="button">
+  <span aria-hidden="true" class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-preset="burrow-sand" data-theme-chip data-theme="dark">
     <span class="size-3 shrink-0 rounded-full bg-primary"></span>
     <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
   </span>
   <span class="flex-1">Burrow sand</span>
   
-  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  <span aria-hidden="true" class="hero-check size-4 shrink-0 text-primary invisible" data-theme-check>
   </span>
-</button><button type="button" role="radio" data-theme-option="preset" data-value="burrow-forest" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
-  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="burrow-forest" data-theme="dark" aria-hidden="true">
+</button><button aria-checked="false" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-theme-option="preset" data-value="burrow-forest" role="radio" tabindex="-1" type="button">
+  <span aria-hidden="true" class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-preset="burrow-forest" data-theme-chip data-theme="dark">
     <span class="size-3 shrink-0 rounded-full bg-primary"></span>
     <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
   </span>
   <span class="flex-1">Burrow forest</span>
   
-  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  <span aria-hidden="true" class="hero-check size-4 shrink-0 text-primary invisible" data-theme-check>
   </span>
-</button><button type="button" role="radio" data-theme-option="preset" data-value="high-contrast" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
-  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="high-contrast" data-theme="dark" aria-hidden="true">
+</button><button aria-checked="false" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-theme-option="preset" data-value="high-contrast" role="radio" tabindex="-1" type="button">
+  <span aria-hidden="true" class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-preset="high-contrast" data-theme-chip data-theme="dark">
     <span class="size-3 shrink-0 rounded-full bg-primary"></span>
     <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
   </span>
   <span class="flex-1">High contrast</span>
   
-  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  <span aria-hidden="true" class="hero-check size-4 shrink-0 text-primary invisible" data-theme-check>
   </span>
-</button><button type="button" role="radio" data-theme-option="preset" data-value="sage" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
-  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="sage" data-theme="dark" aria-hidden="true">
+</button><button aria-checked="false" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-theme-option="preset" data-value="sage" role="radio" tabindex="-1" type="button">
+  <span aria-hidden="true" class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-preset="sage" data-theme-chip data-theme="dark">
     <span class="size-3 shrink-0 rounded-full bg-primary"></span>
     <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
   </span>
   <span class="flex-1">Sage</span>
   
-  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  <span aria-hidden="true" class="hero-check size-4 shrink-0 text-primary invisible" data-theme-check>
   </span>
 </button>
     </div>
     
-    <button type="button" data-role="theme-use-install-default" hidden class="self-start rounded-field px-2 py-1 text-sm text-interactive hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+    <button class="self-start rounded-field px-2 py-1 text-sm text-interactive hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-role="theme-use-install-default" hidden type="button">
       Use install default
     </button>
   </div>
 
   
 
-  <div data-role="theme-helper" class="text-xs text-subtle">
+  <div class="text-xs text-subtle" data-role="theme-helper">
     Your theme follows you to every device you sign in on.
   </div>
-  <div data-role="theme-save-error" role="alert" hidden class="text-xs text-error">
+  <div class="text-xs text-error" data-role="theme-save-error" hidden role="alert">
     Couldn't save your theme. Try again.
   </div>
 </div>
@@ -683,7 +705,7 @@ status: 200
 
     
 
-    <a href="/settings" data-phx-link="redirect" data-phx-link-state="push" id="sidebar-user" class="flex items-center gap-2 rounded-field p-2 text-sm text-base-content lg:hover:bg-base-300 focus-visible-ring" data-nav-label="Settings">
+    <a class="flex items-center gap-2 rounded-field p-2 text-sm text-base-content lg:hover:bg-base-300 focus-visible-ring" data-nav-label="Settings" data-phx-link-state="push" data-phx-link="redirect" href="/settings" id="sidebar-user">
       <div class="avatar human-avatar rounded-full select-none avatar-placeholder" data-avatar-kind="human" data-avatar-mode="fallback" data-avatar-palette="avatar-fallback-7">
   <div class="rounded-full overflow-hidden flex items-center justify-center font-semibold uppercase tracking-wide size-6 text-xs avatar-fallback avatar-fallback-7">
     
@@ -699,7 +721,7 @@ status: 200
     </a>
 
     
-    <div id="sidebar-cmdk-hint" data-role="sidebar-cmdk-hint" class="flex items-center gap-1.5 px-2 py-1 text-xs text-subtle">
+    <div class="flex items-center gap-1.5 px-2 py-1 text-xs text-subtle" data-role="sidebar-cmdk-hint" id="sidebar-cmdk-hint">
       <kbd class="rounded border border-edge px-[5px] font-mono text-xs text-subtle">⌘K</kbd> jump · <kbd class="rounded border border-edge px-[5px] font-mono text-xs text-subtle">Esc</kbd> close
     </div>
   </div>
@@ -707,29 +729,29 @@ status: 200
 
   <div class="flex flex-1 flex-col overflow-hidden min-w-0 min-h-0">
 
-    <div id="meeting-bar-mount" class="contents">
+    <div class="contents" id="meeting-bar-mount">
   
   
 </div>
 
-    <header id="phone-top-bar" class="relative flex h-11 items-center justify-between border-b border-edge bg-base-200/60 px-4 lg:hidden">
+    <header class="relative flex h-11 items-center justify-between border-b border-edge bg-base-200/60 px-4 lg:hidden" id="phone-top-bar">
 
 
       <div class="@container flex min-w-0 flex-1 items-center gap-2">
 
 
 
-        <button id="native-install-switch" type="button" data-role="native-install-switch" data-variant="phone" data-install-name="Burrow" data-current-unread="0" phx-hook="NativeInstallSwitch" aria-label="Switch install, current: Burrow" class="hidden -ml-1 shrink-0 items-center gap-1.5 rounded-md px-1 py-0.5 hover:bg-base-300/60 aria-expanded:bg-base-300">
-  <img src="/branding/current/apple_touch" alt="" class="size-5 shrink-0 rounded" data-role="install-logo">
+        <button aria-label="Switch install, current: Burrow" class="hidden -ml-1 shrink-0 items-center gap-1.5 rounded-md px-1 py-0.5 hover:bg-base-300/60 aria-expanded:bg-base-300" data-current-unread="0" data-install-name="Burrow" data-role="native-install-switch" data-variant="phone" id="native-install-switch" phx-hook="NativeInstallSwitch" type="button">
+  <img alt="" class="size-5 shrink-0 rounded" data-role="install-logo" src="/branding/current/apple_touch">
   
   <span class="max-w-[7rem] truncate text-sm font-semibold @max-[12rem]:hidden" data-role="install-name">
     Burrow
   </span>
-  <span class="hero-chevron-down size-4 shrink-0 text-subtle" aria-hidden="true"></span>
-  <span data-role="install-unread-dot" class="hidden size-2 shrink-0 rounded-full bg-primary" aria-hidden="true">
+  <span aria-hidden="true" class="hero-chevron-down size-4 shrink-0 text-subtle"></span>
+  <span aria-hidden="true" class="hidden size-2 shrink-0 rounded-full bg-primary" data-role="install-unread-dot">
   </span>
 </button>
-<div id="native-install-switch-menu" data-role="install-switch-menu" phx-update="ignore"></div>
+<div data-role="install-switch-menu" id="native-install-switch-menu" phx-update="ignore"></div>
 
         
         <span class="min-w-0 truncate text-sm font-semibold" data-role="phone-top-bar-title">
@@ -745,11 +767,11 @@ status: 200
 
     
 
-    <div id="flash-group" aria-live="polite">
+    <div aria-live="polite" id="flash-group">
   
   
 
-  <div id="client-error" phx-click="[[&quot;push&quot;,{&quot;value&quot;:{&quot;key&quot;:&quot;error&quot;},&quot;event&quot;:&quot;lv:clear-flash&quot;}],[&quot;hide&quot;,{&quot;time&quot;:200,&quot;to&quot;:&quot;#client-error&quot;,&quot;transition&quot;:[[&quot;transition-all&quot;,&quot;ease-in&quot;,&quot;duration-200&quot;],[&quot;opacity-100&quot;,&quot;translate-y-0&quot;,&quot;sm:scale-100&quot;],[&quot;opacity-0&quot;,&quot;translate-y-4&quot;,&quot;sm:translate-y-0&quot;,&quot;sm:scale-95&quot;]]}]]" role="alert" class="toast toast-top toast-end z-[61] top-[calc(env(safe-area-inset-top)+1rem)] end-[calc(env(safe-area-inset-right)+1rem)]" hidden data-clear="[[&quot;hide&quot;,{&quot;time&quot;:200,&quot;to&quot;:&quot;#client-error&quot;,&quot;transition&quot;:[[&quot;transition-all&quot;,&quot;ease-in&quot;,&quot;duration-200&quot;],[&quot;opacity-100&quot;,&quot;translate-y-0&quot;,&quot;sm:scale-100&quot;],[&quot;opacity-0&quot;,&quot;translate-y-4&quot;,&quot;sm:translate-y-0&quot;,&quot;sm:scale-95&quot;]]}],[&quot;set_attr&quot;,{&quot;attr&quot;:[&quot;hidden&quot;,&quot;&quot;]}]]" data-escalate="[[&quot;show&quot;,{&quot;time&quot;:300,&quot;to&quot;:&quot;#client-error&quot;,&quot;transition&quot;:[[&quot;transition-all&quot;,&quot;ease-out&quot;,&quot;duration-300&quot;],[&quot;opacity-0&quot;,&quot;translate-y-4&quot;,&quot;sm:translate-y-0&quot;,&quot;sm:scale-95&quot;],[&quot;opacity-100&quot;,&quot;translate-y-0&quot;,&quot;sm:scale-100&quot;]]}],[&quot;remove_attr&quot;,{&quot;attr&quot;:&quot;hidden&quot;}]]">
+  <div class="toast toast-top toast-end z-[61] top-[calc(env(safe-area-inset-top)+1rem)] end-[calc(env(safe-area-inset-right)+1rem)]" data-clear="[[&quot;hide&quot;,{&quot;time&quot;:200,&quot;to&quot;:&quot;#client-error&quot;,&quot;transition&quot;:[[&quot;transition-all&quot;,&quot;ease-in&quot;,&quot;duration-200&quot;],[&quot;opacity-100&quot;,&quot;translate-y-0&quot;,&quot;sm:scale-100&quot;],[&quot;opacity-0&quot;,&quot;translate-y-4&quot;,&quot;sm:translate-y-0&quot;,&quot;sm:scale-95&quot;]]}],[&quot;set_attr&quot;,{&quot;attr&quot;:[&quot;hidden&quot;,&quot;&quot;]}]]" data-escalate="[[&quot;show&quot;,{&quot;time&quot;:300,&quot;to&quot;:&quot;#client-error&quot;,&quot;transition&quot;:[[&quot;transition-all&quot;,&quot;ease-out&quot;,&quot;duration-300&quot;],[&quot;opacity-0&quot;,&quot;translate-y-4&quot;,&quot;sm:translate-y-0&quot;,&quot;sm:scale-95&quot;],[&quot;opacity-100&quot;,&quot;translate-y-0&quot;,&quot;sm:scale-100&quot;]]}],[&quot;remove_attr&quot;,{&quot;attr&quot;:&quot;hidden&quot;}]]" hidden id="client-error" phx-click="[[&quot;push&quot;,{&quot;value&quot;:{&quot;key&quot;:&quot;error&quot;},&quot;event&quot;:&quot;lv:clear-flash&quot;}],[&quot;hide&quot;,{&quot;time&quot;:200,&quot;to&quot;:&quot;#client-error&quot;,&quot;transition&quot;:[[&quot;transition-all&quot;,&quot;ease-in&quot;,&quot;duration-200&quot;],[&quot;opacity-100&quot;,&quot;translate-y-0&quot;,&quot;sm:scale-100&quot;],[&quot;opacity-0&quot;,&quot;translate-y-4&quot;,&quot;sm:translate-y-0&quot;,&quot;sm:scale-95&quot;]]}]]" role="alert">
   <div class="alert w-80 sm:w-96 max-w-80 sm:max-w-96 text-wrap alert-error">
     
     <span class="hero-exclamation-circle size-5 shrink-0"></span>
@@ -761,13 +783,13 @@ status: 200
   </p>
     </div>
     <div class="flex-1"></div>
-    <button type="button" class="group self-start cursor-pointer" aria-label="close">
+    <button aria-label="close" class="group self-start cursor-pointer" type="button">
       <span class="hero-x-mark size-5 opacity-40 group-hover:opacity-70"></span>
     </button>
   </div>
 </div>
 
-  <div id="server-error" phx-click="[[&quot;push&quot;,{&quot;value&quot;:{&quot;key&quot;:&quot;error&quot;},&quot;event&quot;:&quot;lv:clear-flash&quot;}],[&quot;hide&quot;,{&quot;time&quot;:200,&quot;to&quot;:&quot;#server-error&quot;,&quot;transition&quot;:[[&quot;transition-all&quot;,&quot;ease-in&quot;,&quot;duration-200&quot;],[&quot;opacity-100&quot;,&quot;translate-y-0&quot;,&quot;sm:scale-100&quot;],[&quot;opacity-0&quot;,&quot;translate-y-4&quot;,&quot;sm:translate-y-0&quot;,&quot;sm:scale-95&quot;]]}]]" role="alert" class="toast toast-top toast-end z-[61] top-[calc(env(safe-area-inset-top)+1rem)] end-[calc(env(safe-area-inset-right)+1rem)]" hidden data-clear="[[&quot;hide&quot;,{&quot;time&quot;:200,&quot;to&quot;:&quot;#server-error&quot;,&quot;transition&quot;:[[&quot;transition-all&quot;,&quot;ease-in&quot;,&quot;duration-200&quot;],[&quot;opacity-100&quot;,&quot;translate-y-0&quot;,&quot;sm:scale-100&quot;],[&quot;opacity-0&quot;,&quot;translate-y-4&quot;,&quot;sm:translate-y-0&quot;,&quot;sm:scale-95&quot;]]}],[&quot;set_attr&quot;,{&quot;attr&quot;:[&quot;hidden&quot;,&quot;&quot;]}]]" data-escalate="[[&quot;show&quot;,{&quot;time&quot;:300,&quot;to&quot;:&quot;#server-error&quot;,&quot;transition&quot;:[[&quot;transition-all&quot;,&quot;ease-out&quot;,&quot;duration-300&quot;],[&quot;opacity-0&quot;,&quot;translate-y-4&quot;,&quot;sm:translate-y-0&quot;,&quot;sm:scale-95&quot;],[&quot;opacity-100&quot;,&quot;translate-y-0&quot;,&quot;sm:scale-100&quot;]]}],[&quot;remove_attr&quot;,{&quot;attr&quot;:&quot;hidden&quot;}]]">
+  <div class="toast toast-top toast-end z-[61] top-[calc(env(safe-area-inset-top)+1rem)] end-[calc(env(safe-area-inset-right)+1rem)]" data-clear="[[&quot;hide&quot;,{&quot;time&quot;:200,&quot;to&quot;:&quot;#server-error&quot;,&quot;transition&quot;:[[&quot;transition-all&quot;,&quot;ease-in&quot;,&quot;duration-200&quot;],[&quot;opacity-100&quot;,&quot;translate-y-0&quot;,&quot;sm:scale-100&quot;],[&quot;opacity-0&quot;,&quot;translate-y-4&quot;,&quot;sm:translate-y-0&quot;,&quot;sm:scale-95&quot;]]}],[&quot;set_attr&quot;,{&quot;attr&quot;:[&quot;hidden&quot;,&quot;&quot;]}]]" data-escalate="[[&quot;show&quot;,{&quot;time&quot;:300,&quot;to&quot;:&quot;#server-error&quot;,&quot;transition&quot;:[[&quot;transition-all&quot;,&quot;ease-out&quot;,&quot;duration-300&quot;],[&quot;opacity-0&quot;,&quot;translate-y-4&quot;,&quot;sm:translate-y-0&quot;,&quot;sm:scale-95&quot;],[&quot;opacity-100&quot;,&quot;translate-y-0&quot;,&quot;sm:scale-100&quot;]]}],[&quot;remove_attr&quot;,{&quot;attr&quot;:&quot;hidden&quot;}]]" hidden id="server-error" phx-click="[[&quot;push&quot;,{&quot;value&quot;:{&quot;key&quot;:&quot;error&quot;},&quot;event&quot;:&quot;lv:clear-flash&quot;}],[&quot;hide&quot;,{&quot;time&quot;:200,&quot;to&quot;:&quot;#server-error&quot;,&quot;transition&quot;:[[&quot;transition-all&quot;,&quot;ease-in&quot;,&quot;duration-200&quot;],[&quot;opacity-100&quot;,&quot;translate-y-0&quot;,&quot;sm:scale-100&quot;],[&quot;opacity-0&quot;,&quot;translate-y-4&quot;,&quot;sm:translate-y-0&quot;,&quot;sm:scale-95&quot;]]}]]" role="alert">
   <div class="alert w-80 sm:w-96 max-w-80 sm:max-w-96 text-wrap alert-error">
     
     <span class="hero-exclamation-circle size-5 shrink-0"></span>
@@ -779,7 +801,7 @@ status: 200
   </p>
     </div>
     <div class="flex-1"></div>
-    <button type="button" class="group self-start cursor-pointer" aria-label="close">
+    <button aria-label="close" class="group self-start cursor-pointer" type="button">
       <span class="hero-x-mark size-5 opacity-40 group-hover:opacity-70"></span>
     </button>
   </div>
@@ -787,15 +809,15 @@ status: 200
 </div>
 
 
-    <main data-scroll-container class="relative flex-1 min-h-0 overflow-hidden overscroll-contain">
+    <main class="relative flex-1 min-h-0 overflow-hidden overscroll-contain" data-scroll-container>
 
-      <div id="connection-status" phx-update="ignore" role="status" aria-live="polite" data-state="idle" class="connection-status inset-x-0 top-0 pointer-events-none z-40 absolute">
-  <div class="reconnect-track h-0.5 overflow-hidden" aria-hidden="true">
+      <div aria-live="polite" class="connection-status inset-x-0 top-0 pointer-events-none z-40 absolute" data-state="idle" id="connection-status" phx-update="ignore" role="status">
+  <div aria-hidden="true" class="reconnect-track h-0.5 overflow-hidden">
     <div class="reconnect-line h-full bg-primary"></div>
   </div>
   <div class="reconnect-pill-wrap flex justify-center pt-2">
     <span class="reconnect-pill inline-flex items-center gap-1.5 rounded-full bg-base-300 text-base-content px-3 py-1 text-xs font-medium shadow-sm">
-      <span class="reconnect-spinner hero-arrow-path size-3 text-subtle motion-safe:animate-spin" aria-hidden="true">
+      <span aria-hidden="true" class="reconnect-spinner hero-arrow-path size-3 text-subtle motion-safe:animate-spin">
       </span>
       <span data-connection-status-text></span>
     </span>
@@ -811,7 +833,7 @@ status: 200
     <h2 class="text-sm font-semibold uppercase tracking-wider text-base-content">
       Pages
     </h2>
-    <button phx-click="show_create" class="rounded-lg p-1 text-subtle hover:bg-base-300 hover:text-base-content transition-colors" title="New page">
+    <button class="rounded-lg p-1 text-subtle hover:bg-base-300 hover:text-base-content transition-colors" phx-click="show_create" title="New page">
       <span class="hero-plus size-4"></span>
     </button>
   </div>
@@ -819,7 +841,7 @@ status: 200
   <div class="flex-1 overflow-y-auto py-2">
     
       <div>
-  <button phx-click="toggle_namespace" phx-value-prefix="org/" data-namespace-prefix="org/" style="padding-left: 1.0rem" class="flex w-full items-center gap-1.5 py-1.5 pr-4 text-left text-sm text-base-content transition-colors hover:bg-base-300">
+  <button class="flex w-full items-center gap-1.5 py-1.5 pr-4 text-left text-sm text-base-content transition-colors hover:bg-base-300" data-namespace-prefix="org/" phx-click="toggle_namespace" phx-value-prefix="org/" style="padding-left: 1.0rem">
     <span class="hero-chevron-down size-3 shrink-0 text-subtle">
     </span>
     <span class="hero-folder size-4 shrink-0 text-subtle"></span>
@@ -828,7 +850,7 @@ status: 200
 
   <div>
     <div>
-  <button phx-click="toggle_namespace" phx-value-prefix="org/page/goldens/" data-namespace-prefix="org/page/goldens/" style="padding-left: 1.875rem" class="flex w-full items-center gap-1.5 py-1.5 pr-4 text-left text-sm text-base-content transition-colors hover:bg-base-300">
+  <button class="flex w-full items-center gap-1.5 py-1.5 pr-4 text-left text-sm text-base-content transition-colors hover:bg-base-300" data-namespace-prefix="org/page/goldens/" phx-click="toggle_namespace" phx-value-prefix="org/page/goldens/" style="padding-left: 1.875rem">
     <span class="hero-chevron-right size-3 shrink-0 text-subtle">
     </span>
     <span class="hero-folder size-4 shrink-0 text-subtle"></span>
@@ -837,15 +859,15 @@ status: 200
 
   
 </div>
-    <button phx-click="select_page" phx-value-file_key="org/page/agents.md" data-file-key="org/page/agents.md" style="padding-left: 1.875rem" class="flex w-full items-center gap-2 py-1.5 pr-4 text-left text-sm transition-colors text-base-content hover:bg-base-300">
+    <button class="flex w-full items-center gap-2 py-1.5 pr-4 text-left text-sm transition-colors text-base-content hover:bg-base-300" data-file-key="org/page/agents.md" phx-click="select_page" phx-value-file_key="org/page/agents.md" style="padding-left: 1.875rem">
   <span class="hero-cpu-chip size-4 shrink-0"></span>
   <span class="truncate">agents.md</span>
   <span class="ml-auto text-xs text-subtle">v1</span>
-</button><button phx-click="select_page" phx-value-file_key="org/page/identity.md" data-file-key="org/page/identity.md" style="padding-left: 1.875rem" class="flex w-full items-center gap-2 py-1.5 pr-4 text-left text-sm transition-colors text-base-content hover:bg-base-300">
+</button><button class="flex w-full items-center gap-2 py-1.5 pr-4 text-left text-sm transition-colors text-base-content hover:bg-base-300" data-file-key="org/page/identity.md" phx-click="select_page" phx-value-file_key="org/page/identity.md" style="padding-left: 1.875rem">
   <span class="hero-identification size-4 shrink-0"></span>
   <span class="truncate">identity.md</span>
   <span class="ml-auto text-xs text-subtle">v1</span>
-</button><button phx-click="select_page" phx-value-file_key="org/page/memory.md" data-file-key="org/page/memory.md" style="padding-left: 1.875rem" class="flex w-full items-center gap-2 py-1.5 pr-4 text-left text-sm transition-colors text-base-content hover:bg-base-300">
+</button><button class="flex w-full items-center gap-2 py-1.5 pr-4 text-left text-sm transition-colors text-base-content hover:bg-base-300" data-file-key="org/page/memory.md" phx-click="select_page" phx-value-file_key="org/page/memory.md" style="padding-left: 1.875rem">
   <span class="hero-light-bulb size-4 shrink-0"></span>
   <span class="truncate">memory.md</span>
   <span class="ml-auto text-xs text-subtle">v1</span>
@@ -857,7 +879,7 @@ status: 200
   </div>
 
   <div class="border-t border-edge px-4 py-3">
-    <button phx-click="seed_defaults" class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-base-content hover:bg-base-300 hover:text-subtle transition-colors">
+    <button class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-base-content hover:bg-base-300 hover:text-subtle transition-colors" phx-click="seed_defaults">
       <span class="hero-arrow-path size-3.5"></span> Seed missing defaults
     </button>
   </div>
@@ -865,16 +887,16 @@ status: 200
 
     <div class="flex min-h-0 flex-col overflow-hidden">
       <div class="flex items-center gap-1 border-b border-edge bg-base-200/40 px-4 pt-2" data-role="tab-strip" role="tablist">
-  <button phx-click="switch_tab" phx-value-tab="pages" data-tab="pages" role="tab" aria-selected="true" class="flex items-center gap-1.5 rounded-t-lg border-x border-t px-4 py-1.5 text-sm transition-colors border-edge bg-base-100 font-medium text-base-content">
+  <button aria-selected="true" class="flex items-center gap-1.5 rounded-t-lg border-x border-t px-4 py-1.5 text-sm transition-colors border-edge bg-base-100 font-medium text-base-content" data-tab="pages" phx-click="switch_tab" phx-value-tab="pages" role="tab">
     Pages
     
-  </button><button phx-click="switch_tab" phx-value-tab="journal" data-tab="journal" role="tab" aria-selected="false" class="flex items-center gap-1.5 rounded-t-lg border-x border-t px-4 py-1.5 text-sm transition-colors border-transparent text-subtle hover:bg-base-300/60 hover:text-base-content">
+  </button><button aria-selected="false" class="flex items-center gap-1.5 rounded-t-lg border-x border-t px-4 py-1.5 text-sm transition-colors border-transparent text-subtle hover:bg-base-300/60 hover:text-base-content" data-tab="journal" phx-click="switch_tab" phx-value-tab="journal" role="tab">
     Journal
     
-  </button><button phx-click="switch_tab" phx-value-tab="search" data-tab="search" role="tab" aria-selected="false" class="flex items-center gap-1.5 rounded-t-lg border-x border-t px-4 py-1.5 text-sm transition-colors border-transparent text-subtle hover:bg-base-300/60 hover:text-base-content">
+  </button><button aria-selected="false" class="flex items-center gap-1.5 rounded-t-lg border-x border-t px-4 py-1.5 text-sm transition-colors border-transparent text-subtle hover:bg-base-300/60 hover:text-base-content" data-tab="search" phx-click="switch_tab" phx-value-tab="search" role="tab">
     Search
     
-  </button><button phx-click="switch_tab" phx-value-tab="insights" data-tab="insights" role="tab" aria-selected="false" class="flex items-center gap-1.5 rounded-t-lg border-x border-t px-4 py-1.5 text-sm transition-colors border-transparent text-subtle hover:bg-base-300/60 hover:text-base-content">
+  </button><button aria-selected="false" class="flex items-center gap-1.5 rounded-t-lg border-x border-t px-4 py-1.5 text-sm transition-colors border-transparent text-subtle hover:bg-base-300/60 hover:text-base-content" data-tab="insights" phx-click="switch_tab" phx-value-tab="insights" role="tab">
     Insights
     
   </button>
@@ -922,26 +944,26 @@ status: 200
   <div class="flex h-full flex-col overflow-hidden lg:hidden" data-role="mobile-shell">
   
   <div class="flex h-11 shrink-0 items-center justify-between border-b border-edge bg-base-200/40 px-1" data-role="mobile-app-bar">
-    <button phx-click="open_tree_drawer" class="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-base-content transition-colors hover:bg-base-300" aria-label="Open namespace tree" data-role="mobile-menu-button">
+    <button aria-label="Open namespace tree" class="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-base-content transition-colors hover:bg-base-300" data-role="mobile-menu-button" phx-click="open_tree_drawer">
       <span class="hero-bars-3 size-5"></span>
     </button>
-    <button phx-click="show_create" class="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-base-content transition-colors hover:bg-base-300" aria-label="New page" data-role="mobile-app-bar-action">
+    <button aria-label="New page" class="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-base-content transition-colors hover:bg-base-300" data-role="mobile-app-bar-action" phx-click="show_create">
       <span class="hero-plus size-5"></span>
     </button>
   </div>
 
   
-  <div class="flex shrink-0 items-center gap-1 border-b border-edge bg-base-200/40 px-2 py-2" role="tablist" data-role="mobile-tabs">
-    <button phx-click="switch_tab" phx-value-tab="pages" data-mobile-tab="pages" role="tab" aria-selected="true" class="btn min-h-11 flex-1 gap-1 border-none px-2 btn-primary">
+  <div class="flex shrink-0 items-center gap-1 border-b border-edge bg-base-200/40 px-2 py-2" data-role="mobile-tabs" role="tablist">
+    <button aria-selected="true" class="btn min-h-11 flex-1 gap-1 border-none px-2 btn-primary" data-mobile-tab="pages" phx-click="switch_tab" phx-value-tab="pages" role="tab">
       Pages
       
-    </button><button phx-click="switch_tab" phx-value-tab="journal" data-mobile-tab="journal" role="tab" aria-selected="false" class="btn min-h-11 flex-1 gap-1 border-none px-2 btn-ghost">
+    </button><button aria-selected="false" class="btn min-h-11 flex-1 gap-1 border-none px-2 btn-ghost" data-mobile-tab="journal" phx-click="switch_tab" phx-value-tab="journal" role="tab">
       Journal
       
-    </button><button phx-click="switch_tab" phx-value-tab="search" data-mobile-tab="search" role="tab" aria-selected="false" class="btn min-h-11 flex-1 gap-1 border-none px-2 btn-ghost">
+    </button><button aria-selected="false" class="btn min-h-11 flex-1 gap-1 border-none px-2 btn-ghost" data-mobile-tab="search" phx-click="switch_tab" phx-value-tab="search" role="tab">
       Search
       
-    </button><button phx-click="switch_tab" phx-value-tab="insights" data-mobile-tab="insights" role="tab" aria-selected="false" class="btn min-h-11 flex-1 gap-1 border-none px-2 btn-ghost">
+    </button><button aria-selected="false" class="btn min-h-11 flex-1 gap-1 border-none px-2 btn-ghost" data-mobile-tab="insights" phx-click="switch_tab" phx-value-tab="insights" role="tab">
       Insights
       
     </button>
@@ -951,7 +973,7 @@ status: 200
   
   
   <div class="flex shrink-0 items-stretch overflow-x-auto border-b border-edge bg-base-100 px-2 text-sm font-mono" data-role="mobile-path-chip">
-    <button phx-click="open_tree_drawer" data-chip-segment="org" class="flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap px-1.5 text-subtle transition-colors hover:text-base-content">
+    <button class="flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap px-1.5 text-subtle transition-colors hover:text-base-content" data-chip-segment="org" phx-click="open_tree_drawer">
       
       <span class="text-[var(--color-interactive)]" data-chip-last="true">
         org
@@ -979,7 +1001,7 @@ status: 200
   </div>
 
   
-  <div id="org-memory-tree-drawer" class="sheet sheet-left lg:hidden" role="dialog" aria-modal="true" aria-labelledby="org-memory-tree-drawer-title" phx-hook="Sheet" data-open="false" data-on-close="close_tree_drawer">
+  <div aria-labelledby="org-memory-tree-drawer-title" aria-modal="true" class="sheet sheet-left lg:hidden" data-on-close="close_tree_drawer" data-open="false" id="org-memory-tree-drawer" phx-hook="Sheet" role="dialog">
   <div class="sheet-backdrop" phx-click="close_tree_drawer"></div>
   <div class="sheet-panel">
     
@@ -987,10 +1009,10 @@ status: 200
     
 
     <header class="sheet-header">
-      <h2 id="org-memory-tree-drawer-title" class="sheet-title">
+      <h2 class="sheet-title" id="org-memory-tree-drawer-title">
         Pages
       </h2>
-      <button type="button" aria-label="Close" phx-click="close_tree_drawer" class="sheet-close-button press-hold rounded-full p-1 text-subtle active:bg-base-200 phx-click-loading:bg-base-200 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+      <button aria-label="Close" class="sheet-close-button press-hold rounded-full p-1 text-subtle active:bg-base-200 phx-click-loading:bg-base-200 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" phx-click="close_tree_drawer" type="button">
         <span class="hero-x-mark size-5"></span>
       </button>
     </header>
@@ -1004,7 +1026,7 @@ status: 200
     <h2 class="text-sm font-semibold uppercase tracking-wider text-base-content">
       Pages
     </h2>
-    <button phx-click="show_create" class="rounded-lg p-1 text-subtle hover:bg-base-300 hover:text-base-content transition-colors" title="New page">
+    <button class="rounded-lg p-1 text-subtle hover:bg-base-300 hover:text-base-content transition-colors" phx-click="show_create" title="New page">
       <span class="hero-plus size-4"></span>
     </button>
   </div>
@@ -1012,7 +1034,7 @@ status: 200
   <div class="flex-1 overflow-y-auto py-2">
     
       <div>
-  <button phx-click="toggle_namespace" phx-value-prefix="org/" data-namespace-prefix="org/" style="padding-left: 1.0rem" class="flex w-full items-center gap-1.5 py-1.5 pr-4 text-left text-sm text-base-content transition-colors hover:bg-base-300">
+  <button class="flex w-full items-center gap-1.5 py-1.5 pr-4 text-left text-sm text-base-content transition-colors hover:bg-base-300" data-namespace-prefix="org/" phx-click="toggle_namespace" phx-value-prefix="org/" style="padding-left: 1.0rem">
     <span class="hero-chevron-down size-3 shrink-0 text-subtle">
     </span>
     <span class="hero-folder size-4 shrink-0 text-subtle"></span>
@@ -1021,7 +1043,7 @@ status: 200
 
   <div>
     <div>
-  <button phx-click="toggle_namespace" phx-value-prefix="org/page/goldens/" data-namespace-prefix="org/page/goldens/" style="padding-left: 1.875rem" class="flex w-full items-center gap-1.5 py-1.5 pr-4 text-left text-sm text-base-content transition-colors hover:bg-base-300">
+  <button class="flex w-full items-center gap-1.5 py-1.5 pr-4 text-left text-sm text-base-content transition-colors hover:bg-base-300" data-namespace-prefix="org/page/goldens/" phx-click="toggle_namespace" phx-value-prefix="org/page/goldens/" style="padding-left: 1.875rem">
     <span class="hero-chevron-right size-3 shrink-0 text-subtle">
     </span>
     <span class="hero-folder size-4 shrink-0 text-subtle"></span>
@@ -1030,15 +1052,15 @@ status: 200
 
   
 </div>
-    <button phx-click="select_page" phx-value-file_key="org/page/agents.md" data-file-key="org/page/agents.md" style="padding-left: 1.875rem" class="flex w-full items-center gap-2 py-1.5 pr-4 text-left text-sm transition-colors text-base-content hover:bg-base-300">
+    <button class="flex w-full items-center gap-2 py-1.5 pr-4 text-left text-sm transition-colors text-base-content hover:bg-base-300" data-file-key="org/page/agents.md" phx-click="select_page" phx-value-file_key="org/page/agents.md" style="padding-left: 1.875rem">
   <span class="hero-cpu-chip size-4 shrink-0"></span>
   <span class="truncate">agents.md</span>
   <span class="ml-auto text-xs text-subtle">v1</span>
-</button><button phx-click="select_page" phx-value-file_key="org/page/identity.md" data-file-key="org/page/identity.md" style="padding-left: 1.875rem" class="flex w-full items-center gap-2 py-1.5 pr-4 text-left text-sm transition-colors text-base-content hover:bg-base-300">
+</button><button class="flex w-full items-center gap-2 py-1.5 pr-4 text-left text-sm transition-colors text-base-content hover:bg-base-300" data-file-key="org/page/identity.md" phx-click="select_page" phx-value-file_key="org/page/identity.md" style="padding-left: 1.875rem">
   <span class="hero-identification size-4 shrink-0"></span>
   <span class="truncate">identity.md</span>
   <span class="ml-auto text-xs text-subtle">v1</span>
-</button><button phx-click="select_page" phx-value-file_key="org/page/memory.md" data-file-key="org/page/memory.md" style="padding-left: 1.875rem" class="flex w-full items-center gap-2 py-1.5 pr-4 text-left text-sm transition-colors text-base-content hover:bg-base-300">
+</button><button class="flex w-full items-center gap-2 py-1.5 pr-4 text-left text-sm transition-colors text-base-content hover:bg-base-300" data-file-key="org/page/memory.md" phx-click="select_page" phx-value-file_key="org/page/memory.md" style="padding-left: 1.875rem">
   <span class="hero-light-bulb size-4 shrink-0"></span>
   <span class="truncate">memory.md</span>
   <span class="ml-auto text-xs text-subtle">v1</span>
@@ -1050,7 +1072,7 @@ status: 200
   </div>
 
   <div class="border-t border-edge px-4 py-3">
-    <button phx-click="seed_defaults" class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-base-content hover:bg-base-300 hover:text-subtle transition-colors">
+    <button class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-base-content hover:bg-base-300 hover:text-subtle transition-colors" phx-click="seed_defaults">
       <span class="hero-arrow-path size-3.5"></span> Seed missing defaults
     </button>
   </div>
@@ -1065,54 +1087,67 @@ status: 200
 </div>
     </main>
 
-    <nav id="bottom-nav" class="bottom-nav lg:hidden" role="navigation" aria-label="Main navigation" data-bottom-rail phx-hook="TabPill">
-  <div id="bottom-nav-pill-layer" class="bottom-nav-pill-layer" phx-update="ignore" aria-hidden="true">
+    <nav aria-label="Main navigation" class="bottom-nav lg:hidden" data-bottom-rail id="bottom-nav" phx-hook="TabPill" role="navigation">
+  <div aria-hidden="true" class="bottom-nav-pill-layer" id="bottom-nav-pill-layer" phx-update="ignore">
     <span class="bottom-nav-pill" data-tab-pill></span>
   </div>
-  <a href="/chat" data-phx-link="redirect" data-phx-link-state="push" class="bottom-nav-tab" aria-label="Chat" data-destination="chat" data-module-id="chat" data-nav-label="Chat">
+  <a aria-label="Chat" class="bottom-nav-tab" data-destination="chat" data-module-id="chat" data-nav-label="Chat" data-phx-link-state="push" data-phx-link="redirect" href="/chat">
     <span class="icon-badge-anchor">
       <span class="hero-chat-bubble-oval-left-ellipsis bottom-nav-icon size-5"></span>
+
       
     </span>
     <span class="bottom-nav-label">Chat</span>
-  </a><a href="/calendar" data-phx-link="redirect" data-phx-link-state="push" class="bottom-nav-tab" aria-label="Calendar" data-destination="calendar" data-module-id="calendar" data-nav-label="Calendar">
+  </a><a aria-label="Calendar" class="bottom-nav-tab" data-destination="calendar" data-module-id="calendar" data-nav-label="Calendar" data-phx-link-state="push" data-phx-link="redirect" href="/calendar">
     <span class="icon-badge-anchor">
       <span class="hero-calendar bottom-nav-icon size-5"></span>
+
       
     </span>
     <span class="bottom-nav-label">Calendar</span>
-  </a><a href="/inbox" data-phx-link="redirect" data-phx-link-state="push" class="bottom-nav-tab" aria-label="Inbox" data-destination="inbox" data-module-id="inbox" data-nav-label="Inbox">
+  </a><a aria-label="Inbox" class="bottom-nav-tab" data-destination="inbox" data-module-id="inbox" data-nav-label="Inbox" data-phx-link-state="push" data-phx-link="redirect" href="/inbox">
     <span class="icon-badge-anchor">
       <span class="hero-inbox bottom-nav-icon size-5"></span>
+
       
     </span>
     <span class="bottom-nav-label">Inbox</span>
+  </a><a aria-label="Tasks" class="bottom-nav-tab" data-destination="tasks" data-module-id="tasks" data-nav-label="Tasks" data-phx-link-state="push" data-phx-link="redirect" href="/tasks">
+    <span class="icon-badge-anchor">
+      <span class="hero-list-bullet bottom-nav-icon size-5"></span>
+
+      
+    </span>
+    <span class="bottom-nav-label">Tasks</span>
   </a>
 
   
-  <button type="button" phx-click="open_more_sheet" class="bottom-nav-tab press-hold bottom-nav-tab--active" data-destination="more" aria-label="More" aria-expanded="false" aria-haspopup="dialog">
-    <span class="hero-ellipsis-horizontal-solid bottom-nav-icon size-5"></span>
+  <button aria-expanded="false" aria-haspopup="dialog" aria-label="More" class="bottom-nav-tab press-hold bottom-nav-tab--active" data-destination="more" phx-click="open_more_sheet" type="button">
+    <span class="icon-badge-anchor">
+      <span class="hero-ellipsis-horizontal-solid bottom-nav-icon size-5"></span>
+      
+    </span>
     <span class="bottom-nav-label">More</span>
   </button>
 
   
-  <span id="native-tab-bridge" phx-hook="NativeTabBar" hidden data-items="chat,calendar,inbox,more" data-active-key="more" data-inbox-unread="false" data-more-open="false">
+  <span data-active-key-any="more" data-active-key="more" data-inbox-unread="false" data-items="chat,calendar,inbox,tasks,more" data-more-open="false" hidden id="native-tab-bridge" phx-hook="NativeTabBar">
     <span data-native-ink="selected"></span>
     <span data-native-ink="unselected"></span>
   </span>
 </nav>
 
-    <div id="more-sheet" class="sheet sheet-bottom more-sheet lg:hidden" role="dialog" aria-modal="true" aria-labelledby="more-sheet-title" phx-hook="Sheet" data-open="false" data-on-close="close_more_sheet" data-swipe-dismiss="true">
+    <div aria-labelledby="more-sheet-title" aria-modal="true" class="sheet sheet-bottom more-sheet lg:hidden" data-on-close="close_more_sheet" data-open="false" data-swipe-dismiss="true" id="more-sheet" phx-hook="Sheet" role="dialog">
   <div class="sheet-backdrop" phx-click="close_more_sheet"></div>
   <div class="sheet-panel">
     
-    <button type="button" class="sheet-handle-button press-hold focus-visible-ring" aria-label="Close" phx-click="close_more_sheet">
-      <span class="sheet-handle" aria-hidden="true"></span>
+    <button aria-label="Close" class="sheet-handle-button press-hold focus-visible-ring" phx-click="close_more_sheet" type="button">
+      <span aria-hidden="true" class="sheet-handle"></span>
     </button>
     
 
     <header class="sheet-header sr-only">
-      <h2 id="more-sheet-title" class="sheet-title sr-only">
+      <h2 class="sheet-title sr-only" id="more-sheet-title">
         More
       </h2>
       
@@ -1120,82 +1155,70 @@ status: 200
 
     <div class="sheet-body">
       
-  <nav class="more-sheet-list" aria-label="More destinations">
+  <nav aria-label="More destinations" class="more-sheet-list">
+  
+  <a aria-label="Tasks" class="more-sheet-row focus-visible-ring" data-destination="tasks" data-native-fallback data-nav-label="Tasks" data-phx-link-state="push" data-phx-link="redirect" href="/tasks">
+    <span class="hero-rectangle-stack more-sheet-icon size-5"></span>
+    <span class="min-w-0 truncate">Tasks</span>
+    
+  </a>
   
     
-    
-    <a href="/voice" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-row focus-visible-ring" aria-label="Voice" data-destination="voice" data-nav-label="Voice">
+    <a aria-label="Voice" class="more-sheet-row focus-visible-ring" data-destination="voice" data-nav-label="Voice" data-phx-link-state="push" data-phx-link="redirect" href="/voice">
+      
       <span class="hero-microphone more-sheet-icon size-5"></span>
       <span class="min-w-0 truncate">Voice</span>
       
     </a>
   
     
-    
-    <a href="/tasks" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-row focus-visible-ring" aria-label="Tasks" data-destination="tasks" data-nav-label="Tasks">
-      <span class="hero-rectangle-stack more-sheet-icon size-5"></span>
-      <span class="min-w-0 truncate">Tasks</span>
+    <a aria-label="Files" class="more-sheet-row focus-visible-ring" data-destination="files" data-nav-label="Files" data-phx-link-state="push" data-phx-link="redirect" href="/files">
       
-    </a>
-  
-    
-    
-    <a href="/files" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-row focus-visible-ring" aria-label="Files" data-destination="files" data-nav-label="Files">
       <span class="hero-document-text more-sheet-icon size-5"></span>
       <span class="min-w-0 truncate">Files</span>
       
     </a>
   
     
-    
-    <a href="/files?tab=browse&amp;type=canvas" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-row focus-visible-ring" aria-label="Canvases" data-destination="canvases" data-nav-label="Canvases">
-      <span class="hero-rectangle-group more-sheet-icon size-5"></span>
-      <span class="min-w-0 truncate">Canvases</span>
+    <a aria-label="Agents" class="more-sheet-row focus-visible-ring" data-destination="agents" data-nav-label="Agents" data-phx-link-state="push" data-phx-link="redirect" href="/control">
       
-    </a>
-  
-    
-    
-    <a href="/skills" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-row focus-visible-ring" aria-label="Skills" data-destination="skills" data-nav-label="Skills">
-      <span class="hero-book-open more-sheet-icon size-5"></span>
-      <span class="min-w-0 truncate">Skills</span>
-      
-    </a>
-  
-    
-    
-    <a href="/org_memory" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-row focus-visible-ring more-sheet-row--current" aria-label="Org memory" aria-current="page" data-destination="context" data-nav-label="Org memory">
-      <span class="hero-building-library more-sheet-icon size-5"></span>
-      <span class="min-w-0 truncate">Org memory</span>
-      <span class="hero-check more-sheet-check ml-auto size-5 shrink-0"></span>
-    </a>
-  
-    
-    
-    <a href="/control" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-row focus-visible-ring" aria-label="Agents" data-destination="agents" data-nav-label="Agents">
       <span class="hero-cpu-chip more-sheet-icon size-5"></span>
       <span class="min-w-0 truncate">Agents</span>
       
     </a>
   
     
-    
-    <a href="/control/experiments" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-row focus-visible-ring" aria-label="Experiments" data-destination="experiments" data-nav-label="Experiments">
-      <span class="hero-beaker more-sheet-icon size-5"></span>
-      <span class="min-w-0 truncate">Experiments</span>
+    <a aria-label="Skills" class="more-sheet-row focus-visible-ring" data-destination="skills" data-nav-label="Skills" data-phx-link-state="push" data-phx-link="redirect" href="/skills">
+      
+      <span class="hero-book-open more-sheet-icon size-5"></span>
+      <span class="min-w-0 truncate">Skills</span>
       
     </a>
   
     
-    <div class="more-sheet-cue flex items-end justify-center bg-gradient-to-t from-base-100 pb-1 text-subtle" data-role="more-sheet-cue" aria-hidden="true">
-      <span class="hero-chevron-down size-4"></span>
-    </div>
-    <a href="/changelog" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-row focus-visible-ring" aria-label="Changelog" data-destination="changelog" data-nav-label="Changelog">
+    <a aria-current="page" aria-label="Org memory" class="more-sheet-row focus-visible-ring more-sheet-row--current" data-destination="context" data-nav-label="Org memory" data-phx-link-state="push" data-phx-link="redirect" href="/org_memory">
+      
+      <span class="hero-building-library more-sheet-icon size-5"></span>
+      <span class="min-w-0 truncate">Org memory</span>
+      <span class="hero-check more-sheet-check ml-auto size-5 shrink-0"></span>
+    </a>
+  
+    
+    <a aria-label="Changelog" class="more-sheet-row focus-visible-ring" data-destination="changelog" data-nav-label="Changelog" data-phx-link-state="push" data-phx-link="redirect" href="/changelog">
+      
       <span class="hero-newspaper more-sheet-icon size-5"></span>
       <span class="min-w-0 truncate">Changelog</span>
       
     </a>
   
+  
+  <div aria-hidden="true" class="more-sheet-cue flex items-end justify-center bg-gradient-to-t from-base-100 pb-1 text-subtle" data-role="more-sheet-cue">
+  <span class="hero-chevron-down size-4"></span>
+</div>
+  <a class="more-sheet-row focus-visible-ring text-subtle" data-nav-label="Customize" data-phx-link-state="push" data-phx-link="redirect" data-role="more-customize" href="/settings?sheet=navigation">
+    <span class="hero-adjustments-horizontal more-sheet-icon size-5"></span>
+    <span class="min-w-0 truncate">Customize</span>
+  </a>
 </nav>
 
   
@@ -1204,7 +1227,7 @@ status: 200
     <footer class="sheet-actions">
       
     
-    <a href="/settings" data-phx-link="redirect" data-phx-link-state="push" class="more-sheet-settings focus-visible-ring w-full" data-destination="settings" data-nav-label="Settings">
+    <a class="more-sheet-settings focus-visible-ring w-full" data-destination="settings" data-nav-label="Settings" data-phx-link-state="push" data-phx-link="redirect" href="/settings">
   <div class="avatar human-avatar rounded-full select-none avatar-placeholder" data-avatar-kind="human" data-avatar-mode="fallback" data-avatar-palette="avatar-fallback-7">
   <div class="rounded-full overflow-hidden flex items-center justify-center font-semibold uppercase tracking-wide size-6 text-xs avatar-fallback avatar-fallback-7">
     
@@ -1225,111 +1248,111 @@ status: 200
   </div>
 </div>
 
-    <div id="theme-picker-sheet" class="sheet sheet-bottom lg:hidden" role="dialog" aria-modal="true" aria-labelledby="theme-picker-sheet-title" phx-hook="Sheet" data-open="false" data-on-close="close_theme_picker">
+    <div aria-labelledby="theme-picker-sheet-title" aria-modal="true" class="sheet sheet-bottom lg:hidden" data-on-close="close_theme_picker" data-open="false" id="theme-picker-sheet" phx-hook="Sheet" role="dialog">
   <div class="sheet-backdrop" phx-click="close_theme_picker"></div>
   <div class="sheet-panel">
-    <div class="sheet-handle" aria-hidden="true"></div>
+    <div aria-hidden="true" class="sheet-handle"></div>
     
     
 
     <header class="sheet-header">
-      <h2 id="theme-picker-sheet-title" class="sheet-title">
+      <h2 class="sheet-title" id="theme-picker-sheet-title">
         Theme
       </h2>
-      <button type="button" aria-label="Close" phx-click="close_theme_picker" class="sheet-close-button press-hold rounded-full p-1 text-subtle active:bg-base-200 phx-click-loading:bg-base-200 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+      <button aria-label="Close" class="sheet-close-button press-hold rounded-full p-1 text-subtle active:bg-base-200 phx-click-loading:bg-base-200 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" phx-click="close_theme_picker" type="button">
         <span class="hero-x-mark size-5"></span>
       </button>
     </header>
 
     <div class="sheet-body">
       
-  <div id="theme-picker-sheet-body" phx-hook="ThemePicker" phx-update="ignore" class="theme-picker flex flex-col gap-4">
+  <div class="theme-picker flex flex-col gap-4" id="theme-picker-sheet-body" phx-hook="ThemePicker" phx-update="ignore">
   <div class="flex flex-col gap-1.5">
-    <p id="theme-picker-sheet-body-mode-label" class="text-xs font-medium text-base-content">Mode</p>
-    <div role="radiogroup" aria-labelledby="theme-picker-sheet-body-mode-label" data-theme-group="mode" class="grid grid-cols-3 gap-1 rounded-field bg-base-200 p-1">
-      <button type="button" role="radio" data-theme-option="mode" data-value="light" aria-checked="false" tabindex="-1" class="rounded-field px-2 py-1 text-sm text-base-content hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+    <p class="text-xs font-medium text-base-content" id="theme-picker-sheet-body-mode-label">Mode</p>
+    <div aria-labelledby="theme-picker-sheet-body-mode-label" class="grid grid-cols-3 gap-1 rounded-field bg-base-200 p-1" data-theme-group="mode" role="radiogroup">
+      <button aria-checked="false" class="rounded-field px-2 py-1 text-sm text-base-content hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-theme-option="mode" data-value="light" role="radio" tabindex="-1" type="button">
         Light
-      </button><button type="button" role="radio" data-theme-option="mode" data-value="dark" aria-checked="true" tabindex="0" class="rounded-field px-2 py-1 text-sm text-base-content hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+      </button><button aria-checked="true" class="rounded-field px-2 py-1 text-sm text-base-content hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-theme-option="mode" data-value="dark" role="radio" tabindex="0" type="button">
         Dark
-      </button><button type="button" role="radio" data-theme-option="mode" data-value="system" aria-checked="false" tabindex="-1" class="rounded-field px-2 py-1 text-sm text-base-content hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+      </button><button aria-checked="false" class="rounded-field px-2 py-1 text-sm text-base-content hover:text-base-content aria-checked:bg-base-100 aria-checked:text-base-content aria-checked:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-theme-option="mode" data-value="system" role="radio" tabindex="-1" type="button">
         System
       </button>
     </div>
   </div>
 
   <div class="flex flex-col gap-1.5">
-    <p id="theme-picker-sheet-body-preset-label" class="text-xs font-medium text-base-content">Theme</p>
-    <div role="radiogroup" aria-labelledby="theme-picker-sheet-body-preset-label" data-theme-group="preset" class="flex flex-col gap-0.5">
-      <button type="button" role="radio" data-theme-option="preset" data-value="burrow" aria-checked="true" tabindex="0" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
-  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="burrow" data-theme="dark" aria-hidden="true">
+    <p class="text-xs font-medium text-base-content" id="theme-picker-sheet-body-preset-label">Theme</p>
+    <div aria-labelledby="theme-picker-sheet-body-preset-label" class="flex flex-col gap-0.5" data-theme-group="preset" role="radiogroup">
+      <button aria-checked="true" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-theme-option="preset" data-value="burrow" role="radio" tabindex="0" type="button">
+  <span aria-hidden="true" class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-preset="burrow" data-theme-chip data-theme="dark">
     <span class="size-3 shrink-0 rounded-full bg-primary"></span>
     <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
   </span>
   <span class="flex-1">Burrow</span>
-  <span data-role="theme-install-default" class="badge badge-sm shrink-0 whitespace-nowrap rounded-selector border-edge bg-base-100 text-xs font-medium text-base-content">
+  <span class="badge badge-sm shrink-0 whitespace-nowrap rounded-selector border-edge bg-base-100 text-xs font-medium text-base-content" data-role="theme-install-default">
     Install default
   </span>
-  <span data-theme-check class="hero-check size-4 shrink-0 text-primary " aria-hidden="true">
+  <span aria-hidden="true" class="hero-check size-4 shrink-0 text-primary " data-theme-check>
   </span>
-</button><button type="button" role="radio" data-theme-option="preset" data-value="burrow-midnight" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
-  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="burrow-midnight" data-theme="dark" aria-hidden="true">
+</button><button aria-checked="false" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-theme-option="preset" data-value="burrow-midnight" role="radio" tabindex="-1" type="button">
+  <span aria-hidden="true" class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-preset="burrow-midnight" data-theme-chip data-theme="dark">
     <span class="size-3 shrink-0 rounded-full bg-primary"></span>
     <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
   </span>
   <span class="flex-1">Burrow midnight</span>
   
-  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  <span aria-hidden="true" class="hero-check size-4 shrink-0 text-primary invisible" data-theme-check>
   </span>
-</button><button type="button" role="radio" data-theme-option="preset" data-value="burrow-sand" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
-  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="burrow-sand" data-theme="dark" aria-hidden="true">
+</button><button aria-checked="false" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-theme-option="preset" data-value="burrow-sand" role="radio" tabindex="-1" type="button">
+  <span aria-hidden="true" class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-preset="burrow-sand" data-theme-chip data-theme="dark">
     <span class="size-3 shrink-0 rounded-full bg-primary"></span>
     <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
   </span>
   <span class="flex-1">Burrow sand</span>
   
-  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  <span aria-hidden="true" class="hero-check size-4 shrink-0 text-primary invisible" data-theme-check>
   </span>
-</button><button type="button" role="radio" data-theme-option="preset" data-value="burrow-forest" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
-  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="burrow-forest" data-theme="dark" aria-hidden="true">
+</button><button aria-checked="false" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-theme-option="preset" data-value="burrow-forest" role="radio" tabindex="-1" type="button">
+  <span aria-hidden="true" class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-preset="burrow-forest" data-theme-chip data-theme="dark">
     <span class="size-3 shrink-0 rounded-full bg-primary"></span>
     <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
   </span>
   <span class="flex-1">Burrow forest</span>
   
-  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  <span aria-hidden="true" class="hero-check size-4 shrink-0 text-primary invisible" data-theme-check>
   </span>
-</button><button type="button" role="radio" data-theme-option="preset" data-value="high-contrast" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
-  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="high-contrast" data-theme="dark" aria-hidden="true">
+</button><button aria-checked="false" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-theme-option="preset" data-value="high-contrast" role="radio" tabindex="-1" type="button">
+  <span aria-hidden="true" class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-preset="high-contrast" data-theme-chip data-theme="dark">
     <span class="size-3 shrink-0 rounded-full bg-primary"></span>
     <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
   </span>
   <span class="flex-1">High contrast</span>
   
-  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  <span aria-hidden="true" class="hero-check size-4 shrink-0 text-primary invisible" data-theme-check>
   </span>
-</button><button type="button" role="radio" data-theme-option="preset" data-value="sage" aria-checked="false" tabindex="-1" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
-  <span class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-theme-chip data-preset="sage" data-theme="dark" aria-hidden="true">
+</button><button aria-checked="false" class="flex items-center gap-3 rounded-field border border-transparent px-2 py-1.5 text-left text-sm text-base-content lg:hover:bg-base-200 hover:border-edge aria-checked:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-theme-option="preset" data-value="sage" role="radio" tabindex="-1" type="button">
+  <span aria-hidden="true" class="theme-chip flex h-10 w-16 shrink-0 items-center gap-1.5 overflow-hidden rounded-box border border-edge bg-base-100 px-2" data-preset="sage" data-theme-chip data-theme="dark">
     <span class="size-3 shrink-0 rounded-full bg-primary"></span>
     <span class="theme-chip-sample text-sm leading-none text-base-content">Aa</span>
   </span>
   <span class="flex-1">Sage</span>
   
-  <span data-theme-check class="hero-check size-4 shrink-0 text-primary invisible" aria-hidden="true">
+  <span aria-hidden="true" class="hero-check size-4 shrink-0 text-primary invisible" data-theme-check>
   </span>
 </button>
     </div>
     
-    <button type="button" data-role="theme-use-install-default" hidden class="self-start rounded-field px-2 py-1 text-sm text-interactive hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">
+    <button class="self-start rounded-field px-2 py-1 text-sm text-interactive hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" data-role="theme-use-install-default" hidden type="button">
       Use install default
     </button>
   </div>
 
   
 
-  <div data-role="theme-helper" class="text-xs text-subtle">
+  <div class="text-xs text-subtle" data-role="theme-helper">
     Your theme follows you to every device you sign in on.
   </div>
-  <div data-role="theme-save-error" role="alert" hidden class="text-xs text-error">
+  <div class="text-xs text-error" data-role="theme-save-error" hidden role="alert">
     Couldn't save your theme. Try again.
   </div>
 </div>
@@ -1342,12 +1365,12 @@ status: 200
 
     
 
-    <div id="command-palette" phx-hook="CommandPalette" role="dialog" aria-modal="true" aria-label="Command palette" data-open="false" class="hidden ">
+    <div aria-label="Command palette" aria-modal="true" class="hidden " data-open="false" id="command-palette" phx-hook="CommandPalette" role="dialog">
   
 </div>
 
 
-    <div id="meeting-presence" phx-hook="MeetingPresence" class="hidden" data-call-active="false" data-return-path="/meetings" data-call-room="false" data-others-count="0" data-can-end="false" data-other-names="[]" data-path="/org_memory" data-auth-routes="[&quot;/switcher/connected&quot;,&quot;/access/view-as/role/:id/:key&quot;,&quot;/access/view-as/:type/:id&quot;,&quot;/access&quot;,&quot;/access/roles&quot;,&quot;/access/roles/:key&quot;,&quot;/access/:type/:id&quot;,&quot;/studio&quot;,&quot;/studio/chat&quot;,&quot;/studio/playtest&quot;,&quot;/chat&quot;,&quot;/chat/:space_slug&quot;,&quot;/inbox&quot;,&quot;/inbox/briefing/:date&quot;,&quot;/inbox/meeting/:meeting_id&quot;,&quot;/inbox/ux/:finding_id&quot;,&quot;/inbox/plugin/:item_id&quot;,&quot;/tasks&quot;,&quot;/tasks/pipeline&quot;,&quot;/tasks/:task_id&quot;,&quot;/files&quot;,&quot;/files/:project_id&quot;,&quot;/meetings&quot;,&quot;/meetings/:slug&quot;,&quot;/voice&quot;,&quot;/email&quot;,&quot;/email/messages/:id&quot;,&quot;/email/drafts/new&quot;,&quot;/email/drafts/:id&quot;,&quot;/email/accounts&quot;,&quot;/email/accounts/new&quot;,&quot;/email/accounts/:id&quot;,&quot;/calendar&quot;,&quot;/calendar/settings&quot;,&quot;/calendar/booking&quot;,&quot;/skills&quot;,&quot;/skills/:slug&quot;,&quot;/changelog&quot;,&quot;/settings&quot;,&quot;/more&quot;,&quot;/start&quot;,&quot;/admin/prompts&quot;,&quot;/admin/prompts/:slug&quot;,&quot;/control&quot;,&quot;/control/usage&quot;,&quot;/control/experiments&quot;,&quot;/control/experiments/:slug&quot;,&quot;/control/unattached-runtimes&quot;,&quot;/control/:agent_slug&quot;,&quot;/control/:agent_slug/config&quot;,&quot;/control/:agent_slug/claude-login&quot;,&quot;/terminal/:runtime_id&quot;,&quot;/org_memory&quot;,&quot;/memory/insights&quot;,&quot;/memory/proposals&quot;,&quot;/org_memory/*file_key&quot;,&quot;/m/:prefix&quot;]">
+    <div class="hidden" data-auth-routes="[&quot;/switcher/connected&quot;,&quot;/access/view-as/role/:id/:key&quot;,&quot;/access/view-as/:type/:id&quot;,&quot;/access&quot;,&quot;/access/roles&quot;,&quot;/access/roles/:key&quot;,&quot;/access/:type/:id&quot;,&quot;/studio&quot;,&quot;/studio/chat&quot;,&quot;/studio/playtest&quot;,&quot;/chat&quot;,&quot;/chat/:space_slug&quot;,&quot;/inbox&quot;,&quot;/inbox/briefing/:date&quot;,&quot;/inbox/meeting/:meeting_id&quot;,&quot;/inbox/ux/:finding_id&quot;,&quot;/inbox/plugin/:item_id&quot;,&quot;/tasks&quot;,&quot;/tasks/pipeline&quot;,&quot;/tasks/:task_id&quot;,&quot;/files&quot;,&quot;/files/:project_id&quot;,&quot;/meetings&quot;,&quot;/meetings/:slug&quot;,&quot;/voice&quot;,&quot;/email&quot;,&quot;/email/messages/:id&quot;,&quot;/email/drafts/new&quot;,&quot;/email/drafts/:id&quot;,&quot;/email/accounts&quot;,&quot;/email/accounts/new&quot;,&quot;/email/accounts/:id&quot;,&quot;/calendar&quot;,&quot;/calendar/settings&quot;,&quot;/calendar/booking&quot;,&quot;/skills&quot;,&quot;/skills/:slug&quot;,&quot;/changelog&quot;,&quot;/settings&quot;,&quot;/more&quot;,&quot;/start&quot;,&quot;/admin/prompts&quot;,&quot;/admin/prompts/:slug&quot;,&quot;/control&quot;,&quot;/control/usage&quot;,&quot;/control/experiments&quot;,&quot;/control/experiments/:slug&quot;,&quot;/control/unattached-runtimes&quot;,&quot;/control/:agent_slug&quot;,&quot;/control/:agent_slug/config&quot;,&quot;/control/:agent_slug/claude-login&quot;,&quot;/terminal/:runtime_id&quot;,&quot;/org_memory&quot;,&quot;/memory/insights&quot;,&quot;/memory/proposals&quot;,&quot;/org_memory/*file_key&quot;,&quot;/m/:prefix&quot;]" data-call-active="false" data-call-room="false" data-can-end="false" data-other-names="[]" data-others-count="0" data-path="/org_memory" data-return-path="/meetings" id="meeting-presence" phx-hook="MeetingPresence">
     </div>
 
     
