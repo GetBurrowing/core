@@ -533,6 +533,13 @@ defmodule Platform.Chat.RecentElsewhereTest do
     # Positive control: the org-B channel excerpt is in the same block.
     assert text =~ "org b release train"
     assert ctx.b_notes.id in spaces
+    # The block names each quoted space by its random id, and an id can
+    # contain "5521" by chance. The DM's own id is checked first, then whole
+    # ids are taken out before the unchanged check.
+    refute text =~ a_dm.id
+    # control: the same cleaning still lets a real leak through to the check
+    assert Platform.UuidFreeText.strip(text <> "5521") =~ "5521"
+    text = Platform.UuidFreeText.strip(text)
     refute text =~ "5521"
     refute a_dm.id in spaces
   end
@@ -547,6 +554,13 @@ defmodule Platform.Chat.RecentElsewhereTest do
     # Positive control: the org-B channel excerpt is in the same block.
     assert text =~ "org b release train"
     assert ctx.b_notes.id in spaces
+    # The block names each quoted space by its random id, and an id can
+    # contain "5521" by chance. The DM's own id is checked first, then whole
+    # ids are taken out before the unchanged check.
+    refute text =~ a_dm.id
+    # control: the same cleaning still lets a real leak through to the check
+    assert Platform.UuidFreeText.strip(text <> "5521") =~ "5521"
+    text = Platform.UuidFreeText.strip(text)
     refute text =~ "5521"
     refute a_dm.id in spaces
   end
