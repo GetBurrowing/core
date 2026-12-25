@@ -104,7 +104,7 @@ export const WATCH_MS = 5_000;
  * core asked for one, and every "Connect AI" waited out core's 35 s for
  * nothing and showed "Burrow didn't answer".
  */
-export const HOST_FEATURES = ["claude_login"] as const;
+export const HOST_FEATURES = ["claude_login", "compact_catch_up"] as const;
 
 export class Host {
   private readonly last = new Map<string, string>();

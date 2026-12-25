@@ -85,7 +85,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   KNOWN LIMIT: when an engine compacts its conversation in the middle of a
   turn and the tag is lost, that message is not matched. It falls to the
-  no-reply watchdog.
+  no-reply watchdog. Not so for a Claude agent on credits: what it reads after
+  shortening (`Platform.Chat.CatchUp`) names each open message again.
 
   ## Codex: the OpenAI Responses route (task 01a22e45 stage 3)
 

@@ -219,6 +219,28 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
     Enum.sort_by(records, & &1.message_id, :desc)
   end
 
+  @doc """
+  `agent_id`'s live waiting records without taking any, and since when this
+  table has kept them: nil when that is not known (`Platform.Chat.CatchUp`,
+  task 01a2ac7d).
+  """
+  @spec list_waiting(binary(), integer()) :: {DateTime.t() | nil, [waiting()]}
+  def list_waiting(agent_id, now_ms \\ System.monotonic_time(:millisecond))
+      when is_binary(agent_id) do
+    live = [{{{:waiting, agent_id, :_}, :"$1", :"$2"}, [{:>, :"$1", now_ms}], [:"$2"]}]
+
+    case :ets.lookup(@table, :started_at) do
+      [{:started_at, started_at}] -> {started_at, :ets.select(@table, live)}
+      [] -> {nil, :ets.select(@table, live)}
+    end
+  rescue
+    # No table: its owner is restarting, or this is a web-role node.
+    ArgumentError -> {nil, []}
+  end
+
+  @doc false
+  def note_started(at \\ DateTime.utc_now()), do: :ets.insert(@table, {:started_at, at})
+
   defp waiting_ids(_agent_id, {:carried, message_ids}), do: message_ids
 
   defp waiting_ids(agent_id, :all),
@@ -308,6 +330,7 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
   @impl true
   def init(_opts) do
     :ets.new(@table, [:named_table, :set, :public, write_concurrency: true])
+    note_started()
     schedule_sweep()
     {:ok, %{}}
   end

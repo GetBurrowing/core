@@ -679,7 +679,7 @@ defmodule Platform.AgentHost.Reconciler do
         # Any socket still on the previous token goes; it no longer
         # authenticates a reconnect either.
         PlatformWeb.Endpoint.broadcast("runtime:#{updated.runtime_id}", "disconnect", %{})
-        env = NativeLogin.start_env(agent)
+        env = agent |> NativeLogin.start_env() |> without_early_shortening(host)
 
         push(
           host,
@@ -726,6 +726,11 @@ defmodule Platform.AgentHost.Reconciler do
     do: Map.put(payload, "endpoint", AgentRuntime.endpoint(runtime))
 
   defp put_endpoint(payload, _runtime), do: payload
+
+  # A host without the hook would lose the message an agent is answering when
+  # its history is shortened early (task 01a2ac7d), so there it is not.
+  defp without_early_shortening(env, %{features: %{"compact_catch_up" => _}}), do: env
+  defp without_early_shortening(env, _host), do: Map.delete(env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW")
 
   # The names in `env` that are no secrets (task 01a2ac7c). Without the key,
   # and to an older host, everything in `env` is one.

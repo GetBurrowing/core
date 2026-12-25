@@ -21,9 +21,10 @@ import {
   statusFile,
 } from "../src/ids.ts";
 import { holdSecrets, loginScreenStatus, observe, parseShow, parseStart, renderEnvFile } from "../src/agents.ts";
+import { HOLD_MS, LOOK_UP, WINDOW_ENV, catchUp, compactArgs, hookPaths, mayTry, worked } from "../src/compact_hook.ts";
 import { PACKAGED_RUNNER, dropIn, templateUnit } from "../src/units.ts";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { PhoenixChannel, agentHostUrl, backoffMs, type SocketLike } from "../src/phoenix.ts";
 import { writeRelayConfig } from "../src/codex_login.ts";
 import { CODEX_BRIDGE, alive, runAgent, type ClaudeRunnerIo } from "../src/runner.ts";
@@ -369,6 +370,7 @@ describe("the runner", () => {
       log: (l) => logs.push(l),
       stopping: () => stop.v,
       modelInputs: () => ({ env: {}, files: [] }),
+      compactArgs: () => [],
     };
   };
 
@@ -1124,8 +1126,8 @@ describe("full root (task 01a17b10 stage 3)", () => {
   }
 
   test("the hello advertises full_root, false by default, the claude_login feature and an unknown build", () => {
-    expect(new Host(deps, { push: async () => "ok" }, "contained").hello()).toEqual({ profile: "contained", full_root: false, features: ["claude_login"], build: "unknown" });
-    expect(new Host(deps, { push: async () => "ok" }, "contained", undefined, true, null).hello()).toEqual({ profile: "contained", full_root: true, features: ["claude_login"], build: "unknown" });
+    expect(new Host(deps, { push: async () => "ok" }, "contained").hello()).toEqual({ profile: "contained", full_root: false, features: ["claude_login", "compact_catch_up"], build: "unknown" });
+    expect(new Host(deps, { push: async () => "ok" }, "contained", undefined, true, null).hello()).toEqual({ profile: "contained", full_root: true, features: ["claude_login", "compact_catch_up"], build: "unknown" });
   });
 
   describe("hello.build, read from BUILD_TREE beside src/", () => {
@@ -1466,5 +1468,118 @@ describe("a subscription login's expiry, read from the pane (task 01a27560)", ()
     expect(captures.length).toBeGreaterThan(0);
     expect(captures[0]).toEqual(captureArgv(A, 60));
     expect(seen.flat().some((a) => a === "send-keys")).toBe(false);
+  });
+});
+
+describe("around a shortened history (core task 01a2ac7d)", () => {
+  const home = mkdtempSync(resolve(tmpdir(), "agent-host-compact-"));
+  const paths = hookPaths(home, `${home}/work`);
+  const command = ["/usr/local/bin/bun", "run", "/opt/x y/compact_hook.ts", home, `${home}/work`];
+  const connect = () => {
+    mkdirSync(dirname(paths.record), { recursive: true });
+    writeFileSync(paths.record, JSON.stringify({ burrowUrl: "http://core-platform:4000" }));
+    writeFileSync(paths.credentials, JSON.stringify({ token: "tok-CANARY-01a2ac7d" }));
+  };
+  const io = (answers: (Response | Error)[]) => {
+    const asked: { url: string; auth: string | null }[] = [];
+    return {
+      asked,
+      fetch: async (url: string, init: RequestInit) => {
+        asked.push({ url, auth: new Headers(init.headers).get("authorization") });
+        const a = answers.shift() ?? new Error("nobody there");
+        if (a instanceof Error) throw a;
+        return a;
+      },
+      sleep: async () => {},
+      now: () => 0,
+    };
+  };
+
+  test("only an agent with the setting gets the hooks, in a file of their own", () => {
+    expect(compactArgs({}, paths, command)).toEqual([]);
+    expect(compactArgs({ [WINDOW_ENV]: "" }, paths, command)).toEqual([]);
+    expect(existsSync(paths.settings)).toBe(false);
+    expect(compactArgs({ [WINDOW_ENV]: "100000" }, paths, command)).toEqual(["--settings", paths.settings]);
+    const { hooks } = JSON.parse(readFileSync(paths.settings, "utf8"));
+    expect(Object.keys(hooks).sort()).toEqual(["PreCompact", "SessionStart"]);
+    expect(hooks.SessionStart[0].matcher).toBe("compact");
+    expect(hooks.SessionStart[0].hooks[0].command).toEndWith(`'/opt/x y/compact_hook.ts' '${home}' '${home}/work' 'session-start'`);
+    expect(hooks.PreCompact[0].matcher).toBe("auto");
+    expect(hooks.PreCompact[0].hooks[0].command).toEndWith("'pre-compact'");
+  });
+
+  test("the launch carries them after everything else", async () => {
+    const calls: string[][] = [];
+    const run = {
+      spawn: async (argv: string[]) => (calls.push(argv), { exitCode: argv[1] === "pane-status" ? 1 : 0, stdout: "" }),
+      sleep: async () => {},
+      log: () => {},
+      stopping: () => false,
+      modelInputs: () => ({ env: { ANTHROPIC_MODEL: "claude-sonnet-5-5" }, files: [] }),
+      compactArgs: () => ["--settings", "/s.json"],
+    };
+    expect(await runAgent(run)).toBe(1);
+    expect(calls[0]).toEqual(["burrow", "claude", "--session", "suite-agent", "--remote-terminal", "--settings", "/s.json"]);
+  });
+
+  test("core's answer is what the agent reads, asked for with its own token", async () => {
+    connect();
+    const w = io([new Response("two open messages\n")]);
+    expect(await catchUp(paths, w)).toBe("two open messages");
+    expect(w.asked).toEqual([{ url: "http://core-platform:4000/api/runtime/catch_up", auth: "Bearer tok-CANARY-01a2ac7d" }]);
+  });
+
+  test("core away for a moment is asked again; away for good, older, or without a record, the agent looks for itself", async () => {
+    connect();
+    expect(await catchUp(paths, io([new Error("refused"), new Response("busy", { status: 503 }), new Response("here")]))).toBe("here");
+    const away = io([]);
+    expect(await catchUp(paths, away)).toBe(LOOK_UP);
+    expect(away.asked).toHaveLength(3);
+    for (const status of [401, 404]) {
+      const old = io([new Response("no", { status })]);
+      expect(await catchUp(paths, old)).toBe(LOOK_UP);
+      expect(old.asked).toHaveLength(1);
+    }
+    // An empty answer is no answer: it would read as "nothing is open".
+    expect(await catchUp(paths, io([new Response(""), new Response(" "), new Response("")]))).toBe(LOOK_UP);
+    expect(await catchUp(hookPaths(`${home}/none`, "/none"), io([]))).toBe(LOOK_UP);
+    expect(LOOK_UP).toContain("space_get_messages");
+  });
+
+  test("after a try that did not work the next one waits a quarter of an hour; one that worked holds nothing back", () => {
+    worked(paths);
+    expect(mayTry(paths, 1_000)).toBe(true);
+    expect(mayTry(paths, 2_000)).toBe(false);
+    expect(mayTry(paths, 1_000 + HOLD_MS - 1)).toBe(false);
+    expect(mayTry(paths, 1_000 + HOLD_MS)).toBe(true);
+    worked(paths);
+    expect(mayTry(paths, 1_001 + HOLD_MS)).toBe(true);
+    // A clock set back, or a broken file, never blocks.
+    expect(mayTry(paths, 5)).toBe(true);
+    writeFileSync(paths.failed, "{");
+    expect(mayTry(paths, 6)).toBe(true);
+    compactArgs({ [WINDOW_ENV]: "100000" }, paths, command);
+    expect(mayTry(paths, 7)).toBe(true);
+  });
+
+  test("the hook as Claude Code runs it: text on stdout, 2 to block, and a subagent's shortening is left alone", async () => {
+    connect();
+    const core = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r) => new Response(r.headers.get("authorization") === "Bearer tok-CANARY-01a2ac7d" ? "open: one" : "", { status: 200 }) });
+    writeFileSync(paths.record, JSON.stringify({ burrowUrl: `http://127.0.0.1:${core.port}` }));
+    const run = async (verb: string, input: object) => {
+      const p = Bun.spawn([process.execPath, "run", resolve(import.meta.dir, "../src/compact_hook.ts"), home, `${home}/work`, verb], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "pipe" });
+      return { out: await new Response(p.stdout).text(), code: await p.exited };
+    };
+    try {
+      worked(paths);
+      expect(await run("pre-compact", { trigger: "auto", agent_id: "sub" })).toEqual({ out: "", code: 0 });
+      expect((await run("pre-compact", { trigger: "auto" })).code).toBe(0);
+      expect((await run("pre-compact", { trigger: "auto" })).code).toBe(2);
+      expect(await run("session-start", { source: "compact" })).toEqual({ out: "open: one\n", code: 0 });
+      expect((await run("pre-compact", { trigger: "auto" })).code).toBe(0);
+      expect(await run("session-start", { source: "compact", agent_id: "sub" })).toEqual({ out: "", code: 0 });
+    } finally {
+      core.stop(true);
+    }
   });
 });

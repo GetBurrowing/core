@@ -355,6 +355,7 @@ defmodule Platform.Agents.NativeLoginTest do
                  "ANTHROPIC_DEFAULT_SONNET_MODEL",
                  "ANTHROPIC_MODEL",
                  "ANTHROPIC_SMALL_FAST_MODEL",
+                 "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
                  "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
                  "ENABLE_TOOL_SEARCH"
                ]
@@ -365,6 +366,9 @@ defmodule Platform.Agents.NativeLoginTest do
         # Task 01a29bbf: a string, the agent host refuses any other env value.
         # "fake-claude" is not in the table, so it gets the default.
         assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32000"
+
+        # Task 01a2ac7d: history is shortened early, only on credits.
+        assert env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "100000"
 
         # Task 01a2ac7c: everything but the key and the relay's address is a setting.
         assert Map.keys(env) -- NativeLogin.setting_names(env) ==

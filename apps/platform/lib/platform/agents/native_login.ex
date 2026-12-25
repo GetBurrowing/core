@@ -370,6 +370,7 @@ defmodule Platform.Agents.NativeLogin do
     ANTHROPIC_SMALL_FAST_MODEL
     ENABLE_TOOL_SEARCH
     CLAUDE_CODE_MAX_OUTPUT_TOKENS
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW
     CODEX_RELAY_MODEL
   )
 
@@ -566,6 +567,18 @@ defmodule Platform.Agents.NativeLogin do
   tokens. Only the minted-key branch carries it: the empty map, a Codex
   agent and the Vault-key env never do.
 
+  ## Why `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000` on a metered Claude agent (task 01a2ac7d)
+
+  The first message after a pause of more than five minutes pays for the whole
+  history again. By itself Claude Code 2.1.354 shortens it at about 367,000
+  tokens; with this, the smallest value it takes, at about 70,500. Only agents
+  on credits get it: on a person's own plan nothing changes.
+
+  It can shorten in the middle of an answer, so the agent then has to be told
+  which messages it still owes a reply (`Platform.Chat.CatchUp`). The agent
+  host's hook does that, and `Platform.AgentHost.Reconciler` leaves the value
+  out of a start for a host whose hello does not list `compact_catch_up`.
+
   ## Why `CLAUDE_CODE_MAX_OUTPUT_TOKENS` on a metered Claude agent (task 01a29bbf)
 
   The usage gateway reserves credits for each request from its `max_tokens`.
@@ -655,7 +668,9 @@ defmodule Platform.Agents.NativeLogin do
           # Deferred MCP tool loading, see the @doc on `metered_env/1` (task 01a2951d).
           "ENABLE_TOOL_SEARCH" => "true",
           # A string, see the @doc on `metered_env/1` (task 01a29bbf).
-          "CLAUDE_CODE_MAX_OUTPUT_TOKENS" => Integer.to_string(claude_max_output_tokens(model))
+          "CLAUDE_CODE_MAX_OUTPUT_TOKENS" => Integer.to_string(claude_max_output_tokens(model)),
+          # Shorter history, see the @doc on `metered_env/1` (task 01a2ac7d).
+          "CLAUDE_CODE_AUTO_COMPACT_WINDOW" => "100000"
         }
 
       _ ->
