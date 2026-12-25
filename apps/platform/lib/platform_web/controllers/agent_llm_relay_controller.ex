@@ -975,7 +975,9 @@ defmodule PlatformWeb.AgentLlmRelayController do
   end
 
   defp finish_ok(%{started: true, conn: conn, codex: nil}, _resp), do: conn
-  defp finish_ok(%{started: true} = state, _resp), do: hand_on(state.conn, CodexAnswer.close(state.codex))
+
+  defp finish_ok(%{started: true} = state, _resp),
+    do: hand_on(state.conn, CodexAnswer.close(state.codex))
 
   defp finish_ok(%{conn: conn}, resp) do
     # An empty 2xx body: nothing was streamed.

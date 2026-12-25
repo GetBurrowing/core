@@ -61,7 +61,13 @@ defmodule Platform.Hosting.CodexAnswer do
   @event_ends ["\n\n", "\r\n\r\n"]
   @max_event 16 * 1024 * 1024
 
-  defstruct buffer: "", searched: 0, held: nil, whole_call?: false, open: nil, items: 0, raw?: false
+  defstruct buffer: "",
+            searched: 0,
+            held: nil,
+            whole_call?: false,
+            open: nil,
+            items: 0,
+            raw?: false
 
   @type t :: %__MODULE__{}
 
@@ -175,7 +181,9 @@ defmodule Platform.Hosting.CodexAnswer do
 
   defp read(
          "response.incomplete",
-         %{"response" => %{"incomplete_details" => %{"reason" => "max_output_tokens"}} = response},
+         %{
+           "response" => %{"incomplete_details" => %{"reason" => "max_output_tokens"}} = response
+         },
          _raw,
          state
        ),
@@ -208,7 +216,12 @@ defmodule Platform.Hosting.CodexAnswer do
     {[before, raw], %{state | open: open, items: state.items + 1}, nil}
   end
 
-  defp read("response.output_text.delta", %{"delta" => delta}, raw, %{open: {item, at, text}} = state)
+  defp read(
+         "response.output_text.delta",
+         %{"delta" => delta},
+         raw,
+         %{open: {item, at, text}} = state
+       )
        when is_binary(delta),
        do: {raw, %{state | open: {item, at, [text, delta]}}, nil}
 
@@ -260,8 +273,11 @@ defmodule Platform.Hosting.CodexAnswer do
 
   defp close_text({item, index, text}) do
     case IO.iodata_to_binary(text) do
-      "" -> []
-      text -> event("response.output_item.done", %{"output_index" => index, "item" => said(item, text)})
+      "" ->
+        []
+
+      text ->
+        event("response.output_item.done", %{"output_index" => index, "item" => said(item, text)})
     end
   end
 

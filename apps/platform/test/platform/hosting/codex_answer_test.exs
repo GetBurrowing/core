@@ -46,7 +46,9 @@ defmodule Platform.Hosting.CodexAnswerTest do
     do: event("response.completed", %{response: %{id: "r", status: "completed", usage: %{}}})
 
   defp reasoning, do: done(%{type: "reasoning", id: "rs_1", encrypted_content: "x"})
-  defp message(text), do: %{type: "message", role: "assistant", content: [%{type: "output_text", text: text}]}
+
+  defp message(text),
+    do: %{type: "message", role: "assistant", content: [%{type: "output_text", text: text}]}
 
   defp call(over \\ %{}) do
     Map.merge(
@@ -76,7 +78,7 @@ defmodule Platform.Hosting.CodexAnswerTest do
   end
 
   defp events(stream) do
-    for part <- String.split(stream, "\n\n", trim: true) do
+    for "event: " <> _ = part <- String.split(stream, "\n\n", trim: true) do
       ["event: " <> type, "data: " <> json] = String.split(part, "\n")
       data = Jason.decode!(json)
       assert data["type"] == type
@@ -96,7 +98,8 @@ defmodule Platform.Hosting.CodexAnswerTest do
 
   test "an answer that ends properly is not changed, however it is split" do
     stream =
-      created() <> reasoning() <> done(call()) <> ": ping\n\n" <> done(message("Hé!")) <> completed()
+      created() <>
+        reasoning() <> done(call()) <> ": ping\n\n" <> done(message("Hé!")) <> completed()
 
     for size <- [1, 7, 100, 100_000] do
       pieces = for <<piece::binary-size(size) <- stream>>, do: piece
@@ -168,7 +171,13 @@ defmodule Platform.Hosting.CodexAnswerTest do
           # Whole JSON, but marked as cut.
           call(%{status: "incomplete"}),
           # Free text, where a half program can be a valid one.
-          %{type: "custom_tool_call", call_id: "c", name: "exec", input: "a();", status: "incomplete"},
+          %{
+            type: "custom_tool_call",
+            call_id: "c",
+            name: "exec",
+            input: "a();",
+            status: "incomplete"
+          },
           %{type: "custom_tool_call", call_id: "c", name: "exec", input: "a();"}
         ],
         between <- ["", ": ping\n\n", event("keepalive", %{})] do
@@ -195,11 +204,19 @@ defmodule Platform.Hosting.CodexAnswerTest do
   end
 
   test "a whole tool call goes on at once, with the bytes that complete it" do
-    free = %{type: "custom_tool_call", call_id: "c", name: "exec", input: "a();", status: "completed"}
+    free = %{
+      type: "custom_tool_call",
+      call_id: "c",
+      name: "exec",
+      input: "a();",
+      status: "completed"
+    }
 
     for whole <- [call(), Map.delete(call(), :status), call(%{arguments: ""}), free] do
       raw = done(whole)
-      assert {_, _, ["", ^raw]} = run([binary_part(raw, 0, 40), binary_part(raw, 40, byte_size(raw) - 40)])
+
+      assert {_, _, ["", ^raw]} =
+               run([binary_part(raw, 0, 40), binary_part(raw, 40, byte_size(raw) - 40)])
     end
   end
 

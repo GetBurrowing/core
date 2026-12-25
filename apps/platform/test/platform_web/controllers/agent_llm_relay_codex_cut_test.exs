@@ -71,8 +71,13 @@ defmodule PlatformWeb.AgentLlmRelayCodexCutTest do
 
     last =
       case ending do
-        :whole -> event("response.completed", %{response: %{id: "r", usage: usage}})
-        reason -> event("response.incomplete", %{response: %{id: "r", usage: usage, incomplete_details: %{reason: reason}}})
+        :whole ->
+          event("response.completed", %{response: %{id: "r", usage: usage}})
+
+        reason ->
+          event("response.incomplete", %{
+            response: %{id: "r", usage: usage, incomplete_details: %{reason: reason}}
+          })
       end
 
     event("response.created", %{response: %{id: "r"}}) <>
@@ -107,7 +112,11 @@ defmodule PlatformWeb.AgentLlmRelayCodexCutTest do
   defp ask(key, messages, opts \\ []) do
     turns =
       for m <- messages,
-          do: %{type: "message", role: "user", content: [%{type: "input_text", text: channel_tag(m)}]}
+          do: %{
+            type: "message",
+            role: "user",
+            content: [%{type: "input_text", text: channel_tag(m)}]
+          }
 
     metadata = Jason.encode!(%{request_kind: opts[:kind] || "turn", thread_id: "t"})
 
@@ -117,19 +126,31 @@ defmodule PlatformWeb.AgentLlmRelayCodexCutTest do
       |> put_req_header("content-type", "application/json")
       |> put_req_header("thread-id", opts[:thread] || "t1")
 
-    conn = if opts[:kind] == :none, do: conn, else: put_req_header(conn, "x-codex-turn-metadata", metadata)
-    conn = if opts[:parent], do: put_req_header(conn, "x-codex-parent-thread-id", "t0"), else: conn
+    conn =
+      if opts[:kind] == :none,
+        do: conn,
+        else: put_req_header(conn, "x-codex-turn-metadata", metadata)
+
+    conn =
+      if opts[:parent], do: put_req_header(conn, "x-codex-parent-thread-id", "t0"), else: conn
+
     input = turns ++ (opts[:after] || [])
     post(conn, @path, Jason.encode!(%{model: "x", stream: true, input: input}))
   end
 
   defp output, do: [@call, %{type: "function_call_output", call_id: "c1", output: "ok"}]
 
-  test "one call, one line: cut in the thinking, in text, in a tool call", %{agent: agent, key: key} do
+  test "one call, one line: cut in the thinking, in text, in a tool call", %{
+    agent: agent,
+    key: key
+  } do
     for items <- [
           [],
           [@reasoning],
-          [@reasoning, %{type: "message", role: "assistant", content: [%{type: "output_text", text: "Half"}]}],
+          [
+            @reasoning,
+            %{type: "message", role: "assistant", content: [%{type: "output_text", text: "Half"}]}
+          ],
           [@reasoning, @half]
         ] do
       gateway_answers(cut(items))
@@ -275,7 +296,8 @@ defmodule PlatformWeb.AgentLlmRelayCodexCutTest do
 
     # What Codex keeps: the items it was given.
     kept =
-      for "event: response.output_item.done\ndata: " <> json <- String.split(conn.resp_body, "\n\n"),
+      for "event: response.output_item.done\ndata: " <> json <-
+            String.split(conn.resp_body, "\n\n"),
           do: Jason.decode!(json)["item"]
 
     assert ["reasoning", "message"] = Enum.map(kept, & &1["type"])
@@ -289,5 +311,9 @@ defmodule PlatformWeb.AgentLlmRelayCodexCutTest do
   end
 
   defp tagged(message),
-    do: %{type: "message", role: "user", content: [%{type: "input_text", text: channel_tag(message)}]}
+    do: %{
+      type: "message",
+      role: "user",
+      content: [%{type: "input_text", text: channel_tag(message)}]
+    }
 end
