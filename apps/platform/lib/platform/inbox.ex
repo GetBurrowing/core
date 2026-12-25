@@ -1547,7 +1547,8 @@ defmodule Platform.Inbox do
       read the message: it exists and sits at or below the user's read cursor
       in its space. Decided for ALL of the user's mention rows by one query
       (`read_mention_ids/2`, on the set form of the rule the badge and
-      `dismiss_read_mentions/2` use), not row by row. A message that is gone,
+      `dismiss_read_mentions/2` use, `read_in_chat_subquery/0`), not row by
+      row. A message that is gone,
       a space the user is not in, and a nil cursor each keep the row.
     * `task_plan_review` (`source_type: "task"`, `source_id` = TASK id) — stale
       iff the task has no plan in `pending_review`. This covers BOTH producers
@@ -1620,15 +1621,33 @@ defmodule Platform.Inbox do
   # compared with a `uuid` key, so no stored value can make the query fail
   # for the rows beside it.
   #
+  # WHY A LATERAL JOIN WITH `LIMIT 1` AND NOT `exists/1`. Measured at full
+  # size (271 live mention rows, a person in 1,071 spaces): as a plain
+  # `EXISTS` the query is a semi join, and under the GENERIC plan a prepared
+  # statement gets after a few runs on one connection Postgres hashes every
+  # message the person has ever read (312,058 rows) to probe it 271 times:
+  # 50 to 126 ms, growing with the person's history. The limit keeps the
+  # subquery from being flattened into such a join, so each mention row
+  # costs two index lookups under either plan: 0.8 to 2.4 ms. Do not turn
+  # this back into `exists/1` without the query plan under
+  # `plan_cache_mode = force_generic_plan` at that size.
+  #
   # Not asked at all when the user has no mention row, so a user without
   # mentions pays what they paid before.
   defp read_mention_ids(user_id, items) do
     if Enum.any?(items, &chat_mention_row?/1) do
+      read =
+        read_in_chat_subquery()
+        |> exclude(:select)
+        |> select([m], %{id: m.id})
+        |> limit(1)
+
       from(i in Item,
         as: :inbox_item,
+        inner_lateral_join: r in subquery(read),
+        on: true,
         where: i.user_id == ^user_id and is_nil(i.dismissed_at),
         where: i.kind == "chat_mention" and i.source_type == "chat_message",
-        where: exists(subquery(read_in_chat_subquery())),
         select: i.id
       )
       |> Repo.all()
