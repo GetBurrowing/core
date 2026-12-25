@@ -13,7 +13,7 @@ defmodule Platform.AgentHost.EarlyShorteningTest do
 
   alias Platform.AgentHost
   alias Platform.AgentHost.Reconciler
-  alias Platform.Agents.NativeAgents
+  alias Platform.Agents.{NativeAgents, NativeLogin}
 
   @window "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 
@@ -50,7 +50,12 @@ defmodule Platform.AgentHost.EarlyShorteningTest do
     {codex, _} = metered_codex_agent!(owner, "Cy")
     refute is_map_key(started(codex, ["compact_catch_up"])["env"], @window)
 
+    # With a key of the person's own saved, and used.
+    Application.put_env(:platform, :native_agent_login, "api_key")
+    on_exit(fn -> Application.delete_env(:platform, :native_agent_login) end)
     {:ok, own, _} = NativeAgents.create(owner.id, %{name: "Own", harness: "claude_code"})
-    refute is_map_key(started(own, ["compact_catch_up"])["env"], @window)
+    key = "sk-ant-api03-CANARY01a2ac7d" <> String.duplicate("x", 40)
+    :ok = NativeLogin.put_api_key(owner.id, own, key)
+    assert started(own, ["compact_catch_up"])["env"] == %{"ANTHROPIC_API_KEY" => key}
   end
 end
