@@ -119,10 +119,11 @@ defmodule PlatformWeb.AgentLlmRelayController do
   its history, Claude Code 2.1.354 makes 11 over 220 s, its own pauses up to 40 s. So
   core ends it, on the first try `@give_up_ms` or more after the first one: Codex gets a
   429, which it does not try again, Claude Code `x-should-retry: false`. Codex tells its
-  person itself; for Claude Code core does, at that moment (`own_failure/4`). Never `context_length_exceeded` here:
-  Codex would shorten a history that nothing is wrong with. Tried with four agents that
-  need the place for 20 s each: with 4 s between tries one gave up, with 8 s all got
-  through.
+  person itself; for Claude Code core does, at that moment (`own_failure/4`): after 110
+  to about 150 s, because a try can come just before `@give_up_ms` and the next 40 s
+  later. Never `context_length_exceeded` here: Codex would shorten a history that nothing
+  is wrong with. Tried with four agents that need the place for 20 s each: with 4 s
+  between tries one gave up, with 8 s all got through.
 
   A body whose length nobody said may not grow beyond `@large`.
 
@@ -384,7 +385,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   defp no_place(conn, agent, kind, dialect) do
     waited = AgentGuard.turned_away(agent.id, thread(conn))
     over? = waited >= @give_up_ms
-    # The next message has its own two minutes.
+    # The next message begins anew.
     if over?, do: AgentGuard.forget_turned_away(agent.id, thread(conn))
     conn = own_failure(conn, agent, kind, if(over?, do: :no_place_ever, else: :no_place))
 

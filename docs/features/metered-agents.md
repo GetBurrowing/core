@@ -231,11 +231,12 @@ Core reads the refused request itself
 
 ### A request core does not pass on (task 01a29e21)
 
-Core itself refuses a body over 60 MB, one it cannot read, and a second large one
-that waited too long for the first. On the Claude route each counts as a failed
+Core itself refuses a body over 60 MB, one it cannot read, and a large one while
+another large one is on its way. On the Claude route each counts as a failed
 call: "Something went wrong before <Agent> could reply." comes 5 s after the last
-try. For the third, core lets the engine try for two minutes and then stops it, and
-the line comes at that moment. If the agent goes on, nobody is told.
+try. For the third, core stops the engine at its first try 110 s or more after the
+first one, and the line comes at that moment: after 110 to about 150 s, because the
+engine pauses up to 40 s between two tries. If the agent goes on, nobody is told.
 
 A Codex thread over 60 MB does not come back, whatever Codex does. Every channel has
 a thread of its own, so its people read:

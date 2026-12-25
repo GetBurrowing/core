@@ -88,7 +88,7 @@
 #        scripts/credits-refusal-lines-e2e.sh --case 16
 #  17. A large request while another one has the only place, which gets free after
 #      55, 80 or 150 s, or never: in time the answer and no line, else one sentence
-#      after about two minutes and no answer after it:
+#      after 110 to about 150 s and no answer after it:
 #        scripts/credits-refusal-lines-e2e.sh --case 17
 #  18. The same with requests that really have 26 MB, free after 80 s and never:
 #        scripts/credits-refusal-lines-e2e.sh --case 18
