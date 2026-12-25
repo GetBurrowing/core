@@ -109,6 +109,38 @@ defmodule Platform.Hosting.UsageNotices do
     end
   end
 
+  @doc """
+  Tell the install admins that the agent `name` is paused until one of them resumes it
+  (`Platform.Hosting.AgentPause`, which calls this once per such pause). Off the
+  caller's process: a model call waits for its answer. `:agent_paused_notify` is for
+  tests.
+  """
+  @spec agent_paused(String.t()) :: :ok
+  def agent_paused(name) do
+    payload = %{
+      title: "Agent usage",
+      body: "#{name} is paused until you resume it.",
+      url: "/admin#agent-usage"
+    }
+
+    tell = fn ->
+      notify =
+        Application.get_env(
+          :platform,
+          :agent_paused_notify,
+          &Platform.Notifications.fan_out_to_user/2
+        )
+
+      Enum.each(admin_user_ids(), &notify.(&1, payload))
+    end
+
+    if Application.get_env(:platform, :usage_notices_async, true),
+      do: Task.Supervisor.start_child(Platform.TaskSupervisor, tell),
+      else: tell.()
+
+    :ok
+  end
+
   @doc "Test seam: forget the throttle."
   @spec reset_throttle() :: :ok
   def reset_throttle do

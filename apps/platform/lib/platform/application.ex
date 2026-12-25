@@ -336,6 +336,9 @@ defmodule Platform.Application do
          # Metered agents' per-agent guard (task 01a22e24 stage 3): owns the
          # ETS counters the LLM relay admits and records calls against.
          Platform.Hosting.AgentGuard,
+         # Ends the guard's pauses (task 01a2ad97): a turn every 15 s that reads and
+         # writes the paused agents' rows and has them pick up what was open.
+         Platform.Hosting.AgentPause,
          # Per-ask answer accumulators for the `voice_ask` tools (task
          # 01a17b10 stage 4): a Registry and an empty DynamicSupervisor.
          # Needs PubSub (each accumulator subscribes to a space topic).

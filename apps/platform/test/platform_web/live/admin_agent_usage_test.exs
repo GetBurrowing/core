@@ -18,6 +18,8 @@ defmodule PlatformWeb.AdminAgentUsageTest do
   import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
 
+  import Platform.AgentGuardFixtures, only: [guard!: 0, move_clock!: 1]
+
   import Platform.AgentUsageFixtures,
     only: [link!: 2, unlink!: 0, fp: 1, user!: 1, metered_agent!: 2]
 
@@ -194,10 +196,21 @@ defmodule PlatformWeb.AdminAgentUsageTest do
     {:ok, view, _html} = live(authed(admin), "/admin")
 
     assert view |> element("[data-role=agent-usage-paused]") |> render() =~
-             "Ada is paused: it spent more than $5 in 10 minutes."
+             "Ada is paused: it did a lot in a short time. It goes on by itself in about 10 minutes."
 
     view |> element("[data-role=agent-usage-paused] button", "Resume") |> render_click()
     refute AgentGuard.paused?(Repo.reload!(ada))
+    refute has_element?(view, "[data-role=agent-usage-paused]")
+  end
+
+  test "a pause that is over isn't listed, whoever has written that down", %{admin: admin} do
+    state = link!(%{}, @postpaid)
+    gateway!(state, @postpaid)
+    {ada, _} = metered_agent!(user!("owner"), "Ada")
+    guard!()
+    {:ok, _} = AgentGuard.trip(ada, "spend")
+    move_clock!(600)
+    {:ok, view, _html} = live(authed(admin), "/admin")
     refute has_element?(view, "[data-role=agent-usage-paused]")
   end
 

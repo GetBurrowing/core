@@ -39,18 +39,30 @@ defmodule PlatformWeb.AgentLlmRelayController do
       gateway or a timeout; and core's own answers after the guard (a body that
       is too large, unreadable or not JSON, `previous_response_id`, no route),
       where nothing was sent;
+    * free, for the same reason: a body the engine broke off before core had all
+      of it, and a call that got no connection to the gateway because all were
+      busy (`PlatformWeb.AgentLlmRelayPool`), which is answered like an
+      unreachable gateway;
     * counted (`AgentGuard.counted/1`): a 2xx as soon as it reported usage, or
       once it ended properly: `message_stop`, `response.completed`,
       `response.incomplete`, or the end of an answer that is not SSE;
     * free too: a stream that broke or just ended with neither. An outage at the
-      provider often looks like that.
+      provider often looks like that;
+    * counted: a call the engine left after core had sent it on. The gateway
+      finishes the answer and charges for it.
 
-  Known and accepted, as the monthly limit at the gateway bounds both:
+  The last one is the rule for whatever nobody thought of: a call that ends by an
+  exception is free before it is handed to the HTTP client, and counts from then
+  on (`verdict_if_it_breaks/3`). Only a killed request process gives no verdict.
+
+  Known and accepted, as the monthly limit at the gateway bounds them:
 
     * a stream that reported no usage and was charged later (the gateway may
       look an OpenRouter cost up afterwards) does not count;
     * a 2xx JSON answer that breaks off does not count either, although the
-      gateway may have charged it before the connection to core broke. Rare.
+      gateway may have charged it before the connection to core broke. Rare;
+    * a call whose upload to the gateway broke is free. Core cannot tell it from
+      a gateway that is unreachable, and `max_failed` bounds both.
 
   An agent whose calls keep failing WAITS a few minutes (`AgentGuard`'s
   moduledoc). Its calls are then refused without a gateway call: with the code
@@ -77,11 +89,15 @@ defmodule PlatformWeb.AgentLlmRelayController do
       this agent counts. A call that names none is the agent's own work and
       tells nobody; a message queued behind it is told when its own turn is
       refused;
-    * core refused before reading the body (`agent_paused`,
-      `agent_usage_off`): every message waiting for the agent, because none of
-      its calls can succeed until someone acts. The body is not read for this.
+    * core refused before reading the body (`agent_usage_off`): every message
+      waiting for the agent, because none of its calls can succeed until someone
+      acts. The body is not read for this.
       A WAITING agent's body is read: the wait ends by itself, so a message
       queued behind this one may still be answered.
+
+  A PAUSED agent is another matter (task 01a2ad97): its pause ends, and its
+  messages wait for that. `Platform.Chat.PausedAgent` keeps them, and posts one line
+  for each chat. The body is read for the space the refused turn was about.
 
   KNOWN LIMIT: when an engine compacts its conversation in the middle of a
   turn and the tag is lost, that message is not matched. It falls to the
@@ -137,9 +153,10 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   require Logger
 
-  alias Platform.Chat.ReplyFailure
+  alias Platform.Chat.{PausedAgent, ReplyFailure}
   alias Platform.Hosting.{AgentGuard, AgentUsage, UsageNotices}
   alias Platform.Hosting.AgentUsage.{Gateway, RelayKey}
+  alias PlatformWeb.AgentLlmRelayPool
 
   @max_body 32 * 1024 * 1024
   @max_tap 1024 * 1024
@@ -164,7 +181,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
     out_of_credits: "This install has no agent credits left.",
     price_not_configured: "This agent's model isn't available on this install.",
     gateway_provider_unavailable: "The model service is down.",
-    agent_paused: "This agent is paused for spending too fast. An admin can resume it.",
+    agent_paused: "This agent is paused because it did a lot in a short time.",
     agent_usage_off: "Agent usage is off for this install."
   }
 
@@ -172,6 +189,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # messages the request body carried.
   @agent :agent_llm_relay_agent
   @carried :agent_llm_relay_carried
+  @space :agent_llm_relay_space
 
   plug(:verify_key)
 
@@ -242,15 +260,37 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # From here on the call has its place in the guard's count, and every end
   # gives it one verdict (see the moduledoc).
   defp relay_admitted(conn, agent, call, path, kind) do
-    with {:ok, raw, conn} <- read_all(conn, []),
-         {:ok, body} <- pin_model(raw, agent),
-         {:gateway, base_url, token} <- route() do
-      forward(conn, agent, call, kind, String.trim_trailing(base_url, "/") <> path, token, body)
-    else
+    ready =
+      verdict_if_it_breaks(call, :failed, fn ->
+        with {:ok, raw, conn} <- read_all(conn, []),
+             {:ok, body} <- pin_model(raw, agent),
+             {:gateway, base_url, token} <- route() do
+          {:send, conn, String.trim_trailing(base_url, "/") <> path, token, body}
+        end
+      end)
+
+    case ready do
+      {:send, conn, url, token, body} ->
+        verdict_if_it_breaks(call, :counted, fn ->
+          forward(conn, agent, call, kind, url, token, body)
+        end)
+
       not_sent ->
         AgentGuard.failed(call)
         relay_not_sent(conn, agent, not_sent)
     end
+  end
+
+  # The verdict on a call that `fun` ends by a raise, exit or throw, which goes on
+  # as it was. Nothing is sent before `forward/7`, so there it is `:failed`; in
+  # `forward/7` it is `:counted`, as the gateway may have the call. A verdict
+  # `fun` gave itself stays: the first one is final.
+  defp verdict_if_it_breaks(call, verdict, fun) do
+    fun.()
+  catch
+    kind, reason ->
+      if verdict == :failed, do: AgentGuard.failed(call), else: AgentGuard.counted(call)
+      :erlang.raise(kind, reason, __STACKTRACE__)
   end
 
   defp relay_not_sent(conn, agent, {:refuse, code}), do: refuse(conn, agent, code)
@@ -291,12 +331,22 @@ defmodule PlatformWeb.AgentLlmRelayController do
   end
 
   defp responses_admitted(conn, agent, call) do
-    with {:ok, raw, conn} <- read_all(conn, []),
-         {:ok, body} <- pin_responses(raw, agent),
-         {:gateway, base_url, token} <- route() do
-      url = String.trim_trailing(base_url, "/") <> "/openai/v1/responses"
-      forward(conn, agent, call, :responses, url, token, body)
-    else
+    ready =
+      verdict_if_it_breaks(call, :failed, fn ->
+        with {:ok, raw, conn} <- read_all(conn, []),
+             {:ok, body} <- pin_responses(raw, agent),
+             {:gateway, base_url, token} <- route() do
+          {:send, conn, String.trim_trailing(base_url, "/") <> "/openai/v1/responses", token,
+           body}
+        end
+      end)
+
+    case ready do
+      {:send, conn, url, token, body} ->
+        verdict_if_it_breaks(call, :counted, fn ->
+          forward(conn, agent, call, :responses, url, token, body)
+        end)
+
       not_sent ->
         AgentGuard.failed(call)
         responses_not_sent(conn, agent, not_sent)
@@ -392,10 +442,29 @@ defmodule PlatformWeb.AgentLlmRelayController do
     end
   end
 
+  # A paused agent's body is read for the space its turn is about, so that it goes on
+  # there afterwards (`Platform.Chat.PausedAgent`, which also tells the people).
+  defp refuse_paused(conn, agent, dialect) do
+    conn =
+      case read_all(conn, []) do
+        {:ok, _raw, conn} -> conn
+        {:error, _reason, conn} -> conn
+      end
+
+    lines = PausedAgent.cut_short(agent, conn.private[@space])
+    Logger.info("[agent_llm_relay] refused agent_paused agent=#{agent.id} lines=#{length(lines)}")
+    refusal_answer(conn, :agent_paused, dialect)
+  end
+
   # One refusal: the harness gets its route's answer, and each person whose
   # message the call belongs to gets a system line (deduped by ReplyFailure).
-  defp refuse(conn, agent, code, dialect \\ :anthropic, extra \\ %{}) do
-    {status, type, cause} = Map.fetch!(@refusals, code)
+  defp refuse(conn, agent, code, dialect \\ :anthropic, extra \\ %{})
+
+  defp refuse(conn, agent, :agent_paused, dialect, _extra),
+    do: refuse_paused(conn, agent, dialect)
+
+  defp refuse(conn, agent, code, dialect, extra) do
+    {_status, _type, cause} = Map.fetch!(@refusals, code)
     scope = refusal_scope(conn)
     details = fn -> Map.merge(notice_details(code), extra) end
     told = ReplyFailure.notify_refused(agent.id, cause, details, scope)
@@ -405,12 +474,14 @@ defmodule PlatformWeb.AgentLlmRelayController do
         "lines=#{Enum.count(told, &match?({:ok, _}, &1))}"
     )
 
-    message = Map.fetch!(@messages, cause)
+    refusal_answer(conn, code, dialect)
+  end
 
-    case dialect do
-      :anthropic -> anthropic_error(conn, status, type, message)
-      :openai -> responses_refusal(conn, code)
-    end
+  defp refusal_answer(conn, code, :openai), do: responses_refusal(conn, code)
+
+  defp refusal_answer(conn, code, :anthropic) do
+    {status, type, cause} = Map.fetch!(@refusals, code)
+    anthropic_error(conn, status, type, Map.fetch!(@messages, cause))
   end
 
   # The agent waits (see the moduledoc). Only the messages this call carries are
@@ -496,16 +567,6 @@ defmodule PlatformWeb.AgentLlmRelayController do
     end
   end
 
-  defp notice_details(:agent_paused) do
-    cfg = AgentGuard.config()
-
-    %{
-      "code" => "agent_paused",
-      "max_millicredits" => cfg[:max_millicredits],
-      "window_s" => cfg[:window_s]
-    }
-  end
-
   defp notice_details(code), do: %{"code" => Atom.to_string(code)}
 
   defp pin_model(raw, agent) do
@@ -539,7 +600,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
       {:cont, {req, Req.Response.put_private(resp, :relay, on_data(state, resp, data))}}
     end
 
-    case Req.post(req(), url: url, body: body, headers: headers, into: into) do
+    case AgentLlmRelayPool.post(req(), url: url, body: body, headers: headers, into: into) do
       {:ok, %Req.Response{status: status} = resp} when status in 200..299 ->
         state = Map.get(resp.private, :relay, initial)
         # `tap_line/2` has counted an SSE answer that cost something already.
@@ -558,10 +619,14 @@ defmodule PlatformWeb.AgentLlmRelayController do
         gateway_error(conn, agent, kind, resp, body)
 
       # Also a stream that broke: Req hands back nothing of it, but if it had
-      # reported usage, `tap_line/2` has counted it already.
-      {:error, _exception} ->
+      # reported usage, `tap_line/2` has counted it already. And a call that got
+      # no connection; a full pool has its own line in the log.
+      {:error, reason} ->
         AgentGuard.failed(call)
-        Logger.warning("[agent_llm_relay] gateway unreachable agent=#{agent.id}")
+
+        if reason != :pool_full,
+          do: Logger.warning("[agent_llm_relay] gateway unreachable agent=#{agent.id}")
+
         unreachable(conn, kind)
     end
   end
@@ -890,9 +955,9 @@ defmodule PlatformWeb.AgentLlmRelayController do
       retry: false,
       decode_body: false,
       compressed: false,
-      receive_timeout: @timeout_ms,
-      connect_options: [timeout: 10_000]
+      receive_timeout: @timeout_ms
     ]
+    |> Keyword.merge(AgentLlmRelayPool.options())
     |> Keyword.merge(Application.get_env(:platform, :agent_llm_relay_req_options, []))
     |> Req.new()
   end
@@ -928,10 +993,14 @@ defmodule PlatformWeb.AgentLlmRelayController do
     with {:ok, agent} <- authenticate(conn),
          do: ReplyFailure.note_carried(agent.id, ids)
 
-    put_private(conn, @carried, ids)
+    conn |> put_private(@carried, ids) |> put_private(@space, turn_space(raw))
   end
 
   @id_attribute "message_id="
+  @space_attribute "space_id="
+
+  # The space of the turn: the last `<channel ... space_id="<uuid>" ...>` in the body.
+  defp turn_space(raw), do: raw |> quoted_ids(@space_attribute) |> List.last()
 
   # The `message_id="<uuid>"` attributes in a request body. The body is JSON,
   # so the opening quote may be escaped, at any depth. Whitespace must come
@@ -939,11 +1008,12 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # `"message_id": ...` in a tool result has no `=`. A plain search with each
   # id copied out: the body can be 32 MB, and must be neither scanned with a
   # regex nor kept alive by a sub-binary.
-  defp carried_message_ids(raw) do
-    for {at, length} <- :binary.matches(raw, @id_attribute),
+  defp carried_message_ids(raw), do: raw |> quoted_ids(@id_attribute) |> Enum.uniq()
+
+  defp quoted_ids(raw, attribute) do
+    for {at, length} <- :binary.matches(raw, attribute),
         at > 0 and :binary.at(raw, at - 1) in ~c" \t\r\n",
         {:ok, id} <- [quoted_uuid(binary_part(raw, at + length, byte_size(raw) - at - length))],
-        uniq: true,
         do: id
   end
 

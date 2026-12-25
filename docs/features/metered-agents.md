@@ -56,19 +56,43 @@ stored as a sha256 in the Vault (scope `{:agent, id}`, slug `llm-relay-key`).
 `max_requests_per_min` (60) relay calls in a minute. Spend is approximated
 from the streamed usage at the gateway's marked-up model prices; the gateway
 ledger stays the truth. A paused agent's calls are refused before any
-gateway call. `AgentGuard.resume/2` (install admins) clears it. It is a
-runaway-loop guard, not a security bound.
+gateway call. It is a runaway-loop guard, not a security bound.
+
+**The pause ends by itself** (task 01a2ad97, `Platform.Hosting.AgentPause`). The
+first one lasts 10 minutes. One that comes within an hour after it ended lasts 60,
+and the next within an hour after that lasts until an install admin resumes the
+agent, who gets one notification for it. After an hour without a pause, or an
+admin's Resume, it starts at the first step again. So a loop makes at most three
+times the limit before somebody has to act. An admin can end any pause early.
+
+* What a person writes meanwhile is kept, not delivered, and each chat reads once
+  that the agent takes a break and when it goes on (`Platform.Chat.PausedAgent`).
+* Afterwards the agent is told to go on with the turns that were cut short, also
+  with work nobody wrote about, and then gets the kept messages, oldest first.
+* The router's alarms that an agent doesn't react (no ack, safety net) stand still
+  during a pause, and give it 5 minutes afterwards.
+* The end is a time in the agent's row, the same for every node. The log says
+  whether calls (`requests`) or credits (`spend`) led to the pause; people read
+  neither.
 
 **Which calls count** (task 01a29bff). A call counts from its start, so calls
 still running count too, and long ones cannot slip past the limit. It is given
 back when it cost nothing:
 
 * Counted: a 2xx as soon as it reported usage, or once it ended properly.
+* Counted too: a call the agent's engine abandons after core has sent it on. The
+  gateway finishes the answer and charges for it.
 * Given back: every other answer of the gateway, whatever its status or code;
-  a gateway that cannot be reached; a stream that broke or just ended without
-  usage; and core's own refusals after the guard. Nothing is charged for these,
-  but for two rare cases the relay's moduledoc names.
-* A request whose process died stays counted until its minute is over.
+  a gateway that cannot be reached; a call that found no free connection to it
+  (see below); a stream that broke or just ended without usage; an upload the
+  engine broke off before core had all of it; and core's own refusals after the
+  guard. Nothing is charged for these, but for the rare cases the relay's
+  moduledoc names.
+* A request whose process was killed stays counted until its minute is over.
+
+**One row per charge** (task 01a29e90). The guard keeps every charge as a row of
+its own and adds them up when a call ends, so calls that end at the same moment
+all count toward the spend. Rows older than `window_s` are deleted.
 
 **Too many failed calls.** They have a limit of their own: 1000 in 5 minutes
 (`max_failed`, `failed_window_s` 300), then the agent waits 3 minutes
@@ -78,15 +102,36 @@ a loop makes 1000 in seconds. The wait ends by itself: nobody resumes it,
 nothing is written to the agent's row, and the agent is not listed under "Paused
 agents". Calls refused during it do not make it longer.
 
-**Restarts and nodes.** The counts and the wait are in memory, per node. A
-restart of core forgets them, and with two nodes each counts for itself. A pause
-is in the database: it survives a restart and holds on every node.
+**Connections to the gateway** (task 01a29e90, `PlatformWeb.AgentLlmRelayPool`).
+The agents' model calls share 50 connections. A call holds one until its whole
+answer has streamed, and waits 5 seconds for a free one. Without one it ends like
+a call to a gateway that cannot be reached: the engine gets a 502, and the call
+counts as a failed one, not toward the 60.
 
-**Paused before this change.** An agent that an outage paused stays paused. An
+* 50 is about 25 agents with two calls each at the same moment. More would not
+  help: the gateway's own limit on connections to a model provider is shared by
+  all installs.
+* 5 seconds, because connections come free often, and because engines try again by
+  themselves. A longer wait would hold calls whose engine has gone.
+* Meeting transcription, the balance and the model list do not use these
+  connections, so busy agents cannot block them.
+* A full pool is one warning a minute in core's log, `[agent_llm_relay] pool full`.
+  It names no agent, as it is about all of them. If it comes back, look for the
+  agents that hold many or long calls, and stop or spread their work.
+
+**Restarts and nodes.** The counts and the wait are in memory, per node. A
+restart of core forgets them, and with two nodes each counts for itself. A pause,
+its step and the messages kept for it are in the database: they survive a restart
+and hold on every node.
+
+**Paused before pauses ended by themselves.** Such an agent stays paused until an
 install admin opens Admin, "Agent usage", "Paused agents" and presses Resume, or
-uses Resume on the line in chat. It is not undone automatically, because
-`paused_reason` "requests" is also what a real loop leaves. Messages that got the
-paused line are not sent again: people write again.
+uses Resume on the line in chat. Messages that got the old line are not sent again:
+people write again.
+
+**Checking it.** `scripts/agent-guard-outage-e2e.sh` drives all of this with the
+real engines. Run it again when an engine, Req or Finch changes: how often engines
+retry sets the limits, and core knows a full pool by Finch's text.
 
 ## Refusals
 
@@ -112,9 +157,11 @@ Each refusal posts one system line under every message the call belongs to
   its body carries and that still wait for this agent. The rule is the same on
   every route. A call that carries none is the agent's own work and tells
   nobody.
-* A paused agent, or usage switched off, is refused before the body is read.
-  Then every message waiting for the agent is told, since none of its calls can
-  succeed until someone acts.
+* Usage switched off is refused before the body is read. Then every message
+  waiting for the agent is told, since none of its calls can succeed until someone
+  acts.
+* A paused agent's messages wait for the end of the pause, with one line for each
+  chat (see "The pause ends by itself").
 * A waiting agent's request is read, and only the messages it carries are told:
   "<Agent> can't reply right now: the model service is down.", or the line of the
   code its calls were refused with. A message queued behind it is answered if the

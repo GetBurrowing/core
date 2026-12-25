@@ -107,6 +107,13 @@ defmodule Platform.Chat.ReplyFailure do
   message with an emoji and no post. Its own live reaction on that very
   message counts; one it removed, or anybody else's, does not.
 
+  ## A paused agent (task 01a2ad97)
+
+  A pause of `Platform.Hosting.AgentGuard` ends, and the messages wait for that:
+  `Platform.Chat.PausedAgent` keeps them, and posts one line for each space and pause
+  through `post_paused/3`. None of the deduplication above applies to it, and the
+  watchdog says nothing about a paused agent.
+
   ## Declined chat (task 01a1b20f)
 
   An agent with `accepts_chat: false` is single-purpose: it answers
@@ -161,6 +168,7 @@ defmodule Platform.Chat.ReplyFailure do
   alias Platform.Chat.PubSub, as: ChatPubSub
   alias Platform.Federation
   alias Platform.Federation.RuntimePresence
+  alias Platform.Hosting.AgentPause
   alias Platform.Orchestration.ExecutionSpace
   alias Platform.Repo
 
@@ -461,16 +469,7 @@ defmodule Platform.Chat.ReplyFailure do
   def notify_refused(agent_id, cause, details, scope)
       when is_binary(agent_id) and cause in @usage_causes and
              (is_map(details) or is_function(details, 0)) do
-    waiting =
-      for record <- Dedupe.take_waiting(agent_id, scope),
-          {:ok, agent, message} <- [still_waiting(agent_id, record)] do
-        %{
-          agent: agent,
-          message: message,
-          agent_participant_id: record.agent_participant_id,
-          reason: record.reason
-        }
-      end
+    waiting = take_unanswered(agent_id, scope)
 
     if waiting == [] do
       []
@@ -488,6 +487,48 @@ defmodule Platform.Chat.ReplyFailure do
   end
 
   def notify_refused(_agent_id, _cause, _details, _scope), do: []
+
+  @doc """
+  Take the messages that wait for `agent_id`'s answer, newest first, as `notify/2`'s
+  contexts. For `Platform.Chat.PausedAgent`, which keeps them until the agent goes on.
+  """
+  @spec take_unanswered(binary(), {:carried, [binary()]} | :all) :: [map()]
+  def take_unanswered(agent_id, scope \\ :all) do
+    for record <- Dedupe.take_waiting(agent_id, scope),
+        {:ok, agent, message} <- [still_waiting(agent_id, record)] do
+      %{
+        agent: agent,
+        message: message,
+        agent_participant_id: record.agent_participant_id,
+        reason: record.reason
+      }
+    end
+  end
+
+  @doc """
+  Post the line that `agent` is paused, in the space (and thread) of `message`. Who
+  gets it is `Platform.Chat.PausedAgent`'s rule, so nothing is deduplicated here.
+  """
+  @spec post_paused(Agent.t(), Message.t(), map()) ::
+          {:ok, Message.t()} | :skipped | {:error, term()}
+  def post_paused(%Agent{} = agent, %Message{} = message, details) do
+    if system_event_space?(message.space_id) do
+      :skipped
+    else
+      post_system_line(
+        message,
+        cause_line(:agent_paused, agent.name, details),
+        %{
+          "kind" => @kind,
+          "agent_id" => agent.id,
+          "cause" => "agent_paused",
+          "detail" => "llm_relay",
+          "usage" => details
+        }
+        |> maybe_put("message_id", message.id)
+      )
+    end
+  end
 
   # One message whose lookup fails must not lose the others their line.
   defp still_waiting(agent_id, %{message_id: message_id, seen_at: seen_at}) do
@@ -567,7 +608,13 @@ defmodule Platform.Chat.ReplyFailure do
           | :none
           | {:error, term()}
   def no_response(%{agent_id: agent_id, message_id: message_id} = watch) do
-    case unanswered(agent_id, message_id) do
+    # A paused agent's message is kept, and delivered again with a new watch
+    # (`Platform.Chat.PausedAgent`).
+    waiting =
+      with {:ok, agent, _message} = waiting <- unanswered(agent_id, message_id),
+           do: if(AgentPause.paused?(agent), do: :paused, else: waiting)
+
+    case waiting do
       {:ok, agent, message} ->
         context = %{
           agent: agent,
@@ -908,8 +955,7 @@ defmodule Platform.Chat.ReplyFailure do
   def cause_line(:gateway_provider_unavailable, name),
     do: "#{name} can't reply right now: the model service is down."
 
-  def cause_line(:agent_paused, name),
-    do: "#{name} is paused for spending too fast. Ask an admin to resume it."
+  def cause_line(:agent_paused, name), do: AgentPause.chat_line(name, nil)
 
   def cause_line(:agent_usage_off, _name),
     do: "Agent usage is off for this install. Ask an admin."
@@ -926,6 +972,8 @@ defmodule Platform.Chat.ReplyFailure do
   def cause_line(:gateway_provider_unavailable, name, %{"provider_label" => label})
       when is_binary(label) and label != "",
       do: "#{name} can't reply right now: #{label}'s model service is down."
+
+  def cause_line(:agent_paused, name, details), do: AgentPause.chat_line(name, details)
 
   def cause_line(cause, name, _details), do: cause_line(cause, name)
 

@@ -1180,8 +1180,12 @@ defmodule Platform.Orchestration.TaskRouter do
       %{safety_net_at: %DateTime{} = deadline} = lease ->
         remaining_ms = DateTime.diff(deadline, DateTime.utc_now(), :millisecond)
 
+        remaining_ms =
+          if remaining_ms > 0, do: remaining_ms, else: owner_pause_ms(lease, deadline)
+
         if remaining_ms > 0 do
-          # Progress or ack pushed the deadline out; reschedule to the new one.
+          # Progress or ack pushed the deadline out, or the agent is paused;
+          # reschedule to the new one.
           Process.send_after(self(), :check_safety_net, remaining_ms)
           {:noreply, state}
         else
@@ -3863,13 +3867,37 @@ defmodule Platform.Orchestration.TaskRouter do
        ) do
     remaining_ms = DateTime.diff(deadline, DateTime.utc_now(), :millisecond)
 
+    remaining_ms =
+      if remaining_ms > 0, do: remaining_ms, else: owner_pause_ms(lease, deadline)
+
     if remaining_ms > 0 do
-      # Woken early by an orphan timer. Reschedule to the deadline this lease
-      # actually carries and stay quiet.
+      # Woken early by an orphan timer, or the agent is paused. Reschedule to the
+      # deadline this lease actually carries and stay quiet.
       Process.send_after(self(), :check_no_ack, remaining_ms)
       {:noreply, state}
     else
       maybe_fire_no_ack(state, task_id, lease)
+    end
+  end
+
+  # An agent on credits that did too much in a short time is paused for a while, or
+  # until an admin resumes it (task 01a2ad97). It can't react meanwhile, so the clock of
+  # both alarms stands still. How long to wait once a deadline has passed; 0: not at all.
+  @pause_recheck_ms 5 * 60_000
+
+  defp owner_pause_ms(lease, deadline) do
+    since =
+      [lease.dispatched_at, lease.ack_at, lease.last_progress_at]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.max(DateTime)
+
+    case Platform.Hosting.AgentPause.alarm_deadline(
+           Map.get(lease, :owner_runtime_id),
+           since,
+           deadline
+         ) do
+      :paused -> @pause_recheck_ms
+      deadline -> max(DateTime.diff(deadline, DateTime.utc_now(), :millisecond), 0)
     end
   end
 

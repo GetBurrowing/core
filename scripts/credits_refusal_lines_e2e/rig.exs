@@ -498,8 +498,6 @@ defmodule Rig do
        &"#{&1} can't reply: its model isn't available right now."},
       {"gateway_provider_unavailable", {:refuse, 503, "gateway_provider_unavailable", %{}}, 503,
        &"#{&1} can't reply right now: the model service is down."},
-      {"agent_paused", :paused, 403,
-       &"#{&1} is paused for spending too fast. Ask an admin to resume it."},
       {"agent_usage_off", :suspended, 403,
        fn _ -> "Agent usage is off for this install. Ask an admin." end}
     ]
@@ -512,10 +510,6 @@ defmodule Rig do
       agents = [agent(person, "Ada #{n}", :claude), agent(person, "Cody #{n}", :codex)]
 
       case how do
-        :paused ->
-          Rig.Cloud.set(:answer)
-          for a <- agents, do: {:ok, _} = Platform.Hosting.AgentGuard.trip(a.row, "spend")
-
         :suspended ->
           Rig.Cloud.set(:answer)
           link(%{ai_usage_suspended: true})
@@ -544,7 +538,7 @@ defmodule Rig do
         end
 
         calls = Rig.Cloud.calls(agent.id)
-        want = if how in [:paused, :suspended], do: 0, else: 2
+        want = if how == :suspended, do: 0, else: 2
         check("gateway calls: #{want}", calls == want, calls)
       end
     end

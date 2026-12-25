@@ -20,7 +20,16 @@ defmodule Platform.Chat.AgentResponder do
 
   alias Platform.Agents.Agent
   alias Platform.Chat
-  alias Platform.Chat.{ContextPlane, Message, Participant, ReplyContext, ReplyFailure}
+
+  alias Platform.Chat.{
+    ContextPlane,
+    Message,
+    Participant,
+    PausedAgent,
+    ReplyContext,
+    ReplyFailure
+  }
+
   alias Platform.Chat.{RecentElsewhere, Space}
   alias Platform.Chat.PubSub, as: ChatPubSub
   alias Platform.ExternalAgents.Dispatcher, as: ExternalDispatcher
@@ -353,6 +362,14 @@ defmodule Platform.Chat.AgentResponder do
   # runtime but cannot run a turn: dispatching would end in no reply and no
   # notice, so the notice is posted instead (task 01a10322 stage 7).
   defp dispatch_to_external(signal, context) do
+    # An agent the spending guard has paused gets the message afterwards.
+    case PausedAgent.hold(signal, context) do
+      :held -> :ok
+      :not_paused -> dispatch_unless_refused(signal, context)
+    end
+  end
+
+  defp dispatch_unless_refused(signal, context) do
     case ReplyFailure.refuse_dispatch_cause(context.agent) do
       nil ->
         dispatch_to_runtime(signal, context)
