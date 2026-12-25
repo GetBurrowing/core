@@ -148,16 +148,36 @@ defmodule PlatformWeb.MountTimingTest do
            )
   end
 
-  test "a malformed event neither raises nor detaches the handler" do
+  defp attached? do
+    Enum.any?(
+      :telemetry.list_handlers([:phoenix, :live_view, :mount, :start]),
+      &(&1.id == MountTiming.handler_id())
+    )
+  end
+
+  test "an event of an unknown shape is ignored" do
     :telemetry.execute([:phoenix, :live_view, :mount, :stop], %{}, %{
       socket: socket(PlatformWeb.ChatLive, true)
     })
 
     :telemetry.execute([:phoenix, :live_view, :mount, :start], %{}, %{socket: :nonsense})
 
-    assert Enum.any?(
-             :telemetry.list_handlers([:phoenix, :live_view, :mount, :start]),
-             &(&1.id == MountTiming.handler_id())
-           )
+    assert attached?()
+  end
+
+  # `:telemetry` detaches a handler that raises, for the whole VM. A query
+  # event whose time is not a number raises inside the handler while a chat
+  # mount is being timed; the rescue is what keeps the handler attached.
+  test "an event that raises inside the handler does not detach it, and drops the half-timed mount" do
+    s = socket(PlatformWeb.ChatLive, true)
+    :telemetry.execute([:phoenix, :live_view, :mount, :start], %{}, %{socket: s})
+    assert Process.get({MountTiming, :acc})
+
+    :telemetry.execute([:platform, :repo, :query], %{query_time: :not_a_number}, %{
+      source: "chat_messages"
+    })
+
+    assert attached?()
+    assert Process.get({MountTiming, :acc}) == nil
   end
 end
