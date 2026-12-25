@@ -121,6 +121,15 @@ defmodule Platform.Chat.ReplyFailure do
   else: a reply to message 1 can land after message 2 arrived. A message no
   call has carried is unanswered.
 
+  A FIRST POST IS NOT ALWAYS THE ANSWER (task 01a29e21). "I'll read it" also
+  counts as one, but when the turn then ends with a refused or failed call, the
+  person waits for the rest. The request says so: the agent went on working after
+  its last post (`Platform.Chat.ReplyFailure.UnfinishedTurn`, noted by
+  `note_turn/3` on every main call). Such a message waits until the agent posts
+  again, and its line says "couldn't finish". When the post was the last thing the
+  agent did, it may have been the whole answer: nobody is told, and one log line
+  counts it.
+
   A REACTION ANSWERS TOO, on this path only: an agent often acknowledges a
   message with an emoji and no post. Its own live reaction on that very
   message counts; one it removed, or anybody else's, does not.
@@ -185,7 +194,7 @@ defmodule Platform.Chat.ReplyFailure do
   alias Platform.Agents.{Agent, AgentRuntime}
   alias Platform.Chat
   alias Platform.Chat.{Message, Participant, Space}
-  alias Platform.Chat.ReplyFailure.{Dedupe, Watchdog}
+  alias Platform.Chat.ReplyFailure.{Dedupe, UnfinishedTurn, Watchdog}
   alias Platform.Chat.PubSub, as: ChatPubSub
   alias Platform.Federation
   alias Platform.Federation.RuntimePresence
@@ -256,7 +265,7 @@ defmodule Platform.Chat.ReplyFailure do
         cause = cause_for(agent, reason)
 
         case claim(agent, message, cause, context, reason) do
-          :ok -> post(agent, message, cause, detail(reason), usage_details(reason))
+          :ok -> post(agent, message, cause, reason, context[:unfinished?] == true)
           :duplicate -> :deduped
         end
       end
@@ -471,6 +480,55 @@ defmodule Platform.Chat.ReplyFailure do
   end
 
   @doc """
+  Note what a main model call of `agent_id` says of its turn: `body` is its
+  decoded request, `message_ids` the messages it carries. See "A first post is not
+  always the answer" in the moduledoc. Never raises, and does nothing when none of
+  them waits.
+  """
+  @spec note_turn(binary(), [binary()], term()) :: :ok
+  def note_turn(agent_id, message_ids, body) do
+    waiting =
+      for %{message_id: id, reason: reason} <- Dedupe.waiting(agent_id, message_ids),
+          addressed_reason?(reason),
+          do: id
+
+    turn = UnfinishedTurn.read(body, waiting)
+    Dedupe.note_turn(agent_id, waiting, turn.owed, turn.after_last_post)
+  rescue
+    error ->
+      # The kind of error only: its text may quote the conversation.
+      Logger.warning(
+        "[ReplyFailure] note_turn failed for agent=#{agent_id}: #{inspect(error.__struct__)}"
+      )
+
+      :ok
+  end
+
+  @doc """
+  The ids of all messages waiting for `agent_id`, for a failed call whose body
+  could not be read. Never raises.
+  """
+  @spec waiting_ids(binary()) :: [binary()]
+  def waiting_ids(agent_id) do
+    Dedupe.waiting_ids(agent_id)
+  rescue
+    # The table is gone while its owner restarts.
+    ArgumentError -> []
+  end
+
+  @doc """
+  Whether one of `message_ids` had a post as the last thing the agent did before
+  its newest call. A turn that ends there is only logged.
+  """
+  @spec after_last_post?(binary(), [binary()]) :: boolean()
+  def after_last_post?(agent_id, message_ids) do
+    agent_id |> Dedupe.waiting(message_ids) |> Enum.any?(& &1.after_last_post?)
+  rescue
+    # The table is gone while its owner restarts.
+    ArgumentError -> false
+  end
+
+  @doc """
   Post the notice for each waiting message that a refused model call of
   `agent_id` belongs to, newest first. `cause` is one of `usage_causes/0`.
 
@@ -498,7 +556,7 @@ defmodule Platform.Chat.ReplyFailure do
   def notify_refused(agent_id, cause, details, scope)
       when is_binary(agent_id) and cause in @usage_causes and
              (is_map(details) or is_function(details, 0)) do
-    waiting = take_unanswered(agent_id, scope)
+    waiting = take_unanswered(agent_id, scope, cause)
 
     if waiting == [] do
       []
@@ -527,7 +585,7 @@ defmodule Platform.Chat.ReplyFailure do
           [{:ok, Message.t()} | :deduped | :skipped | {:error, term()}]
   def notify_failed_call(agent_id, cause, details, message_ids)
       when is_binary(agent_id) and cause in @causes and is_map(details) and is_list(message_ids) do
-    for context <- take_unanswered(agent_id, {:carried, message_ids}),
+    for context <- take_unanswered(agent_id, {:carried, message_ids}, cause),
         do: notify(context, {:failed_call, cause, details})
   rescue
     error ->
@@ -545,7 +603,7 @@ defmodule Platform.Chat.ReplyFailure do
   @spec still_waiting_ids(binary(), [binary()]) :: [binary()]
   def still_waiting_ids(agent_id, message_ids) when is_binary(agent_id) do
     for record <- Dedupe.waiting(agent_id, message_ids),
-        {:ok, _agent, _message} <- [still_waiting(agent_id, record)],
+        still_waiting(agent_id, record) != :none,
         do: record.message_id
   rescue
     # The table is gone while its owner restarts.
@@ -553,22 +611,47 @@ defmodule Platform.Chat.ReplyFailure do
   end
 
   # The contexts for `notify/2`. The records are consumed, answered or not.
-  defp take_unanswered(agent_id, scope) do
+  # When every call is refused (`:all`), no request says anything about a turn.
+  defp take_unanswered(agent_id, scope, cause) do
     for record <- Dedupe.take_waiting(agent_id, scope),
-        {:ok, agent, message} <- [still_waiting(agent_id, record)] do
+        record = if(scope == :all, do: %{record | owed_since: nil, after_last_post?: false}, else: record),
+        {agent, message, unfinished?} <- [last_look(agent_id, record, cause)] do
       %{
         agent: agent,
         message: message,
         agent_participant_id: record.agent_participant_id,
-        reason: record.reason
+        reason: record.reason,
+        unfinished?: unfinished?
       }
     end
   end
 
+  # The one place that sees how often a turn ends right after a post. It may have
+  # been the whole answer or only a first word, so nobody is told.
+  defp last_look(agent_id, record, cause) do
+    case still_waiting(agent_id, record) do
+      :none when record.after_last_post? ->
+        Logger.info(
+          "[ReplyFailure] turn ended with a refusal after the last message " <>
+            "agent=#{agent_id} cause=#{cause}"
+        )
+
+        :none
+
+      waiting ->
+        waiting
+    end
+  end
+
+  # `{agent, message, unfinished?}`, or :none. A message whose answer the agent only
+  # began (`note_turn/3`) waits until the agent posts again.
   # One message whose lookup fails must not lose the others their line.
-  defp still_waiting(agent_id, %{message_id: message_id, seen_at: seen_at}) do
-    with {:ok, _agent, message} = waiting <- unanswered(agent_id, message_id, seen_at) do
-      if reacted?(agent_id, message), do: :none, else: waiting
+  defp still_waiting(agent_id, %{message_id: message_id, seen_at: seen_at} = record) do
+    with {:ok, agent, message} <- unanswered(agent_id, message_id, seen_at),
+         false <- reacted?(agent_id, message) do
+      {agent, message, false}
+    else
+      _answered -> still_owed(agent_id, record)
     end
   rescue
     error ->
@@ -577,6 +660,13 @@ defmodule Platform.Chat.ReplyFailure do
       )
 
       :none
+  end
+
+  defp still_owed(_agent_id, %{owed_since: nil}), do: :none
+
+  defp still_owed(agent_id, %{message_id: message_id, owed_since: since}) do
+    with {:ok, agent, message} <- unanswered(agent_id, message_id, since),
+         do: {agent, message, true}
   end
 
   # `Chat.list_reactions/1` leaves removed reactions out.
@@ -1015,6 +1105,20 @@ defmodule Platform.Chat.ReplyFailure do
   def cause_line(_unknown, name), do: "Something went wrong before #{name} could reply."
 
   @doc """
+  Both lines for a message whose answer the agent had begun: "I'll read it", and
+  then the turn ended with a refusal. A known cause keeps its line 2.
+  """
+  @spec unfinished_lines(cause(), String.t(), map() | nil) :: String.t()
+  def unfinished_lines(cause, name, details \\ nil) do
+    second =
+      if cause == :unknown,
+        do: "Something went wrong before #{name} could finish.",
+        else: cause_line(cause, name, details)
+
+    "#{name} couldn't finish replying to this message.\n" <> second
+  end
+
+  @doc """
   `cause_line/2` given also the refusal's stored `details` (string keys).
   When the gateway named the provider (`provider_label`, task 01a22e45
   stage 4; canvas 01a22e47), the outage line names it; otherwise the
@@ -1064,17 +1168,25 @@ defmodule Platform.Chat.ReplyFailure do
 
   defp usage_details(_reason), do: nil
 
-  defp post(%Agent{} = agent, %Message{} = message, cause, detail, usage) do
+  defp post(%Agent{} = agent, %Message{} = message, cause, reason, unfinished?) do
+    usage = usage_details(reason)
+
+    lines =
+      if unfinished?,
+        do: unfinished_lines(cause, agent.name, usage),
+        else: headline(agent.name) <> "\n" <> cause_line(cause, agent.name, usage)
+
     post_system_line(
       message,
-      headline(agent.name) <> "\n" <> cause_line(cause, agent.name, usage),
+      lines,
       %{
         "kind" => @kind,
         "agent_id" => agent.id,
         "message_id" => message.id,
         "cause" => Atom.to_string(cause)
       }
-      |> maybe_put("detail", detail)
+      |> maybe_put("detail", detail(reason))
+      |> maybe_put("unfinished", if(unfinished?, do: true))
       |> maybe_put("usage", usage)
     )
   end

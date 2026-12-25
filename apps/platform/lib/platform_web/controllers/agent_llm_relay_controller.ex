@@ -180,6 +180,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
   alias Platform.Hosting.AgentUsage.{Gateway, RelayKey}
 
   @max_body 32 * 1024 * 1024
+  # A body over the limit is read on to here, only to learn whose it is.
+  @max_read 2 * @max_body
   @max_tap 1024 * 1024
   @timeout_ms 600_000
   @anthropic_version "2023-06-01"
@@ -215,6 +217,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
   @agent :agent_llm_relay_agent
   @carried :agent_llm_relay_carried
   @tracked :agent_llm_relay_tracked
+  # Set on a request over the limit that turned out to be a side request.
+  @side :agent_llm_relay_side
 
   plug(:verify_key)
 
@@ -286,30 +290,55 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # gives it one verdict (see the moduledoc).
   defp relay_admitted(conn, agent, call, path, kind) do
     with {:ok, raw, conn} <- read_all(conn, []),
-         {:ok, body, main?} <- pin_model(raw, agent),
+         {:ok, body, main?} <- pin_model(raw, agent, conn),
          {:gateway, base_url, token} <- route() do
       conn = if main? and kind == :messages, do: track(conn, agent), else: conn
       forward(conn, agent, call, kind, String.trim_trailing(base_url, "/") <> path, token, body)
     else
       not_sent ->
         AgentGuard.failed(call)
-        relay_not_sent(conn, agent, not_sent)
+        relay_not_sent(conn, agent, kind, not_sent)
     end
   end
 
   defp track(conn, agent),
     do: put_private(conn, @tracked, FailedCalls.started(agent.id, conn.private[@carried] || []))
 
-  defp relay_not_sent(conn, agent, {:refuse, code}), do: refuse(conn, agent, code)
+  defp relay_not_sent(conn, agent, _kind, {:refuse, code}), do: refuse(conn, agent, code)
 
-  defp relay_not_sent(_conn, _agent, {:error, :too_large, conn}),
-    do: anthropic_error(conn, 413, "request_too_large", "Request body is too large.")
+  defp relay_not_sent(_conn, agent, kind, {:error, :too_large, conn}) do
+    conn
+    |> own_refusal(agent, kind)
+    |> anthropic_error(413, "request_too_large", "Request body is too large.")
+  end
 
-  defp relay_not_sent(_conn, _agent, {:error, :read_failed, conn}),
-    do: anthropic_error(conn, 400, "invalid_request_error", "Request body is unreadable.")
+  defp relay_not_sent(_conn, agent, kind, {:error, :read_failed, conn}) do
+    conn
+    |> own_refusal(agent, kind)
+    |> anthropic_error(400, "invalid_request_error", "Request body is unreadable.")
+  end
 
-  defp relay_not_sent(conn, _agent, {:error, :invalid_json}),
-    do: anthropic_error(conn, 400, "invalid_request_error", "Request body must be a JSON object.")
+  defp relay_not_sent(conn, agent, kind, {:error, :invalid_json}) do
+    conn
+    |> own_refusal(agent, kind)
+    |> anthropic_error(400, "invalid_request_error", "Request body must be a JSON object.")
+  end
+
+  # Core's own word on a request it cannot pass on is a failed call like the
+  # provider's 400 or 413: the engine may shorten its conversation and go on, and
+  # only if it does not are people told. Without the ids of its messages it may be
+  # about any that waits; a newer call that carries one decides about it.
+  defp own_refusal(conn, _agent, :count_tokens), do: conn
+  defp own_refusal(%{private: %{@side => true}} = conn, _agent, _kind), do: conn
+
+  defp own_refusal(conn, agent, _kind) do
+    conn =
+      if conn.private[@carried],
+        do: conn,
+        else: put_private(conn, @carried, ReplyFailure.waiting_ids(agent.id))
+
+    conn |> track(agent) |> track_failure(:decide, :unknown, "")
+  end
 
   # Codex's route: the same order as `relay_for/4`, plus the harness check
   # and the stateless body rules, before ANY gateway call.
@@ -339,7 +368,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   defp responses_admitted(conn, agent, call) do
     with {:ok, raw, conn} <- read_all(conn, []),
-         {:ok, body} <- pin_responses(raw, agent),
+         {:ok, body} <- pin_responses(raw, agent, conn),
          {:gateway, base_url, token} <- route() do
       url = String.trim_trailing(base_url, "/") <> "/openai/v1/responses"
       forward(conn, agent, call, :responses, url, token, body)
@@ -401,7 +430,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   # The agent's model, `store: false`; a `previous_response_id` is refused
   # (the gateway keeps no response state).
-  defp pin_responses(raw, agent) do
+  defp pin_responses(raw, agent, conn) do
     model = get_in(agent.metadata, ["usage", "model"])
 
     case Jason.decode(raw) do
@@ -409,6 +438,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
         :previous_response_id
 
       {:ok, %{} = body} ->
+        note_turn(conn, agent, body)
         {:ok, body |> Map.put("model", model) |> Map.put("store", false) |> Jason.encode!()}
 
       _ ->
@@ -465,7 +495,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   defp refuse_waiting(conn, agent, code, dialect) do
     conn =
       case read_all(conn, []) do
-        {:ok, _raw, conn} -> conn
+        {:ok, raw, conn} -> read_turn(conn, agent, raw)
         {:error, _reason, conn} -> put_private(conn, @carried, [])
       end
 
@@ -556,15 +586,35 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   # Also whether this is a main call: Claude Code's side requests (such as
   # session titles) carry the same messages, but no tools.
-  defp pin_model(raw, agent) do
+  defp pin_model(raw, agent, conn) do
     model = get_in(agent.metadata, ["usage", "model"])
 
     case Jason.decode(raw) do
       {:ok, %{} = body} ->
-        {:ok, Jason.encode!(Map.put(body, "model", model)), match?(%{"tools" => [_ | _]}, body)}
+        if main?(body), do: note_turn(conn, agent, body)
+        {:ok, Jason.encode!(Map.put(body, "model", model)), main?(body)}
 
       _ ->
         {:error, :invalid_json}
+    end
+  end
+
+  defp main?(body), do: match?(%{"tools" => [_ | _]}, body)
+
+  # What the request says of its turn: who has read a first post and is owed the
+  # rest (`Platform.Chat.ReplyFailure.UnfinishedTurn`).
+  defp note_turn(conn, agent, body),
+    do: ReplyFailure.note_turn(agent.id, conn.private[@carried] || [], body)
+
+  # The same for a request that is not sent on.
+  defp read_turn(conn, agent, raw) do
+    case Jason.decode(raw) do
+      {:ok, %{} = body} ->
+        if main?(body), do: note_turn(conn, agent, body)
+        put_private(conn, @side, not main?(body))
+
+      _ ->
+        conn
     end
   end
 
@@ -1055,17 +1105,24 @@ defmodule PlatformWeb.AgentLlmRelayController do
   end
 
   defp continue(conn, acc) do
-    if IO.iodata_length(acc) > @max_body,
+    if IO.iodata_length(acc) > @max_read,
       do: {:error, :too_large, conn},
       else: read_all(conn, acc)
   end
 
   defp finish(conn, acc) do
-    if IO.iodata_length(acc) > @max_body do
-      {:error, :too_large, conn}
-    else
-      raw = IO.iodata_to_binary(acc)
-      {:ok, raw, note_carried(conn, raw)}
+    raw = IO.iodata_to_binary(acc)
+    conn = note_carried(conn, raw)
+
+    if byte_size(raw) > @max_body,
+      do: {:error, :too_large, too_large_turn(conn, raw)},
+      else: {:ok, raw, conn}
+  end
+
+  defp too_large_turn(conn, raw) do
+    case authenticate(conn) do
+      {:ok, agent} -> read_turn(conn, agent, raw)
+      :error -> conn
     end
   end
 
