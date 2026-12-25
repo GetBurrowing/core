@@ -69,6 +69,16 @@
 //     nothing during that wait and looks once more when the teardown is over.
 //   * `resume` and `online` do nothing while the page is hidden; the
 //     `visibilitychange` that follows does the work.
+//   * `resume` or `online` can reach the page in an EARLIER task than the
+//     `visibilitychange` of the same wake (the app shell sends `resume`
+//     through its own bridge call) and find the page already reported
+//     visible. Acting then is the measured fault again: Phoenix's handler
+//     comes later and tears the new websocket down. So when the last
+//     `visibilitychange` this module saw was to hidden, such an event waits
+//     up to VISIBLE_WAIT_MS for the one to visible. If it comes, the look
+//     follows it as above; if not, the look runs when the wait is over. A
+//     page that is in front and was never hidden (the network came back:
+//     `online` alone) does not wait.
 
 export const MIN_GAP_MS = 1000
 export const FRESH_OPEN_MS = 1000
@@ -76,6 +86,11 @@ export const FRESH_OPEN_MS = 1000
 // the close (4 steps of 150 ms * tries, each). A teardown older than this was
 // stopped by a frozen page and is no longer waited for.
 export const TEARDOWN_MAX_MS = 4000
+// How long `resume` or `online` waits for the `visibilitychange` of the same
+// wake. 100 ms: the two reach the page as separate messages of one return to
+// the foreground, milliseconds apart, and a person does not notice 100 ms in
+// the rare case that the wait runs out. Adjustable (`visibleWaitMs`).
+export const VISIBLE_WAIT_MS = 100
 
 export function installReconnectNow({
   socket = () => null,
@@ -86,8 +101,9 @@ export function installReconnectNow({
   minGapMs = MIN_GAP_MS,
   freshOpenMs = FRESH_OPEN_MS,
   teardownMaxMs = TEARDOWN_MAX_MS,
+  visibleWaitMs = VISIBLE_WAIT_MS,
   WebSocketClass = typeof WebSocket === "undefined" ? null : WebSocket,
-  defer = (fn) => setTimeout(fn, 0),
+  defer = (fn, ms) => setTimeout(fn, ms),
 } = {}) {
   let lastAttempt = -Infinity
   let openStartedAt = -Infinity
@@ -98,6 +114,9 @@ export function installReconnectNow({
   let wake = null
   let lookQueued = false
   let lookOwed = false
+  // False from a `visibilitychange` to hidden until the one to visible.
+  let visibleSeen = doc.visibilityState !== "hidden"
+  let waitQueued = false
 
   // Stamp every transport open Phoenix starts (its own backoff retries
   // included), so "connecting" can be told apart from a stuck retry loop and
@@ -211,9 +230,19 @@ export function installReconnectNow({
     if (hidden()) return
     getSocket() // a socket made since install is stamped before Phoenix connects it
     if (!wake) wake = {reason, at: now()}
+    if (!visibleSeen) {
+      // Visible, but its `visibilitychange` has not been here yet: wait for it.
+      if (waitQueued) return
+      waitQueued = true
+      defer(() => {
+        waitQueued = false
+        look()
+      }, visibleWaitMs)
+      return
+    }
     if (lookQueued) return
     lookQueued = true
-    defer(look)
+    defer(look, 0)
   }
 
   const onOnline = () => woke("online")
@@ -221,7 +250,10 @@ export function installReconnectNow({
   // No `pageshow` listener: on a bfcache restore (a persisted pageshow)
   // LiveView 1.1 reloads the page itself (live_socket.js bindTopLevelEvents)
   // before this code could do anything useful.
-  const onVisibility = () => woke("visible")
+  const onVisibility = () => {
+    visibleSeen = !hidden()
+    woke("visible")
+  }
 
   getSocket() // stamp Phoenix's own opens from the start
   win.addEventListener("online", onOnline)

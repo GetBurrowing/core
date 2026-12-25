@@ -1,5 +1,5 @@
 import {describe, it, expect, beforeEach} from "vitest"
-import {installReconnectNow, MIN_GAP_MS, FRESH_OPEN_MS, TEARDOWN_MAX_MS} from "../../js/lib/reconnect_now.js"
+import {installReconnectNow, MIN_GAP_MS, FRESH_OPEN_MS, TEARDOWN_MAX_MS, VISIBLE_WAIT_MS} from "../../js/lib/reconnect_now.js"
 
 /**
  * Reconnect at once on foreground and network return (task 01a296f2 stage 2,
@@ -103,13 +103,14 @@ function fakeTarget() {
 }
 
 describe("reconnect_now", () => {
-  let socket, win, doc, clock, held, api, queued, deferred
+  let socket, win, doc, clock, held, api, queued, deferred, waits
   // Run the looks the events asked for.
   const look = () => {
     while (queued.length) queued.shift()()
   }
   beforeEach(() => {
     queued = []
+    waits = []
     deferred = 0
     clock = {t: 10_000}
     socket = fakeSocket(clock)
@@ -123,8 +124,9 @@ describe("reconnect_now", () => {
       now: () => clock.t,
       isHeld: () => held,
       WebSocketClass: FakeWebSocket,
-      defer: (fn) => {
+      defer: (fn, ms) => {
         deferred += 1
+        waits.push(ms)
         queued.push(fn)
       },
     })
@@ -374,6 +376,31 @@ describe("reconnect_now", () => {
       clock.t += TEARDOWN_MAX_MS
       win.fire("online")
       expect(socket.connects).toBe(1)
+    })
+
+    it("`online` on a page that is in front and was never hidden does not wait", () => {
+      win.fireOnly("online")
+      expect(waits).toEqual([0])
+    })
+
+    it("`resume` on a visible page whose visibilitychange has not come yet waits VISIBLE_WAIT_MS, once per burst", () => {
+      doc.visibilityState = "hidden"
+      doc.fireOnly("visibilitychange")
+      doc.visibilityState = "visible" // reported visible, the event is still to come
+      doc.fireOnly("resume")
+      win.fireOnly("online")
+      expect(waits).toEqual([VISIBLE_WAIT_MS])
+      expect(socket.connects).toBe(0)
+
+      doc.fireOnly("visibilitychange")
+      expect(waits).toEqual([VISIBLE_WAIT_MS, 0]) // the look follows the visibilitychange
+      look()
+      expect(socket.connects).toBe(1)
+
+      clock.t += MIN_GAP_MS
+      socket.conn.readyState = "closed"
+      win.fireOnly("online") // visible has been seen: no wait any more
+      expect(waits.at(-1)).toBe(0)
     })
 
     it("leaves the events alone for other listeners", () => {

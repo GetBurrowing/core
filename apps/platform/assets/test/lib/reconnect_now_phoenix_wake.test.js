@@ -75,7 +75,7 @@ const env = vi.hoisted(() => {
 })
 
 import {Socket, LongPoll} from "../../../deps/phoenix"
-import {installReconnectNow, TEARDOWN_MAX_MS} from "../../js/lib/reconnect_now.js"
+import {installReconnectNow, TEARDOWN_MAX_MS, VISIBLE_WAIT_MS} from "../../js/lib/reconnect_now.js"
 
 const {win, doc} = env
 
@@ -269,6 +269,33 @@ describe("one wake, one reconnect, with the real Phoenix Socket", () => {
       fire("online")
       vi.advanceTimersByTime(1)
       expect(started.length).toBe(1)
+    })
+  })
+
+  describe("`resume` or `online` in an earlier task than visibilitychange, the page already reported visible", () => {
+    const CASES = ["resume", "online"].flatMap((first) => [0, 10, 50].map((gap) => [first, gap]))
+
+    it.each(CASES)("%s, then visibilitychange %i ms later: one connection, on the websocket", (first, gap) => {
+      page()
+      sleepWithDeadSocket()
+      doc.visibilityState = "visible"
+      fire(first)
+      vi.advanceTimersByTime(gap) // the timer tasks in between run
+      expect(started).toEqual([])
+      fire("visibilitychange")
+      settle()
+      expectOneWebSocketReconnect()
+    })
+
+    it("no visibilitychange comes at all: the reconnect starts when VISIBLE_WAIT_MS is over", () => {
+      page()
+      sleepWithDeadSocket()
+      doc.visibilityState = "visible"
+      fire("online")
+      vi.advanceTimersByTime(VISIBLE_WAIT_MS - 1)
+      expect(started).toEqual([])
+      vi.advanceTimersByTime(1)
+      expect(started).toEqual(["ws"])
     })
   })
 
