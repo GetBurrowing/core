@@ -1744,7 +1744,7 @@ defmodule Platform.RepoLookupBoundaryTest do
     # 26 -> 27 for task 01a14a91 stage 2's `set_notification_mode/3`. Its
     # `where:` pins the space id and the caller's own user id, both behind
     # `Platform.UUID.cast/1` (this file's `:platform_uuid_guard` entry).
-    "platform/chat.ex" => 27,
+    "platform/chat.ex" => 25,
     "platform/chat/attachments/tool_handlers.ex" => 1,
     "platform/chat/canvas/versions.ex" => 1,
     # Task 019e2c4b stage 1 — `CanvasAccess.org_readable_space?/2`. Triaged by

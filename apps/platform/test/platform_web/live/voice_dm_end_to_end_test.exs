@@ -98,7 +98,7 @@ defmodule PlatformWeb.VoiceDmEndToEndTest do
         # Past the AI disclosure (task 01a1934d): this file is not about it.
         preferences: %{
           "first_run_goal" => "existing",
-          "ai_disclosure_acknowledged_at" => "2026-01-01T00:00:00Z"
+          Platform.Chat.AiDisclosure.preference_key() => "2026-01-01T00:00:00Z"
         }
       })
 

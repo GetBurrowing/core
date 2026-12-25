@@ -96,6 +96,16 @@ defmodule PlatformWeb.AppVoiceControllerTest do
       assert %{"space_id" => _} = json_response(sent, 201)
       assert Repo.aggregate(Platform.Chat.Message, :count) == before + 1
     end
+
+    test "a turn with only the old consent is refused and posts nothing", %{conn: conn} do
+      %{token: token} = app_session!(old_consent_user!())
+      before = Repo.aggregate(Platform.Chat.Message, :count)
+      params = %{"agent_id" => agent!().id, "text" => "Hi", "client_turn_id" => turn_id()}
+
+      refused = conn |> bearer(token) |> post("/api/app/voice/turns", params)
+      assert json_response(refused, 403) == %{"error" => "ai_disclosure_required"}
+      assert Repo.aggregate(Platform.Chat.Message, :count) == before
+    end
   end
 
   test "every route is 401 without a bearer", %{conn: conn} do
