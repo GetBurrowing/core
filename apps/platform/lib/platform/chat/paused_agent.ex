@@ -303,7 +303,13 @@ defmodule Platform.Chat.PausedAgent do
         message_id: item["message_id"],
         participant_id: item["participant_id"],
         space_id: item["space_id"],
-        metadata: for(key <- ~w(responsibility_key feature trigger_kind)a, value = item["#{key}"], into: %{}, do: {key, value})
+        metadata:
+          for(
+            key <- ~w(responsibility_key feature trigger_kind)a,
+            value = item["#{key}"],
+            into: %{},
+            do: {key, value}
+          )
       }
       |> then(fn signal ->
         case item["attention_added_by"] do

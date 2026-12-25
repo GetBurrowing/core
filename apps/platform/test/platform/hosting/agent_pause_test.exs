@@ -117,9 +117,9 @@ defmodule Platform.Hosting.AgentPauseTest do
       admin = TenancyFixtures.root_admin!()
 
       for step <- 1..3 do
-        for earlier <- 1..step//1, earlier < step do
+        for minutes <- Enum.take([10, 70], step - 1) do
           {:ok, _} = AgentGuard.trip(agent, "requests")
-          move_clock!(earlier * 70 * @minute)
+          move_clock!(minutes * @minute)
           :ok = AgentPause.finish(agent.id)
         end
 
@@ -279,12 +279,7 @@ defmodule Platform.Hosting.AgentPauseTest do
       admin = TenancyFixtures.root_admin!()
       _member = user!("member")
 
-      for minutes <- [70, 140] do
-        {:ok, _} = AgentGuard.trip(agent, "spend")
-        move_clock!(minutes * @minute)
-        :ok = AgentPause.finish(agent.id)
-      end
-
+      two_pauses!(agent)
       refute_received {:notified, _, _}
 
       for _ <- 1..3, do: {:ok, _} = AgentGuard.trip(agent, "spend")
@@ -308,11 +303,10 @@ defmodule Platform.Hosting.AgentPauseTest do
     move_clock!(9 * @minute + 30)
     assert AgentPause.admin_line(fresh(agent)) =~ "in about 1 minute."
 
-    for minutes <- [70, 140] do
-      move_clock!(minutes * @minute)
-      :ok = AgentPause.finish(agent.id)
-      {:ok, _} = AgentGuard.trip(agent, "spend")
-    end
+    move_clock!(0)
+    {:ok, _} = AgentPause.resume(agent)
+    two_pauses!(agent)
+    {:ok, _} = AgentGuard.trip(agent, "spend")
 
     assert AgentPause.admin_line(fresh(agent)) ==
              "Ada is paused: it did a lot in a short time. It goes on when you resume it."
@@ -354,14 +348,9 @@ defmodule Platform.Hosting.AgentPauseTest do
     end
 
     test "waits while nobody can say when it ends", %{agent: agent, deadline: deadline} do
-      for minutes <- [70, 140] do
-        {:ok, _} = AgentGuard.trip(agent, "spend")
-        move_clock!(minutes * @minute)
-        :ok = AgentPause.finish(agent.id)
-      end
-
+      two_pauses!(agent)
       {:ok, _} = AgentGuard.trip(agent, "spend")
-      assert deadline.(141, 146) == :paused
+      assert deadline.(70, 75) == :paused
     end
 
     test "knows nothing of a runtime without an agent", %{at: at} do

@@ -8,7 +8,7 @@ defmodule Platform.AgentGuardFixtures do
 
   import ExUnit.Callbacks, only: [on_exit: 1]
 
-  alias Platform.Hosting.AgentGuard
+  alias Platform.Hosting.{AgentGuard, AgentPause}
   alias Platform.Hosting.AgentUsage.GatewayStub
 
   # 12:00:30 of some day: half a minute from either edge.
@@ -40,6 +40,17 @@ defmodule Platform.AgentGuardFixtures do
     AgentGuard.clear(agent.id)
     :ets.delete(AgentGuard, {:pause_end, agent.id})
     :ets.delete(AgentGuard, {:pause_ended, agent.id})
+    :ok
+  end
+
+  @doc "Two pauses that ended by themselves; the next one is the third. 70 minutes later."
+  def two_pauses!(agent) do
+    for minutes <- [10, 70] do
+      {:ok, _} = AgentGuard.trip(agent, "requests")
+      move_clock!(minutes * 60)
+      :ok = AgentPause.finish(agent.id)
+    end
+
     :ok
   end
 

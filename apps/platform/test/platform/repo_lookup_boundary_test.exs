@@ -1366,6 +1366,10 @@ defmodule Platform.RepoLookupBoundaryTest do
   # statically needs dataflow the scanner does not do. A count change
   # here is a prompt to triage the new call by hand.
   @repo_one_counts %{
+    # Task 01a2ad97: 0 -> 1, triaged by hand. `change/2` locks the agent's row by the id
+    # of an %Agent{} its caller has loaded: from the relay's key check, the chat's
+    # context, the admin page, or its own sweep.
+    "platform/hosting/agent_pause.ex" => 1,
     # Task 01a23353 stage 4: 0 -> 1, triaged by hand. `root_admin_name/0`
     # takes no argument; its where clause pins only the literal role and
     # the root org ids from a subquery, so no caller value reaches a cast.

@@ -138,7 +138,7 @@ defmodule Platform.Orchestration.TaskRouterPausedAgentTest do
     end
 
     test "#{alarm}: not while an admin has to act, nor right after the admin did", ctx do
-      for minutes <- [200, 135] do
+      for minutes <- [170, 105] do
         paused_since!(ctx.agent, minutes)
         :ok = AgentPause.finish(ctx.agent.id)
       end

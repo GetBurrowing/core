@@ -383,7 +383,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     end
   end
 
-  test "a paused agent: every waiting message is told, no gateway call, the body not read", %{
+  test "usage switched off: no gateway call, the body not read", %{
     owner: owner
   } do
     for route <- routes(owner) do
@@ -396,10 +396,11 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
       assert_received :body_read
 
       flush_body_reads()
-      {:ok, _} = AgentGuard.trip(route.agent, "spend")
+      GatewayStub.set(GatewayStub.linked(%{ai_usage_suspended: true}))
       assert_refused(route, watched_call(route, ["own work"]), 403)
       assert gateway_calls() == 0
       refute_received :body_read
+      GatewayStub.set(GatewayStub.linked())
 
       assert told(space_a) == [first.id]
       assert told(space_b) == [second.id]

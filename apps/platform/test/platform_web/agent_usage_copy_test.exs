@@ -95,7 +95,6 @@ defmodule PlatformWeb.AgentUsageCopyTest do
 
       assert Copy.refusal(:price_not_configured, "Ada", :admin, %{}).text ==
                "Ada can't reply: its model isn't available on this install. Contact Acme Hosting."
-
     end
 
     test "a pause: the same sentence for everybody, and Resume for an admin" do

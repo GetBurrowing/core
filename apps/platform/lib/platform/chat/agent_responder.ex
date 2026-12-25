@@ -20,7 +20,16 @@ defmodule Platform.Chat.AgentResponder do
 
   alias Platform.Agents.Agent
   alias Platform.Chat
-  alias Platform.Chat.{ContextPlane, Message, Participant, PausedAgent, ReplyContext, ReplyFailure}
+
+  alias Platform.Chat.{
+    ContextPlane,
+    Message,
+    Participant,
+    PausedAgent,
+    ReplyContext,
+    ReplyFailure
+  }
+
   alias Platform.Chat.{RecentElsewhere, Space}
   alias Platform.Chat.PubSub, as: ChatPubSub
   alias Platform.ExternalAgents.Dispatcher, as: ExternalDispatcher

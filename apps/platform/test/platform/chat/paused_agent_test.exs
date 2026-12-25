@@ -98,8 +98,11 @@ defmodule Platform.Chat.PausedAgentTest do
   defp call(engine, text) do
     {path, body} =
       case engine.name do
-        :claude -> {"/v1/messages", %{messages: [%{role: "user", content: text}]}}
-        :codex -> {"/openai/v1/responses", %{input: [%{type: "message", role: "user", content: text}]}}
+        :claude ->
+          {"/v1/messages", %{messages: [%{role: "user", content: text}]}}
+
+        :codex ->
+          {"/openai/v1/responses", %{input: [%{type: "message", role: "user", content: text}]}}
       end
 
     build_conn()
@@ -114,7 +117,8 @@ defmodule Platform.Chat.PausedAgentTest do
 
   defp trip!(engine), do: {:ok, _} = AgentGuard.trip(engine.agent, "requests")
   defp pickup(engine), do: Repo.reload!(engine.agent).metadata["usage"]["pickup"]
-  defp lines(space), do: space |> notices() |> Enum.map(& &1.content)
+  # Oldest first.
+  defp lines(space), do: space |> notices() |> Enum.sort_by(& &1.id) |> Enum.map(& &1.content)
 
   defp line(engine, minutes), do: engine.agent.name <> @break <> "#{minutes} minutes."
 
@@ -231,7 +235,9 @@ defmodule Platform.Chat.PausedAgentTest do
         1..calls
         |> Enum.chunk_every(6)
         |> Enum.flat_map(fn some ->
-          some |> Enum.map(fn _ -> Task.async(fn -> call(engine, text) end) end) |> Task.await_many()
+          some
+          |> Enum.map(fn _ -> Task.async(fn -> call(engine, text) end) end)
+          |> Task.await_many()
         end)
         |> Enum.count(&(&1.resp_body =~ "usage" and not (&1.resp_body =~ "agent_paused")))
       end
@@ -282,12 +288,7 @@ defmodule Platform.Chat.PausedAgentTest do
       guard!()
       chat = chat!(engine)
 
-      for minutes <- [70, 140] do
-        trip!(engine)
-        move_clock!(minutes * 60)
-        :ok = AgentPause.finish(engine.agent.id)
-      end
-
+      two_pauses!(engine.agent)
       trip!(engine)
       message = write!(chat, "hello")
 

@@ -190,6 +190,9 @@ defmodule Platform.Hosting.AgentPause do
     now = now_ms()
     seconds = Enum.at(config()[:pause_s], step - 1)
 
+    if seconds,
+      do: remember({:pause_end, agent.id}, iso(now), monotonic_ms() + seconds * 1_000)
+
     # What an earlier pause left open and nobody has picked up yet.
     open = left_open(usage)
 
@@ -289,7 +292,10 @@ defmodule Platform.Hosting.AgentPause do
   defp ended(usage) do
     open = left_open(usage)
     usage = Map.drop(usage, ["paused_at", "paused_reason", "pause", "pickup"])
-    if open["open"] == [] and open["spaces"] == [], do: usage, else: Map.put(usage, "pickup", open)
+
+    if open["open"] == [] and open["spaces"] == [],
+      do: usage,
+      else: Map.put(usage, "pickup", open)
   end
 
   # The open things of the pause and of an earlier one that nobody picked up.
