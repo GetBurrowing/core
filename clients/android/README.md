@@ -525,6 +525,9 @@ the returned URL, so a cold start needs no passkey ceremony. ONLY a 401 removes
 the bearer and runs the sign-in. Any other failure (offline, a timeout, a 5xx,
 an error answer to the one-time URL) keeps it: `InstallOpener` asks again with
 growing pauses, for the page that was wanted, and shows "Can't reach ...".
+A notification or shortcut that arrives while the install is still being opened
+(always after Android ended the process: the restored activity opens the start
+page first) replaces that page in the opener and is not loaded on its own.
 
 **Sign-out.** The web "Log out" (`/auth/logout` in the main frame) runs
 `NativeSignOut`: `DELETE /api/app/devices/:app_install_id`, `DELETE

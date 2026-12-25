@@ -156,6 +156,58 @@ class InstallOpenerTest {
     }
 
     @Test
+    fun `a notification while the start page is being opened lands on its page`() {
+        // Android ended the process: the restored activity opens the start
+        // page, and only then gets the notification.
+        opener.open(install, null)
+        val startPage = answers[0]
+        opener.openPage(install, page)
+        startPage(LaunchStep.Load(handoff))
+        assertTrue("neither the bare page nor the start page", loaded.isEmpty())
+        answer(LaunchStep.Load(handoff))
+        assertEquals(listOf(null, page), asked)
+        assertEquals(listOf(handoff), loaded)
+    }
+
+    @Test
+    fun `a notification while the one-time URL is loading lands on its page`() {
+        opener.open(install, null)
+        answer(LaunchStep.Load(handoff))
+        opener.handoffRedeemed()
+        opener.openPage(install, page)
+        assertEquals(listOf(null, page), asked)
+        answer(LaunchStep.Load(handoff))
+        assertEquals(listOf(handoff, handoff), loaded)
+        opener.pageFinished()
+        pass(600, LaunchStep.CantReach)
+        assertEquals(2, asked.size)
+    }
+
+    @Test
+    fun `of two notifications the last one wins, also when unreachable`() {
+        val second = "https://burrow.example.com/chat/s2"
+        opener.open(install, null)
+        opener.openPage(install, page)
+        opener.openPage(install, second)
+        answers[1](LaunchStep.Load(handoff))
+        assertTrue(loaded.isEmpty())
+        answer(LaunchStep.CantReach)
+        pass(1, LaunchStep.Load(handoff))
+        assertEquals(listOf(null, page, second, second), asked)
+        assertEquals(listOf(handoff), loaded)
+    }
+
+    @Test
+    fun `a notification with the install open loads its page at once`() {
+        opener.open(install, null)
+        answer(LaunchStep.Load(handoff))
+        opener.pageFinished()
+        opener.openPage(install, page)
+        assertEquals(listOf(handoff, page), loaded)
+        assertEquals("no new one-time URL", 1, asked.size)
+    }
+
+    @Test
     fun `cancel ends the retries`() {
         opener.open(install, page)
         answer(LaunchStep.CantReach)
