@@ -1163,7 +1163,9 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
   # A conversation of `megabytes`, the message at its end.
   defp large(route, messages, megabytes) do
     {_, body} = body(route.name, Enum.map(messages, &channel_tag/1), [])
-    ~s({"filler":"#{String.duplicate("a", megabytes * @mb)}",) <> binary_part(body, 1, byte_size(body) - 1)
+
+    ~s({"filler":"#{String.duplicate("a", megabytes * @mb)}",) <>
+      binary_part(body, 1, byte_size(body) - 1)
   end
 
   defp codex_metadata(kind),

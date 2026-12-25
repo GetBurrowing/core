@@ -352,7 +352,10 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # rest may have `left` bytes and half a minute; `@whole` says that it had an end.
   defp drop_body(conn, read, left) do
     until = System.monotonic_time(:millisecond) + 30_000
-    {conn, {ids, _tail}, whole?} = drop_rest(conn, Enum.reduce(read, {[], ""}, &ids_in/2), left, until)
+
+    {conn, {ids, _tail}, whole?} =
+      drop_rest(conn, Enum.reduce(read, {[], ""}, &ids_in/2), left, until)
+
     conn |> note_ids(Enum.uniq(ids)) |> put_private(@whole, whole?)
   end
 
@@ -424,7 +427,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
     |> anthropic_error(400, "invalid_request_error", "Request body is unreadable.")
   end
 
-  defp relay_not_sent(conn, agent, kind, {:error, :invalid_json}) do
+  defp relay_not_sent(_conn, agent, kind, {:error, :invalid_json, conn}) do
     conn
     |> own_failure(agent, kind, :decide)
     |> anthropic_error(400, "invalid_request_error", "Request body must be a JSON object.")
@@ -495,8 +498,12 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # burrow-cli would add "try again in a few minutes". Only a turn: of a request to
   # shorten Codex would take the empty answer for the summary of everything. The
   # newest messages come last, so a body without its end does not say whose it was.
-  defp responses_not_sent(_conn, _agent, {:error, :too_large, %{private: %{@whole => false}} = conn}),
-    do: too_large(conn, :openai)
+  defp responses_not_sent(
+         _conn,
+         _agent,
+         {:error, :too_large, %{private: %{@whole => false}} = conn}
+       ),
+       do: too_large(conn, :openai)
 
   defp responses_not_sent(_conn, agent, {:error, :too_large, conn}) do
     ids = conn.private[@carried]
@@ -738,7 +745,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
         {:ok, Jason.encode!(Map.put(body, "model", model)), main?(body)}
 
       _ ->
-        {:error, :invalid_json}
+        {:error, :invalid_json, conn}
     end
   end
 
