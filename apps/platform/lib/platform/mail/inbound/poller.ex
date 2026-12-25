@@ -19,6 +19,7 @@ defmodule Platform.Mail.Inbound.Poller do
   """
   use GenServer, restart: :transient
 
+  alias Platform.BackgroundSweep
   alias Platform.Mail.Account
   alias Platform.Mail.Inbound
   alias Platform.Repo
@@ -37,19 +38,14 @@ defmodule Platform.Mail.Inbound.Poller do
   end
 
   @impl true
-  def handle_info(:poll, %{account_id: account_id} = state) do
-    case Repo.get(Account, account_id) do
-      %Account{} = account ->
-        if Inbound.eligible?(account) do
-          run_poll(account)
-          schedule(config(:poll_ms, 60_000))
-          {:noreply, state}
-        else
-          {:stop, :normal, state}
-        end
-
-      nil ->
+  def handle_info(:poll, state) do
+    case poll(state) do
+      {:stop, _reason} ->
         {:stop, :normal, state}
+
+      _polled_or_database_away ->
+        schedule(config(:poll_ms, 60_000))
+        {:noreply, state}
     end
   end
 
@@ -60,21 +56,30 @@ defmodule Platform.Mail.Inbound.Poller do
   # process, so it is serialised with the timer's polls instead of racing
   # them, and it leaves the timer's schedule alone.
   @impl true
-  def handle_call(:poll_now, _from, %{account_id: account_id} = state) do
-    case Repo.get(Account, account_id) do
-      %Account{} = account ->
-        if Inbound.eligible?(account) do
-          {:reply, run_poll(account), state}
-        else
-          {:stop, :normal, {:error, :not_eligible}, state}
-        end
-
-      nil ->
-        {:stop, :normal, {:error, :not_found}, state}
+  def handle_call(:poll_now, _from, state) do
+    case poll(state) do
+      {:stop, reason} -> {:stop, :normal, {:error, reason}, state}
+      {:polled, result} -> {:reply, result, state}
+      :database_away -> {:reply, {:error, :database_away}, state}
     end
   end
 
-  defp run_poll(account), do: Inbound.poll_safely(account)
+  # An account that couldn't be read is not an account that is gone: only the
+  # latter stops the poller.
+  defp poll(%{account_id: account_id}) do
+    case BackgroundSweep.turn(__MODULE__, fn -> Repo.get(Account, account_id) end) do
+      {:ok, %Account{} = account} ->
+        if Inbound.eligible?(account),
+          do: {:polled, Inbound.poll_safely(account)},
+          else: {:stop, :not_eligible}
+
+      {:ok, nil} ->
+        {:stop, :not_found}
+
+      :database_away ->
+        :database_away
+    end
+  end
 
   defp schedule(ms), do: Process.send_after(self(), :poll, ms)
 

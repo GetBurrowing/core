@@ -59,6 +59,7 @@ defmodule Platform.Chat.RecentElsewhere.Index do
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Chat.{AgentResponder, Message, Participant, Space}
   alias Platform.Chat.RecentElsewhere.Config
   alias Platform.Repo
@@ -205,6 +206,8 @@ defmodule Platform.Chat.RecentElsewhere.Index do
   def handle_info({:recent_elsewhere_posted, %{message_id: message_id}}, state) do
     {:noreply, safely(state, "index #{message_id}", fn -> index_message(message_id, state) end)}
   end
+
+  def handle_info(:rebuild, state), do: {:noreply, safely_rebuild(state)}
 
   def handle_info(:sweep, state) do
     state = safely(state, "sweep", fn -> sweep(state) end)
@@ -421,7 +424,20 @@ defmodule Platform.Chat.RecentElsewhere.Index do
 
   # ── Rebuild ─────────────────────────────────────────────────────────
 
-  defp safely_rebuild(state), do: safely(state, "rebuild", fn -> rebuild(state) end)
+  # Without the database the index stays as it is, empty at the start, and is
+  # built later.
+  defp safely_rebuild(state) do
+    safely(state, "rebuild", fn ->
+      case BackgroundSweep.turn(__MODULE__, "index not built yet", fn -> rebuild(state) end) do
+        {:ok, state} ->
+          state
+
+        :database_away ->
+          Process.send_after(self(), :rebuild, BackgroundSweep.again_ms())
+          state
+      end
+    end)
+  end
 
   defp rebuild(state) do
     rows = Repo.all(rebuild_query(cutoff(), state.max_rings))

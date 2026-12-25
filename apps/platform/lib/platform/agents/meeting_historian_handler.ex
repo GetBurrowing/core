@@ -98,6 +98,7 @@ defmodule Platform.Agents.MeetingHistorianHandler do
   require Logger
 
   alias Platform.Agents.HistorianDispatcher
+  alias Platform.BackgroundSweep
   alias Platform.Meetings
   alias Platform.Meetings.Meeting
   alias Platform.Tasks
@@ -160,10 +161,10 @@ defmodule Platform.Agents.MeetingHistorianHandler do
     # broadcast on it arrives twice.
     #
     # What makes the ordering safe is the MapSet guard, not PubSub: the dynamic
-    # `{:project_meetings_topic_added, _}` clause below opens with
-    # `MapSet.member?(state.subscribed, project_id)` and returns state unchanged
-    # on a hit, so a project caught by both the boot enumeration and the
-    # meta-topic is subscribed once. Do not delete that check believing
+    # `{:project_meetings_topic_added, _}` clause and the enumeration both go
+    # through `subscribe_project/2`, which returns state unchanged on a hit, so a
+    # project caught by both the boot enumeration and the meta-topic is
+    # subscribed once. Do not delete that check believing
     # `Phoenix.PubSub` covers it — it does not.
     #
     # Do NOT "fix" this by pairing an unsubscribe with the subscribe. One
@@ -171,19 +172,37 @@ defmodule Platform.Agents.MeetingHistorianHandler do
     # dropping ALL of its entries for that topic. Guard the subscribe instead.
     :ok = Meetings.subscribe_to_project_meetings_meta()
 
-    subscribed =
-      Tasks.list_projects_unscoped()
-      |> Enum.reduce(MapSet.new(), fn project, acc ->
-        :ok = Meetings.subscribe_to_project_meetings(project.id)
-        MapSet.put(acc, project.id)
-      end)
+    {:ok, subscribe_projects(%{subscribed: MapSet.new(), last_dispatched_at: %{}})}
+  end
 
-    Logger.info(
-      "[MeetingHistorianHandler] started — subscribed to " <>
-        "#{MapSet.size(subscribed)} project meeting topic(s) + meta-topic"
-    )
+  # With the database away the process starts all the same and asks for the list
+  # again; `subscribe_project/2` skips the projects the meta-topic brought in the
+  # meantime.
+  defp subscribe_projects(state) do
+    case BackgroundSweep.turn(__MODULE__, "no projects yet", &Tasks.list_projects_unscoped/0) do
+      {:ok, projects} ->
+        state = Enum.reduce(projects, state, &subscribe_project(&2, &1.id))
 
-    {:ok, %{subscribed: subscribed, last_dispatched_at: %{}}}
+        Logger.info(
+          "[MeetingHistorianHandler] started — subscribed to " <>
+            "#{MapSet.size(state.subscribed)} project meeting topic(s) + meta-topic"
+        )
+
+        state
+
+      :database_away ->
+        Process.send_after(self(), :subscribe_projects, BackgroundSweep.again_ms())
+        state
+    end
+  end
+
+  defp subscribe_project(state, project_id) do
+    if MapSet.member?(state.subscribed, project_id) do
+      state
+    else
+      :ok = Meetings.subscribe_to_project_meetings(project_id)
+      %{state | subscribed: MapSet.put(state.subscribed, project_id)}
+    end
   end
 
   @impl GenServer
@@ -193,6 +212,40 @@ defmodule Platform.Agents.MeetingHistorianHandler do
 
   @impl GenServer
   def handle_info({:meeting_ended, %Meeting{} = meeting}, state) do
+    lost = "meeting_ended #{meeting.id} not handled"
+
+    # An event that wasn't handled is not in `last_dispatched_at`, so its
+    # repetition isn't taken for a duplicate.
+    case BackgroundSweep.turn(__MODULE__, lost, fn -> meeting_ended(meeting, state) end) do
+      {:ok, reply} -> reply
+      :database_away -> {:noreply, state}
+    end
+  end
+
+  def handle_info(:subscribe_projects, state), do: {:noreply, subscribe_projects(state)}
+
+  # Cover projects created after boot: the `Meetings.create_meeting/1`
+  # broadcast on the meta-topic prompts a dynamic subscribe so the next
+  # `{:meeting_ended, _}` for that project routes here.
+  def handle_info({:project_meetings_topic_added, project_id}, state) do
+    subscribed = subscribe_project(state, project_id)
+
+    if subscribed != state,
+      do: Logger.info("[MeetingHistorianHandler] dynamically subscribed to project=#{project_id}")
+
+    {:noreply, subscribed}
+  end
+
+  # We share the project lifecycle topic with other consumers — ignore
+  # everything we don't care about (e.g. :meeting_created, :meeting_started).
+  def handle_info(other, state) do
+    Logger.debug("[MeetingHistorianHandler] ignoring #{inspect(other)}")
+    {:noreply, state}
+  end
+
+  # ── Dispatch + debounce internals ─────────────────────────────────────────
+
+  defp meeting_ended(meeting, state) do
     now = DateTime.utc_now()
     debounce = debounce_ms()
 
@@ -210,30 +263,6 @@ defmodule Platform.Agents.MeetingHistorianHandler do
         fire_dispatch(meeting, now, debounce, state)
     end
   end
-
-  # Cover projects created after boot: the `Meetings.create_meeting/1`
-  # broadcast on the meta-topic prompts a dynamic subscribe so the next
-  # `{:meeting_ended, _}` for that project routes here.
-  def handle_info({:project_meetings_topic_added, project_id}, state) do
-    if MapSet.member?(state.subscribed, project_id) do
-      {:noreply, state}
-    else
-      :ok = Meetings.subscribe_to_project_meetings(project_id)
-
-      Logger.info("[MeetingHistorianHandler] dynamically subscribed to project=#{project_id}")
-
-      {:noreply, %{state | subscribed: MapSet.put(state.subscribed, project_id)}}
-    end
-  end
-
-  # We share the project lifecycle topic with other consumers — ignore
-  # everything we don't care about (e.g. :meeting_created, :meeting_started).
-  def handle_info(other, state) do
-    Logger.debug("[MeetingHistorianHandler] ignoring #{inspect(other)}")
-    {:noreply, state}
-  end
-
-  # ── Dispatch + debounce internals ─────────────────────────────────────────
 
   defp fire_dispatch(%Meeting{} = meeting, %DateTime{} = now, debounce, state) do
     # Read at fire time, not compile time. Only the exact atom `:dispatch`

@@ -100,6 +100,8 @@ defmodule Platform.Role.WebBootTest do
     assert Platform.Orchestration.TaskRouterSupervisor in stopped
     assert Platform.Orchestration.LeaseManager in stopped
     assert Process.whereis(TaskRouterSupervisor) == nil
+    # Ending a worker's keeper ended the worker.
+    for id <- stopped, do: assert(Platform.BackgroundWorkers.whereis(id) == nil)
 
     assert {:noproc, _} =
              catch_exit(

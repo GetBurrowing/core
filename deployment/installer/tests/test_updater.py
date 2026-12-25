@@ -152,7 +152,8 @@ if argv[:2] == ["inspect", "--format"] and "Health" in argv[2]:
 if argv[:2] == ["exec", "core-platform"]:
     if not cur or not cur.get("health_ok", True):
         out("", 1)
-    out(json.dumps({"status": "ok", "commit": cur.get("health_commit", cur.get("revision"))}))
+    out(json.dumps({"status": "ok", "commit": cur.get("health_commit", cur.get("revision"))}
+                   | cur.get("health_extra", {})))
 if argv[:3] == ["exec", "core-postgres", "psql"]:
     answers = world.setdefault("psql", [])
     answer = answers.pop(0) if len(answers) > 1 else (answers[0] if answers else [0, "0"])
@@ -986,6 +987,19 @@ class SwitchTest(UpdaterCase):
         self.save_world()
         self.pinned_first_run()
         self.assertEqual(self.run_updater(now=1_000_100)["last_result"], "ok")
+
+    def test_resting_workers_never_make_the_updater_react(self):
+        # Task 01a2aa81: one worker that can't run is for the release check and the
+        # promotion; a whole running version is not rolled back for it.
+        for value in (3, "unavailable"):
+            with self.subTest(value=value):
+                self.setUp()
+                self.world["images"]["id-new"]["health_extra"] = {"workers_resting": value}
+                self.save_world()
+                self.pinned_first_run()
+                self.assertEqual(self.run_updater(now=1_000_100)["last_result"], "ok")
+                self.assertEqual(self.load_world()["running"], "id-new")
+                self.assertEqual(self.bad(), [])
 
     def test_unhealthy_rolls_back_and_marks_the_digest_bad(self):
         self.world["images"]["id-new"]["health"] = "unhealthy"

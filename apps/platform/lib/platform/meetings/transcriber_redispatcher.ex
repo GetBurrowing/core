@@ -55,6 +55,7 @@ defmodule Platform.Meetings.TranscriberRedispatcher do
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Meetings
   alias Platform.Meetings.Room
   alias Platform.Meetings.ServiceState
@@ -144,8 +145,19 @@ defmodule Platform.Meetings.TranscriberRedispatcher do
   @impl GenServer
   def handle_info({:attempt, room_id, ref}, loops) do
     case Map.fetch(loops, room_id) do
-      {:ok, ^ref} -> {:noreply, attempt(loops, room_id, ref)}
-      _ -> {:noreply, loops}
+      {:ok, ^ref} ->
+        case BackgroundSweep.turn(__MODULE__, fn -> attempt(loops, room_id, ref) end) do
+          {:ok, loops} ->
+            {:noreply, loops}
+
+          # The loop goes on: the room may still need its transcriber.
+          :database_away ->
+            schedule(room_id, ref, current_attempts(room_id))
+            {:noreply, loops}
+        end
+
+      _ ->
+        {:noreply, loops}
     end
   end
 
@@ -183,6 +195,7 @@ defmodule Platform.Meetings.TranscriberRedispatcher do
     end
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
       Logger.warning("[TranscriberRedispatcher] attempt failed: #{Exception.message(error)}")
       schedule(room_id, ref, current_attempts(room_id))
       loops

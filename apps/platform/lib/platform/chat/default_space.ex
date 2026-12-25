@@ -24,13 +24,15 @@ defmodule Platform.Chat.DefaultSpace do
   per-agent Getting started space is not made here.
 
   `run_at_boot/0` is the supervised entry point (see `Platform.Application`):
-  it never raises, so it can never crash-loop the tree.
+  the only thing it raises is that the database is away, and the boot task waits for
+  it (`Platform.BackgroundSweep.until_done/2`).
   """
 
   import Ecto.Query
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Chat
   alias Platform.Chat.Space
   alias Platform.Repo
@@ -77,7 +79,7 @@ defmodule Platform.Chat.DefaultSpace do
     end
   end
 
-  @doc "`ensure/0` for the boot task: logs and returns `:ok`, never raises."
+  @doc "`ensure/0` for the boot task: logs and returns `:ok`. Raises only that the database is away."
   @spec run_at_boot() :: :ok
   def run_at_boot do
     case ensure() do
@@ -89,6 +91,7 @@ defmodule Platform.Chat.DefaultSpace do
     :ok
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
       Logger.warning("[DefaultSpace] not seeded: #{Exception.message(error)}")
       :ok
   end

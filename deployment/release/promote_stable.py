@@ -7,6 +7,9 @@ on a vendor host. Each run:
   1. STABLE_HOLD=true -> exit 0, nothing probed or moved.
   2. STABLE_PROD_HEALTH_URL or STABLE_CANARY_HEALTH_URL unset -> exit 1
      ("not configured"). An unconfigured job is red; it never promotes.
+     Both are repository secrets. The run's log is public: it names the
+     installs `prod` and `canary`, never an address, and says of an answer
+     only whether it was healthy, its commit and its number of workers.
   3. Probes both /health URLs and records what it saw as custom refs on
      origin (refs, not tags, so nothing installs or lists them as releases):
        refs/soak/<S>/<hour>       both installs answered status ok and both
@@ -18,6 +21,16 @@ on a vendor host. Each run:
                                   so a probe that gets no answer at all can
                                   still name the commit it failed on.
      Each ref points at the commit S itself.
+     An install that says `workers_resting` other than 0 in its /health has
+     background workers that can't run, although it answers ok: the run STOPS
+     there with exit 1 and names the install. No soak hour is written, and no
+     soak-fail either, so a passing fault costs that hour and not the commit.
+     "unavailable", or anything that isn't a number, counts like a number above
+     0. A /health without the field is an older core: the run goes on.
+     force doesn't skip this. A worker needs a moment to fail, so 0 is believed
+     only from a second reading, two minutes after the first, of the same commit.
+     The number is the answering node's own. A web node runs only a few of
+     the workers: both URLs must reach the install's FULL node.
   4. Prunes soak and soak-fail refs older than 14 days.
   5. Promotes S iff ALL of:
        * count(refs/soak/<S>/*) >= STABLE_SOAK_HOURS (default 24): real
@@ -33,7 +46,8 @@ on a vendor host. Each run:
      migrations added since the previous stable.
 
   Dispatch with force=true and sha=<S> skips the soak COUNT only; HOLD,
-  configuration, soak-fail and the current-stable no-op still apply.
+  configuration, resting workers, soak-fail and the current-stable no-op still
+  apply.
 
 Because main moves often, stable advances only after a stretch in which one
 commit stays on both installs for STABLE_SOAK_HOURS. That is deliberate:
@@ -41,7 +55,8 @@ reliability over speed.
 
 External commands come from the environment so tests point them at fakes:
 PROMOTE_GIT (default `git`), PROMOTE_CURL (default `curl`),
-PROMOTE_IMAGETOOLS (default `docker buildx imagetools`). PROMOTE_NOW
+PROMOTE_IMAGETOOLS (default `docker buildx imagetools`), PROMOTE_SLEEP
+(default `sleep`). PROMOTE_NOW
 (ISO-8601 UTC) fixes the clock and PROMOTE_REPO the image repository.
 """
 
@@ -61,6 +76,7 @@ HOUR_FMT = "%Y%m%dT%HZ"
 STAMP_FMT = "%Y%m%dT%H%MZ"
 PRUNE_DAYS = 14
 INSTALLS = ("prod", "canary")
+SETTLE_S = 120
 
 SOAK_RE = re.compile(r"^refs/soak/([0-9a-f]{40})/(\d{8}T\d{2}Z)$")
 FAIL_RE = re.compile(r"^refs/soak-fail/([0-9a-f]{40})/(\d{8}T\d{2}Z)$")
@@ -109,6 +125,7 @@ def parse_hour(text):
 
 def probe(url):
     """(healthy, reported_commit_or_None, body_or_None) for one /health URL."""
+    # curl's error line names the address, so it is dropped.
     rc, out, _ = run([*cmd("PROMOTE_CURL", "curl"), "-fsS", "--max-time", "20", url])
     if rc != 0:
         return False, None, None
@@ -121,6 +138,36 @@ def probe(url):
     commit = body.get("commit")
     commit = commit if isinstance(commit, str) and SHA_RE.match(commit) else None
     return body.get("status") == "ok", commit, body
+
+
+def workers_fault(body):
+    """What /health says against its background workers, or None."""
+    value = body["workers_resting"]
+    if type(value) is int:
+        return f"workers_resting={value}" if value != 0 else None
+    # The log is public: nothing else out of the answer is repeated there.
+    return "workers_resting=unavailable" if value == "unavailable" else "workers_resting isn't a number"
+
+
+def workers_faults(targets, results):
+    """{install: reason} for each healthy install whose workers can't run, or can't be read."""
+    # An older core doesn't say it, and is not asked.
+    says = {i: r for i, r in results.items() if r[0] and "workers_resting" in r[2]}
+    faults = {i: f for i, (_, _, body) in says.items() if (f := workers_fault(body))}
+    if faults or not says:
+        return faults
+    rc, _, _ = run([*cmd("PROMOTE_SLEEP", "sleep"), str(SETTLE_S)])
+    if rc != 0:
+        return dict.fromkeys(says, "couldn't wait before the second reading")
+    for install, url in targets:
+        if install not in says:
+            continue
+        healthy, commit, body = probe(url)
+        if not healthy or commit != says[install][1] or "workers_resting" not in body:
+            faults[install] = "restarted or gone while its workers were being watched"
+        elif fault := workers_fault(body):
+            faults[install] = fault
+    return faults
 
 
 def canary_rollback_from(body):
@@ -138,6 +185,7 @@ class Refs:
         self.soak_kind = "soak" if mode == "both" else "soak-canary"
         self.fail_kind = "soak-fail" if mode == "both" else "soak-fail-canary"
         self.candidate = None
+        self.workers = {}  # install -> why its background workers stop this run
         self.cuts = set()
         soak_re = re.compile(r"^refs/" + self.soak_kind + r"/([0-9a-f]{40})/(\d{8}T\d{2}Z)$")
         fail_re = re.compile(r"^refs/" + self.fail_kind + r"/([0-9a-f]{40})/(\d{8}T\d{2}Z)$")
@@ -186,6 +234,7 @@ def observe(refs, prod_url, canary_url, hour):
         healthy, commit, body = probe(url)
         results[install] = (healthy, commit, body)
         log(f"{install}: healthy={healthy} commit={commit or '-'}")
+    refs.workers = workers_faults(targets, results)
 
     def add(ref, sha):
         if not known_commit(sha):
@@ -209,6 +258,9 @@ def observe(refs, prod_url, canary_url, hour):
     if rolled_from and add(f"refs/{refs.fail_kind}/{rolled_from}/{hour}", rolled_from):
         log(f"canary rolled back from {rolled_from}")
         refs.fail.setdefault(rolled_from, set()).add(hour)
+
+    if refs.workers:
+        return specs
 
     if refs.mode == "canary":
         c_ok, c_sha, _ = results["canary"]
@@ -336,7 +388,7 @@ def main():
     if (mode == "both" and not prod_url) or not canary_url:
         log(
             "error: not configured: set the STABLE_PROD_HEALTH_URL and "
-            "STABLE_CANARY_HEALTH_URL repository variables; nothing promotes until both are set"
+            "STABLE_CANARY_HEALTH_URL repository secrets; nothing promotes until both are set"
         )
         return 1
     try:
@@ -363,6 +415,10 @@ def main():
         if rc != 0:
             log(f"error: soak refs not pushed: {err.strip()}")
             return 1
+    if refs.workers:
+        for install, why in refs.workers.items():
+            log(f"error: {install}: background workers can't run ({why}); nothing promotes")
+        return 1
 
     current = stable_revision(repo)
     log(f"current stable: {current or 'none'}")

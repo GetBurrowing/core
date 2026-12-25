@@ -7,22 +7,19 @@ defmodule Platform.Rollup.Sweeper do
   `:parent`, so a never-linked install never runs it.
   """
 
-  use GenServer
+  # A normal end is "not this install's role" (`Supervision.confirm/4`): not started
+  # again, and not counted as a restart.
+  use GenServer, restart: :transient
 
   require Logger
 
-  alias Platform.Rollup.{Intake, Link}
+  alias Platform.BackgroundSweep
+  alias Platform.Rollup.{Intake, Supervision}
 
   @default_sweep_ms 60 * 60 * 1000
 
   @doc "Starts the sweeper, or `:ignore` unless this install is rollup headquarters."
-  def start_link(opts \\ []) do
-    if safe_role() == :parent do
-      GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
-    else
-      :ignore
-    end
-  end
+  def start_link(opts \\ []), do: Supervision.start_link(__MODULE__, :parent, opts)
 
   @impl GenServer
   def init(opts) do
@@ -31,10 +28,13 @@ defmodule Platform.Rollup.Sweeper do
         Application.get_env(:platform, :rollup_sweep_ms, @default_sweep_ms)
 
     Process.send_after(self(), :sweep, Keyword.get(opts, :first_sweep_ms, 60_000))
-    {:ok, %{interval: interval}}
+    {:ok, %{interval: interval, role: Keyword.get(opts, :role, :parent)}}
   end
 
   @impl GenServer
+  def handle_info(:sweep, %{role: :unread} = state),
+    do: Supervision.confirm(__MODULE__, :parent, :sweep, state)
+
   def handle_info(:sweep, state) do
     _ = sweep()
     Process.send_after(self(), :sweep, state.interval)
@@ -44,16 +44,9 @@ defmodule Platform.Rollup.Sweeper do
   def handle_info(_message, state), do: {:noreply, state}
 
   defp sweep do
-    Intake.purge()
+    BackgroundSweep.turn(__MODULE__, &Intake.purge/0)
   rescue
     error ->
       Logger.warning("[rollup] sweep_failed #{inspect(error.__struct__)}")
-      0
-  end
-
-  defp safe_role do
-    Link.role()
-  rescue
-    _ -> :none
   end
 end

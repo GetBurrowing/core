@@ -75,6 +75,7 @@ defmodule Platform.Security.Sweeper do
   require Logger
 
   alias Platform.Agents.Agent
+  alias Platform.BackgroundSweep
   alias Platform.Responsibilities
   alias Platform.Responsibilities.Cron
   alias Platform.Roles
@@ -125,7 +126,8 @@ defmodule Platform.Security.Sweeper do
   `{:error, :sweeper_not_started}` so IEx callers get a legible
   message instead of a `:noproc` exit.
   """
-  @spec sweep_now(GenServer.server()) :: {:ok, [map()]} | {:error, :sweeper_not_started}
+  @spec sweep_now(GenServer.server()) ::
+          {:ok, [map()]} | {:error, :sweeper_not_started | :database_away}
   def sweep_now(server \\ __MODULE__) do
     case GenServer.whereis(server) do
       nil -> {:error, :sweeper_not_started}
@@ -179,7 +181,11 @@ defmodule Platform.Security.Sweeper do
     state = %{
       check_interval_ms: check_interval_ms,
       scanner_modules: scanner_modules,
-      respect_cadence: respect_cadence
+      respect_cadence: respect_cadence,
+      # When the last completed turn began; the cadence gate looks back to it, so
+      # a turn missed in an outage is made up for. Lost at a restart, and a scan
+      # that was due while the process was down is then skipped once.
+      last_turn_at: DateTime.utc_now()
     }
 
     Logger.info(
@@ -187,7 +193,7 @@ defmodule Platform.Security.Sweeper do
         "respect_cadence=#{respect_cadence}"
     )
 
-    schedule_tick(check_interval_ms)
+    schedule_tick(BackgroundSweep.first_delay(check_interval_ms))
     {:ok, state}
   end
 
@@ -195,13 +201,24 @@ defmodule Platform.Security.Sweeper do
   def handle_call(:sweep_now, _from, state) do
     # Force-fire ignores the cadence gate — tests + IEx handlers
     # exercising `sweep_now/0` expect every key to be walked.
-    results = sweep(%{state | respect_cadence: false})
-    {:reply, {:ok, results}, state}
+    state_now = %{state | respect_cadence: false}
+
+    case BackgroundSweep.turn(__MODULE__, fn -> sweep(state_now, DateTime.utc_now()) end) do
+      {:ok, results} -> {:reply, {:ok, results}, state}
+      :database_away -> {:reply, {:error, :database_away}, state}
+    end
   end
 
   @impl GenServer
   def handle_info(:tick, state) do
-    _results = sweep(state)
+    now = DateTime.utc_now()
+
+    state =
+      case BackgroundSweep.turn(__MODULE__, fn -> sweep(state, now) end) do
+        {:ok, _results} -> %{state | last_turn_at: now}
+        :database_away -> state
+      end
+
     schedule_tick(state.check_interval_ms)
     {:noreply, state}
   end
@@ -238,16 +255,29 @@ defmodule Platform.Security.Sweeper do
 
   # Walk the four security.* keys in ADR-0043 roster order and
   # return one result map per key so callers can assert against the
-  # walk shape (tests + IEx handlers).
-  defp sweep(state) do
-    Enum.map(Security.list_responsibility_keys(), fn key -> sweep_key(key, state) end)
+  # walk shape (tests + IEx handlers). Every key is read before the first
+  # scanner runs, so that a turn the database cuts short has scanned nothing.
+  defp sweep(state, now) do
+    Security.list_responsibility_keys()
+    |> Enum.map(fn key -> {key, read_key(key, state, now)} end)
+    |> Enum.map(fn {key, read} -> sweep_key(key, read, state.scanner_modules) end)
   end
 
-  defp sweep_key(key, state) do
-    scanner_modules = state.scanner_modules
-
+  defp read_key(key, state, now) do
     case Responsibilities.get_by_key(key) do
       nil ->
+        :no_row
+
+      responsibility ->
+        if state.respect_cadence and not cadence_due?(responsibility, state.last_turn_at, now),
+          do: :not_due,
+          else: {:due, responsibility, safe_assignee_for(key)}
+    end
+  end
+
+  defp sweep_key(key, read, scanner_modules) do
+    case read do
+      :no_row ->
         Logger.warning(
           "[SecuritySweeper] responsibility row missing for key=#{key} — skipping " <>
             "(has the stage-1 seed migration run?)"
@@ -255,22 +285,19 @@ defmodule Platform.Security.Sweeper do
 
         %{key: key, assigned?: false, findings_filed: 0, fired?: false, reason: :no_row}
 
-      responsibility ->
-        cond do
-          state.respect_cadence and not cadence_due?(responsibility) ->
-            %{key: key, assigned?: nil, findings_filed: 0, fired?: false, reason: :not_due}
+      :not_due ->
+        %{key: key, assigned?: nil, findings_filed: 0, fired?: false, reason: :not_due}
 
-          true ->
-            drive_key(key, responsibility, scanner_modules)
-        end
+      {:due, responsibility, assignee} ->
+        drive_key(key, responsibility, assignee, scanner_modules)
     end
   end
 
   # Progressive-enhancement gate — the load-bearing contract for
   # stage 2. When `assignee_for/1` returns nil, we emit unfilled
   # telemetry + log + return WITHOUT invoking the scanner module.
-  defp drive_key(key, responsibility, scanner_modules) do
-    case safe_assignee_for(key) do
+  defp drive_key(key, responsibility, assignee, scanner_modules) do
+    case assignee do
       %Agent{} = agent ->
         fire_scanner(key, responsibility, agent, scanner_modules)
 
@@ -383,21 +410,14 @@ defmodule Platform.Security.Sweeper do
   # falls through to "always fire" so a misseeded row is legible in
   # telemetry rather than silently blocked. Bad cadence parses log
   # warn + fire (same conservative bias).
-  defp cadence_due?(responsibility) do
+  defp cadence_due?(responsibility, last_turn_at, now) do
     case get_meta(responsibility, "cadence") do
       cadence when is_binary(cadence) and cadence != "" ->
         case Cron.parse(cadence) do
           {:ok, spec} ->
-            # A responsibility whose cron is "next fire after
-            # (now - 1 hour) is in the past" is due — cheap heuristic
-            # that avoids threading the last-fire timestamp through
-            # state for stage 2. Stage 3+ swaps this for a proper
-            # "next_fire_after(last_fired_at, spec)" check once we
-            # have somewhere to persist last_fired_at.
-            reference_point = DateTime.utc_now() |> DateTime.add(-3600, :second)
-
-            case Cron.next_fire_after(reference_point, spec) do
-              {:ok, next} -> DateTime.compare(next, DateTime.utc_now()) != :gt
+            # Due when the cron named a time since the last completed turn.
+            case Cron.next_fire_after(last_turn_at, spec) do
+              {:ok, next} -> DateTime.compare(next, now) != :gt
               _ -> true
             end
 
@@ -422,6 +442,8 @@ defmodule Platform.Security.Sweeper do
     Roles.assignee_for(key)
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+
       Logger.error(
         "[SecuritySweeper] assignee_for/1 raised for key=#{key}: " <>
           Exception.message(error)
