@@ -1,5 +1,5 @@
 import {describe, it, expect, beforeEach} from "vitest"
-import {installReconnectNow, MIN_GAP_MS, FRESH_OPEN_MS, TEARDOWN_MAX_MS, VISIBILITY_NET_MS} from "../../js/lib/reconnect_now.js"
+import {installReconnectNow, MIN_GAP_MS, FRESH_OPEN_MS, VISIBILITY_NET_MS} from "../../js/lib/reconnect_now.js"
 
 /**
  * Reconnect at once on foreground and network return (task 01a296f2 stage 2,
@@ -80,9 +80,9 @@ function fakeSocket(clock) {
     teardown(callback) {
       s.teardowns.push(callback)
     },
-    finishTeardown() {
+    finishTeardown(old) {
       const callback = s.teardowns.shift()
-      s.conn = null
+      if (s.conn === old) s.conn = null
       if (callback) callback()
     },
   }
@@ -345,37 +345,56 @@ describe("reconnect_now", () => {
       expect(socket.connects).toBe(0)
     })
 
-    it("while Phoenix's teardown is under way the look waits, and looks again when it is over", () => {
-      socket.conn.readyState = "closing"
-      doc.fireOnly("visibilitychange")
-      socket.teardown(() => socket.connect()) // Phoenix: teardown(() => this.connect())
-      look()
-      expect(socket.connects).toBe(0)
+    describe("a Phoenix teardown still under way at the wake", () => {
+      let old
+      beforeEach(() => {
+        old = socket.conn
+        old.readyState = "closing"
+      })
 
-      clock.t += 450
-      socket.finishTeardown() // the old conn closed; Phoenix connects
-      expect(socket.connects).toBe(1)
-      expect(socket.resets).toBe(0) // and this module added nothing
-    })
+      it("is not waited for: the look connects at once", () => {
+        socket.teardown(() => socket.connect()) // Phoenix: teardown(() => this.connect())
+        doc.fire("visibilitychange")
+        expect(socket.connects).toBe(1)
+        socket.finishTeardown(old) // Phoenix's connect() finds the new conn and returns
+        expect(socket.connects).toBe(1)
+      })
 
-    it("a teardown that ends without a connection is followed by this module's own", () => {
-      socket.conn.readyState = "closing"
-      win.fireOnly("online")
-      socket.teardown(() => {}) // e.g. Phoenix's heartbeat timeout: it only schedules a backoff retry
-      look()
-      expect(socket.connects).toBe(0)
-      clock.t += 150
-      socket.finishTeardown()
-      expect(socket.connects).toBe(1)
-      expect(socket.resets).toBe(1)
-    })
+      it("a retry scheduled when it ends is cancelled while the newer websocket is opening or open", () => {
+        socket.teardown(() => {}) // Phoenix's heartbeat timeout: () => this.reconnectTimer.scheduleTimeout()
+        win.fire("online")
+        expect(socket.resets).toBe(1) // the attempt's own reset
+        socket.finishTeardown(old)
+        expect(socket.resets).toBe(2)
 
-    it("a teardown older than TEARDOWN_MAX_MS (stopped by a frozen page) is not waited for", () => {
-      socket.conn.readyState = "closing"
-      socket.teardown(() => socket.connect())
-      clock.t += TEARDOWN_MAX_MS
-      win.fire("online")
-      expect(socket.connects).toBe(1)
+        socket.teardown(() => {})
+        const open = socket.conn
+        open.readyState = "open"
+        socket.conn = fakeConn("connecting")
+        socket.finishTeardown(open)
+        expect(socket.resets).toBe(3)
+      })
+
+      it("the retry is kept when the newer connection has already failed", () => {
+        socket.teardown(() => {})
+        win.fire("online")
+        socket.conn.readyState = "closed"
+        socket.finishTeardown(old)
+        expect(socket.resets).toBe(1)
+      })
+
+      it("the retry is kept when no newer connection was made, and on LongPoll", () => {
+        socket.teardown(() => {})
+        socket.finishTeardown(old)
+        expect(socket.resets).toBe(0)
+
+        socket.transport = FakeLongPoll
+        socket.conn = old
+        socket.teardown(() => {})
+        socket.conn = fakeConn("connecting") // a LongPoll retry loop reads "connecting" too
+        socket.finishTeardown(old)
+        expect(socket.resets).toBe(0)
+      })
     })
 
     it("`online` on a page that loaded visible and got no visibilitychange yet acts at once (the note starts as visible)", () => {
@@ -401,6 +420,51 @@ describe("reconnect_now", () => {
       socket.conn.readyState = "closed"
       win.fireOnly("online") // the note says visible: at once
       expect(waits.at(-1)).toBe(0)
+    })
+
+    describe("installed while the page is hidden (a page loaded in the background): the note starts as hidden", () => {
+      let bgWin, bgDoc, bgSocket, bgQueued
+      const run = () => {
+        while (bgQueued.length) bgQueued.shift().fn()
+      }
+      beforeEach(() => {
+        bgWin = fakeTarget()
+        bgDoc = fakeTarget()
+        bgDoc.visibilityState = "hidden"
+        bgSocket = fakeSocket(clock)
+        bgQueued = []
+        installReconnectNow({
+          socket: () => bgSocket,
+          win: bgWin,
+          doc: bgDoc,
+          now: () => clock.t,
+          WebSocketClass: FakeWebSocket,
+          defer: (fn, ms) => bgQueued.push({fn, ms}),
+        })
+        bgDoc.visibilityState = "visible" // reported visible; no visibilitychange received yet
+      })
+
+      it("`resume` and `online` do nothing until the visibilitychange comes", () => {
+        bgDoc.fire("resume")
+        bgWin.fire("online")
+        expect(bgQueued.map((q) => q.ms)).toEqual([VISIBILITY_NET_MS]) // only the safety net
+        expect(bgSocket.connects).toBe(0)
+
+        bgDoc.fire("visibilitychange")
+        expect(bgQueued.map((q) => q.ms)).toEqual([VISIBILITY_NET_MS, 0])
+        bgQueued.pop().fn() // the look after the visibilitychange
+        expect(bgSocket.connects).toBe(1)
+        run() // the safety net, later: nothing left to do
+        expect(bgSocket.connects).toBe(1)
+      })
+
+      it("no visibilitychange comes: the safety net looks after VISIBILITY_NET_MS", () => {
+        bgWin.fire("online")
+        expect(bgSocket.connects).toBe(0)
+        clock.t += VISIBILITY_NET_MS
+        run()
+        expect(bgSocket.connects).toBe(1)
+      })
     })
 
     it("leaves the events alone for other listeners", () => {

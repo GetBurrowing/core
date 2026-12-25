@@ -43,12 +43,17 @@ describe("the Phoenix internals reconnect_now.js relies on", () => {
     for (const h of ["onopen", "onerror", "onmessage", "onclose"]) expect(typeof s.conn[h]).toBe("function")
   })
 
-  it("teardown ends by calling its callback, at once when there is no conn (reconnect_now counts teardowns by it)", () => {
+  it("teardown ends by calling its callback, at once when there is no conn (reconnect_now wraps that callback)", () => {
     const s = socket()
     let calls = 0
     s.teardown(() => (calls += 1))
     expect(calls).toBe(1)
     expect(String(Socket.prototype.teardown)).toContain("waitForSocketClosed")
+  })
+
+  it("the heartbeat timeout's teardown ends by scheduling a backoff retry, and the retry tears down and connects (why reconnect_now cancels it)", () => {
+    expect(String(Socket.prototype.heartbeatTimeout)).toMatch(/teardown\(\(\) => this\.reconnectTimer\.scheduleTimeout\(\)/)
+    expect(String(socket().reconnectTimer.callback)).toMatch(/teardown\(\(\) => this\.connect\(\)\)/)
   })
 
   it("connect does nothing while a conn exists (why the connect after a teardown cannot double an attempt made meanwhile)", () => {

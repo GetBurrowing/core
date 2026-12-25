@@ -63,10 +63,17 @@
 //     return from LongPoll to the websocket above: Phoenix's wake reconnect
 //     stays on LongPoll, so the look drops that poll and connects on the
 //     websocket, as before.
-//   * A teardown Phoenix has under way counts as a connection about to
-//     start. Phoenix closes the old conn and waits in steps of 150 ms (up to
-//     1.5 s) for it to report closed before it connects. The look does
-//     nothing during that wait and looks once more when the teardown is over.
+//   * A Phoenix teardown that is still under way at the wake (it closes the
+//     old conn and waits up to 1.5 s, in steps of 150 ms, for it to report
+//     closed) is not waited for: the look drops the old conn and connects at
+//     once. Measured with the real package: a teardown that ends with
+//     `connect()` then does nothing, because Phoenix's connect returns while
+//     a conn exists. The teardown of Phoenix's heartbeat timeout ends by
+//     scheduling a backoff retry instead, and that retry tore the new
+//     connection down (two connections, 12 of 12). So when a teardown ends
+//     and a newer websocket is opening or open, the retry it has just
+//     scheduled is cancelled. Not when the newer one has already failed:
+//     then the retry is needed.
 //   * `resume` and `online` do nothing while the page is hidden; the
 //     `visibilitychange` that follows does the work.
 //   * `resume` or `online` can reach the page in an EARLIER task than the
@@ -84,10 +91,6 @@
 
 export const MIN_GAP_MS = 1000
 export const FRESH_OPEN_MS = 1000
-// Phoenix's teardown waits at most 1.5 s for the send buffer and 1.5 s for
-// the close (4 steps of 150 ms * tries, each). A teardown older than this was
-// stopped by a frozen page and is no longer waited for.
-export const TEARDOWN_MAX_MS = 4000
 // The safety net for a `visibilitychange` that never comes (see the note
 // above). Adjustable (`visibilityNetMs`).
 export const VISIBILITY_NET_MS = 1000
@@ -100,7 +103,6 @@ export function installReconnectNow({
   isHeld = () => false,
   minGapMs = MIN_GAP_MS,
   freshOpenMs = FRESH_OPEN_MS,
-  teardownMaxMs = TEARDOWN_MAX_MS,
   visibilityNetMs = VISIBILITY_NET_MS,
   WebSocketClass = typeof WebSocket === "undefined" ? null : WebSocket,
   defer = (fn, ms) => setTimeout(fn, ms),
@@ -108,12 +110,9 @@ export function installReconnectNow({
   let lastAttempt = -Infinity
   let openStartedAt = -Infinity
   let stamped = null
-  let teardowns = 0
-  let teardownStartedAt = -Infinity
   // The wake being handled: when its first event came, and why.
   let wake = null
   let lookQueued = false
-  let lookOwed = false
   // The note: the last `visibilitychange` received said visible. Before the
   // first one it is what the page reports.
   let notedVisible = doc.visibilityState !== "hidden"
@@ -121,8 +120,8 @@ export function installReconnectNow({
 
   // Stamp every transport open Phoenix starts (its own backoff retries
   // included), so "connecting" can be told apart from a stuck retry loop and
-  // a look can tell that a new connection has been started. Count Phoenix's
-  // teardowns the same way: each one ends by calling its callback.
+  // a look can tell that a new connection has been started. Phoenix's
+  // teardown is wrapped for the retry rule above.
   function stamp(s) {
     if (!s || stamped === s || typeof s.transportConnect !== "function") return
     stamped = s
@@ -133,28 +132,22 @@ export function installReconnectNow({
     }
     if (typeof s.teardown !== "function") return
     const originalTeardown = s.teardown
-    s.teardown = function countedTeardown(callback, ...rest) {
-      teardowns += 1
-      teardownStartedAt = now()
-      let done = false
-      const finished = () => {
-        if (done) return
-        done = true
-        teardowns -= 1
-        try {
-          if (callback) callback()
-        } finally {
-          if (teardowns === 0 && lookOwed) {
-            lookOwed = false
-            look()
-          }
-        }
+    s.teardown = function guardedTeardown(callback, ...rest) {
+      const old = this.conn
+      if (!old) return originalTeardown.call(this, callback, ...rest)
+      const ended = () => {
+        const newer = this.conn
+        const state = newer && newer !== old && !onLongPoll(this) ? this.connectionState() : null
+        const alive = state === "connecting" || state === "open"
+        if (callback) callback()
+        // The old teardown's callback may have scheduled a backoff retry,
+        // which would tear `newer` down.
+        if (alive && this.conn === newer && this.reconnectTimer) this.reconnectTimer.reset()
       }
-      return originalTeardown.call(this, finished, ...rest)
+      return originalTeardown.call(this, ended, ...rest)
     }
   }
 
-  const teardownUnderWay = () => teardowns > 0 && now() - teardownStartedAt < teardownMaxMs
   const hidden = () => doc.visibilityState === "hidden"
 
   const getSocket = () => {
@@ -215,11 +208,6 @@ export function installReconnectNow({
     if (!wake) return false
     if (hidden()) {
       wake = null
-      return false
-    }
-    getSocket()
-    if (teardownUnderWay()) {
-      lookOwed = true
       return false
     }
     const {reason, at} = wake

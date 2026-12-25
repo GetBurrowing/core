@@ -75,7 +75,7 @@ const env = vi.hoisted(() => {
 })
 
 import {Socket, LongPoll} from "../../../deps/phoenix"
-import {installReconnectNow, TEARDOWN_MAX_MS, VISIBILITY_NET_MS} from "../../js/lib/reconnect_now.js"
+import {installReconnectNow, VISIBILITY_NET_MS} from "../../js/lib/reconnect_now.js"
 
 const {win, doc} = env
 
@@ -332,19 +332,13 @@ describe("one wake, one reconnect, with the real Phoenix Socket", () => {
       expectOneWebSocketReconnect()
     })
 
-    it("the connection is Phoenix's own, started when its teardown ends, and reconnect_now adds none", () => {
+    it("the reconnect does not wait for the old conn: it starts with the wake", () => {
       page()
       const old = sleepWithClosingSocket()
       old.startClosing(null)
-      const resets = vi.spyOn(socket.reconnectTimer, "reset")
       wake(["visibilitychange", "resume", "online"])
-      vi.advanceTimersByTime(1499)
-      expect(started).toEqual([]) // 150 + 300 + 450 + 600 ms of waiting
       vi.advanceTimersByTime(1)
       expect(started).toEqual(["ws"])
-      expect(TEARDOWN_MAX_MS).toBeGreaterThan(3000)
-      // reconnect_now's own attempt would have reset the backoff timer first.
-      expect(resets).not.toHaveBeenCalled()
       settle()
       expectOneWebSocketReconnect()
     })
@@ -384,6 +378,30 @@ describe("one wake, one reconnect, with the real Phoenix Socket", () => {
       wake(order)
       settle()
       expectOneWebSocketReconnect()
+    })
+
+    it("the new connection is the very one still open afterwards, and it started with the wake", () => {
+      page()
+      sleepIntoHeartbeatTeardown(null)
+      wake(["visibilitychange", "resume", "online"])
+      vi.advanceTimersByTime(1)
+      expect(started).toEqual(["ws"])
+      const fresh = socket.conn
+      settle()
+      expect(socket.conn).toBe(fresh)
+      expect(socket.isConnected()).toBe(true)
+    })
+
+    it("the retry is kept when the new connection failed before the old teardown ended", () => {
+      page()
+      sleepIntoHeartbeatTeardown(null)
+      wake(["visibilitychange", "resume", "online"])
+      vi.advanceTimersByTime(1)
+      const failed = socket.conn
+      failed.die() // refused: Phoenix schedules its own backoff retry
+      settle()
+      expect(socket.conn).not.toBe(failed)
+      expect(socket.isConnected()).toBe(true)
     })
   })
 
