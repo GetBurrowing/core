@@ -71,7 +71,7 @@ defmodule Platform.Telemetry.HandlerGuardian do
   failure event is emitted for a voluntary detach.
 
   The id is looked up in `@boot_handlers`, an explicit compile-time map of the
-  ids `Platform.Application.start/2` attaches to their modules (seven on
+  ids `Platform.Application.start/2` attaches to their modules (nine on
   every role, plus `Platform.Role.Relay` under `:web`). An id
   that is not in that map is left alone and `:ok` is returned. A guardian that
   restored *anything* that failed would resurrect test-owned handlers and
@@ -125,6 +125,7 @@ defmodule Platform.Telemetry.HandlerGuardian do
     "platform-memory-telemetry" => Platform.Memory.TelemetryHandler,
     "external-admission-notifier" => Platform.Accounts.ExternalAdmissionNotifier,
     "platform-habits-telemetry" => Platform.Habits.TelemetryHandler,
+    "platform-page-connect-log" => Platform.Telemetry.PageConnectLog,
     # Web role only (task 01a155a6 stage 3). Its body cannot raise, but if it
     # were ever detached a web node would stop routing messages to agents and
     # nothing would say so.
