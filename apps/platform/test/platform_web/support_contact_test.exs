@@ -87,11 +87,15 @@ defmodule PlatformWeb.SupportContactTest do
           unless href, do: refute(text(html) =~ ~r/contact/i)
         end
 
-        # Only there: a picker with models has nothing to ask support.
-        assert contact(
-                 render_component(&MeteredPicker.form/1, picker: %{picker | status: :ready})
-               ) ==
-                 nil
+        # Only there. Mutant: beside any line of the picker -> red.
+        for status <- [:failed, :loading, :ready] do
+          other = %{picker | status: status, usage: %{@prepaid | "balance_millicredits" => 0}}
+
+          html =
+            render_component(&CharacterWays.model_choices/1, id: "m", picker: other, retry: "r")
+
+          assert {status, contact(html)} == {status, nil}
+        end
       end
     end)
   end
@@ -120,6 +124,13 @@ defmodule PlatformWeb.SupportContactTest do
         assert text(html) =~ line
         assert contact(html) == href
         unless href, do: refute(text(html) =~ ~r/contact/i)
+      end
+
+      # Mutant: a way to support beside another cause -> red.
+      for cause <- Platform.Chat.ReplyFailure.usage_causes(), cause != :price_not_configured do
+        msg = put_in(msg.metadata["cause"], Atom.to_string(cause))
+        html = render_component(&ReplyFailureRow.row/1, msg: msg, viewer_user_id: admin.id)
+        refute html =~ "usage-refusal-contact", inspect(cause)
       end
     end)
   end
