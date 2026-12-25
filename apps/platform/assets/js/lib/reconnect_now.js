@@ -175,6 +175,25 @@
 //     not connected a moment later. Where Phoenix has scheduled it too this
 //     only sets the same timer again. The 1.8.19 client does not have the
 //     fault; there this is a second belt.
+//   * RIGHT AFTER A DROP, ONLY THE WEBSOCKET. A server that is going down
+//     can still answer one more poll after it has closed the websockets
+//     (measured: 4 of 18 restarts). LongPoll then opened against a server
+//     about to disappear, and the page ended on LongPoll or was reloaded by
+//     LiveView 30 s later. So for WEBSOCKET_ONLY_MS (15 s) after a
+//     websocket that had worked here was closed without the page asking for
+//     it, with any close code, every connect is made without the fallback:
+//     `longPollFallbackMs` is null for it, so Phoenix goes straight to the
+//     transport, with its own pauses between the tries, and the fallback
+//     timer of the attempt before is stopped (cancelFallback), which could
+//     otherwise still go off if a websocket broke before its first ping
+//     came back. "Had worked": it was open and had passed its health check.
+//     "Without the page asking": `closeWasClean` is false at the close; a
+//     disconnect() by LiveView or by Phoenix's own pagehide handler sets it
+//     first. Refused retries inside the 15 s do not start them again. After
+//     them everything below holds as before. If a websocket is still being
+//     made when they end (a network that swallows it without a word),
+//     Phoenix's retry is scheduled, so the next try has the fallback: such
+//     a network costs up to 15 s more than before.
 //   * MORE PATIENCE ONCE A WEBSOCKET HAS WORKED. The fallback threshold of
 //     app.js (longPollFallbackMs, 2.5 s) is the time for a page that does
 //     not know yet whether websockets work at all. A server that has just
@@ -198,6 +217,8 @@ export const FRESH_OPEN_MS = 1000
 export const VISIBILITY_NET_MS = 1000
 // The fallback threshold for a page whose websocket has already worked.
 export const PATIENT_FALLBACK_MS = 10_000
+// After a drop, this long only the websocket is tried.
+export const WEBSOCKET_ONLY_MS = 15_000
 
 export function installReconnectNow({
   socket = () => null,
@@ -208,6 +229,7 @@ export function installReconnectNow({
   minGapMs = MIN_GAP_MS,
   freshOpenMs = FRESH_OPEN_MS,
   visibilityNetMs = VISIBILITY_NET_MS,
+  webSocketOnlyMs = WEBSOCKET_ONLY_MS,
   WebSocketClass = typeof WebSocket === "undefined" ? null : WebSocket,
   defer = (fn, ms) => setTimeout(fn, ms),
   onNet = () => {},
@@ -230,6 +252,10 @@ export function installReconnectNow({
   let longPollOpened = false
   // A retry this module started on the websocket is under way.
   let webSocketRetry = false
+  // A websocket is open; and when one that was open was last dropped.
+  let webSocketOpen = false
+  let droppedAt = -Infinity
+  let onlyEndQueued = false
 
   // Stamp every transport open Phoenix starts (its own backoff retries
   // included), so "connecting" can be told apart from a stuck retry loop and
@@ -267,8 +293,23 @@ export function installReconnectNow({
   // `tries`, pinned in the contract test.
   function stampRetries(s) {
     if (typeof s.connect !== "function" || typeof s.replaceTransport !== "function" || typeof s.onOpen !== "function") return
+    if (typeof s.onClose === "function") {
+      s.onClose(() => {
+        if (webSocketOpen && !s.closeWasClean) droppedAt = now()
+        webSocketOpen = false
+      })
+    }
+    // The end of the websocket-only time: a websocket still being made by
+    // then is handed to Phoenix's retry. One that opens before that retry
+    // is due cancels it by opening (Phoenix resets the timer at an open).
+    const onlyEnd = () => {
+      onlyEndQueued = false
+      if (s.connectionState() !== "connecting") return
+      if (s.reconnectTimer && typeof s.reconnectTimer.scheduleTimeout === "function") s.reconnectTimer.scheduleTimeout()
+    }
     s.onOpen(() => {
       longPollOpened = onLongPoll(s)
+      webSocketOpen = !longPollOpened
       webSocketRetry = false
       if (!longPollOpened) return
       try {
@@ -296,6 +337,15 @@ export function installReconnectNow({
     const configuredFallbackMs = s.longPollFallbackMs
     const originalConnect = s.connect
     s.connect = function connectWebSocketFirst(...args) {
+      if (this.primaryPassedHealthCheck && now() - droppedAt < webSocketOnlyMs) {
+        if (typeof this.cancelFallback === "function") this.cancelFallback()
+        this.longPollFallbackMs = null
+        if (!onlyEndQueued) {
+          onlyEndQueued = true
+          defer(onlyEnd, droppedAt + webSocketOnlyMs - now())
+        }
+        return originalConnect.apply(this, args)
+      }
       this.longPollFallbackMs = this.primaryPassedHealthCheck ? PATIENT_FALLBACK_MS : configuredFallbackMs
       if (!this.conn && !longPollOpened && shouldGoBackToWebSocket(this)) {
         webSocketRetry = true
