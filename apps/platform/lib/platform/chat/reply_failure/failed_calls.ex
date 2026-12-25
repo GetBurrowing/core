@@ -51,7 +51,8 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
   and only those that carry a message somebody ADDRESSED to the agent and that
   still waits (`Dedupe.waiting/3`). A failed call whose messages were all
   answered meanwhile is the agent's own work: it keeps every retry and tells
-  nobody. A call that a refusal ended (`ended/1`) is not a failure: the refusal
+  nobody. A message whose answer was only begun still waits
+  (`ReplyFailure.UnfinishedTurn`). A call that a refusal ended (`ended/1`) is not a failure: the refusal
   posts its own line.
 
   CODEX IS NOT TRACKED. burrow-cli (0.33.0) posts one line itself, as the agent,
@@ -149,9 +150,13 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
 
       :give_up
     else
-      # Everybody has an answer: the agent's own work.
+      # Everybody has an answer: the agent's own work. If it ends right after a
+      # post, that is logged once no further try comes.
       [] ->
-        ended(call)
+        if ReplyFailure.after_last_post?(agent_id, ids),
+          do: request({:watch, ref, {cause, details}, wait_ms(class)}),
+          else: ended(call)
+
         :wait
 
       _wait ->
@@ -232,6 +237,14 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
           |> remember(agent_id, waiting -- due, why, wait_ms(class))
 
         {:reply, if(due == [], do: :wait, else: {:give_up, due}), state}
+    end
+  end
+
+  # No line can come of it, so it is no part of the failure run either.
+  def handle_call({:watch, ref, why, wait_ms}, _from, state) do
+    case pop_call(state, ref) do
+      {nil, state} -> {:reply, :ok, state}
+      {call, state} -> {:reply, :ok, remember(state, call.agent_id, call.ids, why, wait_ms)}
     end
   end
 

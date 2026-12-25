@@ -118,7 +118,7 @@ Each refusal posts one system line under every message the call belongs to
   addressed to it, and messages written by agents, share at most one line per
   agent per `REPLY_FAILURE_NOTICE_DEDUPE_S` (300 s).
 * A message is not told once the agent has posted in its space after a call
-  carried it, or has reacted to it.
+  carried it, or has reacted to it, unless the answer was only begun (below).
 * When an engine compacts its conversation in the middle of a turn and the tag
   is lost, the message is left to the no-reply watchdog.
 * A gateway that hangs instead of refusing keeps a Codex user waiting (measured
@@ -172,7 +172,8 @@ an answer with `x-should-retry: false`. So core's relay ends the tries itself
   on their own schedule.
 * Codex: core posts no line for a failed call. burrow-cli posts one itself, as the
   agent, when the turn fails (since 0.33.0). A second one from core would be too
-  many.
+  many. It is one line per turn: two people whose messages share a turn read it
+  once.
 * The times are `config :platform, :reply_failure_engine_retry`.
 * Once a message has its line, "<Agent> is busy" is not said again because of it.
   A message whose line was held back by the notice window still reads busy.
@@ -181,15 +182,45 @@ an answer with `x-should-retry: false`. So core's relay ends the tries itself
 model was given the message, still counts as the answer and hides a later
 failure. A message whose tag was lost in a compaction is left to the no-reply
 watchdog. If a future Claude Code ignores the header, an answer could follow the
-line: run cases 8 and 9 of the script below when the Claude Code or Codex pin
+line: run cases 8, 9, 14 and 15 of the script below when the Claude Code or Codex pin
 changes.
 
 `scripts/credits-refusal-lines-e2e.sh` runs the whole path, post to line,
-against a stub gateway; its cases 8 and 9 with the real Claude Code and Codex.
+against a stub gateway; its cases 8, 9, 14 and 15 with the real Claude Code and Codex.
 `scripts/agent-guard-outage-e2e.sh` does it for an
 outage, with the real Codex, Claude Code and burrow-cli. Run it again when one of
 their versions in `services/agent-host/versions.env` changes: the limit's size and
 what people read rest on how those retry and what they post.
+
+### An answer that was only begun (task 01a29e21)
+
+An agent posts "I'll read it", uses a tool, and then the turn ends with a refused
+or failed call. The person waits for the rest, so they read:
+
+> <Agent> couldn't finish replying to this message.
+> Something went wrong before <Agent> could finish.
+
+When the reason is known (no credits, a limit, the model service is down), the
+second line is the usual one. When it comes is as above: a turn that recovers says
+nothing.
+
+Core reads the refused request itself
+(`Platform.Chat.ReplyFailure.UnfinishedTurn`), which holds the whole turn:
+
+* A tool used after the last post, or beside it, means the turn was unfinished: a
+  post cannot contain what the agent learned later. Every tool counts but a short
+  list of tidying up (typing, a reaction, memory writes, acks) in that module.
+* When the post was the last thing the agent did, nobody is told: every whole
+  answer is followed by such a request. "I'll look into it" whose very next request
+  is refused looks the same and stays silent. Each case writes one log line, "turn
+  ended with a refusal after the last message", with the cause.
+* When several people wait in one turn and one of them has a post, only those
+  without one are told. In one space core can tell them apart only when the post
+  names its message (`in_reply_to_message_id`); if none does, all of them read the
+  line.
+* A pause, or usage switched off, refuses a request before it is read. Then core
+  goes by the request before it: if the agent had posted and used its first tool
+  only since then, nobody is told.
 
 ## Limit notices
 
