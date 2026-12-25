@@ -223,6 +223,8 @@ defmodule Platform.Role do
     Platform.Push.APNsFinch,
     Platform.Chat.ContextSummaryCache,
     Platform.Chat.ReplyFailure.Dedupe,
+    # The LLM relay reports failed calls to it, so it serves requests.
+    Platform.Chat.ReplyFailure.FailedCalls,
     Platform.Chat.ActiveAgentStore,
     Platform.ExternalAgents.EphemeralCredentials,
     Platform.Chat.Presence,
@@ -777,7 +779,7 @@ defmodule Platform.Role do
         "dispatch's recent-elsewhere block (task 01a233b6); with no table and no peer, reads answer nil and []"
     },
     %{
-      target: "Platform.Chat.ReplyFailure.Watchdog: activity/1, arm/1",
+      target: "Platform.Chat.ReplyFailure.Watchdog: activity/1, arm/1, settle/2",
       handling: :tolerates,
       note: "whereis guard; runtime channel and MCP controller. The watch it feeds runs on prod"
     },

@@ -241,6 +241,10 @@ defmodule Platform.Application do
          # :chat_reply_failure_notices table. ETS lifecycle owner only
          # (NonceCache shape); lost on restart by design.
          Platform.Chat.ReplyFailure.Dedupe,
+         # When a failed model call becomes a chat line (task 01a29c1b):
+         # state and timers only, lost on restart by design. Its posts run
+         # under Platform.TaskSupervisor.
+         Platform.Chat.ReplyFailure.FailedCalls,
          # No-reply watchdog for native agents (task 01a10322 stage 7) —
          # timers only; its verdicts run under Platform.TaskSupervisor.
          # Off in the test env (`:native_reply_watchdog_ms` false).
