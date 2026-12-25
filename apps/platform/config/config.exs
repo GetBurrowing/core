@@ -523,6 +523,12 @@ config :logger, :default_formatter,
 # Use Jason for JSON parsing in Phoenix
 config :phoenix, :json_library, Jason
 
+# The web server refuses to send a status that Plug has no name for, and the caller sees
+# a closed connection. 529 is Anthropic's "overloaded", which the agents know (task
+# 01a2adac). Plug reads this when it is COMPILED: `mix` compiles it again after a change
+# here, and a release that was built with another value doesn't start.
+config :plug, :statuses, %{529 => "Overloaded"}
+
 # Log-output filter for Phoenix's own request/socket logging (task 01a0d8ba).
 # `Phoenix.Logger` prints socket connect params at :info (`REFUSED CONNECTION
 # TO ... Parameters:`), which leaked RuntimeSocket `token` values in cleartext.

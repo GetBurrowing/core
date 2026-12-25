@@ -238,6 +238,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   @carried :agent_llm_relay_carried
   @tracked :agent_llm_relay_tracked
 
+  plug(:sendable_status)
   plug(:verify_key)
 
   @doc "The refusal table: gateway code -> {status, error type, chat cause}."
@@ -282,6 +283,21 @@ defmodule PlatformWeb.AgentLlmRelayController do
       :error ->
         unauthorized(conn)
     end
+  end
+
+  # Every answer of this controller goes through here just before it is sent. A provider can
+  # answer a number that the web server doesn't know (522 and the like, from the machines in
+  # front of it), and sending that raises. 529 has a name, see config.exs.
+  defp sendable_status(conn, _opts) do
+    register_before_send(conn, fn conn ->
+      if sendable?(conn.status), do: conn, else: %{conn | status: 502}
+    end)
+  end
+
+  defp sendable?(status) do
+    is_binary(Plug.Conn.Status.reason_phrase(status))
+  rescue
+    ArgumentError -> false
   end
 
   # ── Relay ─────────────────────────────────────────────────────────────

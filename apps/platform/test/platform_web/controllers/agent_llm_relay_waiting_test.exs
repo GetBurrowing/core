@@ -982,10 +982,59 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     end
   end
 
+  # Task 01a2adac: the test adapter takes any number, the real server raises on one that it
+  # has no name for, and the engine saw a closed connection. Red without `sendable_status`
+  # or without the name in config.exs.
+  test "every status of a provider arrives over a real connection, an unknown one as a 502", %{
+    owner: owner
+  } do
+    Req.Test.set_req_test_to_shared(%{})
+    on_exit(fn -> Req.Test.set_req_test_to_private(%{}) end)
+
+    server =
+      start_supervised!(
+        {Bandit, plug: PlatformWeb.Endpoint, port: 0, ip: :loopback, startup_log: false}
+      )
+
+    {:ok, {_address, port}} = ThousandIsland.listener_info(server)
+    theirs = [{529, 529}, {503, 503}, {500, 500}, {429, 429}, {499, 502}]
+    known = for status <- 520..528, do: {status, 502}
+
+    for route <- [claude(owner), codex(owner)], {status, arrives} <- theirs ++ known do
+      gateway_answers(own_error(status))
+      {_space, message} = waiting_message!(route.agent)
+      answer = raw_call(port, route, message, %{stream: true})
+      assert "HTTP/1.1 " <> <<code::binary-size(3)>> <> " " <> rest = answer, inspect(status)
+      assert {status, String.to_integer(code)} == {status, arrives}
+      assert rest =~ "some_error", inspect(status)
+    end
+
+    # Our own: the place for a large request is taken.
+    Application.put_env(:platform, :agent_llm_relay_large_tries, 0)
+    on_exit(fn -> Application.delete_env(:platform, :agent_llm_relay_large_tries) end)
+    lock = {{@relay, :large}, :another_call}
+    assert :global.set_lock(lock, [node()], 0)
+    on_exit(fn -> :global.del_lock(lock, [node()]) end)
+    large = %{x: String.duplicate("x", 26 * 1024 * 1024)}
+
+    for {route, line} <- [
+          {claude(owner), "HTTP/1.1 529 Overloaded\r\n"},
+          {codex(owner), "HTTP/1.1 503 Service Unavailable\r\n"}
+        ] do
+      {_space, message} = waiting_message!(route.agent)
+      answer = raw_call(port, route, message, large)
+      assert String.starts_with?(answer, line)
+      assert answer =~ "retry-after: 10\r\n"
+      assert answer =~ "overloaded"
+    end
+  end
+
   # Everything the server sends for one main call, until it closes.
-  defp raw_call(port, route, message) do
+  defp raw_call(port, route, message, extra \\ %{}) do
     {path, body} = body(route.name, [channel_tag(message)], [])
-    body = body |> Jason.decode!() |> Map.put("tools", [%{name: "t"}]) |> Jason.encode!()
+
+    body =
+      body |> Jason.decode!() |> Map.put("tools", [%{name: "t"}]) |> Map.merge(extra) |> Jason.encode!()
     {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
 
     :ok =
