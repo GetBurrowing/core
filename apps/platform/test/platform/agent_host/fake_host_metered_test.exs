@@ -28,6 +28,7 @@ defmodule Platform.AgentHost.FakeHostMeteredTest do
 
   alias Platform.AgentHost
   alias Platform.AgentHost.FakeHost
+  alias Platform.Agents.NativeLogin
   alias Platform.Hosting.AgentUsage.RelayKey
 
   @channels_off "Channels are not currently available"
@@ -69,6 +70,15 @@ defmodule Platform.AgentHost.FakeHostMeteredTest do
       assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32000"
 
       assert_eventually(fn -> match?(%{state: :running}, AgentHost.status(agent)) end)
+    end
+
+    # Task 01a2ac7c.
+    test "a start names its settings, and never its key", %{agent: agent, pid: pid} do
+      assert AgentHost.start_agent(agent) == :ok
+      payload = pushed(pid, agent.id)
+      assert payload["settings"] == NativeLogin.setting_names(payload["env"])
+      assert "CLAUDE_CODE_MAX_OUTPUT_TOKENS" in payload["settings"]
+      refute "ANTHROPIC_API_KEY" in payload["settings"]
     end
 
     test "a restart pushes a new key; the previous one stops verifying",
@@ -156,11 +166,13 @@ defmodule Platform.AgentHost.FakeHostMeteredTest do
 
   # The env of the next agent.start / agent.restart this agent's host got.
   # Never prints the payload: a timeout fails with a fixed message.
-  defp pushed_env(pid, agent_id) do
+  defp pushed_env(pid, agent_id), do: pushed(pid, agent_id)["env"] || %{}
+
+  defp pushed(pid, agent_id) do
     receive do
       {:trace, ^pid, :receive, {:agent_host_push, event, %{"agent_id" => ^agent_id} = payload}}
       when event in ["agent.start", "agent.restart"] ->
-        payload["env"] || %{}
+        payload
     after
       3_000 -> flunk("no agent.start or agent.restart reached the fake host")
     end

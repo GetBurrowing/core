@@ -94,6 +94,8 @@ export interface StartCommand {
   harness: string;
   core_url: string;
   env: Record<string, string>;
+  /** Names in `env` whose values are no secrets ({@link settingNames}). Every other value is one. */
+  settings: string[];
   /** The agent's own files, written into its work dir before the unit starts. Null: core sent none. */
   files: AgentFile[] | null;
   /** Drifted keys core says to overwrite (the owner resolved them). */
@@ -160,8 +162,22 @@ export interface AgentsDeps {
 /** Harnesses this host can run. Codex logs in with its own device login (runner.ts, codex_login.ts). */
 export const SUPPORTED_HARNESSES = new Set(["claude_code", "codex", SANDBOXED_HARNESS]);
 
+/** Any of these words in a name, and its value stays a secret whatever core says. `TOKENS` is a count. */
+const CREDENTIAL_NAME = /(^|_)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|AUTH|CREDENTIALS?|COOKIE)(_|$)/i;
+
+/**
+ * The names in `env` that core marks as ordinary settings (core task
+ * 01a2ac7c), so that a value such as "1" is not looked for in command lines.
+ * Unmarked values are secrets: all of an older core's are. A mark that is not
+ * a list of names marks nothing. Pure.
+ */
+export function settingNames(raw: unknown, env: Record<string, string>): string[] {
+  if (!Array.isArray(raw)) return [];
+  return Object.keys(env).filter((k) => raw.includes(k) && !CREDENTIAL_NAME.test(k));
+}
+
 export function parseStart(payload: Record<string, unknown>): StartCommand | string {
-  const { agent_id, runtime_id, runtime_token, harness, core_url, env, files, force_keys, endpoint } = payload;
+  const { agent_id, runtime_id, runtime_token, harness, core_url, env, settings, files, force_keys, endpoint } = payload;
   if (!isAgentId(agent_id)) return "agent_id is not an agent id";
   if (!isRuntimeId(runtime_id)) return "runtime_id is not a runtime id";
   if (typeof runtime_token !== "string" || runtime_token.length < 16) return "runtime_token missing";
@@ -197,6 +213,7 @@ export function parseStart(payload: Record<string, unknown>): StartCommand | str
     harness,
     core_url,
     env: cleanEnv,
+    settings: settingNames(settings, cleanEnv),
     files: parsedFiles,
     force_keys: forceKeys,
     endpoint: parsedEndpoint,
@@ -437,10 +454,15 @@ export async function refreshMcpEntries(deps: Pick<AgentsDeps, "runner" | "log">
   deps.log(`agent ${agentId}: refreshed the runtime token in its burrow MCP entries`);
 }
 
+/** The start's secrets go into the registry before any command runs (exec.ts). */
+export function holdSecrets(secrets: SecretRegistry, cmd: Pick<StartCommand, "runtime_token" | "env" | "settings">): void {
+  secrets.add(cmd.runtime_token, "the runtime token");
+  for (const [k, v] of Object.entries(cmd.env)) if (!cmd.settings.includes(k)) secrets.add(v, k);
+}
+
 /** Stage everything an agent needs, as described above. Does not start the unit. */
 export async function prepareAgent(deps: AgentsDeps, cmd: StartCommand): Promise<AgentUser> {
-  deps.secrets.add(cmd.runtime_token);
-  for (const v of Object.values(cmd.env)) deps.secrets.add(v);
+  holdSecrets(deps.secrets, cmd);
 
   if (cmd.harness === SANDBOXED_HARNESS) return await prepareSandboxedAgent(deps, cmd);
   const user = await ensureAgentUser(deps.runner, cmd.agent_id);

@@ -366,6 +366,10 @@ defmodule Platform.Agents.NativeLoginTest do
         # "fake-claude" is not in the table, so it gets the default.
         assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32000"
 
+        # Task 01a2ac7c: everything but the key and the relay's address is a setting.
+        assert Map.keys(env) -- NativeLogin.setting_names(env) ==
+                 ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"]
+
         assert leaks(env, link.token) == 0
         assert leaks(env, @key) == 0
         assert leaks(env, "bgw_") == 0
@@ -483,6 +487,31 @@ defmodule Platform.Agents.NativeLoginTest do
       :ok = NativeLogin.put_api_key(owner.id, agent, @key)
       refute NativeLogin.metered?(agent)
       assert NativeLogin.start_env(agent) == %{"ANTHROPIC_API_KEY" => @key}
+    end
+  end
+
+  # Task 01a2ac7c. The agent host guards every value core does not mark.
+  describe "setting_names/1" do
+    test "names on the fixed list, whatever their value; anything else is a secret" do
+      for value <- ["1", "40", "true", ""] do
+        env = %{"ENABLE_TOOL_SEARCH" => value, "SOMETHING" => value, "ANTHROPIC_API_KEY" => value}
+        assert NativeLogin.setting_names(env) == ["ENABLE_TOOL_SEARCH"]
+      end
+
+      assert NativeLogin.setting_names(%{}) == []
+    end
+
+    test "no credential any start carries can be marked" do
+      for name <- [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CODEX_RELAY_KEY",
+            "ANTHROPIC_BASE_URL",
+            "CODEX_RELAY_BASE_URL",
+            NativeLogin.endpoint_key_env()
+          ] do
+        assert NativeLogin.setting_names(%{name => "x"}) == []
+      end
     end
   end
 end

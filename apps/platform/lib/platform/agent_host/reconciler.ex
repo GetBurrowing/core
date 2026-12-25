@@ -679,6 +679,7 @@ defmodule Platform.AgentHost.Reconciler do
         # Any socket still on the previous token goes; it no longer
         # authenticates a reconnect either.
         PlatformWeb.Endpoint.broadcast("runtime:#{updated.runtime_id}", "disconnect", %{})
+        env = NativeLogin.start_env(agent)
 
         push(
           host,
@@ -694,7 +695,7 @@ defmodule Platform.AgentHost.Reconciler do
             # into this push and, on the host, into that agent's 0600 env file
             # only. Never logged. In operator login mode (task 01a17b10) this
             # is `%{}` and the Vault is not read.
-            "env" => NativeLogin.start_env(agent),
+            "env" => env,
             # The agent's own files (stage 5), written into its work dir as its
             # uid before the unit starts. Read at this moment, so a Restart
             # always carries the latest save.
@@ -703,6 +704,7 @@ defmodule Platform.AgentHost.Reconciler do
             "force_keys" => NativeAgents.force_keys(agent)
           }
           |> put_endpoint(updated)
+          |> put_settings(NativeLogin.setting_names(env))
           |> Map.merge(extra)
         )
 
@@ -724,6 +726,11 @@ defmodule Platform.AgentHost.Reconciler do
     do: Map.put(payload, "endpoint", AgentRuntime.endpoint(runtime))
 
   defp put_endpoint(payload, _runtime), do: payload
+
+  # The names in `env` that are no secrets (task 01a2ac7c). Without the key,
+  # and to an older host, everything in `env` is one.
+  defp put_settings(payload, []), do: payload
+  defp put_settings(payload, names), do: Map.put(payload, "settings", names)
 
   defp send_stop(host, agent_id) do
     push(host, "agent.stop", %{"agent_id" => agent_id})

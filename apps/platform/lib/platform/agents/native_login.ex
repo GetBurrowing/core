@@ -358,6 +358,31 @@ defmodule Platform.Agents.NativeLogin do
     end
   end
 
+  # What `start_env/1` may carry that is no secret (task 01a2ac7c). A name goes
+  # in here by hand, and only if its value never holds a credential. The relay
+  # URLs stay out: an address can hold one.
+  @setting_names ~w(
+    ANTHROPIC_MODEL
+    ANTHROPIC_DEFAULT_OPUS_MODEL
+    ANTHROPIC_DEFAULT_SONNET_MODEL
+    ANTHROPIC_DEFAULT_HAIKU_MODEL
+    ANTHROPIC_DEFAULT_FABLE_MODEL
+    ANTHROPIC_SMALL_FAST_MODEL
+    ENABLE_TOOL_SEARCH
+    CLAUDE_CODE_MAX_OUTPUT_TOKENS
+    CODEX_RELAY_MODEL
+  )
+
+  @doc """
+  The names in `env` whose values are ordinary settings, sorted. The agent host
+  refuses every command line that contains a secret, so a setting such as `"1"`
+  must not count as one: it would stop every agent on the host. A name that is
+  not on the fixed list is a secret.
+  """
+  @spec setting_names(%{optional(String.t()) => String.t()}) :: [String.t()]
+  def setting_names(env) when is_map(env),
+    do: env |> Map.keys() |> Enum.filter(&(&1 in @setting_names)) |> Enum.sort()
+
   # ── The openai_compatible endpoint key (task 01a2337d) ──────────────
 
   @doc "The Vault slug an `openai_compatible` agent's endpoint key is stored under."
