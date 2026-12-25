@@ -42,24 +42,31 @@
 // are read before the test and again before the switch; a switch refused for
 // one of them is not a failure, the next wake simply tests again.
 //
-// ONE TRY WHILE VISIBLE. A page can still end on LongPoll with nobody waking
-// it (measured: 1 of 10 server restarts, when the poll got through a moment
-// before the websocket could). `opened()` is called when a LongPoll
-// connection opens (reconnect_now's `onLongPollOpen`). It arms ONE test,
+// THE TRIES WHILE VISIBLE. A page can still end on LongPoll with nobody
+// waking it (measured: 1 of 10 server restarts, when the poll got through a
+// moment before the websocket could). `opened()` is called when a LongPoll
+// connection opens (reconnect_now's `onLongPollOpen`). The first try is due
 // `visibleAfterMs` later: 3 to 8 seconds, random, so that the pages of one
 // restart do not all come at once.
+//   * A TRY THAT NEVER TOOK PLACE DOES NOT COUNT. If something is in the way
+//     when the try is due (a held reload, an upload, a push still waiting
+//     for its reply, offline, a test already running), it looks again after
+//     `lookAgainMs` (5 s). The same when the test passed but something then
+//     stopped the switch, or the switch was refused: the switch then needs
+//     a FRESH test, because the old one says nothing about now. (Measured:
+//     after a 91 s outage a page stayed on LongPoll until its next wake;
+//     its one try had been spent without a test and without a pause.)
+//   * If the test itself fails, the pause runs as after any failed test,
+//     and the next test is made at its end: `visibleTests` (3) tests at
+//     most per opening.
 //   * A rejoin can close open panels, and that must not happen in the middle
 //     of work. So if the person has typed, clicked or tapped since the poll
-//     opened, the test waits until `idleMs` (60 seconds) have passed without
-//     any input. Input while the test runs: no switch, and the same wait.
-//   * A pause after a failed test holds for it too: the try is made when
-//     the pause ends. (Measured: the dying server of a restart answered one
-//     more poll, the try of THAT opening failed against the dead server, and
-//     its pause swallowed the try of the opening that counted.)
-//   * Everything else is as for a wake: the same gates, the same pauses
-//     after a failure, one switch. If the page is hidden when the time
-//     comes, or goes to the background before, the try is dropped: the next
-//     wake tests.
+//     opened, nothing is tested until `idleMs` (60 seconds) have passed
+//     without any input. Input while the test runs: no switch, and the same
+//     wait.
+//   * It ends when the page is on the websocket, when it goes to the
+//     background, or `visibleEndMs` (5 minutes) after the poll opened. After
+//     that, the next wake tests, as before.
 //
 // THE BACKGROUND. Timers stand still while the page is hidden, so a test
 // under way when the page goes to the background is cancelled, without
@@ -86,6 +93,11 @@ export const WS_RETURN_MAX_PAUSE_MS = 15 * 60_000
 export const WS_RETURN_VISIBLE_AFTER_MS = [3000, 8000]
 // After input, this long without any before that try.
 export const WS_RETURN_IDLE_MS = 60_000
+// Something was in the way: look again this much later.
+export const WS_RETURN_LOOK_AGAIN_MS = 5000
+// Tests at most per opening of a poll, and the end of the looking.
+export const WS_RETURN_VISIBLE_TESTS = 3
+export const WS_RETURN_VISIBLE_END_MS = 5 * 60_000
 const INPUT_EVENTS = ["keydown", "pointerdown", "touchstart"]
 
 // A push that still waits for its reply. Phoenix keeps a `chan_reply_<ref>`
@@ -125,6 +137,9 @@ export function createWebSocketReturn({
   maxPauseMs = WS_RETURN_MAX_PAUSE_MS,
   visibleAfterMs = WS_RETURN_VISIBLE_AFTER_MS,
   idleMs = WS_RETURN_IDLE_MS,
+  lookAgainMs = WS_RETURN_LOOK_AGAIN_MS,
+  visibleTests = WS_RETURN_VISIBLE_TESTS,
+  visibleEndMs = WS_RETURN_VISIBLE_END_MS,
   random = () => Math.random(),
   onResult = () => {},
 } = {}) {
@@ -134,7 +149,8 @@ export function createWebSocketReturn({
   let notBefore = -Infinity
   let switchedAt = null
   let refs = 0
-  // The try while visible that is waiting: {openedAt, timer}.
+  // The tries while visible of one opening, when a look is waiting:
+  // {openedAt, failed, timer}.
   let armed = null
   let lastInputAt = -Infinity
 
@@ -187,26 +203,39 @@ export function createWebSocketReturn({
   function finish(f, ok, why) {
     if (flight !== f) return
     end(f)
-    if (!ok) return failed(why, now())
+    const {chain} = f
+    if (!ok) {
+      failed(why, now())
+      // The next test of this opening at the end of the pause.
+      if (chain && (chain.failed += 1) < visibleTests) arm(chain, notBefore - now())
+      return
+    }
     report("works", {reason: f.reason, ms: now() - f.startedAt})
     try {
       forgetFallback()
     } catch (_e) {}
     const {s} = f
     const why2 = blocked(s)
-    if (why2) return report("not_switched", {reason: f.reason, why: why2})
-    if (f.openedAt !== undefined && lastInputAt >= f.startedAt) {
+    if (why2) {
+      // Something stopped the switch: look again, with a fresh test then.
+      if (chain && why2 !== "hidden") arm(chain, lookAgainMs)
+      return report("not_switched", {reason: f.reason, why: why2})
+    }
+    if (chain && lastInputAt >= f.startedAt) {
       // The person started on something while the test ran.
-      arm(f.openedAt, lastInputAt + idleMs - now())
+      arm(chain, lastInputAt + idleMs - now())
       return report("not_switched", {reason: f.reason, why: "input"})
     }
-    if (!switchBack(f.reason)) return report("refused", {reason: f.reason})
+    if (!switchBack(f.reason)) {
+      if (chain) arm(chain, lookAgainMs)
+      return report("refused", {reason: f.reason})
+    }
     switchedAt = now()
     report("switched", {reason: f.reason})
   }
 
-  function start(s, reason, openedAt) {
-    const f = {s, reason, openedAt, ref: `ws-return-${++refs}`, startedAt: now()}
+  function start(s, reason, chain) {
+    const f = {s, reason, chain, ref: `ws-return-${++refs}`, startedAt: now()}
     try {
       f.ws = new WebSocketClass(testAddress(s))
     } catch (_e) {
@@ -232,29 +261,40 @@ export function createWebSocketReturn({
     armed = null
   }
 
-  function arm(openedAt, ms) {
+  function arm(chain, ms) {
     disarm()
-    armed = {openedAt}
-    armed.timer = defer(() => visibleTry(openedAt), ms)
+    armed = chain
+    chain.timer = defer(() => visibleTry(chain), ms)
   }
 
-  // The time of the one try while visible has come.
-  function visibleTry(openedAt) {
+  // A look of the tries while visible is due.
+  function visibleTry(chain) {
     armed = null
-    if (lastInputAt >= openedAt && now() - lastInputAt < idleMs) return arm(openedAt, lastInputAt + idleMs - now())
-    // A pause is running: the try waits for its end.
-    if (now() < notBefore) return arm(openedAt, notBefore - now())
-    wake("visible_page", openedAt)
+    const s = typeof socket === "function" ? socket() : socket
+    if (!s || s.transport === WebSocketClass) return
+    if (now() - chain.openedAt >= visibleEndMs) return
+    if (lastInputAt >= chain.openedAt && now() - lastInputAt < idleMs) return arm(chain, lastInputAt + idleMs - now())
+    settle()
+    // A pause is running: the next test waits for its end.
+    if (now() < notBefore) return arm(chain, notBefore - now())
+    const why = flight ? "in_flight" : blocked(s)
+    if (why) {
+      report("skipped", {reason: "visible_page", why})
+      // Something is in the way: this was no try. Look again.
+      if (why !== "hidden") arm(chain, lookAgainMs)
+      return
+    }
+    start(s, "visible_page", chain)
   }
 
   // A LongPoll connection has opened.
   function opened() {
     if (!visibleAfterMs || hidden()) return
     const [min, max] = visibleAfterMs
-    arm(now(), min + random() * (max - min))
+    arm({openedAt: now(), failed: 0}, min + random() * (max - min))
   }
 
-  function wake(reason, openedAt) {
+  function wake(reason) {
     const s = typeof socket === "function" ? socket() : socket
     if (!s || !WebSocketClass) return false
     let why = null
@@ -268,7 +308,7 @@ export function createWebSocketReturn({
       report("skipped", {reason, why})
       return false
     }
-    start(s, reason, openedAt)
+    start(s, reason)
     return true
   }
 
@@ -288,7 +328,7 @@ export function createWebSocketReturn({
   for (const type of INPUT_EVENTS) doc.addEventListener(type, onInput, {capture: true, passive: true})
 
   return {
-    wake: (reason) => wake(reason),
+    wake,
     opened,
     inFlight: () => flight !== null,
     dispose() {
