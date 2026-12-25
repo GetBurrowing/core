@@ -21,7 +21,7 @@ defmodule Platform.CodeLoadingTest do
     source = fn name ->
       """
       defmodule #{name} do
-        def constant, do: %{list: [:"word_in_a_list_#{n}"], tuple: {:"word_in_a_tuple_#{n}", fn -> 1 end}}
+        def constant, do: %{list: [:"word_in_a_list_#{n}"], tuple: {:"word_in_a_tuple_#{n}", 1}}
         def plain(x), do: x == :"word_in_code_#{n}"
       end
       """
