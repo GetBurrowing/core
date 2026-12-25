@@ -12,12 +12,15 @@ and a dev server, load the page through it, then:
              closing them; connections made afterwards work. This is what a
              phone sees after its network path changed while it slept (new
              address, expired NAT entry): the old socket still says "open".
+  drop       Close the connections that exist NOW (both sides see the close);
+             connections made afterwards work. This is a socket the system
+             closed while the app was in the background.
   stop       End the forwarder.
 
 Usage:
   freezable-tcp-forwarder.py run --listen 0.0.0.0:4900 --target 127.0.0.1:4000 \\
       --pidfile /tmp/fwd.pid [--delay-ms 0] [--block-websocket]
-  freezable-tcp-forwarder.py freeze|thaw|blackhole|stop --pidfile /tmp/fwd.pid
+  freezable-tcp-forwarder.py freeze|thaw|blackhole|drop|stop --pidfile /tmp/fwd.pid
 
 Options for `run`:
   --delay-ms N        hold every chunk for N ms in each direction (a slow but
@@ -41,6 +44,7 @@ SIGNALS = {
     "freeze": signal.SIGSTOP,
     "thaw": signal.SIGCONT,
     "blackhole": signal.SIGUSR1,
+    "drop": signal.SIGUSR2,
     "stop": signal.SIGTERM,
 }
 
@@ -67,6 +71,7 @@ class Connection:
     def __init__(self, number):
         self.number = number
         self.dead = False
+        self.writers = ()
         self.up = 0
         self.down = 0
 
@@ -83,6 +88,15 @@ class Forwarder:
         for conn in self.connections:
             conn.dead = True
         log("blackhole connections=%d" % len(self.connections))
+
+    def drop(self):
+        for conn in list(self.connections):
+            for writer in conn.writers:
+                try:
+                    writer.close()
+                except OSError:
+                    pass
+        log("drop connections=%d" % len(self.connections))
 
     async def pump(self, conn, reader, writer, direction, first=None):
         try:
@@ -123,6 +137,7 @@ class Forwarder:
             log("conn=%d target refused: %s" % (conn.number, error.__class__.__name__))
             client_writer.close()
             return
+        conn.writers = (client_writer, server_writer)
         self.connections.add(conn)
         log("conn=%d open" % conn.number)
         up = asyncio.ensure_future(self.pump(conn, client_reader, server_writer, "up", first))
@@ -144,6 +159,7 @@ async def serve(args):
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
     loop.add_signal_handler(signal.SIGUSR1, forwarder.blackhole)
+    loop.add_signal_handler(signal.SIGUSR2, forwarder.drop)
     loop.add_signal_handler(signal.SIGTERM, stop.set)
     loop.add_signal_handler(signal.SIGINT, stop.set)
     server = await asyncio.start_server(forwarder.handle, args.listen[0], args.listen[1])

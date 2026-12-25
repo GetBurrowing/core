@@ -1,6 +1,6 @@
 defmodule PlatformWeb.MountTimingTest do
   # Task 01a2ab9f stage 1: one info line per chat page mount, no content.
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   import ExUnit.CaptureLog
 
@@ -10,7 +10,10 @@ defmodule PlatformWeb.MountTimingTest do
 
   setup do
     MountTiming.attach()
-    Logger.put_process_level(self(), :info)
+    # The test env logs warnings and up; the line is info. A module level is
+    # the one override the logger honours ahead of the primary level.
+    Logger.put_module_level(MountTiming, :info)
+    on_exit(fn -> Logger.delete_module_level(MountTiming) end)
     :ok
   end
 
@@ -123,8 +126,10 @@ defmodule PlatformWeb.MountTimingTest do
 
     acc = %{connected: true, mount: 0, params: 0, db: 36 * @ms, queue: 0, queries: 8, sources: sources}
 
-    assert MountTiming.line(acc, 50 * @ms) =~
-             "top=t8:1:8.0,t7:1:7.0,t6:1:6.0,t5:1:5.0,t4:1:4.0,t3:1:3.0\z"
+    assert String.ends_with?(
+             MountTiming.line(acc, 50 * @ms),
+             " queries=8 top=t8:1:8.0,t7:1:7.0,t6:1:6.0,t5:1:5.0,t4:1:4.0,t3:1:3.0"
+           )
   end
 
   test "a malformed event neither raises nor detaches the handler" do
