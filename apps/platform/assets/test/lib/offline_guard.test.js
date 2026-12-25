@@ -7,6 +7,7 @@ import {
   OFFLINE_TEXT,
   OFFLINE_TOAST_ID,
 } from "../../js/lib/offline_guard.js"
+import {createReconnectEscalation, QUIET_RECONNECT_MS} from "../../js/lib/reconnect_escalation.js"
 import {TOAST_VARIANTS} from "../../js/lib/status_toast.js"
 
 /**
@@ -326,6 +327,77 @@ describe("offline_guard", () => {
     t.down()
     expect(guardOffline()).toBe(true)
     expect(t.toasts).toEqual([OFFLINE_TEXT])
+  })
+})
+
+// Task 01a2ab9f stage 3. For up to QUIET_RECONNECT_MS a lost connection
+// shows no notice. A Send pressed in that time must not be lost and must not
+// arrive twice: the guard decides from the socket and the main view, never
+// from the notice, so it holds the send, keeps the text and says so at once.
+describe("Send during the quiet window", () => {
+  let t, engine, states, now, timers
+  beforeEach(() => {
+    t = setup()
+    states = []
+    now = 0
+    timers = []
+    engine = createReconnectEscalation({
+      now: () => now,
+      setTimeout: (fn, ms) => {
+        const timer = {fn, at: now + ms, cleared: false}
+        timers.push(timer)
+        return timer
+      },
+      clearTimeout: (timer) => {
+        if (timer) timer.cleared = true
+      },
+      onState: (s) => states.push(s.state),
+    })
+  })
+  afterEach(() => t.guard.dispose())
+
+  const up = () => {
+    t.ls.up = true
+    t.lv.connected = true
+    t.main.classList.add("phx-connected")
+  }
+
+  it("socket down, notice still quiet: the send is held, the text is kept, the toast shows at once", () => {
+    t.down()
+    engine.socketLost("client")
+    now = QUIET_RECONNECT_MS - 1
+    expect(states).toEqual(["pending"]) // nothing on screen yet
+    const e = t.win.dispatch("submit", t.form)
+    expect(e.defaultPrevented).toBe(true)
+    expect(t.lv.pushes).toEqual([]) // nothing was sent
+    expect(t.field.value).toBe("half a thought") // nothing was cleared
+    expect(t.storage.get("draft:thread:t1")).toBe("half a thought")
+    expect(t.toasts).toEqual([OFFLINE_TEXT])
+  })
+
+  it("socket up again but the page not yet rejoined: still held", () => {
+    t.down()
+    engine.socketLost("client")
+    t.ls.up = true // the new socket is open, the view has not joined
+    t.win.dispatch("submit", t.form)
+    expect(t.lv.pushes).toEqual([])
+    expect(t.field.value).toBe("half a thought")
+    expect(t.toasts).toEqual([OFFLINE_TEXT])
+  })
+
+  it("pressed again after the quiet rejoin, the same text goes out exactly once", () => {
+    t.down()
+    engine.socketLost("client")
+    t.win.dispatch("submit", t.form) // held
+    t.win.dispatch("submit", t.form) // an impatient second press: held too
+    up()
+    engine.recovered({changed: false})
+    expect(states).toEqual(["pending", "idle"]) // the whole loss was silent
+    expect(t.lv.pushes).toEqual([]) // a held send is never replayed by itself
+    t.win.dispatch("submit", t.form)
+    expect(t.lv.pushes).toEqual([["submit", "send_message"]])
+    expect(t.field.value).toBe("")
+    expect(t.toasts).toHaveLength(2)
   })
 })
 

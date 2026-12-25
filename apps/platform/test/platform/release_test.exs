@@ -14,6 +14,73 @@ defmodule Platform.ReleaseTest do
 
   alias Platform.Release
 
+  describe "migrate_at_start/3" do
+    setup do
+      saved = Application.get_env(:platform, :migrate_at_start, false)
+      on_exit(fn -> Application.put_env(:platform, :migrate_at_start, saved) end)
+      Application.put_env(:platform, :migrate_at_start, true)
+      test = self()
+
+      %{
+        migrate: fn -> send(test, :migrated) end,
+        halt: fn status -> send(test, {:halted, status}) end
+      }
+    end
+
+    test "the full role migrates", %{migrate: migrate, halt: halt} do
+      assert Release.migrate_at_start(:full, migrate, halt) == :ok
+      assert_received :migrated
+      refute_received {:halted, _}
+    end
+
+    # Mutants: the role or the setting isn't asked -> red.
+    test "a web node never does, and nobody without the setting", %{migrate: migrate, halt: halt} do
+      assert Release.migrate_at_start(:web, migrate, halt) == :ok
+      Application.put_env(:platform, :migrate_at_start, false)
+      assert Release.migrate_at_start(:full, migrate, halt) == :ok
+      refute_received :migrated
+    end
+
+    # Mutants: another status, only what is raised, no word -> red.
+    test "one that fails ends the VM with status 1 and says why", %{halt: halt} do
+      for {fail, why} <- [
+            {fn -> raise "column is missing" end, "(RuntimeError) column is missing"},
+            {fn -> exit(:noproc) end, "(exit)"},
+            {fn -> :erlang.error({:badmatch, {:error, :nxdomain}}) end, "(MatchError)"}
+          ] do
+        said =
+          ExUnit.CaptureIO.capture_io(:stderr, fn ->
+            Release.migrate_at_start(:full, fail, halt)
+          end)
+
+        assert_received {:halted, 1}
+        assert said =~ why
+      end
+    end
+
+    # Read as text: a test can't start the app a second time. Mutant: later -> red.
+    test "it comes before everything that could use the database or answer" do
+      source = File.read!("lib/platform/application.ex")
+      [start | _] = String.split(source, "result = Supervisor.start_link(children, opts)")
+      [before, later] = String.split(start, "Platform.Release.migrate_at_start(")
+      assert before =~ "Platform.Config.validate!()"
+      refute before =~ ".attach()"
+      assert later =~ "HandlerGuardian.attach()"
+    end
+
+    # Mutants: the setting is missing in production, a second VM comes back -> red.
+    test "production is set to it, and its image starts the app only" do
+      prod = Config.Reader.read!("config/prod.exs", env: :prod)
+      assert prod[:platform][:migrate_at_start] == true
+
+      for path <- Path.wildcard("../*/Dockerfile"),
+          "CMD " <> command <- String.split(File.read!(path), "\n") do
+        refute command =~ "eval"
+        assert command =~ "/app/bin/platform start"
+      end
+    end
+  end
+
   describe "module_versions_crossed/2" do
     test "every applied module version at or above the target, ascending" do
       assert Release.module_versions_crossed(5, [9, 5, 3, 7]) == [5, 7, 9]

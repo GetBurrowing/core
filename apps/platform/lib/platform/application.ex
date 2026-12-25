@@ -12,6 +12,10 @@ defmodule Platform.Application do
 
     Platform.Config.validate!()
 
+    # The database first (task 01a2ad41): nothing below may see an old schema, and
+    # nothing may answer on one. A migration that fails ends the VM here.
+    Platform.Release.migrate_at_start(Platform.Role.role())
+
     # The terminal relay's refusal-audit window (task 01a17b17). An ETS table
     # owned by this start process; no DB.
     Platform.Terminal.init_refusals()
@@ -47,6 +51,12 @@ defmodule Platform.Application do
     # event as a habit signal. See
     # 0061-learned-defaults.md § 7. One emission seam: a telemetry event per interaction
     Platform.Habits.TelemetryHandler.attach()
+    # Task 01a2ad34 stage 1: one info line per successful connect of the LiveView
+    # socket (`page_connect transport=... client=...`), for counting by transport.
+    Platform.Telemetry.PageConnectLog.attach()
+    # Task 01a2ab9f stage 1: one info line per mount of the chat page (the
+    # first HTML and the connected mount), with database time and query count.
+    PlatformWeb.MountTiming.attach()
 
     # ADR 0055: refuse to boot when a build-time module reuses a name core
     # (or another module) already owns, rather than letting one silently
@@ -204,6 +214,9 @@ defmodule Platform.Application do
            id: Platform.Canvas.ScriptEngine.Slots
          ),
          Platform.CodeMode.Store,
+         # Compiles code mode's wasm once, after the first answer or for the first
+         # run that needs it (task 01a2ad41). Before the Endpoint: a run asks it.
+         Platform.CodeMode.Compiler,
          # Push relay rate-limit counters (task 01a1261e stage 2). Pure ETS
          # lifecycle owner (NonceCache shape); must exist before the
          # Endpoint takes a relay POST. Idle on installs not in relay mode.
@@ -441,8 +454,8 @@ defmodule Platform.Application do
 
   # The web role's boot gate (task 01a155a6 stage 2): directly after
   # Vault.Encryption and Repo, which it reads, and before everything that
-  # serves. Under :full there is no gate; the full role migrates in the
-  # entrypoint and `Platform.Release.migrate/0`.
+  # serves. Under :full there is no gate; the full role migrates at the
+  # beginning of `start/2` (`Platform.Release.migrate_at_start/3`).
   defp maybe_add_web_boot_gate(children, :web) do
     {head, tail} = Enum.split_while(children, &(&1 != Platform.Repo))
     head ++ [hd(tail), Platform.Role.BootGate | tl(tail)]
