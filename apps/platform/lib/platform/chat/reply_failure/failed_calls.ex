@@ -70,8 +70,9 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
 
     * a cut file write isn't counted here: Claude Code goes on with the turn. Its
       limit is separate;
-    * an agent that first posts "On it" and then runs out of room has replied,
-      by the one rule for ANSWERED (`Platform.Chat.ReplyFailure`): no line;
+    * an agent whose last act was a post, also a short "On it", and that then runs
+      out of room has replied: no line. After a tool that followed the post, it
+      has not, and the line is this one (`ReplyFailure.UnfinishedTurn`);
     * when a turn gives up while a background sub-agent still runs, Claude Code
       wakes up when that one ends, and may answer after the line;
     * when compaction loses the tag, the message is left to the watchdog;
@@ -97,7 +98,8 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
   and only those that carry a message somebody ADDRESSED to the agent and that
   still waits (`Dedupe.waiting/3`). A failed call whose messages were all
   answered meanwhile is the agent's own work: it keeps every retry and tells
-  nobody. A call that a refusal ended (`ended/1`) is not a failure: the refusal
+  nobody. A message whose answer was only begun still waits
+  (`ReplyFailure.UnfinishedTurn`). A call that a refusal ended (`ended/1`) is not a failure: the refusal
   posts its own line.
 
   CODEX IS NOT TRACKED. burrow-cli (0.33.0) posts one line itself, as the agent,
@@ -195,9 +197,20 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
 
       :give_up
     else
-      # Everybody has an answer: the agent's own work.
+      # Everybody has an answer: the agent's own work. If it ends right after a
+      # post, that is logged once no further try comes.
       [] ->
-        if class == :cut_off, do: succeeded(call), else: ended(call)
+        cond do
+          ReplyFailure.after_last_post?(agent_id, ids) ->
+            request({:watch, ref, class, {cause, details}})
+
+          class == :cut_off ->
+            succeeded(call)
+
+          true ->
+            ended(call)
+        end
+
         :wait
 
       _wait ->
@@ -292,6 +305,20 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
         state = if next, do: tell_cut(state, next, waiting), else: state
 
         {:reply, if(due == [], do: :wait, else: {:give_up, due}), state}
+    end
+  end
+
+  # No line can come of it, so it is no part of the failure run either. A cut
+  # answer did come: it ends that run.
+  def handle_call({:watch, ref, class, why}, _from, state) do
+    case pop_call(state, ref) do
+      {nil, state} ->
+        {:reply, :ok, state}
+
+      {call, state} ->
+        state = if class == :cut_off, do: note_failure(state, call.agent_id, class), else: state
+        cut = if class == :cut_off, do: call.carried
+        {:reply, :ok, remember(state, call.agent_id, call.ids, why, wait_ms(class), cut)}
     end
   end
 

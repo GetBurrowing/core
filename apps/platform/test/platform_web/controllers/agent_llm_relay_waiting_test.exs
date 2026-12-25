@@ -54,6 +54,17 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     * track the Codex route -> "a cut answer on the Codex route" goes red;
     * post the headline, or the `unknown` words -> "four cut thinking answers"
       goes red.
+
+  And an answer that was only begun, in a turn that is then cut off (both tasks):
+
+    * say "couldn't finish replying" -> "begun, then cut off" goes red;
+    * let any post answer -> the same test goes red;
+    * keep the record of a message that has its line, and its claim -> "it
+      couldn't finish, then cut off" goes red;
+    * owe the rest to everybody in the turn -> "two people in one turn, one with
+      the whole answer" goes red;
+    * let the logged end of a whole answer keep the failure run -> "a whole
+      answer whose end is cut" goes red.
   """
   use PlatformWeb.ConnCase, async: false
 
@@ -616,6 +627,10 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
 
   defp unreachable, do: &Req.Test.transport_error(&1, :econnrefused)
 
+  # EVERY way a call can fail on the Claude route, but two: core's own 413 (a body
+  # over its limit) and its own 400 (a body it can't read), which never reach the
+  # gateway. Those tell nobody yet; that comes with the change after #538.
+  # Refusals are in `@codes`.
   # {what the gateway does, class, line 2, the engine's status}
   defp failures do
     [
@@ -903,6 +918,256 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     assert {:ok, _} = watchdog.(message)
     main_call(route, [message])
     assert told(space) == [message.id]
+  end
+
+  # ── The answer was only begun (task 01a29e21) ─────────────────────────
+
+  @unfinished "Ada couldn't finish replying to this message.\n"
+  @could_not_finish @unfinished <> "Something went wrong before Ada could finish."
+
+  # A main call that carries `messages`, after which the agent used `tools`, each
+  # `{name, input}`, one after the other.
+  defp turn_call(route, messages, tools) do
+    {path, body} = body(route.name, Enum.map(messages, &channel_tag/1), [])
+    key = if route.name == :messages, do: "messages", else: "input"
+
+    body =
+      body
+      |> Jason.decode!()
+      |> Map.put("tools", [%{name: "burrow_reply"}])
+      |> Map.update!(key, &(&1 ++ Enum.flat_map(tools, fn tool -> used(route.name, tool) end)))
+
+    send_raw(route, path, Jason.encode!(body))
+  end
+
+  defp send_raw(route, path, raw) do
+    build_conn()
+    |> put_req_header("authorization", "Bearer " <> route.key)
+    |> put_req_header("content-type", "application/json")
+    |> post(@root <> path, raw)
+  end
+
+  defp used(:messages, {name, input}) do
+    [
+      %{role: "assistant", content: [%{type: "tool_use", id: "t", name: name, input: input}]},
+      %{role: "user", content: [%{type: "tool_result", tool_use_id: "t", content: "ok"}]}
+    ]
+  end
+
+  defp used(:responses, {name, input}) do
+    [
+      %{type: "function_call", call_id: "c", name: name, arguments: Jason.encode!(input)},
+      %{type: "function_call_output", call_id: "c", output: "ok"}
+    ]
+  end
+
+  defp replied(space), do: {"mcp__burrow-channel__burrow_reply", %{space_id: space.id}}
+  @reads {"Read", %{file_path: "/tmp/a.pdf"}}
+
+  # The model was given the message, and the agent has posted a first word.
+  defp first_word!(route) do
+    {space, message} = waiting_message!(route.agent)
+    gateway_works()
+    turn_call(route, [message], [])
+    post!(space, seat!(space, route.agent), "I'll read it")
+    {space, message}
+  end
+
+  test "every failure after a first post and a tool: one line, that it couldn't finish", %{
+    owner: owner
+  } do
+    route = claude(owner)
+
+    for {name, answer, _class, line, _status} <- failures() do
+      times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
+      {space, message} = first_word!(route)
+      gateway_answers(answer)
+      turn_call(route, [message], [replied(space), @reads])
+      assert_eventually(fn -> told(space) == [message.id] end)
+      assert [notice] = notices(space)
+
+      expected = if line == @unknown, do: @could_not_finish, else: @unfinished <> line
+      assert notice.content == expected, inspect(name)
+      assert notice.metadata["unfinished"] == true
+      turn_call(route, [message], [replied(space), @reads])
+      settle()
+      assert told(space) == [message.id], inspect(name)
+    end
+  end
+
+  test "every gateway code after a first post and a tool, on both routes", %{owner: owner} do
+    for route <- routes(owner), {code, status, extra, line} <- @codes do
+      {space, message} = first_word!(route)
+      refuse_with(code, status, extra)
+      turn_call(route, [message], [replied(space), @reads])
+      assert told(space) == [message.id], inspect({route.name, code})
+      assert [%{content: @unfinished <> ^line}] = notices(space)
+    end
+  end
+
+  test "a try that succeeds, or a post after the failure: no line", %{owner: owner} do
+    route = claude(owner)
+    times!(retry_ms: 60_000, decide_ms: 200, quiet_ms: 200)
+    {space, message} = first_word!(route)
+
+    for answer <- [own_error(400), own_error(500)] do
+      gateway_answers(answer)
+      for _ <- 1..2, do: turn_call(route, [message], [replied(space), @reads])
+      gateway_works()
+      turn_call(route, [message], [replied(space), @reads])
+    end
+
+    gateway_answers(own_error(400))
+    turn_call(route, [message], [replied(space), @reads])
+    post!(space, seat!(space, route.agent), "here it is")
+    settle()
+    assert told(space) == []
+  end
+
+  test "the whole answer, then a refused end of the turn: no line, one log line", %{owner: owner} do
+    level = Logger.level()
+    on_exit(fn -> Logger.configure(level: level) end)
+    Logger.configure(level: :info)
+
+    for route <- routes(owner),
+        {answer, kind} <- [{:code, "out_of_credits"}, {own_error(400), "unknown"}],
+        # A failed Codex call is burrow-cli's to tell and to log.
+        route.name == :messages or answer == :code,
+        after_it <- [[], [{"mcp__burrow__react", %{}}, {"burrow_typing", %{}}]] do
+      times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
+      {space, message} = first_word!(route)
+      if answer == :code, do: refuse_with("out_of_credits", 402), else: gateway_answers(answer)
+
+      log =
+        capture_log(fn ->
+          for _ <- 1..2, do: turn_call(route, [message], [@reads, replied(space) | after_it])
+          settle()
+        end)
+
+      assert told(space) == []
+      assert [_, rest] = String.split(log, "turn ended with a refusal after the last message")
+      assert rest =~ "cause=#{kind}"
+      refute rest =~ "I'll read it"
+    end
+  end
+
+  test "two people wait, one has the answer: only the other is told", %{owner: owner} do
+    route = claude(owner)
+    times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
+    {space_a, a} = waiting_message!(route.agent)
+    {space_b, b} = waiting_message!(route.agent)
+    gateway_works()
+    turn_call(route, [a, b], [])
+    post!(space_a, seat!(space_a, route.agent), "the answer")
+    gateway_answers(own_error(400))
+    turn_call(route, [a, b], [replied(space_a), @reads])
+    assert_eventually(fn -> told(space_b) == [b.id] end)
+    assert [%{content: @headline <> @unknown}] = notices(space_b)
+    settle()
+    assert told(space_a) == []
+  end
+
+  test "two people in one space, one has the answer: only the other is told", %{owner: owner} do
+    route = claude(owner)
+    times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
+    space = space!()
+
+    [a, b] =
+      for name <- ["Alice", "Bob"], do: deliver!(route.agent, post!(space, person!(space, name)))
+
+    gateway_works()
+    turn_call(route, [a, b], [])
+    post!(space, seat!(space, route.agent), "the answer for Alice")
+    {tool, input} = replied(space)
+    to_a = {tool, Map.put(input, :in_reply_to_message_id, a.id)}
+    gateway_answers(own_error(400))
+    turn_call(route, [a, b], [to_a, @reads])
+    assert_eventually(fn -> told(space) == [b.id] end)
+    settle()
+    assert told(space) == [b.id]
+  end
+
+  test "a side request in between says nothing about the turn", %{owner: owner} do
+    route = claude(owner)
+    times!(retry_ms: 0, decide_ms: 300, quiet_ms: 300)
+    {space, message} = first_word!(route)
+    gateway_answers(own_error(400))
+    turn_call(route, [message], [replied(space), @reads])
+    # The same message, without the turn and without tools.
+    call(route, [channel_tag(message)])
+    assert_eventually(fn -> told(space) == [message.id] end)
+    assert [%{content: @could_not_finish}] = notices(space)
+  end
+
+  test "a waiting agent's refusal after a first post and a tool: it couldn't finish", %{
+    owner: owner
+  } do
+    guard!(max_failed: 1)
+    route = claude(owner)
+    times!(retry_ms: 60_000, decide_ms: 60_000, quiet_ms: 60_000)
+    {space, message} = first_word!(route)
+    # The outage is somebody else's.
+    gateway_answers(provider_error(502))
+    turn_call(route, [], [])
+    # This call is the first that shows the work after the post.
+    turn_call(route, [message], [replied(space), @reads])
+    assert [%{content: @unfinished <> @down}] = notices(space)
+  end
+
+  test "paused in the middle of a turn: told if the call before showed the work", %{owner: owner} do
+    route = claude(owner)
+    level = Logger.level()
+    on_exit(fn -> Logger.configure(level: level) end)
+    Logger.configure(level: :info)
+    {space, message} = first_word!(route)
+    turn_call(route, [message], [replied(space), @reads])
+    {done_space, done} = first_word!(route)
+    turn_call(route, [done], [replied(done_space)])
+    {:ok, _} = AgentGuard.trip(route.agent, "spend")
+
+    log = capture_log(fn -> turn_call(route, [message], [replied(space), @reads, @reads]) end)
+    assert [%{content: @unfinished <> @paused}] = notices(space)
+    # Its turn ended long ago, with the whole answer.
+    assert told(done_space) == []
+    refute log =~ "after the last message"
+  end
+
+  test "work that a post followed is no longer owed", %{owner: owner} do
+    route = claude(owner)
+    times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
+    {space, message} = first_word!(route)
+    turn_call(route, [message], [replied(space), @reads])
+    post!(space, seat!(space, route.agent), "the answer")
+    gateway_answers(own_error(400))
+    turn_call(route, [message], [replied(space), @reads, replied(space)])
+    settle()
+    assert told(space) == []
+  end
+
+  test "an earlier message with a finished answer gets nothing from a later turn", %{owner: owner} do
+    route = claude(owner)
+    times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50)
+    {space, message} = first_word!(route)
+    # Owed the rest once, but the turn then ended without another post.
+    turn_call(route, [message], [replied(space), @reads])
+    {later_space, later} = waiting_message!(route.agent)
+    gateway_answers(own_error(400))
+    done = %{role: "assistant", content: [%{type: "text", text: "Done."}]}
+
+    messages =
+      [%{role: "user", content: channel_tag(message)}] ++
+        used(:messages, replied(space)) ++
+        used(:messages, @reads) ++ [done, %{role: "user", content: channel_tag(later)}]
+
+    send_raw(
+      route,
+      "/v1/messages",
+      Jason.encode!(%{model: "x", tools: [%{name: "x"}], messages: messages})
+    )
+
+    assert_eventually(fn -> told(later_space) == [later.id] end)
+    settle()
+    assert told(space) == []
   end
 
   # burrow-cli posts the line for a failed Codex turn itself, as the agent.
@@ -1197,8 +1462,8 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     assert_cut_told(route)
   end
 
-  # Accepted by the architect: any post after the model was given the message
-  # is a reply, also a short one before the work.
+  # Accepted by the architect: a post that no work followed is a reply, also a
+  # short one.
   test "an agent that posts \"On it\" and then runs out of room has replied: no line", %{
     owner: owner
   } do
@@ -1217,6 +1482,86 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     end
 
     assert_cut_told(route)
+  end
+
+  # One line per message, and the most precise reason wins (the architect).
+  test "begun, then cut off: exactly the cut-off line", %{owner: owner} do
+    route = claude(owner)
+    cut_after!(500)
+    {space, message} = first_word!(route)
+    gateway_cuts()
+    times(4, fn -> turn_call(route, [message], [replied(space), @reads]) end)
+    assert told(space) == []
+    assert_eventually(fn -> told(space) == [message.id] end)
+    settle_cut()
+    assert [%{content: @cut_line} = notice] = notices(space)
+    assert notice.metadata["cause"] == "answer_cut_off"
+    refute Map.has_key?(notice.metadata, "unfinished")
+  end
+
+  test "it couldn't finish, then cut off: no second line", %{owner: owner} do
+    route = claude(owner)
+    times!(retry_ms: 0, decide_ms: 50, quiet_ms: 50, cut_ms: 500)
+    {space, message} = first_word!(route)
+    gateway_answers(own_error(400))
+    turn_call(route, [message], [replied(space), @reads])
+    assert_eventually(fn -> told(space) == [message.id] end)
+    gateway_cuts()
+    times(4, fn -> turn_call(route, [message], [replied(space), @reads]) end)
+    settle_cut()
+    assert [%{content: @could_not_finish}] = notices(space)
+    assert_cut_told(route)
+  end
+
+  test "two people in one turn, one with the whole answer: only the other reads the cut-off line",
+       %{owner: owner} do
+    route = claude(owner)
+    cut_after!(500)
+    space = space!()
+
+    [a, b] =
+      for name <- ["Alice", "Bob"], do: deliver!(route.agent, post!(space, person!(space, name)))
+
+    gateway_works()
+    turn_call(route, [a, b], [])
+    post!(space, seat!(space, route.agent), "the answer for Alice")
+    {tool, input} = replied(space)
+    to_a = {tool, Map.put(input, :in_reply_to_message_id, a.id)}
+    gateway_cuts()
+    times(4, fn -> turn_call(route, [a, b], [to_a, @reads]) end)
+    assert_eventually(fn -> told(space) != [] end)
+    settle_cut()
+    assert told(space) == [b.id]
+    assert [%{content: @cut_line}] = notices(space)
+  end
+
+  test "a whole answer whose end is cut: no line, one log line, and no outage", %{owner: owner} do
+    level = Logger.level()
+    on_exit(fn -> Logger.configure(level: level) end)
+    Logger.configure(level: :info)
+    route = claude(owner)
+    times!(retry_ms: 300, decide_ms: 60_000, quiet_ms: 60_000, cut_ms: 60_000)
+    {space, message} = first_word!(route)
+    {other_space, other} = waiting_message!(route.agent)
+    gateway_answers(provider_error(502))
+    refute stopped?(main_call(route, [other]))
+    Process.sleep(400)
+    gateway_cuts()
+    turn_call(route, [message], [replied(space)])
+
+    # The service worked in between, so this is an outage's first failed try. It
+    # is a new turn too, so the cut one is over: no timer can be what logs it.
+    gateway_answers(provider_error(502))
+
+    log =
+      capture_log(fn ->
+        refute stopped?(main_call(route, [message, other]))
+        settle_cut()
+      end)
+
+    assert [_, _] = String.split(log, "after the last message")
+    assert log =~ "cause=answer_cut_off"
+    assert {told(space), told(other_space)} == {[], []}
   end
 
   test "two people in one cut turn: a line under each message", %{owner: owner} do

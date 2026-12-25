@@ -124,6 +124,10 @@ defmodule PlatformWeb.AgentLlmRelayController do
   and `FailedCalls` has the rest. The answer goes to the engine unchanged, and it
   counts for the guard: it was charged.
 
+  A person whose answer was only begun ("I'll read it", then a tool, then this) is
+  told as well, that it couldn't finish: every main call notes what it says of its
+  turn (`ReplyFailure.note_turn/3`, task 01a29e21).
+
   CODEX GETS NO LINE FROM HERE. burrow-cli (0.33.0) posts one itself, as the
   agent, when a Codex turn fails; core's would be the second.
 
@@ -293,7 +297,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # gives it one verdict (see the moduledoc).
   defp relay_admitted(conn, agent, call, path, kind) do
     with {:ok, raw, conn} <- read_all(conn, []),
-         {:ok, body, main?} <- pin_model(raw, agent),
+         {:ok, body, main?} <- pin_model(raw, agent, conn),
          {:gateway, base_url, token} <- route() do
       conn = if main? and kind == :messages, do: track(conn, agent), else: conn
       forward(conn, agent, call, kind, String.trim_trailing(base_url, "/") <> path, token, body)
@@ -346,7 +350,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   defp responses_admitted(conn, agent, call) do
     with {:ok, raw, conn} <- read_all(conn, []),
-         {:ok, body} <- pin_responses(raw, agent),
+         {:ok, body} <- pin_responses(raw, agent, conn),
          {:gateway, base_url, token} <- route() do
       url = String.trim_trailing(base_url, "/") <> "/openai/v1/responses"
       forward(conn, agent, call, :responses, url, token, body)
@@ -408,7 +412,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   # The agent's model, `store: false`; a `previous_response_id` is refused
   # (the gateway keeps no response state).
-  defp pin_responses(raw, agent) do
+  defp pin_responses(raw, agent, conn) do
     model = get_in(agent.metadata, ["usage", "model"])
 
     case Jason.decode(raw) do
@@ -416,6 +420,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
         :previous_response_id
 
       {:ok, %{} = body} ->
+        note_turn(conn, agent, body)
         {:ok, body |> Map.put("model", model) |> Map.put("store", false) |> Jason.encode!()}
 
       _ ->
@@ -472,7 +477,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   defp refuse_waiting(conn, agent, code, dialect) do
     conn =
       case read_all(conn, []) do
-        {:ok, _raw, conn} -> conn
+        {:ok, raw, conn} -> read_turn(conn, agent, raw)
         {:error, _reason, conn} -> put_private(conn, @carried, [])
       end
 
@@ -563,16 +568,33 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   # Also whether this is a main call: Claude Code's side requests (such as
   # session titles) carry the same messages, but no tools.
-  defp pin_model(raw, agent) do
+  defp pin_model(raw, agent, conn) do
     model = get_in(agent.metadata, ["usage", "model"])
 
     case Jason.decode(raw) do
       {:ok, %{} = body} ->
-        {:ok, Jason.encode!(Map.put(body, "model", model)), match?(%{"tools" => [_ | _]}, body)}
+        if main?(body), do: note_turn(conn, agent, body)
+        {:ok, Jason.encode!(Map.put(body, "model", model)), main?(body)}
 
       _ ->
         {:error, :invalid_json}
     end
+  end
+
+  defp main?(body), do: match?(%{"tools" => [_ | _]}, body)
+
+  # What the request says of its turn: who has read a first post and is owed the
+  # rest (`Platform.Chat.ReplyFailure.UnfinishedTurn`).
+  defp note_turn(conn, agent, body),
+    do: ReplyFailure.note_turn(agent.id, conn.private[@carried] || [], body)
+
+  # The same for a request that is not sent on.
+  defp read_turn(conn, agent, raw) do
+    with {:ok, %{} = body} <- Jason.decode(raw),
+         true <- main?(body),
+         do: note_turn(conn, agent, body)
+
+    conn
   end
 
   # ── Forward and stream ────────────────────────────────────────────────
