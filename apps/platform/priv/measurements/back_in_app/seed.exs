@@ -152,6 +152,10 @@ end
 
 ensure.("wake-long-history", "Wake long history", env_int.("WAKE_LONG", 5_000))
 
+# Task 01a2abe6 stage 1: WAKE_BULK=1 goes on to a much larger install
+# (about 2,000 spaces and 830,000 messages, inserted in batches). See bulk.exs.
+if System.get_env("WAKE_BULK") == "1", do: Code.eval_file("bulk.exs", __DIR__)
+
 count = fn schema -> Repo.aggregate(schema, :count) end
 
 IO.puts(
