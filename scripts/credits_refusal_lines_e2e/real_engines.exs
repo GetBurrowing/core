@@ -550,6 +550,38 @@ defmodule Rig.Real do
       note_pauses(agent, Enum.take(calls, -4))
     end)
 
+    with_agent("Nia", :claude, "the same, and Robin writes while it is being cut", fn agent ->
+      {:ok, robins} = Agent.start_link(fn -> nil end)
+      {space_p, first} = dm(pat, agent, "PLAN first,work,post")
+      since = ms(first.inserted_at)
+
+      Rig.Cloud.script(agent.id, [
+        fn body ->
+          second = Agent.get(robins, & &1)
+
+          cond do
+            second && Rig.Model.steps(body, second) -> :real_answer
+            (Rig.Model.steps(body, first.id) || 0) >= 2 -> {:after, 3_000, thinking}
+            true -> :real_answer
+          end
+        end
+      ])
+
+      wait(90, fn -> mine(space_p, agent, first) != [] end)
+      Process.sleep(3_000)
+      {space_r, second} = dm(robin, agent, "Question from Robin")
+      Agent.update(robins, fn _ -> second.id end)
+      wait(90, fn -> told(space_p) != [] and mine(space_r, agent, second) != [] end)
+      Process.sleep(60_000)
+      calls = timeline(agent, since, %{first.id => "Pat", second.id => "Robin"}, [space_p, space_r])
+      later = Enum.filter(calls, &(second.id in &1.ids))
+      got = {told(space_p), mine(space_p, agent, first)}
+      check("Pat: one line, the cut-off one, and only the first post", got == {[{first.id, ran_out(agent.name)}], ["I'll read it."]}, got)
+      line = told_at(space_p)
+      check("it came when Robin's turn began", line != nil and later != [] and (line - hd(later).at) in 0..2_000, line && later != [] && line - hd(later).at)
+      check("Robin has the model's answer and no line", {told(space_r), mine(space_r, agent, second)} == {[], ["On it."]}, texts(space_r))
+    end)
+
     with_agent("Gus", :claude, "eight cut file writes, then a good answer", fn agent ->
       Rig.Cloud.script(agent.id, List.duplicate({:cut_off, :write}, 8) ++ [:real_answer])
       {space, message, _watch, since} = ask(pat, agent)

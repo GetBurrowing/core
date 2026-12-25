@@ -85,7 +85,7 @@
 #      person who writes in the middle of the turn, twice; then four cut answers,
 #      three and a good one, a reply first, a reply and a tool first, file writes,
 #      and a compaction. Prints the
-#      longest pause after a cut answer. About 17 min:
+#      longest pause after a cut answer. About 20 min:
 #        scripts/credits-refusal-lines-e2e.sh --case 11
 #  14. REAL Claude Code, then real Codex, refused in the middle of a turn (task
 #      01a29e21): after "I'll read it" and a tool; the same, but the third try
