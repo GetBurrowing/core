@@ -57,6 +57,7 @@ defmodule Rig.Cloud do
     * `{:raw, status, body}`; `{:own_error, status}`, the provider's own error;
       `{:provider_error, status}`, the gateway's word for a provider that failed;
     * `:cut`, a stream that breaks off partway;
+    * `:context_length`, a Codex conversation that is too large;
     * a function from the request's body to one of these.
   """
   def set(mode), do: Agent.update(__MODULE__, &%{&1 | mode: mode})
@@ -101,6 +102,7 @@ defmodule Rig.Cloud do
         agent: agent_id,
         at: System.os_time(:millisecond),
         main?: match?([_ | _], body["tools"]),
+        bytes: byte_size(raw),
         ids:
           ~r/<channel [^>]*message_id=\\*"([0-9a-f-]{36})/
           |> Regex.scan(raw)
@@ -134,6 +136,13 @@ defmodule Rig.Cloud do
 
   defp respond(conn, {:provider_error, status}, _body),
     do: json(conn, status, %{error: %{code: "provider_error", message: @marker}})
+
+  # What the gateway tells Codex about a conversation that is too large.
+  defp respond(conn, :context_length, _body) do
+    response = %{id: "resp_x", object: "response", status: "failed", output: [], error: %{code: "context_length_exceeded", message: @marker}}
+    event = "event: response.failed\ndata: #{Jason.encode!(%{type: "response.failed", response: response})}\n\n"
+    conn |> put_resp_content_type("text/event-stream", nil) |> send_resp(200, event)
+  end
 
   defp respond(conn, choose, body) when is_function(choose, 1), do: respond(conn, choose.(body), body)
   defp respond(conn, :answer, _body), do: answer(conn, List.last(conn.path_info))

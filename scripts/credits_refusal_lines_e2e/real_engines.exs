@@ -100,7 +100,7 @@ defmodule Rig.Model do
         [{"response.output_item.done", %{output_index: 0, item: item}}]
       else
         _ when step == "work" and shell != nil ->
-          command = if shell["name"] == "shell", do: ["cat", "/etc/hostname"], else: "cat /etc/hostname"
+          command = if shell["name"] == "shell", do: ["cat", "/etc/ssl/openssl.cnf"], else: "cat /etc/ssl/openssl.cnf"
 
           item = %{
             type: "function_call",
@@ -145,7 +145,7 @@ defmodule Rig.Model do
     block =
       cond do
         step == "work" ->
-          use_tool("Read", %{file_path: "/etc/hostname"})
+          use_tool("Read", %{file_path: "/etc/ssl/openssl.cnf"})
 
         step == nil ->
           %{type: "text", text: "Done."}
@@ -448,6 +448,8 @@ defmodule Rig.Real do
       {"a broken answer", :cut}
     ] ++ for({code, status} <- [{"out_of_credits", 402}, {"monthly_cap_reached", 402}, {"ai_usage_suspended", 402}, {"price_not_configured", 503}, {"gateway_provider_unavailable", 503}], do: {code, ours.(status, code)})
 
+    kinds = kinds ++ if(engine == :codex, do: [{"the gateway's context_length_exceeded", :context_length}], else: [])
+
     with_agent("Ada", engine, "one agent for all", fn agent ->
       for {what, mode} <- kinds do
         say()
@@ -461,6 +463,25 @@ defmodule Rig.Real do
         check("#{what}: exactly one sentence", length(got.()) == 1, got.())
         still_answers(agent, pat, what)
       end
+    end)
+
+    # An agent of its own: Codex shortens its conversation after this.
+    with_agent("Bea", engine, "core's own limit on a request's size", fn agent ->
+      limit = Enum.max(for call <- Rig.Cloud.log(agent.id), do: call.bytes) + 6_000
+      say("  the limit is #{limit} bytes until this message is over")
+      Application.put_env(:platform, :rig_max_body, limit)
+      Rig.Cloud.script(agent.id, [:real_answer])
+      {space, message} = dm(pat, agent, "PLAN first,work,post")
+      since = ms(message.inserted_at)
+      wait(60, fn -> told(space) != [] or Rig.Engine.bridge() in mine(space, agent, message) end)
+      Process.sleep(20_000)
+      Application.delete_env(:platform, :rig_max_body)
+      timeline(agent, since, %{message.id => "Pat"}, [space])
+      got = {Enum.map(told(space), &elem(&1, 1)), mine(space, agent, message)}
+      line = "#{agent.name} couldn't finish replying to this message.\nSomething went wrong before #{agent.name} could finish."
+      one = if engine == :codex, do: {[], ["I'll read it.", Rig.Engine.bridge()]}, else: {[line], ["I'll read it."]}
+      check("core's own 413: one sentence", got == one, got)
+      if engine == :claude, do: still_answers(agent, pat, "core's own 413")
     end)
   end
 
