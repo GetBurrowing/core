@@ -825,43 +825,113 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       assert_received {:cloud, _}
 
       view |> element("#character-connect-pending-retry") |> render_click()
-      assert text(view, pending) == "Loading models…"
+      assert text(view, pending) == "Loading models… Retry"
+      assert has_element?(view, "#character-connect-pending-retry.btn-disabled")
       assert_receive {:cloud, "/api/installs/v1/link"}, 5_000
 
-      # Late, but there.
+      # Late, but there. The person asked for it, so the focus goes to the models.
       news!(@on)
-      assert has_element?(view, "#character-connect-model-form")
+      assert has_element?(view, "[role=dialog][phx-hook=KeepFocus] #character-connect-model-form")
+      _ = render_async(view, 2_000)
+      assert focused(view, "#character-connect-models") == ["fake-claude"]
+
+      # Late without Retry: the focus stays where it is.
+      Application.put_env(:platform, :credits_key_wait_ms, 0)
+      link!(%{agent_credits: true, token: nil}, @prepaid)
+      view = chooser!(a, agent)
+      assert_eventually(fn -> has_element?(view, pending <> "-retry") end, 3_000)
+      news!(@on)
+      _ = render_async(view, 2_000)
+      assert has_element?(view, "#character-connect-models input[checked]")
+      assert focused(view, "#character-connect-models") == []
     end
 
-    # Mutant: no way to load them again -> red.
+    # Mutants: no way to load them again; the button goes while it loads; it looks
+    # available without models; the focus isn't moved, or is without Retry -> red.
     test "models that can't be loaded can be asked for again", %{admin: a} do
       link!(@on, @prepaid)
       body = Platform.AgentUsageFixtures.models_body()
-      fails = :atomics.new(1, [])
+      test = self()
+      answers = :atomics.new(1, [])
 
+      # 0: fails; 1: waits for the test, then answers.
       Req.Test.stub(Platform.Hosting.AgentUsage, fn conn ->
-        if :atomics.add_get(fails, 1, 1) <= 4,
-          do: Plug.Conn.send_resp(conn, 500, ""),
-          else: Req.Test.json(conn, body)
+        cond do
+          :atomics.get(answers, 1) == 0 ->
+            Plug.Conn.send_resp(conn, 500, "")
+
+          String.ends_with?(conn.request_path, "/models") ->
+            send(test, {:models, self()})
+
+            receive do
+              :go -> Req.Test.json(conn, body)
+            end
+
+          true ->
+            Req.Test.json(conn, @prepaid)
+        end
       end)
 
       builder = built(a, name())
       life(builder, "metered")
-      _ = render_async(builder)
-      assert text(builder, "#ba-model-list-blocked") == "Couldn't load models."
-
       chooser = chooser!(a, saved!(a), "&credits=returned")
-      _ = render_async(chooser)
-      assert text(chooser, "#character-connect-models-blocked") == "Couldn't load models."
 
-      :atomics.put(fails, 1, 100)
+      for {view, list, submit, look} <- [
+            {builder, "#ba-model-list", "#ba-models-submit", ".ba-btn"},
+            {chooser, "#character-connect-models", "#character-connect-submit",
+             ".btn.btn-outline"}
+          ] do
+        :atomics.put(answers, 1, 0)
+        Platform.Hosting.AgentUsage.reset_cache()
+        _ = render_async(view, 2_000)
+        assert text(view, list <> "-blocked") == "Couldn't load models."
+        assert has_element?(view, "[role=status] > #{list}-blocked")
+        assert has_element?(view, "#{list}-retry#{look}.min-h-11:not([aria-disabled])")
+        assert unavailable?(view, submit)
 
-      for {view, id} <- [{builder, "#ba-model-list"}, {chooser, "#character-connect-models"}] do
-        view |> element(id <> "-retry") |> render_click()
-        _ = render_async(view)
-        assert has_element?(view, id <> " input[value=fake-claude][checked]")
-        refute has_element?(view, id <> "-retry")
+        # Fails again: the button is still there, and it asks once more.
+        view |> element(list <> "-retry") |> render_click()
+        _ = render_async(view, 2_000)
+        assert text(view, list <> "-blocked") == "Couldn't load models."
+
+        :atomics.put(answers, 1, 1)
+        Platform.Hosting.AgentUsage.reset_cache()
+        view |> element(list <> "-retry") |> render_click()
+        assert_receive {:models, asker}, 2_000
+        # The focus has a place while it loads.
+        assert has_element?(view, "#{list}-retry[aria-disabled=true]")
+        assert unavailable?(view, submit)
+        refute has_element?(view, list <> "-blocked")
+        send(asker, :go)
+        _ = render_async(view, 2_000)
+
+        refute has_element?(view, list <> "-retry")
+        refute unavailable?(view, submit)
+        assert focused(view, list) == ["fake-claude"]
+        assert has_element?(view, "#{list} input[value=fake-claude][checked]")
       end
+
+      # Without Retry nothing takes the focus.
+      :atomics.put(answers, 1, 1)
+      Platform.Hosting.AgentUsage.reset_cache()
+      chooser = chooser!(a, saved!(a), "&credits=returned")
+      assert_receive {:models, asker}, 2_000
+      refute has_element?(chooser, "#character-connect-models-retry")
+      send(asker, :go)
+      _ = render_async(chooser, 2_000)
+      assert has_element?(chooser, "#character-connect-models input[checked]")
+      assert focused(chooser, "#character-connect-models") == []
+    end
+
+    # Looks it (`btn-disabled`, or `.ba-btn[aria-disabled]` in app.css) and says it.
+    defp unavailable?(view, submit) do
+      has_element?(view, ~s(#{submit}.btn-disabled[aria-disabled="true"])) or
+        has_element?(view, ~s(#{submit}.ba-btn[aria-disabled="true"]))
+    end
+
+    # The models that take the focus when they appear.
+    defp focused(view, list) do
+      view |> q(list <> " input[phx-mounted*=focus]") |> LazyHTML.attribute("value")
     end
 
     # T7. Mutant: asked at the page's arrival only -> red.
