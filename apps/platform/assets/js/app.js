@@ -53,6 +53,7 @@ import {installDeadViewTabBar} from "./lib/dead_view_tab_bar"
 import {installNativeBack} from "./hooks/native_back"
 import {installDuoMorePage} from "./lib/duo_more_page"
 import {installConsentReciprocal} from "./lib/switcher_consent_reciprocal"
+import {createPageConnect} from "./lib/page_connect"
 
 installPublicGamePage()
 
@@ -110,6 +111,10 @@ const offlineNav = installOfflineNav({
 installOfflineGuard({liveSocket: () => liveSocket})
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
+// A mark for this page load and a connect number, sent with each connect so
+// the server log can count pages per transport (docs/operations/page-connections.md).
+// The mark lives in memory only; the number comes from the socket's open event.
+const pageConnect = createPageConnect()
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   // `timezone` is the viewer's IANA zone, read in `mount/3` via
@@ -133,9 +138,11 @@ const liveSocket = new LiveSocket("/live", Socket, {
     // The locale's first weekday (1 Monday … 7 Sunday) for the phone
     // calendar's week strip and month (canvas 01a2111c review E).
     week_start: weekStart(navigator.language),
+    ...pageConnect.params(),
   }),
   hooks: Hooks,
 })
+pageConnect.watch(liveSocket.socket)
 
 // LiveView recovers from some failures by reloading the page
 // (`reloadWithJitter`), which destroys the File of a large upload that is

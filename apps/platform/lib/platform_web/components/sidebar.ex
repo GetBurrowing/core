@@ -22,12 +22,10 @@ defmodule PlatformWeb.Components.Sidebar do
   live-call dot. A person who hid Inbox has no Inbox row and so no badge
   here.
 
-  Skills is drawn as the child of Agents when it comes directly after it in
-  the same group (`IconRail.child_keys/1` reads the order as drawn):
-  indented, with a smaller icon, same paint and focus ring. Moved away from
-  Agents, or without an Agents row, it is an ordinary row. Nothing stores
-  that relation. Experiments is not a row: it is under Settings > Admin,
-  and Settings is the current row on it.
+  Every row is drawn the same way: one left edge, one icon size. Skills
+  comes after Agents in the default order and is a row like the others.
+  Experiments is not a row: it is under Settings > Admin, and Settings is
+  the current row on it.
 
   Beside the "More" label sits "Customize", a link to the screen where the
   person arranges all of this (`PlatformWeb.SettingsLive.Navigation`).
@@ -113,7 +111,6 @@ defmodule PlatformWeb.Components.Sidebar do
       assigns
       |> assign(:tabs, tabs)
       |> assign(:more, more)
-      |> assign(:child_keys, IconRail.child_keys(tabs) ++ IconRail.child_keys(more))
       |> assign(
         :current_key,
         IconRail.more_sheet_current_key(tabs ++ more, IconRail.nav_path(assigns.current_path))
@@ -342,12 +339,11 @@ defmodule PlatformWeb.Components.Sidebar do
   end
 
   # What a row carries besides its icon and label, wherever it is drawn:
-  # current, child of the row before it, and the count or dot that follows
-  # the destination (Inbox, Chat, Calendar).
+  # current, and the count or dot that follows the destination (Inbox,
+  # Chat, Calendar).
   defp row_state(assigns, dest) do
     %{
       current?: dest.key == assigns.current_key,
-      child?: dest.key in assigns.child_keys,
       inbox_count: if(dest.key == :inbox, do: assigns.inbox_unread_count),
       chat_badge: if(dest.key == :chat, do: assigns.chat_badge),
       chat_unread_count: assigns.chat_unread_count,
@@ -359,7 +355,6 @@ defmodule PlatformWeb.Components.Sidebar do
   attr :icon, :string, required: true
   attr :icon_url, :string, default: nil
   attr :current?, :boolean, default: false
-  attr :child?, :boolean, default: false
   attr :inbox_count, :any, default: nil
   attr :chat_badge, :any, default: nil
   attr :chat_unread_count, :any, default: 0
@@ -372,7 +367,6 @@ defmodule PlatformWeb.Components.Sidebar do
       icon={@icon}
       icon_url={@icon_url}
       current?={@current?}
-      child?={@child?}
       inbox_count={@inbox_count}
     >
       <span
@@ -405,10 +399,6 @@ defmodule PlatformWeb.Components.Sidebar do
   attr :icon_url, :string, default: nil, doc: "a runtime plugin's own SVG (ADR 0065)"
   attr :current?, :boolean, default: false
 
-  attr :child?, :boolean,
-    default: false,
-    doc: "drawn under the row before it: indented, smaller icon (`IconRail.child_keys/1`)"
-
   attr :inbox_count, :any,
     default: nil,
     doc: "set on the Inbox row only: its count badge and its 'Inbox, N need you' name"
@@ -421,7 +411,6 @@ defmodule PlatformWeb.Components.Sidebar do
       navigate={@dest.path}
       class={[
         "sidebar-row focus-visible-ring",
-        @child? && "sidebar-row--child",
         if(@current?,
           do: "sidebar-row--current bg-base-300 text-base-content",
           else: "text-subtle lg:hover:bg-base-300 lg:hover:text-base-content"
@@ -430,14 +419,13 @@ defmodule PlatformWeb.Components.Sidebar do
       data-destination={@dest.key}
       data-module-id={@dest.key}
       data-nav-label={@dest.label}
-      data-nav-child={@child? && "true"}
       aria-label={@inbox_count && IconRail.inbox_aria_label(@dest.label, @inbox_count)}
       aria-current={if @current?, do: "page"}
     >
       <span class="icon-badge-anchor">
         <IconRail.dest_icon
           dest={%{hero_icon: @icon, icon_url: @icon_url}}
-          class={if @child?, do: "size-[14px] shrink-0", else: "size-[18px] shrink-0"}
+          class="size-[18px] shrink-0"
         />
         <IconRail.inbox_badge :if={@inbox_count} id_prefix="inbox-badge" count={@inbox_count} />
       </span>

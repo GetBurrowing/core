@@ -51,6 +51,17 @@ on:
   pull_request:
     branches: [main, "feat/**", "stack/**"]
 
+# A new push to a pull request cancels that pull request's older run (task
+# 01a2ae17): runs nobody needs any more kept a release on main waiting for a
+# runner. Every other run, above all one on main, has a group of its own by its
+# run id and is never cancelled: on main every run is a release.
+#
+# A cancelled run says nothing about the newer head, which has a run and a first
+# attempt of its own. Do not rerun an older head's run: that cancels the newer.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 # JOB TIMEOUTS. Every job carries a job-level `timeout-minutes`, set from a
 # measurement, not a guess: 60 green CI runs of this workflow between
 # 2026-12-05T23:02Z and 2026-12-08T12:14Z (36 pull_request, 24 push), job
@@ -1855,8 +1866,17 @@ jobs:
           platforms: ${{ matrix.platform }}
           # Per-arch cache scope: with one shared scope the two legs would
           # evict each other's layers on every run.
-          cache-from: type=gha,scope=suite-core-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=suite-core-${{ matrix.arch }}
+          #
+          # And the last release's image itself (task 01a2adf9): the Actions
+          # cache is full, on a busy day it drops a layer within the hour, and
+          # the system packages built again are a new layer for every server.
+          # `inline` writes into this image what the next build needs for that.
+          cache-from: |
+            type=gha,scope=suite-core-${{ matrix.arch }}
+            type=registry,ref=ghcr.io/getburrowing/core:core-edge
+          cache-to: |
+            type=gha,mode=max,scope=suite-core-${{ matrix.arch }}
+            type=inline
           # Task 01a089d5: the Dockerfile writes GIT_SHA to priv/build_commit, which
           # /health reports. On a push event github.sha is the commit being built.
           build-args: |
@@ -1864,6 +1884,7 @@ jobs:
             BURROW_IRREVERSIBLE_MIGRATIONS=${{ steps.release-labels.outputs.irreversible }}
             BURROW_UPDATER_SHA256=${{ steps.release-labels.outputs.updater_sha256 }}
             AGENT_HOST_TREE=${{ steps.release-labels.outputs.agent_host_tree }}
+            RUNTIME_PACKAGES=${{ steps.release-labels.outputs.runtime_packages }}
           # Task 01a1449b: optional BuildKit secret for the ffmpeg stage, which
           # fetches the static tarball from the private vendor-ffmpeg-7.0.2
           # release (falls back to johnvansickle without it).
@@ -2079,13 +2100,19 @@ jobs:
         with:
           context: .
           file: apps/burrow_release/Dockerfile
-          cache-from: type=gha,scope=play
-          cache-to: type=gha,mode=max,scope=play
+          # The last release's image too, as for the core image above.
+          cache-from: |
+            type=gha,scope=play
+            type=registry,ref=ghcr.io/getburrowing/core:play-edge
+          cache-to: |
+            type=gha,mode=max,scope=play
+            type=inline
           build-args: |
             GIT_SHA=${{ github.sha }}
             BURROW_IRREVERSIBLE_MIGRATIONS=${{ steps.release-labels.outputs.irreversible }}
             BURROW_UPDATER_SHA256=${{ steps.release-labels.outputs.updater_sha256 }}
             AGENT_HOST_TREE=${{ steps.release-labels.outputs.agent_host_tree }}
+            RUNTIME_PACKAGES=${{ steps.release-labels.outputs.runtime_packages }}
           secrets: |
             gh_token=${{ secrets.GITHUB_TOKEN }}
           outputs: type=image,"name=ghcr.io/getburrowing/core",push-by-digest=true,name-canonical=true,push=true
