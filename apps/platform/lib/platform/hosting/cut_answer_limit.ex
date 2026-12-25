@@ -9,7 +9,9 @@ defmodule Platform.Hosting.CutAnswerLimit do
   `max` cut answers in a row, or `max_total` for one message, the relay answers
   the next call itself, with a short normal answer that ends the turn.
 
-  Only for `/v1/messages`. Codex and pi stop by themselves (measured).
+  Codex too (task 01a2ad97-697c), where a cut answer ends the turn at once unless it
+  held a whole tool call (`Platform.Hosting.CodexAnswer`): only those count here. Pi
+  stops by itself (measured).
 
   Config, `config :platform, Platform.Hosting.CutAnswerLimit`, read per call:
 
@@ -23,7 +25,8 @@ defmodule Platform.Hosting.CutAnswerLimit do
   ## The rule
 
   One row per THREAD: the agent, and `x-claude-code-agent-id` for a sub-agent
-  (else `:main`). It holds both counts, whether the last bad answer was cut or
+  (else `:main`); on Codex the agent and its `thread-id`, one per space. It holds both
+  counts, whether the last bad answer was cut or
   broken, and the message ids the thread's requests carried.
 
   A request that carries an id the row does not hold is a new message: both
@@ -99,8 +102,8 @@ defmodule Platform.Hosting.CutAnswerLimit do
   @last 4
   @touched 6
 
-  @typedoc "One conversation of an agent: its own, or a sub-agent's."
-  @type thread :: :main | binary()
+  @typedoc "One conversation of an agent: its own, or, as a binary, a sub-agent's."
+  @type thread :: :main | {:codex, binary() | nil} | binary()
   @type outcome :: :cut | :broken | :tool_use | :other
   @type counts :: %{ids: [binary()], row: non_neg_integer(), total: non_neg_integer()}
 
@@ -131,7 +134,7 @@ defmodule Platform.Hosting.CutAnswerLimit do
       [{^key, row, total, last, ids, _touched}] ->
         if carried -- ids == [] do
           :ets.update_element(@table, key, {@touched, now()})
-          counts = %{ids: if(thread == :main, do: ids, else: []), row: row, total: total}
+          counts = %{ids: to_tell(thread, ids), row: row, total: total}
           verdict(key, last, counts, last_message)
         else
           start(key, Enum.take((ids -- carried) ++ carried, -@max_ids))
@@ -163,14 +166,29 @@ defmodule Platform.Hosting.CutAnswerLimit do
   end
 
   @doc """
-  The last of a request's messages that is not a system message: a hook's text
-  comes as one, after the tool result. Nil when there is none.
+  The turn of `key` is over: forgets its row and answers whom to tell, `carried` when
+  there is no row.
+  """
+  @spec finish({binary(), thread()}, [binary()]) :: [binary()]
+  def finish({_agent_id, thread} = key, carried) do
+    case :ets.take(@table, key) do
+      [{^key, _row, _total, _last, ids, _touched}] -> to_tell(thread, ids)
+      [] -> to_tell(thread, carried)
+    end
+  rescue
+    ArgumentError -> to_tell(thread, carried)
+  end
+
+  @doc """
+  The last of a request's messages, or items on Codex, that is not a system or
+  developer message: a hook's text comes as one, after the tool result. Nil when
+  there is none.
   """
   @spec last_message(term()) :: map() | nil
   def last_message(messages) when is_list(messages) do
     messages
     |> Enum.reverse()
-    |> Enum.find(&(is_map(&1) and &1["role"] != "system"))
+    |> Enum.find(&(is_map(&1) and &1["role"] not in ["system", "developer"]))
   end
 
   def last_message(_messages), do: nil
@@ -207,7 +225,15 @@ defmodule Platform.Hosting.CutAnswerLimit do
   defp in_tool_loop?(%{"content" => [_ | _] = blocks}),
     do: match?(%{"type" => "tool_result"}, List.last(blocks))
 
+  # Codex: `function_call_output` and its like.
+  defp in_tool_loop?(%{"type" => type}) when is_binary(type),
+    do: String.ends_with?(type, "_output")
+
   defp in_tool_loop?(_message), do: false
+
+  # A sub-agent's main agent goes on.
+  defp to_tell(thread, _ids) when is_binary(thread), do: []
+  defp to_tell(_thread, ids), do: ids
 
   defp count(key, steps, last) do
     :ets.update_counter(@table, key, steps, {key, 0, 0, nil, [], now()})

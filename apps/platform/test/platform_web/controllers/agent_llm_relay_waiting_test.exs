@@ -1373,7 +1373,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     assert content == @headline <> @paused
   end
 
-  test "a cut answer on the Codex route: no line from core", %{owner: owner} do
+  test "a cut answer on the Codex route that is no turn's: unchanged, and no line from core", %{owner: owner} do
     cut_after!(500)
     route = codex(owner)
 

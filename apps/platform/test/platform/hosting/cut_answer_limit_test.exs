@@ -175,6 +175,36 @@ defmodule Platform.Hosting.CutAnswerLimitTest do
     assert ask(Ecto.UUID.generate(), ["a"]) == :ok
   end
 
+  test "finish forgets the row and answers whom to tell", %{agent: agent} do
+    answers(agent, ["a"], "U")
+    answers(agent, ["b"], "UUUUU")
+    assert CutAnswerLimit.finish({agent, :main}, ["b"]) == ["a", "b"]
+    assert CutAnswerLimit.finish({agent, :main}, ["b"]) == ["b"]
+    assert ask(agent, ["b"]) == :ok
+    assert CutAnswerLimit.finish({agent, "sub"}, ["b"]) == []
+  end
+
+  test "on Codex the tool loop ends with a call's output, developer messages left out", %{
+    agent: agent
+  } do
+    developer = %{"type" => "message", "role" => "developer", "content" => []}
+    user = %{"type" => "message", "role" => "user", "content" => [%{"type" => "input_text"}]}
+    thread = {:codex, "t1"}
+
+    for output <- ["function_call_output", "custom_tool_call_output"] do
+      last = CutAnswerLimit.last_message([user, %{"type" => output}, developer])
+      assert last == %{"type" => output}
+
+      for _ <- 1..6 do
+        assert ask(agent, ["a"], last, thread) == :ok
+        CutAnswerLimit.ended({agent, thread}, :cut)
+      end
+
+      assert ask(agent, ["a"], user, thread) == :ok
+      assert {:end_turn, %{ids: ["a"]}} = ask(agent, ["a"], last, thread)
+    end
+  end
+
   test "a call that is not counted has no thread" do
     assert CutAnswerLimit.ended(nil, :cut) == :ok
   end
