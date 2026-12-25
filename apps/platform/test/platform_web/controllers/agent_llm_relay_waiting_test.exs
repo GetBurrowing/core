@@ -1037,6 +1037,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
       |> Map.put("tools", [%{name: "t"}])
       |> Map.merge(extra)
       |> Jason.encode!()
+
     {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
 
     :ok =
