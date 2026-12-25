@@ -47,6 +47,9 @@ defmodule Platform.Application do
     # event as a habit signal. See
     # 0061-learned-defaults.md § 7. One emission seam: a telemetry event per interaction
     Platform.Habits.TelemetryHandler.attach()
+    # Task 01a2ad34 stage 1: one info line per successful connect of the LiveView
+    # socket (`page_connect transport=... client=...`), for counting by transport.
+    Platform.Telemetry.PageConnectLog.attach()
 
     # ADR 0055: refuse to boot when a build-time module reuses a name core
     # (or another module) already owns, rather than letting one silently
