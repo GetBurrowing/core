@@ -153,19 +153,15 @@ defmodule Platform.Plugins.Kit.CanvasPlacesTest do
   end
 
   test "two people on the same page do not count towards each other" do
-    test = self()
+    # One page process per person, one after the other, so that a count kept
+    # anywhere but in the page's own process shows: 300 blocks in all.
+    for person <- 1..2 do
+      answers =
+        fn -> render_page(ids("person#{person}-", 1..150), 0) end
+        |> Task.async()
+        |> Task.await()
 
-    pages =
-      for person <- 1..2 do
-        spawn_link(fn ->
-          # Different blocks for each person: 300 in all.
-          answers = render_page(ids("person#{person}-", 1..150), 0)
-          send(test, {:page, person, length(live(answers)), length(cards(answers))})
-        end)
-      end
-
-    for {_pid, person} <- Enum.with_index(pages, 1) do
-      assert_receive {:page, ^person, 150, 0}
+      assert {person, length(live(answers)), length(cards(answers))} == {person, 150, 0}
     end
   end
 
