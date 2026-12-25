@@ -19,10 +19,11 @@ defmodule Platform.CiBuildIdentityTest do
   Multi-arch (task 01a0d6ab): `build-and-push` builds the `core` flavour
   (apps/platform/Dockerfile, without modules) as a matrix with one leg per
   architecture, each pushing an untagged image by digest, and
-  `publish-manifest` applies the `core-*` tags with `docker buildx imagetools
-  create`. The `play` flavour (ADR 0055) is built by `build-and-push-play`,
-  amd64 only, which `needs: publish-manifest` so `latest` (on play) is still
-  the last tag to move. The tag sets are asserted as raw literals, one per
+  `publish-manifest` applies the fixed `core-*` tags with `docker buildx
+  imagetools create`. The `play` flavour (ADR 0055) is built by
+  `build-and-push-play`, amd64 only. The tags installs follow (`core-edge`,
+  `play-edge`, `latest` and the rest) move in `release-tags`, after every
+  image (task 01a2accc; scripts/test/release_tags_test.py). The tag sets are asserted as raw literals, one per
   expression, rather than as a set derived from the file: a derived set would
   agree with whatever the workflow says, including a tag that silently
   disappeared.
@@ -180,12 +181,10 @@ defmodule Platform.CiBuildIdentityTest do
     end
 
     # Raw literals, one per tag expression: the `core` flavour's tag sets
-    # (ADR 0055; main: core, core-edge, core-<sha>, core-<short sha>; feature branch:
+    # (ADR 0055; main: core-<sha>, core-<short sha>; feature branch:
     # core-<branch tag>, core-<sha>, core-<short sha>). Each must appear as a
     # `-t` argument.
     @ghcr_main_tags [
-      "ghcr.io/getburrowing/core:core",
-      "ghcr.io/getburrowing/core:core-edge",
       "ghcr.io/getburrowing/core:core-${{ github.sha }}",
       "ghcr.io/getburrowing/core:core-${{ steps.vars.outputs.short_sha }}"
     ]
@@ -195,7 +194,9 @@ defmodule Platform.CiBuildIdentityTest do
       "ghcr.io/getburrowing/core:core-${{ steps.vars.outputs.short_sha }}"
     ]
 
-    test "main publishes core, core-edge, core-<sha> and core-<short sha>", %{publish: job} do
+    # core and core-edge move in `release-tags`, once every image exists
+    # (task 01a2accc).
+    test "main publishes core-<sha> and core-<short sha> only", %{publish: job} do
       step = named_step(job, "Create manifest list (main)")
       assert code_only(step) =~ ~r/^\s+if: github\.ref == 'refs\/heads\/main'\s*$/m
 
@@ -286,8 +287,7 @@ defmodule Platform.CiBuildIdentityTest do
       assert code =~ ~r/^    if: github\.event_name == 'push'\s*$/m
 
       assert code =~ ~r/^    needs: publish-manifest\s*$/m,
-             "`build-and-push-play` must wait for publish-manifest, so `latest` " <>
-               "(on the play image, watched by test-host's auto-update) is the last tag to move."
+             "`build-and-push-play` no longer waits for publish-manifest."
     end
 
     test "builds one untagged Play digest before either tag step",
@@ -299,11 +299,8 @@ defmodule Platform.CiBuildIdentityTest do
     end
 
     @ghcr_play_main_tags [
-      "ghcr.io/getburrowing/core:play",
-      "ghcr.io/getburrowing/core:play-edge",
       "ghcr.io/getburrowing/core:play-${{ github.sha }}",
       "ghcr.io/getburrowing/core:play-${{ steps.vars.outputs.short_sha }}",
-      "ghcr.io/getburrowing/core:latest",
       "ghcr.io/getburrowing/core:${{ github.sha }}",
       "ghcr.io/getburrowing/core:${{ steps.vars.outputs.short_sha }}"
     ]
@@ -316,7 +313,9 @@ defmodule Platform.CiBuildIdentityTest do
       "ghcr.io/getburrowing/core:${{ steps.vars.outputs.short_sha }}"
     ]
 
-    test "main keeps latest, the full sha and the short sha on the play image",
+    # play, play-edge and latest move in `release-tags`; the script's own test
+    # (scripts/test/release_tags_test.py) pins that latest is the play image.
+    test "main puts the full sha and the short sha on the play image, no moving tag",
          %{play: job} do
       step = named_step(job, "Tag verified Play (main)")
       assert code_only(step) =~ ~r/^\s+if: github\.ref == 'refs\/heads\/main'\s*$/m
@@ -351,17 +350,9 @@ defmodule Platform.CiBuildIdentityTest do
   # name. A full list, so a dropped legacy tag fails as surely as a missing
   # burrow tag, and so does any tag on another registry.
   describe "the build-and-push-agent-host job" do
-    # Task 01a27828: plus tree-<tree id of services/agent-host>, burrow name
-    # only, which the host updater pulls by a core release's
-    # burrow.agent-host.tree label.
-    @agent_host_ghcr_tags [
-      "ghcr.io/getburrowing/suite-agent-host:latest",
-      "ghcr.io/getburrowing/suite-agent-host:${{ github.sha }}",
-      "ghcr.io/getburrowing/burrow-agent-host:latest",
-      "ghcr.io/getburrowing/burrow-agent-host:${{ github.sha }}",
-      "ghcr.io/getburrowing/burrow-agent-host:tree-${{ steps.tree.outputs.tree }}"
-    ]
-
+    # Since task 01a2accc the build pushes by digest and release_tags.py gives
+    # the image its tags (tree-<tree id of services/agent-host>, <sha>) and moves
+    # `latest`; scripts/test/release_tags_test.py runs it and pins the names.
     setup do
       job =
         @ci_workflow
@@ -369,13 +360,43 @@ defmodule Platform.CiBuildIdentityTest do
         |> String.split("\n")
         |> job_body("build-and-push-agent-host")
 
-      {:ok, agent_host_job: job, step: named_step(job, "Build and push agent-host")}
+      {:ok, agent_host_job: job, step: named_step(job, "Build and push agent-host by digest")}
     end
 
-    test "tags burrow-agent-host on GHCR beside the legacy suite-agent-host tags",
-         %{step: step} do
-      assert play_tags(step, "ghcr.io/") == @agent_host_ghcr_tags
-      assert tag_list(step) == @agent_host_ghcr_tags
+    test "pushes by digest, and tags only through the release script",
+         %{agent_host_job: job, step: step} do
+      assert step =~
+               ~s|outputs: type=image,"name=ghcr.io/getburrowing/burrow-agent-host",push-by-digest=true,name-canonical=true,push=true|
+
+      refute code_only(job) =~ ~r/^\s+tags:/m
+      refute code_only(job) =~ "imagetools create"
+
+      tag = job |> named_step("Tag agent-host with its tree and commit") |> code_only()
+      assert tag =~ ~s|release_tags.py agent-host-tag "$TREE" "$DIGEST" "$GITHUB_SHA"|
+    end
+
+    test "builds whenever this tree's image is missing, whatever the push changed",
+         %{agent_host_job: job, step: step} do
+      asks = job |> named_step("Is this tree's image missing?") |> code_only()
+      assert asks =~ ~r/^\s+id: image\s*$/m
+      assert asks =~ ~s|release_tags.py agent-host-needed "$TREE" >> "$GITHUB_OUTPUT"|
+      # The slice runs on into the next, unnamed `- uses:` step.
+      refute asks |> String.split("\n      - uses:") |> hd() =~ ~r/^\s+if:/m
+      refute code_only(job) =~ "github.event.before"
+
+      for name <- [
+            "Typecheck and unit-test the agent host",
+            "Build and push agent-host by digest",
+            "Tag agent-host with its tree and commit"
+          ] do
+        assert job |> named_step(name) |> code_only() =~
+                 ~r/^\s+if: steps\.image\.outputs\.needed == 'true'\s*$/m
+      end
+
+      steps = step_bodies(job)
+
+      assert Enum.find_index(steps, &(&1 =~ "agent-host-needed")) <
+               Enum.find_index(steps, &(&1 == step))
     end
 
     test "builds with AGENT_HOST_TREE from a step that reads the tree from git",
@@ -384,7 +405,6 @@ defmodule Platform.CiBuildIdentityTest do
 
       tree = job |> named_step("Agent-host tree") |> code_only()
       assert tree =~ ~r/^\s+id: tree\s*$/m
-      assert tree =~ ~r/^\s+if: steps\.changed\.outputs\.agent_host == 'true'\s*$/m
       assert tree =~ ~s|tree="$(git rev-parse HEAD:services/agent-host)"|
       assert tree =~ ~s|echo "tree=$tree" >> "$GITHUB_OUTPUT"|
 
@@ -486,34 +506,10 @@ defmodule Platform.CiBuildIdentityTest do
     |> Enum.map(&List.last/1)
   end
 
-  # Every bare-ref line of a play step (the `tags: |` list entries) whose ref
-  # starts with `prefix`, in file order. Positive control for the extraction
-  # is the GHCR literal lists above: an empty result fails them.
-  defp play_tags(step, prefix) do
-    step
-    |> code_only()
-    |> String.split("\n")
-    |> Enum.map(&String.trim/1)
-    |> Enum.filter(&String.starts_with?(&1, prefix))
-  end
-
   # Every entry of a step's `build-args: |` list, in file order. Compared as a
   # FULL list against a raw literal, so a dropped arg fails and so does a stray one.
   defp build_args(step) do
     [_, block] = String.split(code_only(step), ~r/^\s+build-args: \|\n/m, parts: 2)
-
-    block
-    |> String.split("\n")
-    |> Enum.take_while(&String.starts_with?(&1, "            "))
-    |> Enum.map(&String.trim/1)
-    |> Enum.reject(&(&1 == ""))
-  end
-
-  # Every entry of a step's `tags: |` list, whatever its registry, in file
-  # order. Compared against the GHCR literal as a FULL list, so a tag on any
-  # other registry fails.
-  defp tag_list(step) do
-    [_, block] = String.split(code_only(step), ~r/^\s+tags: \|\n/m, parts: 2)
 
     block
     |> String.split("\n")
