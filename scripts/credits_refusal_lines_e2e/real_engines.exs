@@ -538,6 +538,25 @@ defmodule Rig.Real do
         do: check("it is answered", answer == {[], ["On it."]}, answer),
         else: say("  note (not a check): #{inspect(answer)}")
 
+      # After the gateway's word on it Codex shortens before its next turn.
+      if engine == :codex do
+        say()
+        say("- the gateway says it is too large, and the next request is above core's limit")
+        Application.delete_env(:platform, :rig_max_body)
+        Rig.Cloud.script(agent.id, [:context_length])
+        {_, told_once} = dm(pat, agent, "PLAN post")
+        wait(90, fn -> read.(told_once) != {[], []} end)
+        Application.put_env(:platform, :rig_max_body, 1_000)
+        Rig.Cloud.script(agent.id, [:real_answer])
+        {_, message} = dm(pat, agent, "PLAN post")
+        wait(90, fn -> read.(message) != {[], []} end)
+        Process.sleep(20_000)
+        seen(agent, ms(message.inserted_at))
+        {lines, posts} = read.(message)
+        check("the sentence that helps, once", lines == [sentence], lines)
+        say("  note (not a check): what the agent posted: #{inspect(posts)}")
+      end
+
       Application.delete_env(:platform, :rig_max_body)
       say()
       say("- the limit is back at 60 MB: the first conversation still has what was said")
