@@ -78,6 +78,7 @@ defmodule Platform.ExternalAgents do
 
   import Ecto.Query
 
+  alias Platform.AgentHost.DeletedAgents
   alias Platform.Agents.Agent
   alias Platform.ExternalAgents.EphemeralCredentials
   alias Platform.Federation
@@ -184,23 +185,27 @@ defmodule Platform.ExternalAgents do
 
   @doc """
   Delete an external agent. Hard delete — the `agents` schema has no
-  `archived_at` column today, so this context follows suit.
+  `archived_at` column today, so this context follows suit. The delete is
+  recorded (`Platform.AgentHost.DeletedAgents`). `{:error, :not_found}` when
+  the row is already gone.
   """
-  @spec delete_external_agent(Agent.t()) :: {:ok, Agent.t()} | {:error, Ecto.Changeset.t()}
+  @spec delete_external_agent(Agent.t()) :: {:ok, Agent.t()} | {:error, term()}
   def delete_external_agent(%Agent{kind: @external_kind} = agent) do
     # Revoke bound runtimes in the same transaction as the delete (task
     # 01a1b34b): the agent_runtimes FK only nilifies agent_id, which would
     # leave an active runtime holding a live token with no agent.
     Ecto.Multi.new()
     |> Federation.revoke_runtimes_for_agent_multi(agent)
-    |> Ecto.Multi.delete(:agent, agent)
-    |> Repo.transaction()
+    |> DeletedAgents.delete(agent)
     |> case do
       {:ok, %{agent: deleted, revoke_runtimes: revoked}} ->
         Federation.finalize_revoked_runtimes(revoked)
         {:ok, deleted}
 
-      {:error, _step, reason, _changes} ->
+      {:error, :already_gone} ->
+        {:error, :not_found}
+
+      {:error, reason} ->
         {:error, reason}
     end
   end
