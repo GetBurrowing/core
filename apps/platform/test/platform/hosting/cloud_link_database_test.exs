@@ -200,6 +200,52 @@ defmodule Platform.Hosting.CloudLinkDatabaseTest do
       refute log =~ "mail-password-db-test"
     end
 
+    # Mutant: the exit let through there -> red.
+    test "a connection lost after the rollup part was read, before it is stored" do
+      owner = connect!()
+      test = self()
+
+      log =
+        capture_log(fn ->
+          pid = start!()
+          assert_receive {:asked, asker}, 5_000
+          hold_after_read!(pid, "hosting.rollup_link", test)
+          rollup = %{"role" => "child", "hq" => %{"token" => "brl_db-test"}}
+          send(asker, {:answer, Map.put(link(@new), "rollup", rollup)})
+          assert_receive {:read, ^pid}, 5_000
+          lose!(pid, fn -> send(pid, :go) end)
+          Sandbox.stop_owner(owner)
+          _ = :sys.get_state(pid)
+          assert Process.whereis(:link_db_test) == pid
+        end)
+
+      assert log =~ "cloud_link rollup_failed"
+      refute log =~ "brl_db-test"
+    end
+
+    # `pid` stops after its query for `slug`, until it hears `:go`.
+    defp hold_after_read!(pid, slug, test) do
+      id = {__MODULE__, slug}
+
+      :telemetry.attach(
+        id,
+        [:platform, :repo, :query],
+        fn _event, _times, meta, _config ->
+          if self() == pid and slug in List.wrap(meta.params) and meta.query =~ ~r/^SELECT/ do
+            :telemetry.detach(id)
+            send(test, {:read, pid})
+
+            receive do
+              :go -> :ok
+            end
+          end
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(id) end)
+    end
+
     # As measured: the server ends the connection while the token is written. Mutants:
     # each code missing; the token acknowledged all the same -> red.
     for code <- ["57P01", "57P02", "57P03"] do
