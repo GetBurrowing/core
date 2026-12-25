@@ -248,6 +248,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
   @tracked :agent_llm_relay_tracked
   # Whether a body that was not kept was read to its end.
   @whole :agent_llm_relay_whole
+  # The spaces its messages were written in.
+  @spaces :agent_llm_relay_spaces
 
   plug(:verify_key)
 
@@ -348,15 +350,19 @@ defmodule PlatformWeb.AgentLlmRelayController do
   end
 
   # An engine sends all of its body before it reads the answer. Nothing is kept
-  # but the ids of the messages it carries, also of the pieces `read` already. The
+  # but the ids of the messages it carries and of their spaces, also of the pieces
+  # `read` already. The
   # rest may have `left` bytes and half a minute; `@whole` says that it had an end.
   defp drop_body(conn, read, left) do
     until = System.monotonic_time(:millisecond) + 30_000
 
-    {conn, {ids, _tail}, whole?} =
-      drop_rest(conn, Enum.reduce(read, {[], ""}, &ids_in/2), left, until)
+    {conn, {ids, spaces, _tail}, whole?} =
+      drop_rest(conn, Enum.reduce(read, {[], [], ""}, &ids_in/2), left, until)
 
-    conn |> note_ids(Enum.uniq(ids)) |> put_private(@whole, whole?)
+    conn
+    |> note_ids(Enum.uniq(ids))
+    |> put_private(@whole, whole?)
+    |> put_private(@spaces, spaces)
   end
 
   defp drop_rest(conn, found, left, until) do
@@ -378,11 +384,11 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # An id can lie across two pieces, so each is read with the end of the last one.
   @overlap 200
 
-  defp ids_in(chunk, {ids, tail}) do
+  defp ids_in(chunk, {ids, spaces, tail}) do
     piece = tail <> chunk
     size = min(byte_size(piece), @overlap)
 
-    {ids ++ carried_message_ids(piece),
+    {ids ++ carried_message_ids(piece), Enum.uniq(spaces ++ uuids(piece, "space_id=")),
      :binary.copy(binary_part(piece, byte_size(piece) - size, size))}
   end
 
@@ -506,7 +512,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
        do: too_large(conn, :openai)
 
   defp responses_not_sent(_conn, agent, {:error, :too_large, conn}) do
-    ids = conn.private[@carried]
+    ids = Enum.uniq(conn.private[@carried] ++ of_the_thread(conn, agent))
     told = ReplyFailure.notify_failed_call(agent.id, :conversation_too_large, %{}, ids)
     turn? = codex_turn?(conn)
 
@@ -536,6 +542,16 @@ defmodule PlatformWeb.AgentLlmRelayController do
       "invalid_json",
       "Request body must be a JSON object."
     )
+  end
+
+  # Codex shortens a thread before it adds the message that made it start, so such a
+  # request does not carry it. A thread is one space's: if the body names just one,
+  # whoever waits there waits for this thread.
+  defp of_the_thread(conn, agent) do
+    case conn.private[@spaces] do
+      [space_id] -> ReplyFailure.waiting_in_space(agent.id, space_id)
+      _ -> []
+    end
   end
 
   # What Codex says the request is for: a turn, or its own work such as shortening.
@@ -1280,16 +1296,16 @@ defmodule PlatformWeb.AgentLlmRelayController do
     put_private(conn, @carried, ids)
   end
 
-  @id_attribute "message_id="
+  defp carried_message_ids(raw), do: uuids(raw, "message_id=")
 
-  # The `message_id="<uuid>"` attributes in a request body. The body is JSON,
+  # The `message_id="<uuid>"` attributes in a request body, or another `name`'s. The body is JSON,
   # so the opening quote may be escaped, at any depth. Whitespace must come
   # before the name, which leaves out `in_reply_to_message_id=`; a JSON field
   # `"message_id": ...` in a tool result has no `=`. A plain search with each
   # id copied out: the body can be 60 MB, and must be neither scanned with a
   # regex nor kept alive by a sub-binary.
-  defp carried_message_ids(raw) do
-    for {at, length} <- :binary.matches(raw, @id_attribute),
+  defp uuids(raw, name) do
+    for {at, length} <- :binary.matches(raw, name),
         at > 0 and :binary.at(raw, at - 1) in ~c" \t\r\n",
         {:ok, id} <- [quoted_uuid(binary_part(raw, at + length, byte_size(raw) - at - length))],
         uniq: true,

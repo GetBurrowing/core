@@ -84,7 +84,11 @@ defmodule Rig.Model do
     end
   end
 
-  def answer(conn, "messages", body), do: claude_turn(conn, body)
+  def answer(conn, "messages", body) do
+    if texts(Enum.take(body["messages"] || [], -1)) =~ "Do NOT call any tools",
+      do: summary(conn, body),
+      else: claude_turn(conn, body)
+  end
 
   defp codex_turn(conn, body) do
     tools =
@@ -144,6 +148,20 @@ defmodule Rig.Model do
       [{"response.created", %{response: %{id: "resp_#{n}"}}}] ++
         call ++ [{"response.completed", %{response: %{id: "resp_#{n}", usage: usage}}}]
     )
+  end
+
+  # The newest channel message, tag and all, as a model quotes it in a summary.
+  defp summary(conn, body) do
+    quoted = ~r/<channel [^>]*>.*?<\/channel>/s |> Regex.scan(texts(body["messages"])) |> List.last([""]) |> hd()
+    block = %{type: "text", text: "<summary>Not answered yet: #{quoted}</summary>"}
+    if body["stream"], do: sse(conn, message(block)), else: json(conn, whole(block))
+  end
+
+  defp texts(messages) do
+    for %{"role" => "user", "content" => content} <- messages,
+        text <- if(is_binary(content), do: [content], else: for(%{"text" => text} <- content, do: text)),
+        into: "",
+        do: text <> "\n"
   end
 
   defp claude_turn(conn, body) do
@@ -614,10 +632,22 @@ defmodule Rig.Real do
     end)
   end
 
-  # Every request core got since, with what Codex says it is for.
+  # Every request core got since, with what Codex says it is for, and what of it
+  # reached the gateway.
   defp seen(agent, since) do
-    for row <- Rig.Relay.rows(agent.id), row.at >= since,
-        do: say("  +#{secs(row.at - since)}  request, kind #{inspect(row.kind)}: #{row.status}")
+    requests =
+      for row <- Rig.Relay.rows(agent.id), row.at >= since do
+        sent = Enum.find(Rig.Cloud.log(agent.id), &(&1.at in row.at..row.over))
+
+        at_gateway =
+          if sent,
+            do: "passed on, #{if sent.main?, do: "main call", else: "side request"}#{if sent.shorten?, do: ", to shorten"}, #{sent.bytes} bytes",
+            else: "not passed on"
+
+        {row.at, "request, kind #{inspect(row.kind)}: #{row.status}, #{at_gateway}"}
+      end
+
+    for {at, what} <- Enum.sort(requests), do: say("  +#{secs(at - since)}  #{what}")
   end
 
   defp still_answers(agent, person, what) do

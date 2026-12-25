@@ -1265,6 +1265,38 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     assert gateway_calls() == 0
   end
 
+  test "Codex wants to shorten a thread above the limit: whoever waits in its space is told", %{
+    owner: owner
+  } do
+    route = codex(owner)
+    {space, earlier} = waiting_message!(route.agent)
+    post!(space, seat!(space, route.agent), "the answer")
+    # Not in the thread yet: Codex shortens first.
+    waiting = deliver!(route.agent, post!(space, person!(space, "Bob")))
+    deliver!(route.agent, post!(space, person!(space, "Carol")), :active_agent)
+    {other_space, other} = waiting_message!(route.agent)
+    # Somebody else in that space waits for another agent.
+    deliver!(codex(owner).agent, post!(space, person!(space, "Dave")))
+
+    conn = send_body(route, large(route, [earlier], 61), nil, codex_metadata("compaction"))
+    assert conn.resp_body =~ "context_length_exceeded"
+    assert told(space) == [waiting.id]
+    assert [%{content: @headline <> @elsewhere}] = notices(space)
+    assert told(other_space) == []
+
+    # The turn comes after all, or Codex tries to shorten again: no second sentence.
+    for kind <- ["turn", "compaction"] do
+      send_body(route, large(route, [earlier, waiting], 61), nil, codex_metadata(kind))
+      assert told(space) == [waiting.id]
+    end
+
+    # A body that names two spaces does not say whose thread it is.
+    {space, _message} = waiting_message!(route.agent)
+    two = [%{earlier | space_id: space.id}, %{earlier | space_id: other.space_id}]
+    send_body(route, large(route, two, 61), nil, codex_metadata("compaction"))
+    assert told(space) ++ told(other_space) == []
+  end
+
   test "the end of a body that is far too large is not read: nobody is told by core", %{
     owner: owner
   } do

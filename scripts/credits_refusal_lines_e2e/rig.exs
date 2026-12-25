@@ -103,7 +103,8 @@ defmodule Rig.Cloud do
         at: System.os_time(:millisecond),
         main?: match?([_ | _], body["tools"]),
         bytes: byte_size(raw),
-        shorten?: match?(%{"type" => "compaction_trigger"}, List.last(List.wrap(body["input"]))),
+        # Claude Code's request for a summary, and Codex's.
+        shorten?: raw =~ "Do NOT call any tools" or match?(%{"type" => "compaction_trigger"}, List.last(List.wrap(body["input"]))),
         ids:
           ~r/<channel [^>]*message_id=\\*"([0-9a-f-]{36})/
           |> Regex.scan(raw)

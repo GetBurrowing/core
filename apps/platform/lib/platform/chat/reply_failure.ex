@@ -506,6 +506,27 @@ defmodule Platform.Chat.ReplyFailure do
   end
 
   @doc """
+  The ids of the messages in `space_id` that wait for `agent_id` and that somebody
+  addressed to it. Never raises.
+  """
+  @spec waiting_in_space(binary(), binary()) :: [binary()]
+  def waiting_in_space(agent_id, space_id) do
+    ids =
+      for %{message_id: id, reason: reason} <- Dedupe.waiting(agent_id, Dedupe.waiting_ids(agent_id)),
+          addressed_reason?(reason),
+          do: id
+
+    Repo.all(from(m in Message, where: m.id in ^ids and m.space_id == ^space_id, select: m.id))
+  rescue
+    error ->
+      Logger.warning(
+        "[ReplyFailure] waiting_in_space failed for agent=#{agent_id}: #{Exception.message(error)}"
+      )
+
+      []
+  end
+
+  @doc """
   Whether one of `message_ids` had a post as the last thing the agent did before
   its newest call. A turn that ends there is only logged.
   """
