@@ -335,14 +335,14 @@ class MainActivity :
         opener.open(install, destination)
     }
 
-    /** A page of the install that is already open. */
+    /** A page of the install that is showing, open or still being opened. */
     private fun openPage(
         install: Install,
         url: String,
     ) {
         wantedPage = url
-        // Still can't be reached: that page is what the retries now ask for.
-        if (cantReachView != null) opener.open(install, url) else bridge.webView.loadUrl(url)
+        // Can't be reached, with a sign-in over it: not the bare page either.
+        if (cantReachView != null) opener.open(install, url) else opener.openPage(install, url)
     }
 
     private fun makeOpener(): InstallOpener {
