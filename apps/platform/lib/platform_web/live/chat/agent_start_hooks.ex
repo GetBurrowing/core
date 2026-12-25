@@ -100,7 +100,9 @@ defmodule PlatformWeb.ChatLive.AgentStartHooks do
     can_connect? = state in [:unconnected, :startfail] and AccessAgents.manage?(scope, agent)
 
     opts =
-      if can_connect?, do: CharacterWays.options(scope, agent), else: %{ways: [], stopped: nil}
+      if can_connect?,
+        do: CharacterWays.options(scope, agent, socket.assigns[:store_app]),
+        else: %{ways: [], stopped: nil}
 
     if state == :starting and connected?(socket) do
       Process.send_after(

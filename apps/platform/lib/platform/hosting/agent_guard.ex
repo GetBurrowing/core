@@ -78,7 +78,7 @@ defmodule Platform.Hosting.AgentGuard do
 
   require Logger
 
-  alias Platform.Agents.Agent
+  alias Platform.Agents.{Agent, NativeAgents, NativeLogin}
   alias Platform.Repo
 
   @table __MODULE__
@@ -114,6 +114,35 @@ defmodule Platform.Hosting.AgentGuard do
   def paused?(%Agent{metadata: metadata}) do
     match?(%{"usage" => %{"paused_at" => at}} when is_binary(at), metadata || %{})
   end
+
+  @doc "Why the guard paused `agent`: `\"spend\"`, `\"requests\"`, or nil when it is not known."
+  @spec paused_reason(Agent.t() | nil) :: String.t() | nil
+  def paused_reason(%Agent{metadata: %{"usage" => %{"paused_reason" => reason}}}), do: reason
+  def paused_reason(_agent), do: nil
+
+  @doc """
+  The one sentence about a paused agent, by role: why, for an admin who can
+  resume it; never why, for a member. `ctx` has string keys: `reason`
+  (`paused_reason/1`), and the limits a notice recorded (`max_millicredits`,
+  `window_s`, `max_requests_per_min`), else the ones in `config/0`. A reason
+  that is missing or unknown is not guessed.
+  """
+  @spec paused_line(String.t(), :admin | :member, map()) :: String.t()
+  def paused_line(name, :admin, %{"reason" => "spend"} = ctx) do
+    credits = Platform.Hosting.UsageNotices.credits(limit(ctx, :max_millicredits))
+    minutes = div(limit(ctx, :window_s), 60)
+    "#{name} is paused: it used more than #{credits} in #{minutes} minutes."
+  end
+
+  def paused_line(name, :admin, %{"reason" => "requests"} = ctx) do
+    max = limit(ctx, :max_requests_per_min)
+    "#{name} is paused: it made more than #{max} requests to its model in one minute."
+  end
+
+  def paused_line(name, :admin, _ctx), do: "#{name} is paused."
+  def paused_line(name, :member, _ctx), do: "#{name} is paused. Ask an admin to resume it."
+
+  defp limit(ctx, key), do: ctx[Atom.to_string(key)] || config()[key]
 
   @doc """
   Admit one relay call for `agent`, BEFORE any gateway call: `{:ok, call}`, or
@@ -274,14 +303,21 @@ defmodule Platform.Hosting.AgentGuard do
     :ok
   end
 
+  # On the locked row, and only while it is on credits: a call that ends just
+  # after its agent left credits must not write the setting back.
   defp update_usage(agent, fun) do
-    agent = Repo.get(Agent, agent.id) || agent
-    metadata = agent.metadata || %{}
-    usage = fun.(Map.get(metadata, "usage") || %{})
-
-    agent
-    |> Agent.changeset(%{metadata: Map.put(metadata, "usage", usage)})
-    |> Repo.update()
+    Repo.transaction(fn ->
+      with %Agent{} = agent <- NativeAgents.lock_row(agent) || {:error, :not_found},
+           true <- NativeLogin.metered?(agent) || {:error, :not_on_credits},
+           {:ok, agent} <-
+             agent
+             |> Agent.changeset(%{metadata: Map.update!(agent.metadata, "usage", fun)})
+             |> Repo.update() do
+        agent
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
   end
 
   defp start_call(agent_id) do

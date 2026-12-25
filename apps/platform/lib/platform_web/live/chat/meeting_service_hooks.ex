@@ -41,6 +41,7 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
   alias Platform.Meetings.ServiceState
   alias Platform.Meetings.Transcript
   alias PlatformWeb.Components.Meetings.ServiceNotice
+  alias PlatformWeb.CreditsOffer
 
   @doc "Defaults only (the guest surface renders the strap slot but never joins)."
   def assign_defaults(socket) do
@@ -74,6 +75,9 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
         else: assign_defaults(socket)
 
     socket
+    # For the notice, and for the lines of the chat page. First: its hook has the new
+    # value before the one here reads it.
+    |> CreditsOffer.attach()
     |> detach_hook(:meeting_service_events, :handle_event)
     |> detach_hook(:meeting_service_info, :handle_info)
     |> attach_hook(:meeting_service_events, :handle_event, &handle_event/3)
@@ -152,6 +156,14 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
       else: {:halt, socket}
   end
 
+  # Credits, a payment or an invoice changed (`PlatformWeb.CreditsOffer`): the notice may
+  # have to offer credits, or not any more. `:cont`: the page may listen too.
+  defp handle_info(:hosting_entitlement, socket) do
+    if is_binary(socket.assigns[:meeting_service_room_id]),
+      do: {:cont, refresh(socket)},
+      else: {:cont, socket}
+  end
+
   # A text-backup reply in the call's own chat space is spoken with the
   # system voice. `:cont`: the host LiveView still renders the message.
   defp handle_info(
@@ -207,10 +219,13 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
   defp refresh(socket) do
     socket = assign(socket, :meeting_service_recording?, recording?(socket))
 
+    role = viewer_role(socket)
+
     room =
       ServiceNotice.notices(socket.assigns[:meeting_service],
         recording: socket.assigns[:meeting_service_recording?],
-        role: viewer_role(socket)
+        role: role,
+        offer_credits: role == :admin and socket.assigns[:offer_credits] == true
       )
 
     all =

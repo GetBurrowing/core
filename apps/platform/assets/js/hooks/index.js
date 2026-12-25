@@ -25,6 +25,7 @@ import CommandPalette from "./command_palette"
 import ComposeInput from "./compose_input"
 import ConnectAiCode from "./connect_ai_code"
 import CopyToClipboard from "./copy_to_clipboard"
+import {CreditsCard} from "./credits_card"
 import DateEntryGuard from "./date_entry_guard"
 import DoneColumnState from "./done_column_state"
 import DragDropUpload from "./drag_drop_upload"
@@ -41,6 +42,7 @@ import InlineFocus from "./inline_focus"
 import InviteSearchEnter from "./invite_search_enter"
 import InlineThread from "./inline_thread"
 import KanbanDragDrop from "./kanban_drag_drop"
+import {KeepFocus} from "./keep_focus"
 import LazyInlineCanvas from "./lazy_inline_canvas"
 import TasksMyListRows from "./tasks_my_list_rows"
 import MessageGestures from "./message_gestures"
@@ -139,6 +141,7 @@ export default {
   ComposeInput,
   ConnectAiCode,
   CopyToClipboard,
+  CreditsCard,
   DateEntryGuard,
   DoneColumnState,
   DragDropUpload,
@@ -157,6 +160,7 @@ export default {
   InviteSearchEnter,
   InlineThread,
   KanbanDragDrop,
+  KeepFocus,
   TasksMyListRows,
   LocalTime,
   MessageGestures,

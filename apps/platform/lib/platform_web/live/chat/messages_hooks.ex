@@ -1936,7 +1936,7 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
     raw = Chat.list_reactions_for_messages(ids)
     attention = Chat.attention_by_message_ids(ids)
 
-    Enum.map(messages, fn msg ->
+    Enum.map(PlatformWeb.Components.ReplyFailureRow.with_agents(messages), fn msg ->
       reactions = Map.get(raw, msg.id, [])
 
       groups =

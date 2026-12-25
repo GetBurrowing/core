@@ -32,6 +32,7 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
   use Phoenix.Component
   use PlatformWeb, :verified_routes
 
+  import Ecto.Query, only: [from: 2]
   import PlatformWeb.AvatarComponents, only: [agent_avatar: 1]
 
   alias Platform.Agents.{Agent, Burrow, NativeAgents}
@@ -46,6 +47,13 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
   # renders. A nil viewer (anonymous / embedded without a user) manages
   # nothing.
   attr :viewer_user_id, :string, default: nil
+  # Whether the viewer is an install admin, from the page; nil asks here.
+  attr :viewer_admin?, :boolean, default: nil
+
+  # `PlatformWeb.CreditsOffer`'s value when the line is drawn. "Add credits" is drawn
+  # unless it is nil. Whether it shows is up to `data-offer-credits` around the log: it
+  # changes while the page is open, and the log's lines aren't drawn again for that.
+  attr :offer_credits, :boolean, default: nil
 
   def row(assigns) do
     metadata = assigns.msg.metadata || %{}
@@ -61,10 +69,14 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
   # ask-an-admin line. The posted content is the role-neutral record.
   defp usage_row(assigns) do
     metadata = assigns.msg.metadata || %{}
-    agent = load_agent(metadata["agent_id"])
+    agent = agent(assigns.msg, metadata["agent_id"])
     name = (agent && agent.name) || "This agent"
     cause = Enum.find(ReplyFailure.usage_causes(), &(Atom.to_string(&1) == metadata["cause"]))
-    admin? = admin?(assigns.viewer_user_id)
+
+    admin? =
+      if is_nil(assigns.viewer_admin?),
+        do: admin?(assigns.viewer_user_id),
+        else: assigns.viewer_admin?
 
     copy =
       AgentUsageCopy.refusal(
@@ -82,6 +94,14 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
       |> assign(:copy, copy)
       |> assign(:admin?, admin?)
       |> assign(:action_label, AgentUsageCopy.action_label(copy.action))
+      |> assign(
+        :credits?,
+        admin? and copy.action == :add_credits and not is_nil(assigns.offer_credits)
+      )
+      |> assign(
+        :contact,
+        if(copy.action == :contact_support, do: AgentUsageCopy.support_contact())
+      )
 
     ~H"""
     <div
@@ -98,21 +118,25 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
       <div class="min-w-0 flex-1 text-sm leading-5 text-base-content">
         <p class="font-semibold" data-role="usage-refusal-line">{@copy.text}</p>
         <p :if={@copy.note} data-role="usage-refusal-note">{@copy.note}</p>
-        <p
-          :if={@admin? && @copy.action == :add_credits}
-          data-role="usage-refusal-contact"
-          class="mt-1 text-xs leading-4 text-subtle"
-        >
-          {AgentUsageCopy.add_credits_line()}
-        </p>
         <.link
-          :if={@admin? && @copy.action in [:raise_limit, :resume]}
+          :if={(@admin? && @copy.action in [:raise_limit, :resume]) || @credits?}
           navigate="/admin#agent-usage"
           data-role="usage-refusal-action"
-          class="btn btn-sm btn-outline mt-2"
+          class={[
+            "btn btn-sm btn-outline mt-2 min-h-11",
+            @credits? && "hidden in-data-[offer-credits=true]:inline-flex"
+          ]}
         >
           {@action_label}
         </.link>
+        <a
+          :if={@contact}
+          href={@contact}
+          data-role="usage-refusal-contact"
+          class="btn btn-sm btn-outline mt-2 min-h-11"
+        >
+          {@action_label}
+        </a>
       </div>
     </div>
     """
@@ -123,7 +147,7 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
 
   defp failure_row(assigns) do
     metadata = assigns.msg.metadata || %{}
-    agent = load_agent(metadata["agent_id"])
+    agent = agent(assigns.msg, metadata["agent_id"])
     name = (agent && agent.name) || "This agent"
     cause = metadata["cause"]
     declined? = cause == "chat_declined"
@@ -269,6 +293,35 @@ defmodule PlatformWeb.Components.ReplyFailureRow do
 
   # `agent_id` is read from message metadata, which any message can carry, so
   # it is checked before it reaches Agent's strict UUIDv7 PK.
+  # The log looks its agents up for all lines at once (`with_agents/1`).
+  defp agent(%{notice_agent: %Agent{} = agent}, _id), do: agent
+  defp agent(%{notice_agent: :gone}, _id), do: nil
+  defp agent(_msg, id), do: load_agent(id)
+
+  @doc "`messages` with the agent of each failure line, in one query, or none without any."
+  @spec with_agents([Platform.Chat.Message.t()]) :: [Platform.Chat.Message.t()]
+  def with_agents(messages) do
+    ids =
+      for %{metadata: %{"kind" => "reply_failure", "agent_id" => id}} <- messages,
+          is_binary(id) and Platform.UUID.valid?(id),
+          uniq: true,
+          do: id
+
+    if ids == [] do
+      messages
+    else
+      agents = Map.new(Repo.all(from(a in Agent, where: a.id in ^ids)), &{&1.id, &1})
+
+      Enum.map(messages, fn
+        %{metadata: %{"kind" => "reply_failure"} = metadata} = msg ->
+          %{msg | notice_agent: Map.get(agents, metadata["agent_id"], :gone)}
+
+        msg ->
+          msg
+      end)
+    end
+  end
+
   defp load_agent(id) when is_binary(id) do
     if Platform.UUID.valid?(id), do: Repo.get(Agent, id)
   end

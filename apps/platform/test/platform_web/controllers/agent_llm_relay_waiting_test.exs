@@ -74,7 +74,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
 
   # Typed out, not built by calling the functions under test.
   @headline "Ada couldn't reply to this message.\n"
-  @out_of_credits "Ada can't reply: this install has no agent credits left. Ask an admin."
+  @out_of_credits "Ada can't reply: this install has no Burrow credits left. Ask an admin."
   @usage_off "Agent usage is off for this install. Ask an admin."
   @paused "Ada is paused for spending too fast. Ask an admin to resume it."
 

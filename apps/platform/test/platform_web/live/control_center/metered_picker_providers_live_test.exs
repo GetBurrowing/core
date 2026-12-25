@@ -12,9 +12,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
     * show headings with one provider -> "a single provider renders no
       group heading" goes red;
     * name the harness on a card -> "the picker never names the harness"
-      goes red;
-    * drop ", typical" from OpenRouter cards -> "OpenRouter prices say
-      typical" goes red.
+      goes red.
   """
   use PlatformWeb.ConnCase, async: false
 
@@ -194,20 +192,19 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
       view = open_native(conn, admin)
       doc = doc(view)
 
-      assert texts(doc, "legend") == ["Model"]
+      assert texts(doc, "#metered-model-label") == ["Pick a model"]
       assert texts(doc, "[data-role=group-heading]") == []
-      refute has_element?(view, "[data-role=model-groups]")
       refute has_element?(view, "[data-role=show-all]")
-      # Step 3's picker: one radiogroup fieldset, every model, no OpenRouter copy.
+      # One radiogroup, every model, no OpenRouter copy.
       assert has_element?(
                view,
-               ~s{fieldset[role=radiogroup][aria-labelledby=metered-model-label]}
+               ~s{#metered-model[role=radiogroup][aria-labelledby=metered-model-label]}
              )
 
       assert card_models(doc) == ["fake-claude", "fake-claude-big"]
       refute form_html(view) =~ "OpenRouter"
-      refute has_element?(view, "[data-role=openrouter-prices]")
-      refute has_element?(view, "#native-agent-form[phx-change]")
+      # What is typed and chosen is told here too (credits_offer_test.exs).
+      assert has_element?(view, "#native-agent-form[phx-change=metered_change]")
     end
 
     # burrow-cloud main 8150580a (`Gateway.Models.entry/4`) lists only
@@ -246,14 +243,13 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
       view = open_native(conn, admin)
       doc = doc(view)
 
-      assert texts(doc, "legend") == ["Model"]
+      assert texts(doc, "#metered-model-label") == ["Pick a model"]
       assert texts(doc, "[data-role=group-heading]") == []
-      refute has_element?(view, "[data-role=model-groups]")
       refute has_element?(view, "[data-role=show-all]")
 
       assert has_element?(
                view,
-               ~s{fieldset[role=radiogroup][aria-labelledby=metered-model-label]}
+               ~s{#metered-model[role=radiogroup][aria-labelledby=metered-model-label]}
              )
 
       assert card_models(doc) == ["fake-claude", "fake-claude-big"]
@@ -263,7 +259,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
   end
 
   describe "three providers" do
-    test "three nested fieldsets in the fixed order, inside one Model fieldset", %{
+    test "the default's maker, then the fixed order, inside one radiogroup", %{
       conn: conn,
       admin: admin
     } do
@@ -271,9 +267,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
       view = open_native(conn, admin)
       doc = doc(view)
 
-      assert texts(doc, "[data-role=model-groups] > legend") == ["Model"]
-
-      assert texts(doc, "[data-role=model-group] > legend") ==
+      assert texts(doc, "[data-role=group-heading]") ==
                ["Anthropic", "OpenAI", "Other labs, via OpenRouter"]
 
       assert doc
@@ -281,15 +275,21 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
              |> LazyHTML.attribute("data-provider") ==
                ["anthropic", "openai", "openrouter"]
 
-      # Nested fieldsets give the groups; no radiogroup role around them.
-      refute has_element?(view, "#native-agent-form [role=radiogroup]")
+      assert doc
+             |> LazyHTML.query("#metered-model[role=radiogroup] [role=group]")
+             |> LazyHTML.attribute("aria-labelledby") ==
+               [
+                 "metered-model-anthropic-heading",
+                 "metered-model-openai-heading",
+                 "metered-model-openrouter-heading"
+               ]
 
       # One set of radios across every group.
       names = doc |> LazyHTML.query("input[type=radio]") |> LazyHTML.attribute("name")
       assert names != [] and Enum.uniq(names) == ["native[model]"]
     end
 
-    test "the default is pre-selected inside its own group and does not move it", %{
+    test "the default leads its group and its maker leads the list", %{
       conn: conn,
       admin: admin
     } do
@@ -304,8 +304,8 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
       view = open_native(conn, admin)
       doc = doc(view)
 
-      assert texts(doc, "[data-role=model-group] > legend") ==
-               ["Anthropic", "OpenAI", "Other labs, via OpenRouter"]
+      assert texts(doc, "[data-role=group-heading]") ==
+               ["OpenAI", "Anthropic", "Other labs, via OpenRouter"]
 
       assert has_element?(
                view,
@@ -313,7 +313,7 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
              )
 
       assert card_models(doc, "[data-provider=openai] [data-role=model-card]") ==
-               ["fake-gpt", "fake-gpt-big"]
+               ["fake-gpt-big", "fake-gpt"]
 
       assert doc |> LazyHTML.query("input[type=radio][checked]") |> Enum.count() == 1
     end
@@ -347,37 +347,15 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
                ["Fake GPT", "Fake GPT Big"]
 
       for input <- LazyHTML.query(doc, "[data-provider=openrouter] input[type=radio]") do
-        assert LazyHTML.attribute(input, "aria-describedby") == ["metered-via-openrouter"]
+        assert LazyHTML.attribute(input, "aria-describedby") == ["metered-model-via-openrouter"]
       end
 
-      assert texts(doc, "#metered-via-openrouter.sr-only") == ["via OpenRouter"]
+      assert texts(doc, "#metered-model-via-openrouter.sr-only") == ["via OpenRouter"]
 
       # Direct-provider cards carry no such description.
       assert doc
              |> LazyHTML.query("[data-provider=openai] input[aria-describedby]")
              |> Enum.count() == 0
-    end
-
-    test "OpenRouter prices say typical", %{conn: conn, admin: admin} do
-      stub_models!(three_providers_body())
-      view = open_native(conn, admin)
-      html = form_html(view)
-      doc = LazyHTML.from_fragment(html)
-
-      assert html =~ "about $0.10 a short reply, typical"
-
-      assert doc
-             |> LazyHTML.query(~s{input[value="laba/model-a"]})
-             |> LazyHTML.attribute("aria-label") ==
-               ["Laba Model A, about $0.10 a short reply, typical"]
-
-      # Direct providers are never "typical".
-      assert html =~ "about $0.20 a short reply"
-      refute html =~ "about $0.20 a short reply, typical"
-
-      assert texts(doc, "[data-role=openrouter-prices]") == [
-               "Prices for these models vary with how each call is routed. These are typical. You're charged what each call actually costs."
-             ]
     end
 
     test "the picker never names the harness", %{conn: conn, admin: admin} do
@@ -389,16 +367,13 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
           do: refute(html =~ word, word)
     end
 
-    test "unchanged copy: the cost note, the limit sentence and the own-login link", %{
+    test "the own-login link stays; no search field, no maker logo", %{
       conn: conn,
       admin: admin
     } do
       stub_models!(three_providers_body())
       view = open_native(conn, admin)
       html = form_html(view)
-
-      assert html =~ "Long conversations and tool use cost more per reply."
-      assert has_element?(view, "[data-role=limit-sentence]")
 
       assert has_element?(
                view,
@@ -445,31 +420,24 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
       assert js =~ "focus"
     end
 
-    test "each group's button names its group, at the configured cap", %{
+    test "only the OpenRouter group is cut, to the configured number", %{
       conn: conn,
       admin: admin
     } do
       Application.put_env(:platform, :agent_picker_models_per_group, 1)
       stub_models!(three_providers_body())
-      view = open_native(conn, admin)
+      doc = conn |> open_native(admin) |> doc()
 
-      assert texts(doc(view), "[data-role=show-all]") == [
-               "Show all 2 Anthropic models",
-               "Show all 2 OpenAI models",
-               "Show all 4 models from other labs"
-             ]
+      assert texts(doc, "[data-role=show-all]") == ["Show all 4 models from other labs"]
 
-      view |> element(~s{[data-role=show-all][data-provider=openai]}) |> render_click()
-      doc = doc(view)
+      assert card_models(doc, "[data-provider=openrouter] [data-role=model-card]") ==
+               ["laba/model-a"]
+
+      assert card_models(doc, "[data-provider=anthropic] [data-role=model-card]") ==
+               ["fake-claude", "fake-claude-big"]
 
       assert card_models(doc, "[data-provider=openai] [data-role=model-card]") ==
                ["fake-gpt", "fake-gpt-big"]
-
-      # Only that group expanded.
-      assert texts(doc, "[data-role=show-all]") == [
-               "Show all 2 Anthropic models",
-               "Show all 4 models from other labs"
-             ]
     end
 
     test "the chosen model and the typed name survive Show all", %{conn: conn, admin: admin} do

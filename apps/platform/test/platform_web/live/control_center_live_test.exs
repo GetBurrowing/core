@@ -1681,11 +1681,11 @@ defmodule PlatformWeb.ControlCenterLiveTest do
       assert html =~ "UNFILLED"
       refute html =~ ~s(data-role="fill-role-picker")
 
-      # Cost stats stub chips render literal em-dash placeholders.
+      # Stats stub chips render literal em-dash placeholders, none of them a cost.
       assert html =~ "runs —"
       assert html =~ "last —"
       assert html =~ "avg —"
-      assert html =~ "$/run —"
+      refute html =~ "$/run"
 
       # Show advanced footer present (stage 6 owns the toggle behaviour).
       assert html =~ "Show advanced"

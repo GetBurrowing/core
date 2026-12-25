@@ -285,6 +285,8 @@ defmodule Platform.AgentHost.FakeHost do
       # agent's brk_ relay key, at ANTHROPIC_BASE_URL) reads as logged in.
       auth_token?: is_binary(env["ANTHROPIC_AUTH_TOKEN"]),
       api_key?: is_binary(env["ANTHROPIC_API_KEY"]),
+      # A Codex agent on credits: the host logs it in to core's relay.
+      relay_key?: is_binary(env["CODEX_RELAY_KEY"]),
       endpoint?: is_map(payload["endpoint"]),
       started?: true
     }
@@ -388,6 +390,9 @@ defmodule Platform.AgentHost.FakeHost do
   # ── Internals ──────────────────────────────────────────────────────
 
   @doc false
+  def observation(id, %{harness: "codex", relay_key?: true}, _state),
+    do: %{"agent_id" => id, "state" => "running"}
+
   def observation(id, %{harness: "codex"}, state) do
     if MapSet.member?(state.completed, id) do
       %{"agent_id" => id, "state" => "running"}

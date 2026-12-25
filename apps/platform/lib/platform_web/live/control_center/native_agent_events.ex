@@ -20,7 +20,7 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
 
   alias Platform.AgentHost
   alias Platform.Agents.{Agent, NativeAgents, NativeLogin}
-  alias Platform.Hosting.AgentUsage
+  alias Platform.Hosting.{AgentUsage, CreditPurchases}
   alias Platform.Repo
   alias PlatformWeb.ControlCenter.MeteredPicker
 
@@ -269,26 +269,49 @@ defmodule PlatformWeb.ControlCenter.NativeAgentEvents do
   """
   def open_metered_picker(socket) do
     if AgentUsage.metered_available?() do
-      admin? = Platform.Tenancy.root_admin?(%{id: socket.assigns.current_user_id})
+      user_id = socket.assigns.current_user_id
+      admin? = Platform.Tenancy.root_admin?(%{id: user_id})
+      credits? = CreditPurchases.offer_buy?(user_id, socket.assigns[:store_app])
 
       socket
-      |> assign(:metered_picker, MeteredPicker.loading(admin?))
-      |> start_async(:metered_picker, fn -> MeteredPicker.load(admin?) end)
+      |> assign(:metered_picker, MeteredPicker.loading(admin?, credits?))
+      |> start_async(:metered_picker, fn -> MeteredPicker.load(admin?, credits?) end)
     else
       assign(socket, :metered_picker, nil)
     end
   end
 
+  @doc """
+  Credits, a payment or an invoice changed: what an open picker offers and says is read
+  again. The name and the chosen model stay.
+  """
+  def refresh_metered_picker(%{assigns: %{metered_picker: %{} = picker}} = socket) do
+    credits? =
+      CreditPurchases.offer_buy?(socket.assigns.current_user_id, socket.assigns[:store_app])
+
+    socket
+    |> assign(:metered_picker, %{picker | offer_credits?: credits?})
+    |> start_async(:metered_picker, fn -> MeteredPicker.load(picker.admin?, credits?) end)
+  end
+
+  def refresh_metered_picker(socket), do: socket
+
   @doc "The picker's `start_async` result."
   def handle_async(:metered_picker, {:ok, %{} = picker}, socket) do
     case socket.assigns[:metered_picker] do
-      %{} = current -> {:noreply, assign(socket, :metered_picker, %{picker | name: current.name})}
-      _ -> {:noreply, socket}
+      %{} = current ->
+        picker = %{MeteredPicker.reread(picker, current) | name: current.name}
+        {:noreply, assign(socket, :metered_picker, picker)}
+
+      _ ->
+        {:noreply, socket}
     end
   end
 
   def handle_async(:metered_picker, _failed, socket) do
     case socket.assigns[:metered_picker] do
+      # Read again under a list that is there: it stays.
+      %{status: :ready} -> {:noreply, socket}
       %{} = current -> {:noreply, assign(socket, :metered_picker, %{current | status: :failed})}
       _ -> {:noreply, socket}
     end

@@ -76,6 +76,11 @@ defmodule Platform.Chat.Message do
     # so the separator must live INSIDE the stream item to survive.
     field(:day_label, :string, virtual: true, default: nil)
 
+    # The agent of a "couldn't reply" line, looked up for all lines at once
+    # (`PlatformWeb.Components.ReplyFailureRow.with_agents/1`): the agent, `:gone`, or
+    # nil when it wasn't looked up. Never stored.
+    field(:notice_agent, :any, virtual: true, default: nil)
+
     # The main-log reply quote this VIEWER sees above the body (task 01a174f5
     # stage 3): nil, or `PlatformWeb.ChatLive.QuotedMessage`'s state for the
     # message's `metadata["reply_to_message_id"]`. Set at stream-insert time

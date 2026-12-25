@@ -364,6 +364,8 @@ defmodule Platform.Meetings.Readiness do
     case GatewayRoute.current() do
       {:gateway, _base_url} ->
         case GatewayRoute.last_refusal() do
+          # The agents' own monthly limit: pieces still go through.
+          %{limit: "agent"} -> entry(:ok)
           %{code: code} -> entry(:down, code)
           nil -> entry(:ok)
         end

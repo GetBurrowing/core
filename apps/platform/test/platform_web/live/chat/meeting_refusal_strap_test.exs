@@ -16,6 +16,7 @@ defmodule PlatformWeb.ChatLive.MeetingRefusalStrapTest do
   use PlatformWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
+  import Platform.AgentUsageFixtures, only: [link!: 1]
 
   alias Platform.Accounts.User
   alias Platform.Chat
@@ -157,21 +158,35 @@ defmodule PlatformWeb.ChatLive.MeetingRefusalStrapTest do
     s = strap(view)
 
     assert s.text ==
-             "Transcription stopped: this install reached its $50 monthly limit. Audio and video continue."
+             "Transcription stopped: this install reached its monthly limit of 50 credits. Audio and video continue."
 
     assert s.action == "Raise limit"
     assert s.href == "/admin#agent-usage"
   end
 
-  test "an empty agent pool: an admin reads out of agent credits; recovery is back",
+  test "an empty agent pool: an admin reads out of Burrow credits; recovery is back",
        %{conn: conn, path: path} do
-    view = join!(admin_conn(conn), path)
+    link!(%{})
+    view = conn |> admin_conn() |> put_connect_params(%{"store_app" => false}) |> join!(path)
     :ok = ServiceState.stt_refused(:out_of_credits, %{action: "buy_agent_credits"})
 
     assert strap(view).text ==
-             "Transcription stopped: this install is out of agent credits. Audio and video continue."
+             "Transcription stopped: this install is out of Burrow credits. Audio and video continue."
 
     assert strap(view).action == "Add credits"
+    assert strap(view).href == "/admin#agent-usage"
+
+    # In a phone app (task 01a29583 stage 4) the line stands without it.
+    phone = conn |> admin_conn() |> put_connect_params(%{"store_app" => true}) |> join!(path)
+    assert strap(phone).text == strap(view).text
+    assert strap(phone).action == ""
+    assert strap(phone).href == nil
+
+    # Nor while a payment is under way.
+    link!(%{credit_purchase: %{id: "p1", state: :confirming, since: DateTime.utc_now()}})
+    paying = conn |> admin_conn() |> put_connect_params(%{"store_app" => false}) |> join!(path)
+    assert strap(paying).text == strap(view).text
+    assert {strap(paying).action, strap(paying).href} == {"", nil}
 
     :ok = ServiceState.stt_recovered()
     refute strap(view).text =~ "Transcription stopped"

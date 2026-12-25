@@ -119,6 +119,9 @@ defmodule Platform.Agents.Burrow do
   its next `agent.start` carries no starter key. That is why a running starter
   Burrow, unlike any other running Burrow, is restarted here.
 
+  A Burrow on agent credits (`NativeLogin.metered?/1`) leaves them the same way
+  (task 01a29eec), also when the harness stays the same.
+
   `owner_id` is the root admin acting right now (ConnectAiLive's signed-in
   user, task 01a19505), so a create here is audited with them as its actor
   (`NativeAgents.create/3`, path `"connect_ai"`).
@@ -127,7 +130,7 @@ defmodule Platform.Agents.Burrow do
   def ensure(owner_id, harness)
       when is_binary(owner_id) and harness in @managed_harnesses do
     owner_id
-    |> ensure_or_leave_starter(harness, get())
+    |> ensure_or_leave(harness, get())
     |> assign_default_roles()
     |> ensure_front_door()
   end
@@ -160,6 +163,45 @@ defmodule Platform.Agents.Burrow do
       _ = AgentHost.restart_agent(agent)
       {:ok, agent} |> assign_default_roles() |> ensure_front_door()
     end
+  end
+
+  @doc """
+  Put Burrow on the install's credits with `model` (task 01a29583 stage 5), for
+  `owner_id` as the actor: "Connect" on Connect your AI. Creates Burrow on credits,
+  or moves the one there is (`NativeAgents.join_credits/3`), whatever it ran on,
+  off the starter allowance too, and restarts it. Default roles and the Voice
+  front door follow as for `ensure/2`.
+  """
+  @spec connect_metered(binary(), String.t()) :: {:ok, Agent.t()} | {:error, term()}
+  def connect_metered(owner_id, model) when is_binary(owner_id) and is_binary(model) do
+    with {:ok, agent} <- metered_agent(owner_id, model, get()) do
+      # Not connected to a host is not an error here, as in `start/1`.
+      _ = AgentHost.restart_agent(agent)
+      {:ok, agent} |> assign_default_roles() |> ensure_front_door()
+    end
+  end
+
+  defp metered_agent(owner_id, model, nil) do
+    case NativeAgents.create(owner_id, %{name: @name, usage: :metered, model: model},
+           actor: owner_id,
+           path: "connect_ai"
+         ) do
+      {:ok, agent, _runtime} ->
+        {:ok, agent}
+
+      {:error, reason} ->
+        # Lost a race with another tab: move the agent the winner made.
+        case get() do
+          %Agent{} = agent -> metered_agent(owner_id, model, agent)
+          nil -> {:error, reason}
+        end
+    end
+  end
+
+  defp metered_agent(owner_id, model, %Agent{} = agent) do
+    NativeAgents.join_credits(agent, owner_id, model, fn joined ->
+      if Starter.active?(joined), do: Starter.retire(joined), else: {:ok, joined}
+    end)
   end
 
   defp endpoint_agent(owner_id, harness, nil) do
@@ -213,10 +255,12 @@ defmodule Platform.Agents.Burrow do
 
   defp ensure_front_door(other), do: other
 
-  defp ensure_or_leave_starter(owner_id, harness, agent) do
-    if Starter.active?(agent),
-      do: leave_starter(agent, harness),
-      else: ensure_agent(owner_id, harness)
+  defp ensure_or_leave(owner_id, harness, agent) do
+    cond do
+      Starter.active?(agent) -> leave_starter(agent, harness)
+      agent && NativeLogin.metered?(agent) -> leave_credits(agent, harness)
+      true -> ensure_agent(owner_id, harness)
+    end
   end
 
   @doc """
@@ -264,6 +308,17 @@ defmodule Platform.Agents.Burrow do
     case NativeAgents.set_harness(agent, harness) do
       {:ok, _runtime} -> start(agent)
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # The harness first: a switch that fails leaves the agent as it was, on
+  # credits. A real switch leaves credits itself; the same harness does not.
+  defp leave_credits(agent, harness) do
+    with {:ok, _runtime} <- NativeAgents.set_harness(agent, harness),
+         {:ok, _left, agent} <- NativeAgents.leave_credits(agent) do
+      # Not connected to a host is not an error here, as in `start/1`.
+      _ = AgentHost.restart_agent(agent)
+      {:ok, agent}
     end
   end
 

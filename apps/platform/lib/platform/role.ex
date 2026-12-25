@@ -648,9 +648,9 @@ defmodule Platform.Role do
     %{
       kind: :http,
       file: "lib/platform/hosting/cloud_link.ex",
-      class: :background,
+      class: :both,
       note:
-        "Burrow Cloud link poll and ack on its own timer, full node only (task 01a22918 stage 1)"
+        "Burrow Cloud link poll and ack on its own timer, full node only (task 01a22918 stage 1); an install admin's request for a purchase link is request (task 01a29583 stage 4)"
     },
     %{
       kind: :http,

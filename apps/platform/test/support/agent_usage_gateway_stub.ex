@@ -21,7 +21,9 @@ defmodule Platform.Hosting.AgentUsage.GatewayStub do
     base_url: nil,
     token: nil,
     refusals: [],
-    refusal: nil
+    refusal: nil,
+    credit_purchase: nil,
+    support_contact: nil
   }
 
   @doc "A linked install with credits on and a token held (overridable)."
@@ -62,7 +64,9 @@ defmodule Platform.Hosting.AgentUsage.GatewayStub do
       agent_credits: s.agent_credits == true,
       ai_usage_suspended: s.ai_usage_suspended == true,
       token_held: is_binary(s.token) and s.token != "",
-      billing_mode: s[:billing_mode]
+      billing_mode: s[:billing_mode],
+      credit_purchase: s[:credit_purchase],
+      support_contact: s[:support_contact]
     }
   end
 

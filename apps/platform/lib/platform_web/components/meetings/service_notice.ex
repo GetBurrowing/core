@@ -97,11 +97,11 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
     reconnect_failed: {:down, :local, :connection, "Can't reconnect.", "Rejoin"}
   }
 
-  # The admin status row for a refusal. "agent credits too low" is the plan's
+  # The admin status row for a refusal. "Burrow credits too low" is the plan's
   # inventory (canvas 01a22e21, earlier revision); the rest are rev 11.
   @refusal_phrases %{
-    out_of_credits: "transcription stopped, out of agent credits",
-    insufficient_credits_for_estimate: "transcription stopped, agent credits too low",
+    out_of_credits: "transcription stopped, out of Burrow credits",
+    insufficient_credits_for_estimate: "transcription stopped, Burrow credits too low",
     monthly_cap_reached: "transcription stopped, monthly limit reached",
     ai_usage_suspended: "transcription stopped, agent usage off (invoice unpaid)"
   }
@@ -160,7 +160,7 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
   `Platform.Hosting.GatewayRoute.refusal_codes/0`), with the refusal's
   `details` (`limit`, `raised_by`, `action`, `notice`, `cap_millicredits`),
   for `role`. Its action, when there is one, is a link to the Agent usage
-  panel.
+  panel; "Contact support" gets its address, or goes, in `notices/2`.
   """
   @spec refusal_notice(atom(), map(), :admin | :member | :guest, boolean(), DateTime.t() | nil) ::
           notice()
@@ -212,20 +212,20 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
   # Burrow Cloud sends `action: "buy_agent_credits"` on every empty agent
   # pool (a plan's support credits never pay for AI usage): Add credits.
   defp do_refusal_line(:out_of_credits, _details, :admin, c),
-    do: {"Transcription stopped: this install is out of agent credits. #{c}", "Add credits"}
+    do: {"Transcription stopped: this install is out of Burrow credits. #{c}", "Add credits"}
 
   defp do_refusal_line(:insufficient_credits_for_estimate, _details, :admin, c),
-    do: {"Transcription stopped: not enough agent credits left to continue. #{c}", "Add credits"}
+    do: {"Transcription stopped: not enough Burrow credits left to continue. #{c}", "Add credits"}
 
   # not in canvas, proposed (task 01a22918 stage 4): the postpaid dictation
   # cap, which only the install's owner raises (the hand-over page).
   defp do_refusal_line(:monthly_cap_reached, %{limit: "dictation"} = d, :admin, c),
     do:
-      {"Transcription stopped: this install reached its #{amount(d)}monthly transcription limit. " <>
+      {"Transcription stopped: this install reached its monthly transcription limit#{amount(d)}. " <>
          "#{c} Ask the install's owner to raise it.", nil}
 
   defp do_refusal_line(:monthly_cap_reached, d, :admin, c) do
-    line = "Transcription stopped: this install reached its #{amount(d)}monthly limit. #{c}"
+    line = "Transcription stopped: this install reached its monthly limit#{amount(d)}. #{c}"
 
     if Map.get(d, :raised_by) == "install_admin",
       do: {line, "Raise limit"},
@@ -238,15 +238,13 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
        "Pay invoice"}
 
   defp do_refusal_line(:price_not_configured, _details, :admin, c),
-    do:
-      {"Transcription isn't set up for this install yet. #{c} Contact " <>
-         "#{PlatformWeb.AgentUsageCopy.provider()} to finish setting it up.", nil}
+    do: {"Transcription isn't set up for this install yet. #{c}", "Contact support"}
 
   # ── Members: who to ask, never an amount ──
 
   defp do_refusal_line(code, _details, :member, c)
        when code in [:out_of_credits, :insufficient_credits_for_estimate],
-       do: {"Transcription stopped. #{c} Ask an admin about agent credits.", nil}
+       do: {"Transcription stopped. #{c} Ask an admin about credits.", nil}
 
   # not in canvas, proposed (task 01a22918 stage 4).
   defp do_refusal_line(:monthly_cap_reached, %{limit: "dictation"}, :member, c),
@@ -266,7 +264,7 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
   defp do_refusal_line(_code, _details, _role, c), do: {"Transcription stopped. #{c}", nil}
 
   defp amount(%{cap_millicredits: cap}) when is_integer(cap),
-    do: PlatformWeb.AgentUsageCopy.money(cap) <> " "
+    do: " of " <> PlatformWeb.AgentUsageCopy.credits(cap)
 
   defp amount(_), do: ""
 
@@ -274,7 +272,9 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
   The notices a room's `Platform.Meetings.ServiceState` reads as, most
   severe first. `opts`: `recording: true` picks the recording wording of
   the transcription-down line; `role:` (`:admin`, `:member` or `:guest`,
-  default `:guest`, the most reticent) picks a refusal's wording.
+  default `:guest`, the most reticent) picks a refusal's wording;
+  `offer_credits: true` keeps its "Add credits"
+  (`Platform.Hosting.CreditPurchases.offer_buy?/2`), which is dropped otherwise.
   """
   @spec notices(map() | nil, keyword()) :: [notice()]
   def notices(state, opts \\ [])
@@ -291,8 +291,25 @@ defmodule PlatformWeb.Components.Meetings.ServiceNotice do
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.uniq_by(& &1.id)
+    |> Enum.map(&buying(&1, Keyword.get(opts, :offer_credits, false)))
+    |> Enum.map(&contact/1)
     |> order()
   end
+
+  defp buying(%{action: "Add credits"} = notice, false),
+    do: %{notice | action: nil, action_value: nil, href: nil}
+
+  defp buying(notice, _offered?), do: notice
+
+  # Only with an address from Burrow Cloud is there a button.
+  defp contact(%{action: "Contact support"} = notice) do
+    case PlatformWeb.AgentUsageCopy.support_contact() do
+      nil -> %{notice | action: nil, action_value: nil, href: nil}
+      address -> %{notice | action_value: "contact_support", href: address}
+    end
+  end
+
+  defp contact(notice), do: notice
 
   # A usage gateway refusal: stopped, with the reason by role.
   defp transcription_notice(%{tier: :down, reason: reason} = t, rec, role)

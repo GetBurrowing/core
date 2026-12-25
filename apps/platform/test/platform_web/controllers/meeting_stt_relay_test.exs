@@ -107,6 +107,27 @@ defmodule PlatformWeb.MeetingSttRelayTest do
     end
   end
 
+  # An install whose meetings are transcribed through this relay.
+  defp rendered_relay! do
+    before = Application.fetch_env(:platform, :meetings_rendered)
+
+    Application.put_env(:platform, :meetings_rendered, %{
+      transcription: "on",
+      stt_primary: "relay"
+    })
+
+    Platform.Meetings.Readiness.Cache.clear()
+
+    on_exit(fn ->
+      case before do
+        {:ok, value} -> Application.put_env(:platform, :meetings_rendered, value)
+        :error -> Application.delete_env(:platform, :meetings_rendered)
+      end
+
+      Platform.Meetings.Readiness.Cache.clear()
+    end)
+  end
+
   defp calls do
     receive do
       {:upstream, _, _, _, _} = call -> [call | calls()]
@@ -339,6 +360,106 @@ defmodule PlatformWeb.MeetingSttRelayTest do
     t = ServiceState.get(room.id).transcription
     assert t.tier == :normal
     assert %DateTime{} = t.recovered_at
+  end
+
+  # Task 01a29583. Mutants: the rooms don't hear of it; every answer frees them; it
+  # says "back" before a piece came through; a new room is seeded from old news -> red.
+  test "a refusal that Burrow Cloud ends takes the notice from open rooms and from new ones" do
+    rendered_relay!()
+    [room, early, late] = rooms = for _ <- 1..3, do: Ecto.UUID.generate()
+    for id <- rooms, do: on_exit(fn -> ServiceState.reset(id) end)
+    settled = fn -> :sys.get_state(ServiceState) end
+    # The stopped notice is a tier and a reason; nil is a room without one.
+    seen = fn id ->
+      _ = settled.()
+      t = ServiceState.get(id).transcription
+      if t.tier == :down, do: t.reason
+    end
+
+    purchase = fn state -> %{"id" => "p1", "state" => state, "age_seconds" => 0} end
+
+    answer = fn more ->
+      GatewayRoute.apply_link(
+        Map.merge(
+          %{
+            "agent_credits" => true,
+            "ai_usage_suspended" => false,
+            "gateway" => %{"base_url" => @gateway, "token" => @token}
+          },
+          more
+        )
+      )
+    end
+
+    answer.(%{})
+    _ = ServiceState.open(%Room{id: room})
+    Phoenix.PubSub.subscribe(Platform.PubSub, Platform.Meetings.PubSub.service_topic(room))
+
+    for {code, ends, keeps} <- [
+          {"out_of_credits", %{"credit_purchase" => purchase.("credited")},
+           %{"credit_purchase" => purchase.("confirming")}},
+          {"ai_usage_suspended", %{}, %{"ai_usage_suspended" => true}}
+        ] do
+      upstream!(refuse(402, code))
+      capture_log(fn -> assert relay(build_conn()).status == 402 end)
+      atom = String.to_existing_atom(code)
+      assert seen.(room) == atom
+
+      answer.(keeps)
+      assert {code, seen.(room)} == {code, atom}
+
+      # The control: a room opened now is stopped from the start.
+      _ = ServiceState.open(%Room{id: early})
+      assert {code, seen.(early)} == {code, atom}
+      ServiceState.reset(early)
+
+      answer.(ends)
+      assert {code, seen.(room)} == {code, nil}
+      # Quietly: nothing has come through yet.
+      assert ServiceState.get(room).transcription.recovered_at == nil
+      assert_received {:meeting_service_state, ^room, %{transcription: %{tier: :normal}}}
+    end
+
+    _ = ServiceState.open(%Room{id: late})
+    assert seen.(late) == nil
+
+    # A piece that comes through says that it's back.
+    upstream!(refuse(402, "out_of_credits"))
+    capture_log(fn -> assert relay(build_conn()).status == 402 end)
+    upstream!(fn conn -> Req.Test.json(conn, %{text: "back"}) end)
+    assert relay(build_conn()).status == 200
+    _ = settled.()
+    assert %DateTime{} = ServiceState.get(room).transcription.recovered_at
+  end
+
+  # Mutant: the refusal outlives the answer -> red.
+  test "refused over an unpaid invoice, then paid: transcription goes to the gateway again",
+       %{conn: conn} do
+    rendered_relay!()
+    ready = fn -> Platform.Meetings.Readiness.pieces().transcription_primary.state end
+    gateway_on!()
+    assert ready.() == :ok
+
+    upstream!(refuse(402, "ai_usage_suspended"))
+    capture_log(fn -> assert relay(build_conn()).status == 402 end)
+    assert [_refused] = calls()
+    assert GatewayRoute.last_refusal().code == :ai_usage_suspended
+    assert ready.() == :down
+
+    {:ok, {:stored, _}} =
+      GatewayRoute.apply_link(%{
+        "agent_credits" => true,
+        "ai_usage_suspended" => false,
+        "gateway" => %{"base_url" => @gateway, "token" => nil}
+      })
+
+    assert GatewayRoute.last_refusal() == nil
+    assert ready.() == :ok
+
+    upstream!(fn conn -> Req.Test.json(conn, %{text: "back"}) end)
+    assert relay(conn).status == 200
+    assert [{:upstream, url, _, _, _}] = calls()
+    assert url == @gateway <> "/audio/transcriptions"
   end
 
   test "a cap refusal carries limit, raised_by and the cap to the rooms", %{conn: conn} do

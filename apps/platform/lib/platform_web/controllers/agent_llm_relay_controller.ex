@@ -161,7 +161,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   @messages %{
     monthly_cap_reached: "This install reached its monthly agent usage limit.",
-    out_of_credits: "This install has no agent credits left.",
+    out_of_credits: "This install has no Burrow credits left.",
     price_not_configured: "This agent's model isn't available on this install.",
     gateway_provider_unavailable: "The model service is down.",
     agent_paused: "This agent is paused for spending too fast. An admin can resume it.",
@@ -397,7 +397,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   defp refuse(conn, agent, code, dialect \\ :anthropic, extra \\ %{}) do
     {status, type, cause} = Map.fetch!(@refusals, code)
     scope = refusal_scope(conn)
-    details = fn -> Map.merge(notice_details(code), extra) end
+    details = fn -> notice_details(code) |> with_reason(agent) |> Map.merge(extra) end
     told = ReplyFailure.notify_refused(agent.id, cause, details, scope)
 
     Logger.info(
@@ -502,11 +502,18 @@ defmodule PlatformWeb.AgentLlmRelayController do
     %{
       "code" => "agent_paused",
       "max_millicredits" => cfg[:max_millicredits],
-      "window_s" => cfg[:window_s]
+      "window_s" => cfg[:window_s],
+      "max_requests_per_min" => cfg[:max_requests_per_min]
     }
   end
 
   defp notice_details(code), do: %{"code" => Atom.to_string(code)}
+
+  # Reloaded: this very call may have paused the agent.
+  defp with_reason(%{"code" => "agent_paused"} = details, agent),
+    do: Map.put(details, "reason", agent |> Platform.Repo.reload() |> AgentGuard.paused_reason())
+
+  defp with_reason(details, _agent), do: details
 
   defp pin_model(raw, agent) do
     model = get_in(agent.metadata, ["usage", "model"])
@@ -545,8 +552,13 @@ defmodule PlatformWeb.AgentLlmRelayController do
         # `tap_line/2` has counted an SSE answer that cost something already.
         if sse?(resp), do: AgentGuard.failed(call), else: AgentGuard.counted(call)
         conn = finish_ok(state, resp)
-        _ = Gateway.impl().clear_refusal()
-        if kind in [:messages, :responses], do: settle(agent, kind, state)
+
+        # A token count is free: it succeeds without credits and ends no refusal.
+        if kind in [:messages, :responses] do
+          _ = Gateway.impl().clear_refusal()
+          settle(agent, kind, state)
+        end
+
         UsageNotices.maybe_check()
         conn
 
@@ -803,11 +815,15 @@ defmodule PlatformWeb.AgentLlmRelayController do
     end
   end
 
-  # The gateway's `mode` (monthly_cap_reached always carries one).
+  # The gateway's `mode` and `limit` (monthly_cap_reached always carries both).
+  # Without the limit nobody could tell whose it is (`GatewayRoute.clear_refusal/1`).
   defp refusal_details(body) do
     case Jason.decode(body) do
-      {:ok, %{"error" => %{"mode" => mode}}} when is_binary(mode) -> %{"mode" => mode}
-      _ -> %{}
+      {:ok, %{"error" => %{} = error}} ->
+        Map.filter(error, fn {key, value} -> key in ["mode", "limit"] and is_binary(value) end)
+
+      _ ->
+        %{}
     end
   end
 
