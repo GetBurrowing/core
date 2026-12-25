@@ -2,6 +2,7 @@ defmodule Platform.Calendar.RefreshWorker do
   @moduledoc "Bounded background refresh, one owner subscription per tick."
   use GenServer
   import Ecto.Query
+  alias Platform.BackgroundSweep
   alias Platform.Calendar.{Subscription, Subscriptions}
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   @impl true
@@ -12,6 +13,16 @@ defmodule Platform.Calendar.RefreshWorker do
 
   @impl true
   def handle_info(:tick, state) do
+    BackgroundSweep.turn(__MODULE__, &refresh_oldest/0)
+    Process.send_after(self(), :tick, 10_000)
+    {:noreply, state}
+  rescue
+    DBConnection.OwnershipError ->
+      Process.send_after(self(), :tick, 60_000)
+      {:noreply, state}
+  end
+
+  defp refresh_oldest do
     cutoff = DateTime.add(DateTime.utc_now(), -1800)
 
     row =
@@ -24,11 +35,5 @@ defmodule Platform.Calendar.RefreshWorker do
       )
 
     if row, do: Subscriptions.refresh_row(row)
-    Process.send_after(self(), :tick, 10_000)
-    {:noreply, state}
-  rescue
-    DBConnection.OwnershipError ->
-      Process.send_after(self(), :tick, 60_000)
-      {:noreply, state}
   end
 end
