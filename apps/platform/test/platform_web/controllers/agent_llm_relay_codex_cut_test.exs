@@ -363,7 +363,10 @@ defmodule PlatformWeb.AgentLlmRelayCodexCutTest do
     end
   end
 
-  test "an intended repeat runs again: the same call in two whole answers", %{agent: agent, key: key} do
+  test "an intended repeat runs again: the same call in two whole answers", %{
+    agent: agent,
+    key: key
+  } do
     {space, message} = waiting_message!(agent, :mention)
     body = stream([@reasoning, @call], :whole)
     gateway_answers(body)
