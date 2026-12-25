@@ -500,8 +500,8 @@ defmodule Platform.Hosting.CloudLinkTest do
     defp next_look(pid), do: Process.read_timer(:sys.get_state(pid).timer)
 
     defp link_age!(pid, seconds) do
-      since = System.monotonic_time(:millisecond) - seconds * 1000
-      :sys.replace_state(pid, &put_in(&1.purchase.since, since))
+      link_at = System.monotonic_time(:millisecond) - seconds * 1000
+      :sys.replace_state(pid, &%{&1 | link_at: link_at})
     end
 
     # Everything `pid` would still get from a timer, besides the one it keeps.
@@ -529,7 +529,6 @@ defmodule Platform.Hosting.CloudLinkTest do
       link_age!(pid, 2_101)
       look!(pid)
       assert next_look(pid) > 3_000_000
-      assert :sys.get_state(pid).purchase == nil
     end
 
     test "a second link starts the time anew, with the one timer" do
@@ -543,41 +542,33 @@ defmodule Platform.Hosting.CloudLinkTest do
       assert Process.read_timer(before) == false
     end
 
-    # Mutant: what was known here before the link counts as the latest one -> red.
-    test "a purchase that ended before the link, and that nobody here knew of, ends nothing" do
-      linked!()
-      latest!("p0", "credited")
-      pid = start_link!(CloudLink)
-      _ = :sys.get_state(pid)
-      latest!("p1", "credited")
-      assert {:ok, _} = CloudLink.purchase_url("/admin")
-      _ = :sys.get_state(pid)
-      look!(pid)
-      assert next_look(pid) in 5_000..10_000
-    end
+    # Another payment page may still be open, or the same one tried again. Mutants: over
+    # when the purchase is credited; when it failed -> red.
+    test "no purchase ends it, whatever became of it" do
+      pid = waiting_for_purchase!()
 
-    # Mutant: an earlier purchase's end counts -> red in the first test.
-    test "it is over at once when this purchase is credited or failed" do
-      for {state, over?} <- [
-            {"open", false},
-            {"confirming", false},
-            {"unresolved", false},
-            {"credited", true},
-            {"failed", true}
+      for {id, state} <- [
+            {"p2", "open"},
+            {"p2", "confirming"},
+            {"p2", "failed"},
+            {"p2", "credited"},
+            {"p3", "failed"}
           ] do
-        pid = waiting_for_purchase!()
-        before = :sys.get_state(pid).timer
-        latest!("p2", state)
-        # Whoever asks: here a person, not the timer.
+        latest!(id, state)
+        # Whoever asks: here a person, then the timer.
         assert {:ok, _} = CloudLink.refresh()
-        assert {state, :sys.get_state(pid).purchase == nil} == {state, over?}
-        assert {state, next_look(pid) > 3_000_000} == {state, over?}
-        assert {state, Process.read_timer(before) == false} == {state, over?}
-        stop_supervised!(CloudLink)
+        assert GatewayRoute.credit_purchase().state == String.to_existing_atom(state)
+        assert {state, next_look(pid) in 1..10_000} == {state, true}
+        look!(pid)
+        assert {state, next_look(pid) in 5_000..10_000} == {state, true}
       end
+
+      link_age!(pid, 2_101)
+      look!(pid)
+      assert next_look(pid) > 3_000_000
     end
 
-    test "an answer that doesn't come, or says it's too much, ends it too" do
+    test "an answer that doesn't come, or says it's too much, ends it" do
       for status <- [500, 429] do
         pid = waiting_for_purchase!()
 

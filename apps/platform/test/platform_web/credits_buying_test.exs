@@ -685,25 +685,22 @@ defmodule PlatformWeb.CreditsBuyingTest do
       assert :sys.get_state(CloudLink).recheck != nil
     end
 
-    # Mutants: the interval stays the regular one; only the buyer's own page hears of
-    # it -> red.
-    test "paid, and then Back instead of the way back: the button goes everywhere", ctx do
-      # Burrow Cloud's answers go the whole way here, through the stored state.
+    # Each of `buyers` opened a purchase link. Answers the open pages of two admins, and
+    # what sets Burrow Cloud's latest purchase, which goes the whole way here through the
+    # stored state.
+    defp paying!(buyers) do
       put_config(Platform.Hosting.AgentUsage, [])
       put_config(:burrow_cloud_link, url: "https://cloud.test", token: "t-back")
       GatewayRoute.reset_cache()
       on_exit(fn -> GatewayRoute.reset_cache() end)
-      paid = :atomics.new(1, [])
-      word = fn -> elem({"credited", "confirming", "credited"}, :atomics.get(paid, 1)) end
+      latest = start_supervised!({Agent, fn -> %{id: "p0", state: "credited"} end})
 
       cloud!(fn conn ->
         if conn.request_path == "/api/installs/v1/link" do
-          n = :atomics.get(paid, 1)
-
           Req.Test.json(conn, %{
             agent_credits: true,
             gateway: %{base_url: "https://cloud.test/gw", token: "bgw_back-test"},
-            credit_purchase: %{id: "p#{min(n, 1)}", state: word.(), age_seconds: 1}
+            credit_purchase: Map.put(Agent.get(latest, & &1), :age_seconds, 1)
           })
         else
           Req.Test.json(conn, %{url: @purchase})
@@ -713,21 +710,44 @@ defmodule PlatformWeb.CreditsBuyingTest do
       start_supervised!({CloudLink, poll_ms: 3_600_000, pace: [{100, 60_000}]})
       _ = :sys.get_state(CloudLink)
       other = Platform.TenancyFixtures.root_admin!()
-      pages = [open!(ctx.admin, "/admin"), open!(other, "/admin"), open!(other, "/control/usage")]
+      pages = [open!(hd(buyers), "/admin"), open!(other, "/admin"), open!(other, "/control/usage")]
       for page <- pages, do: assert(card(page) == {"", ["Add credits"]})
+      for buyer <- buyers, do: assert(buyer |> authed() |> buy() |> redirected_to() == @purchase)
+      {pages, fn id, state -> Agent.update(latest, fn _ -> %{id: id, state: state} end) end}
+    end
 
-      assert ctx.admin |> authed() |> buy() |> redirected_to() == @purchase
-      _ = :sys.get_state(CloudLink)
-      # Nobody comes back, nobody presses anything.
-      :atomics.put(paid, 1, 1)
-      for page <- pages, do: assert_eventually(fn -> card(page) == {@waiting, []} end, 5_000)
+    # Every page shows it by itself: nobody comes back, nobody presses anything.
+    defp all_show!(pages, card) do
+      for page <- pages, do: assert_eventually(fn -> card(page) == card end, 5_000)
+    end
 
-      :atomics.put(paid, 1, 2)
+    # Mutants: the interval stays the regular one; only the buyer's own page hears -> red.
+    test "paid, and then Back instead of the way back: the button goes everywhere", ctx do
+      {pages, next!} = paying!([ctx.admin])
+      next!.("p1", "confirming")
+      all_show!(pages, {@waiting, []})
+      next!.("p1", "credited")
+      all_show!(pages, {"", ["Add credits"]})
+    end
 
-      for page <- pages,
-          do: assert_eventually(fn -> card(page) == {"", ["Add credits"]} end, 5_000)
+    # Mutant: the first credited purchase ends the looking -> red.
+    test "two pay, each on their own page: the second payment is noticed too", ctx do
+      {pages, next!} = paying!([ctx.admin, Platform.TenancyFixtures.root_admin!()])
+      next!.("p1", "confirming")
+      all_show!(pages, {@waiting, []})
+      next!.("p1", "credited")
+      all_show!(pages, {"", ["Add credits"]})
+      next!.("p2", "confirming")
+      all_show!(pages, {@waiting, []})
+    end
 
-      assert :sys.get_state(CloudLink).purchase == nil
+    # Mutant: a failed purchase ends the looking -> red.
+    test "a declined card, and then another try on the same page", ctx do
+      {pages, next!} = paying!([ctx.admin])
+      next!.("p1", "failed")
+      all_show!(pages, {@failed, ["Add credits"]})
+      next!.("p2", "confirming")
+      all_show!(pages, {@waiting, []})
     end
 
     # Mutant: each page asks for itself -> red.

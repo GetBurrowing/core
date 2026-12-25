@@ -55,9 +55,10 @@ defmodule Platform.Hosting.CloudLink do
   A buyer may close the payment page, or go back in the browser, and then nobody says
   that something was paid. So after each link of `purchase_url/1` the interval itself is
   shorter: 10 seconds for 2 minutes, then 30 seconds, for 35 minutes at most, longer than
-  a link lives. A new link starts that time anew. It is over at once when the purchase is
-  credited or failed, or a poll fails. There is one timer, the regular one, set to the
-  shorter time. After a restart the interval is the regular one again.
+  a link lives. A new link starts that time anew. A purchase that is credited or failed
+  doesn't end it: another payment page may still be open, or the same one tried again.
+  A poll that fails does, at once. There is one timer, the regular one, set to the shorter
+  time. After a restart the interval is the regular one again.
 
   `recheck/1` is for a page that shows a stop over an unpaid invoice: one more
   poll, now or as soon as the last one is 30 seconds old.
@@ -266,7 +267,7 @@ defmodule Platform.Hosting.CloudLink do
       |> Map.put(:polled_at, nil)
       |> Map.put(:recheck, nil)
       |> Map.put(:timer, nil)
-      |> Map.put(:purchase, nil)
+      |> Map.put(:link_at, nil)
 
     {:ok, state}
   end
@@ -298,17 +299,9 @@ defmodule Platform.Hosting.CloudLink do
     end
   end
 
-  # Somebody has a link to pay with. Polled first: what the latest purchase is now is
-  # not the one to wait for.
-  def handle_cast(:purchase_link, state) do
-    case poll(%{state | purchase: nil}) do
-      {{:ok, _}, state} ->
-        {:noreply, set_timer(%{state | purchase: %{since: now_ms(), before: purchase()}})}
-
-      {_error, state} ->
-        {:noreply, set_timer(state)}
-    end
-  end
+  # Somebody has a link to pay with.
+  def handle_cast(:purchase_link, state),
+    do: {:noreply, set_timer(%{state | link_at: now_ms()})}
 
   @impl GenServer
   def handle_info(:poll, state) do
@@ -352,33 +345,21 @@ defmodule Platform.Hosting.CloudLink do
     %{state | timer: Process.send_after(self(), :poll, pause(state))}
   end
 
-  defp pause(%{purchase: nil} = state), do: state.poll_ms
+  defp pause(%{link_at: nil} = state), do: state.poll_ms
 
-  defp pause(%{purchase: %{since: since}} = state) do
-    age = now_ms() - since
+  defp pause(%{link_at: link_at} = state) do
+    age = now_ms() - link_at
 
     Enum.find_value(state.pace, state.poll_ms, fn {pause, until} ->
       if age < until, do: pause
     end)
   end
 
-  # Whether there is still a purchase to wait for after a poll. That the interval goes
-  # back to the regular one doesn't wait for the next poll.
-  defp follow_purchase(%{purchase: nil} = state, _reply), do: state
+  # Whoever asked: a poll that failed ends the shorter interval at once.
+  defp keep_pace(%{link_at: link_at} = state, {:error, _}) when link_at != nil,
+    do: set_timer(%{state | link_at: nil})
 
-  defp follow_purchase(%{purchase: %{since: since, before: before}} = state, reply) do
-    {_pause, until} = List.last(state.pace)
-    now = purchase()
-    over? = now != before and match?({_id, over} when over in [:credited, :failed], now)
-
-    if over? or match?({:error, _}, reply) or now_ms() - since >= until,
-      do: set_timer(%{state | purchase: nil}),
-      else: state
-  end
-
-  defp purchase do
-    with %{id: id, state: state} <- GatewayRoute.credit_purchase(), do: {id, state}
-  end
+  defp keep_pace(state, _reply), do: state
 
   # ── One poll that waits ───────────────────────────────────────────────
 
@@ -413,7 +394,7 @@ defmodule Platform.Hosting.CloudLink do
 
   defp poll(state) do
     {reply, state} = do_poll(state)
-    {reply, follow_purchase(state, reply)}
+    {reply, keep_pace(state, reply)}
   end
 
   defp do_poll(state) do
