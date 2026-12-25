@@ -39,6 +39,8 @@ const env = vi.hoisted(() => {
   const win = target(null)
   const doc = target(win)
   doc.visibilityState = "visible"
+  // Newer Phoenix clients read "hidden" from the window's document.
+  win.document = doc
 
   // The long-poll server. The first poll of a connection (no token yet) is
   // answered 410 with a token, which is how Phoenix's LongPoll opens. Later

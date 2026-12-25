@@ -59,6 +59,8 @@ const env = vi.hoisted(() => {
   const win = target(null)
   const doc = target(win)
   doc.visibilityState = "visible"
+  // Newer Phoenix clients read "hidden" from the window's document.
+  win.document = doc
   // The real LongPoll transport polls through XMLHttpRequest. These requests
   // never answer: a poll that was started stays "connecting".
   class FakeXHR {

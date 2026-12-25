@@ -296,7 +296,12 @@ describe("the Phoenix internals reconnect_now.js relies on", () => {
     it("replaceTransport closes the conn it finds, cancels the retry timer and the fallback timer, and sets the transport (returnToWebSocket detaches the poll first)", () => {
       const s = socket()
       let closed = 0
-      s.conn = {close: () => (closed += 1)}
+      s.transport = class {
+        close() {
+          closed += 1
+        }
+      }
+      s.transportConnect()
       let resets = 0
       s.reconnectTimer.reset = () => (resets += 1)
       class Other {}
@@ -326,9 +331,22 @@ describe("the Phoenix internals reconnect_now.js relies on", () => {
       expect(msg.topic).toBe("phoenix")
     })
 
-    it("a push that waits for its reply shows as a `chan_reply_<ref>` binding on its channel, and the reply removes it (pushInFlight reads this)", () => {
+    // A socket with an open transport that swallows what is sent.
+    function openSocket() {
       const s = socket()
-      s.conn = {readyState: 1, send() {}}
+      s.transport = class {
+        constructor() {
+          this.readyState = 1
+        }
+        send() {}
+        close() {}
+      }
+      s.transportConnect()
+      return s
+    }
+
+    it("a push that waits for its reply shows as a `chan_reply_<ref>` binding on its channel, and the reply removes it (pushInFlight reads this)", () => {
+      const s = openSocket()
       const chan = s.channel("room:1", {})
       chan.state = "joined"
       chan.joinedOnce = true
@@ -343,8 +361,7 @@ describe("the Phoenix internals reconnect_now.js relies on", () => {
     })
 
     it("a push that times out removes its binding too", () => {
-      const s = socket()
-      s.conn = {readyState: 1, send() {}}
+      const s = openSocket()
       const chan = s.channel("room:1", {})
       chan.state = "joined"
       chan.joinedOnce = true
