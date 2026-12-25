@@ -84,7 +84,9 @@
 #        scripts/credits-refusal-lines-e2e.sh --case 15
 #  16. A request above core's own limit, with both engines: one sentence, and what
 #      the agent does with the next message there and in another channel. The rig
-#      lowers the limit of 60 MB for a moment, in this run's copy of core only:
+#      lowers the limit of 60 MB for a moment, in this run's copy of core only. Then
+#      a request that waits for the one place for large ones: refused until the
+#      engine gives up, one sentence; refused twice and then let in, the answer:
 #        scripts/credits-refusal-lines-e2e.sh --case 16
 #
 # RUN 8, 9 AND 14 TO 16 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF in
@@ -178,8 +180,9 @@ say "cases: ${CASES[*]}; compiling core first"
 git -C "$ROOT" archive "$SHA" | tar -x -C "$WORK/core"
 if [ -n "$LIMIT" ]; then
   relay="$WORK/core/apps/platform/lib/platform_web/controllers/agent_llm_relay_controller.ex"
-  sed -i.orig 's/defp max_body(conn), do: /defp max_body(conn), do: Application.get_env(:platform, :rig_max_body) || /' "$relay"
-  if cmp -s "$relay" "$relay.orig"; then say "RESULT: FAIL (the relay has no limit to lower)"; exit 1; fi
+  sed -i.orig 's/defp max_body(conn), do: /defp max_body(conn), do: Application.get_env(:platform, :rig_max_body) || /
+    s/<= @large do/<= Application.get_env(:platform, :rig_large, @large) do/' "$relay"
+  [ "$(grep -c ':rig_max_body\|:rig_large' "$relay")" = 2 ] || { say "RESULT: FAIL (the relay's limits are not where the rig looks)"; exit 1; }
   say "note: in this copy of core the rig can lower the relay's limit on a request's size"
 fi
 cp "$ROOT"/scripts/credits_refusal_lines_e2e/{rig,real_engines}.exs "$WORK/rig/"

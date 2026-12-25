@@ -487,8 +487,13 @@ defmodule Rig.Real do
 
   end
 
-  def pass("16"), do: too_large(:claude)
-  def pass("16-codex"), do: too_large(:codex)
+  def pass("16"), do: own_refusals(:claude)
+  def pass("16-codex"), do: own_refusals(:codex)
+
+  defp own_refusals(engine) do
+    too_large(engine)
+    busy(engine)
+  end
 
   defp too_large(engine) do
     say("Case 16. A request above core's own limit. Real #{engine}.")
@@ -541,6 +546,52 @@ defmodule Rig.Real do
       check("it is answered", mine(space, agent, last) == ["On it."], read.(last))
       carried = List.last(for call <- Rig.Cloud.log(agent.id), call.main?, do: call.ids)
       check("with the message that was refused", message.id in carried, carried)
+    end)
+  end
+
+  defp busy(engine) do
+    pat = person("Pat")
+    name = if engine == :codex, do: "Lou", else: "Max"
+
+    with_agent(name, engine, "the one place for large requests is taken", fn agent ->
+      Rig.Cloud.script(agent.id, [:real_answer])
+      Application.put_env(:platform, :agent_llm_relay_large_tries, 0)
+      lock = {{PlatformWeb.AgentLlmRelayController, :large}, :rig}
+      refused = fn since -> Enum.count(Rig.Relay.rows(agent.id), &(&1.at >= since and &1.status in [503, 529])) end
+      read = fn space, message -> for({id, line} <- told(space), id == message.id, do: line) ++ mine(space, agent, message) end
+
+      for {what, tries} <- [{"every try is refused", nil}, {"refused twice, then let in", 2}] do
+        say()
+        say("- #{what}")
+        true = :global.set_lock(lock, [node()])
+        # Every request counts as large from here on.
+        Application.put_env(:platform, :rig_large, 0)
+        {space, message} = dm(pat, agent, "Question from Pat")
+        since = ms(message.inserted_at)
+
+        if tries do
+          wait(60, fn -> refused.(since) >= tries end)
+          :global.del_lock(lock, [node()])
+        end
+
+        wait(300, fn -> read.(space, message) != [] end)
+        # Longer than the longest pause between two tries, 40 s.
+        Process.sleep(50_000)
+        seen(agent, since)
+        say("  #{inspect(read.(space, message))}")
+
+        if tries do
+          check("the answer, and no line", read.(space, message) == ["On it."], read.(space, message))
+        else
+          line = headline(name) <> "Something went wrong before #{name} could reply."
+          one = if engine == :codex, do: Rig.Engine.bridge(), else: line
+          check("one sentence", read.(space, message) == [one], read.(space, message))
+        end
+
+        Application.delete_env(:platform, :rig_large)
+        :global.del_lock(lock, [node()])
+        still_answers(agent, pat, what)
+      end
     end)
   end
 
