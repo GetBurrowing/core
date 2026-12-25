@@ -310,6 +310,15 @@ defmodule Platform.Regression.SpawnPrimitiveInventoryAuditTest do
           "GenServer, whose scoped Registry skips the stored status row; exercised by " <>
           "test/platform/plugins/cluster_test.exs and the \"every node\" case in " <>
           "tools_test.exs (both async: false)."
+    },
+    %{
+      path: "lib/platform/plugins/kit/canvas_places.ex",
+      primitive: :task_start,
+      justification:
+        "log_soon/1 (task 01a2abf4 stage 3): writes one log line a second after a plugin " <>
+          "page first draws a canvas as a card. No Repo call inside the spawned task: it " <>
+          "sleeps, reads the page process's dictionary with Process.info/2 and calls Logger. " <>
+          "The plugin name is taken from the view's module name."
     }
   ]
 
