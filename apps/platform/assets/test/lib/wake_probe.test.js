@@ -2,6 +2,8 @@ import {describe, it, expect, beforeEach} from "vitest"
 import {
   createWakeProbe,
   WAKE_PROBE_DEADLINE_MS,
+  WAKE_PROBE_GRACE_MS,
+  WAKE_PROBE_CAP_MS,
   WAKE_PROBE_LATE_MS,
   WAKE_PROBE_MIN_GAP_MS,
   WAKE_PROBE_MAX_AGAIN,
@@ -14,6 +16,9 @@ import {
  * fire late. `drop` is a counter here; the real drop, with the real Phoenix
  * package and reconnect_now.js, is in wake_probe_phoenix.test.js.
  */
+
+// Silence is dropped one deadline plus the short last turn after it began.
+const DROP_AFTER = WAKE_PROBE_DEADLINE_MS + WAKE_PROBE_GRACE_MS
 
 function fakeClock() {
   let t = 0
@@ -141,10 +146,12 @@ describe("wake_probe", () => {
     install()
   })
 
-  it("the deadline starts at 1500 ms and is the default", () => {
+  it("the deadline starts at 1500 ms, the last turn is 50 ms, the cap 10 s; in plain milliseconds: nothing at 1549, dropped at 1550", () => {
     expect(WAKE_PROBE_DEADLINE_MS).toBe(1500)
+    expect(WAKE_PROBE_GRACE_MS).toBe(50)
+    expect(WAKE_PROBE_CAP_MS).toBe(10_000)
     api.probe("visible")
-    clock.advance(1499)
+    clock.advance(1549)
     expect(drops).toEqual([])
     clock.advance(1)
     expect(drops.length).toBe(1)
@@ -159,8 +166,8 @@ describe("wake_probe", () => {
   it("silence until the deadline: the conn that was probed is handed to drop, once, with the reason", () => {
     const conn = socket.conn
     api.probe("resume")
-    clock.advance(WAKE_PROBE_DEADLINE_MS)
-    expect(drops).toEqual([{reason: "resume", conn, at: WAKE_PROBE_DEADLINE_MS}])
+    clock.advance(DROP_AFTER)
+    expect(drops).toEqual([{reason: "resume", conn, at: DROP_AFTER}])
     expect(whats()).toEqual(["sent", "dropped"])
     expect(api.inFlight()).toBe(false)
     clock.advance(60_000)
@@ -181,13 +188,121 @@ describe("wake_probe", () => {
     expect(results[1][1].ms).toBe(40)
   })
 
-  it("ANY message inside the deadline is a sign of life, also one that is not the heartbeat's reply", () => {
-    api.probe("visible")
-    clock.advance(WAKE_PROBE_DEADLINE_MS - 1)
-    socket.receive({topic: "lv:phx-1", event: "diff", ref: null, payload: {}})
-    clock.advance(60_000)
-    expect(drops).toEqual([])
-    expect(whats()).toEqual(["sent", "alive"])
+  describe("a message that is not the reply to the probe's own heartbeat", () => {
+    const other = () => socket.receive({topic: "lv:phx-1", event: "diff", ref: null, payload: {}})
+
+    it("an old message right after the wake, then silence: dropped one deadline after that message", () => {
+      api.probe("visible")
+      clock.advance(30)
+      other() // had arrived before the network changed, delivered now
+      expect(api.inFlight()).toBe(true)
+      clock.advance(DROP_AFTER - 1)
+      expect(drops).toEqual([])
+      clock.advance(1)
+      expect(drops.length).toBe(1)
+      expect(drops[0].at).toBe(30 + DROP_AFTER)
+      expect(whats()).toEqual(["sent", "dropped"])
+    })
+
+    it("messages every second and the own reply after 5 s: not dropped", () => {
+      api.probe("visible")
+      for (let i = 0; i < 5; i++) {
+        clock.advance(1000)
+        other()
+      }
+      expect(api.inFlight()).toBe(true)
+      reply(heartbeats()[0])
+      clock.advance(60_000)
+      expect(drops).toEqual([])
+      expect(whats()).toEqual(["sent", "alive"])
+      expect(results[1][1].ms).toBe(5000)
+    })
+
+    it("messages every second and never the own reply: at the cap (10 s) it gives up WITHOUT dropping and does nothing more", () => {
+      api.probe("visible")
+      for (let i = 0; i < 9; i++) {
+        clock.advance(1000)
+        other()
+      }
+      expect(api.inFlight()).toBe(true)
+      clock.advance(1000)
+      other() // 10 s after the heartbeat
+      expect(api.inFlight()).toBe(false)
+      expect(clock.pending()).toBe(0)
+      expect(socket.listeners).toEqual([])
+      clock.advance(120_000)
+      expect(drops).toEqual([])
+      expect(heartbeats().length).toBe(1)
+      expect(whats()).toEqual(["sent", "gave_up:cap"])
+    })
+
+    it("the last message shortly before the cap, then silence: the deadline falls past the cap, so it gives up without dropping", () => {
+      api.probe("visible")
+      for (let i = 0; i < 9; i++) {
+        clock.advance(1000)
+        other()
+      }
+      clock.advance(120_000)
+      expect(drops).toEqual([])
+      expect(whats()).toEqual(["sent", "gave_up:cap"])
+    })
+
+    it("the adjustable cap: with capMs 3000 the same traffic gives up at 3 s", () => {
+      api.dispose()
+      install({capMs: 3000})
+      api.probe("visible")
+      for (let i = 0; i < 3; i++) {
+        clock.advance(1000)
+        other()
+      }
+      expect(api.inFlight()).toBe(false)
+      expect(drops).toEqual([])
+    })
+
+    it("a reply to somebody else's ref, also on topic phoenix, only extends", () => {
+      api.probe("visible")
+      clock.advance(1000)
+      socket.receive({topic: "phoenix", event: "phx_reply", ref: "999", payload: {status: "ok"}})
+      clock.advance(DROP_AFTER - 1)
+      expect(drops).toEqual([])
+      clock.advance(1)
+      expect(drops.length).toBe(1)
+    })
+  })
+
+  describe("the reply arrives while the page is busy", () => {
+    it("the timer runs first, under 250 ms late, and the reply that was waiting behind it comes in the short last turn: no drop", () => {
+      api.probe("visible")
+      // Busy for 1600 ms: the deadline timer fires 100 ms late, and the reply
+      // is still queued behind it.
+      clock.jump(WAKE_PROBE_DEADLINE_MS + 100)
+      expect(drops).toEqual([])
+      expect(api.inFlight()).toBe(true)
+      expect(socket.listeners.length).toBe(1) // still listening
+      reply(heartbeats()[0])
+      clock.advance(60_000)
+      expect(drops).toEqual([])
+      expect(whats()).toEqual(["sent", "alive"])
+    })
+
+    it("another message in the short last turn starts a full deadline again", () => {
+      api.probe("visible")
+      clock.advance(WAKE_PROBE_DEADLINE_MS + 10)
+      socket.receive({topic: "lv:phx-1", event: "diff", ref: null, payload: {}})
+      clock.advance(DROP_AFTER - 1)
+      expect(drops).toEqual([])
+      clock.advance(1)
+      expect(drops.length).toBe(1)
+    })
+
+    it("nothing in the short last turn: dropped at its end", () => {
+      api.probe("visible")
+      clock.advance(WAKE_PROBE_DEADLINE_MS)
+      expect(drops).toEqual([])
+      expect(api.inFlight()).toBe(true)
+      clock.advance(WAKE_PROBE_GRACE_MS)
+      expect(drops.length).toBe(1)
+    })
   })
 
   it("the adjustable deadline: a reply at 1900 ms saves the connection with deadlineMs 2000 and not with 1500", () => {
@@ -202,7 +317,7 @@ describe("wake_probe", () => {
 
   it("a reply that comes after the deadline changes nothing: one drop, no second one", () => {
     api.probe("visible")
-    clock.advance(WAKE_PROBE_DEADLINE_MS)
+    clock.advance(DROP_AFTER)
     expect(drops.length).toBe(1)
     reply(heartbeats()[0])
     socket.receive({topic: "lv:phx-1", event: "diff", ref: null, payload: {}})
@@ -235,11 +350,11 @@ describe("wake_probe", () => {
       expect(api.probe("visible")).toBe(true)
       expect(heartbeats().length).toBe(2)
       expect(drops).toEqual([])
-      clock.advance(WAKE_PROBE_DEADLINE_MS - 1)
+      clock.advance(DROP_AFTER - 1)
       expect(drops).toEqual([])
       clock.advance(1)
       expect(drops.length).toBe(1)
-      expect(drops[0].at).toBe(200 + 5000 + WAKE_PROBE_DEADLINE_MS)
+      expect(drops[0].at).toBe(200 + 5000 + DROP_AFTER)
     })
 
     it("the next wake's probe is answered: the living connection is kept", () => {
@@ -288,14 +403,15 @@ describe("wake_probe", () => {
     it("the second probe is the one that decides: silent and on time, the connection is dropped", () => {
       api.probe("visible")
       clock.jump(10_000)
-      clock.advance(WAKE_PROBE_DEADLINE_MS)
+      clock.advance(DROP_AFTER)
       expect(drops.length).toBe(1)
-      expect(drops[0].at).toBe(10_000 + WAKE_PROBE_DEADLINE_MS)
+      expect(drops[0].at).toBe(10_000 + DROP_AFTER)
     })
 
     it("AT THE BOUNDARY: late by exactly lateMs still drops, 1 ms more probes again", () => {
       api.probe("visible")
       clock.jump(WAKE_PROBE_DEADLINE_MS + WAKE_PROBE_LATE_MS)
+      clock.advance(WAKE_PROBE_GRACE_MS)
       expect(drops.length).toBe(1)
 
       socket = fakeSocket()
@@ -313,7 +429,7 @@ describe("wake_probe", () => {
       for (let i = 0; i < WAKE_PROBE_MAX_AGAIN + 3; i++) clock.jump(10_000)
       expect(drops).toEqual([])
       expect(heartbeats().length).toBe(1 + WAKE_PROBE_MAX_AGAIN)
-      expect(whats().at(-1)).toBe("gave_up")
+      expect(whats().at(-1)).toBe("gave_up:late")
       expect(api.inFlight()).toBe(false)
     })
   })
@@ -324,11 +440,11 @@ describe("wake_probe", () => {
       expect(api.probe("resume")).toBe(false)
       expect(api.probe("online")).toBe(false)
       expect(heartbeats().length).toBe(1)
-      clock.advance(WAKE_PROBE_DEADLINE_MS)
+      clock.advance(DROP_AFTER)
       expect(drops.length).toBe(1)
     })
 
-    it("within minGapMs of a sign of life (the next event of the same wake): no second heartbeat", () => {
+    it("within minGapMs of an answered probe (the next event of the same wake): no second heartbeat", () => {
       api.probe("visible")
       clock.advance(20)
       reply(heartbeats()[0])
@@ -427,7 +543,7 @@ describe("wake_probe", () => {
     api.dispose()
     install({drop: () => false})
     api.probe("visible")
-    clock.advance(WAKE_PROBE_DEADLINE_MS)
+    clock.advance(DROP_AFTER)
     expect(whats()).toEqual(["sent", "refused"])
   })
 
@@ -439,7 +555,7 @@ describe("wake_probe", () => {
       },
     })
     api.probe("visible")
-    clock.advance(WAKE_PROBE_DEADLINE_MS)
+    clock.advance(DROP_AFTER)
     expect(drops.length).toBe(1)
   })
 

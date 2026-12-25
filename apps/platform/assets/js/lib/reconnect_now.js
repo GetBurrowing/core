@@ -249,10 +249,23 @@ export function installReconnectNow({
     if (s.closeWasClean) return false
     if (isHeld()) return false
     // PHOENIX INTERNALS, used at this one place and pinned in
-    // test/lib/reconnect_now_phoenix_contract.test.js: Socket#clearHeartbeats,
-    // the field pendingHeartbeatRef, Socket#triggerChanError. If one is
-    // missing nothing is dropped: Phoenix's own heartbeat timeout still
-    // notices the dead conn, later.
+    // test/lib/reconnect_now_phoenix_contract.test.js:
+    //   * Socket#clearHeartbeats: stops the next-heartbeat timer and the
+    //     pending heartbeat's timeout timer.
+    //   * the field pendingHeartbeatRef: set to null, so a timeout that
+    //     still fires does nothing.
+    //   * Socket#triggerChanError: errors every joined channel, so each
+    //     rejoins on the next open.
+    // If one is missing nothing is dropped: Phoenix's own heartbeat timeout
+    // still notices the dead conn, later.
+    //
+    // WHEN THE PHOENIX CLIENT IS UPDATED: all three still exist in newer
+    // clients but work differently there (channels are tied to a connection
+    // object), and the "missing, so do nothing" check above cannot notice a
+    // change of meaning. So every test of the probe
+    // (test/lib/wake_probe_phoenix.test.js, test/lib/wake_probe.test.js) and
+    // the contract test must be run again against the newer client, and this
+    // function read by hand, before that update is merged with this code.
     if (typeof s.clearHeartbeats !== "function" || typeof s.triggerChanError !== "function") return false
     if (!("pendingHeartbeatRef" in s)) return false
     const backToWebSocket = shouldGoBackToWebSocket(s)

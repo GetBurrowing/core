@@ -13,10 +13,23 @@
 // `visibilitychange`, `resume` and `online`, nothing while hidden, Phoenix's
 // own handler first. The probe sends ONE heartbeat with a ref of its own and
 // waits `deadlineMs`:
-//   * A sign of life means do nothing: no rejoin, no mount, no notice. The
-//     only cost is one small message. ANY message that arrives on the socket
-//     inside the deadline counts, not only the reply to this heartbeat: on a
-//     slow link the reply can wait behind a large page.
+//   * The REPLY TO THIS HEARTBEAT means alive: do nothing. No rejoin, no
+//     mount, no notice; the only cost is one small message.
+//   * Any OTHER message only extends the wait: the deadline starts again
+//     from that message. It is not proof of life, because after a wake
+//     messages can still be delivered that had arrived before the network
+//     changed; read as "alive" they would leave a dead connection in place
+//     for Phoenix's 48 to 50 s. But a slow connection that is busy
+//     delivering a large page keeps sending, so it is not dropped while it
+//     does: only a full deadline without any message at all drops.
+//   * The wait has a cap (WAKE_PROBE_CAP_MS, option `capMs`, 10 s from the
+//     heartbeat). Past it the probe GIVES UP WITHOUT DROPPING and does
+//     nothing more: Phoenix's own heartbeat timeout remains the backstop,
+//     as before this module existed.
+//   * When the deadline comes, one more short turn is allowed
+//     (WAKE_PROBE_GRACE_MS, 50 ms) with the listener still on: on a busy
+//     page the timer and the reply can both be waiting, and the timer may
+//     run first.
 //   * Silence means the connection is dead. It is handed to `drop(reason,
 //     conn)`, which is reconnect_now's `dropDead`: the same gates and the
 //     same connect as any other attempt. There is no second reconnect path
@@ -46,10 +59,10 @@
 //     main thread was busy and could not have delivered a reply either): the
 //     probe is sent again and nothing is dropped. At most `maxAgain` times in
 //     a row; after that it gives up without dropping, and Phoenix's own
-//     heartbeat timeout is what is left.
+//     heartbeat timeout is what is left. Each probe sent has its own cap.
 //
 // IT SKIPS: while hidden; while `navigator.onLine` is false; while a probe is
-// in flight; within `minGapMs` of a sign of life (the second event of one
+// in flight; within `minGapMs` of its last answered heartbeat (the second event of one
 // wake, a moment after the first was answered); while `isHeld()` (reload_guard
 // holding a reload for a busy upload); and while `isBusy()`, any upload at
 // all: a slow but living connection dropped in the middle of an upload could
@@ -61,6 +74,11 @@
 // readout or a log. It never changes what the probe does.
 
 export const WAKE_PROBE_DEADLINE_MS = 1500
+// One more turn before a drop, with the listener still on.
+export const WAKE_PROBE_GRACE_MS = 50
+// The longest one probe waits in all, however many messages extend it. Past
+// it: give up without dropping (Phoenix's own heartbeat is the backstop).
+export const WAKE_PROBE_CAP_MS = 10000
 // How late the deadline timer may fire and still be believed.
 export const WAKE_PROBE_LATE_MS = 250
 export const WAKE_PROBE_MIN_GAP_MS = 1000
@@ -77,12 +95,15 @@ export function createWakeProbe({
   isHeld = () => false,
   isBusy = () => false,
   deadlineMs = WAKE_PROBE_DEADLINE_MS,
+  graceMs = WAKE_PROBE_GRACE_MS,
+  capMs = WAKE_PROBE_CAP_MS,
   lateMs = WAKE_PROBE_LATE_MS,
   minGapMs = WAKE_PROBE_MIN_GAP_MS,
   maxAgain = WAKE_PROBE_MAX_AGAIN,
   onResult = () => {},
 } = {}) {
-  // The probe in flight: {s, conn, startedAt, reason, again, timer, msgRef}.
+  // The probe in flight: {s, conn, ref, startedAt, dueAt, graced, reason,
+  // again, timer, msgRef}.
   let flight = null
   let lastAliveAt = -Infinity
 
@@ -110,39 +131,69 @@ export function createWakeProbe({
     flight = null
   }
 
+  // (Re)start the wait: `ms` from now.
+  function arm(f, ms, graced) {
+    cancelDeferred(f.timer)
+    f.graced = graced
+    f.dueAt = now() + ms
+    f.timer = defer(() => due(f), ms)
+  }
+
   function start(s, reason, again) {
-    const f = {s, conn: s.conn, startedAt: now(), reason, again}
-    // Any message on the socket is a sign of life.
-    f.msgRef = s.onMessage(() => alive(f))
-    f.timer = defer(() => due(f), deadlineMs)
+    const f = {s, conn: s.conn, ref: s.makeRef(), startedAt: now(), reason, again}
+    f.msgRef = s.onMessage((msg) => heard(f, msg))
     flight = f
-    s.push({topic: "phoenix", event: "heartbeat", payload: {}, ref: s.makeRef()})
+    arm(f, deadlineMs, false)
+    s.push({topic: "phoenix", event: "heartbeat", payload: {}, ref: f.ref})
     report("sent", {reason, again})
   }
 
-  function alive(f) {
+  function heard(f, msg) {
     if (flight !== f) return
-    end(f)
-    lastAliveAt = now()
-    report("alive", {reason: f.reason, ms: lastAliveAt - f.startedAt})
+    // The reply to this probe's own heartbeat: alive.
+    if (msg && msg.ref === f.ref && msg.topic === "phoenix") {
+      end(f)
+      lastAliveAt = now()
+      return report("alive", {reason: f.reason, ms: lastAliveAt - f.startedAt})
+    }
+    // Anything else may be old. It only extends the wait, up to the cap.
+    if (now() - f.startedAt >= capMs) {
+      end(f)
+      return report("gave_up", {reason: f.reason, why: "cap"})
+    }
+    arm(f, deadlineMs, false)
   }
 
   function due(f) {
     if (flight !== f) return
-    end(f)
     const {s, reason} = f
     // Another conn by now, or this one has reported its close: somebody else
     // is already dealing with it.
-    if (s.conn !== f.conn || !s.isConnected()) return report("moot", {reason})
+    if (s.conn !== f.conn || !s.isConnected()) {
+      end(f)
+      return report("moot", {reason})
+    }
     const why = blocked()
-    if (why) return report(why === "hidden" ? "cancelled" : "skipped", {reason, why})
-    const late = now() - f.startedAt - deadlineMs
+    if (why) {
+      end(f)
+      return report(why === "hidden" ? "cancelled" : "skipped", {reason, why})
+    }
+    const late = now() - f.dueAt
     if (late > lateMs) {
       // The timer was held: this silence says nothing about the connection.
-      if (f.again >= maxAgain) return report("gave_up", {reason, late})
+      end(f)
+      if (f.again >= maxAgain) return report("gave_up", {reason, why: "late", late})
       report("again", {reason, late})
       return start(s, reason, f.again + 1)
     }
+    if (now() - f.startedAt >= capMs) {
+      end(f)
+      return report("gave_up", {reason, why: "cap"})
+    }
+    // One more short turn with the listener on: a reply that was waiting
+    // behind this timer is delivered in it.
+    if (!f.graced) return arm(f, graceMs, true)
+    end(f)
     const dropped = drop(reason, f.conn)
     report(dropped ? "dropped" : "refused", {reason})
   }

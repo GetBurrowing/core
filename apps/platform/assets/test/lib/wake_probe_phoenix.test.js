@@ -136,7 +136,7 @@ const env = vi.hoisted(() => {
 
 import {Socket, LongPoll} from "../../../deps/phoenix"
 import {installReconnectNow} from "../../js/lib/reconnect_now.js"
-import {createWakeProbe, WAKE_PROBE_DEADLINE_MS} from "../../js/lib/wake_probe.js"
+import {createWakeProbe, WAKE_PROBE_DEADLINE_MS, WAKE_PROBE_GRACE_MS} from "../../js/lib/wake_probe.js"
 import {createReconnectEscalation} from "../../js/lib/reconnect_escalation.js"
 
 const {win, doc, poll} = env
@@ -147,6 +147,9 @@ const CLOSING = 2
 const CLOSED = 3
 
 const TOPIC = "lv:phx-test"
+
+// Silence is dropped one deadline plus the short last turn after it began.
+const DROP_AFTER = WAKE_PROBE_DEADLINE_MS + WAKE_PROBE_GRACE_MS
 
 // A websocket with the server behind it: it answers heartbeats and joins
 // unless `mute` (dead but still reported open: nothing comes back, and no
@@ -327,7 +330,7 @@ describe("the wake probe with the real Phoenix Socket", () => {
       const before = probeFrames(old)
       const wokeAt = Date.now()
       wake()
-      vi.advanceTimersByTime(WAKE_PROBE_DEADLINE_MS - 1)
+      vi.advanceTimersByTime(DROP_AFTER - 1)
       expect(probeFrames(old) - before).toBe(1) // the one heartbeat
       expect(started).toEqual([])
       expect(socket.conn).toBe(old)
@@ -335,7 +338,7 @@ describe("the wake probe with the real Phoenix Socket", () => {
       expect(started).toEqual(["ws"])
       expect(socket.conn).not.toBe(old)
       expect(old.closeCalls).toBe(1)
-      expect(Date.now() - wokeAt).toBeLessThanOrEqual(WAKE_PROBE_DEADLINE_MS + 1)
+      expect(Date.now() - wokeAt).toBeLessThanOrEqual(DROP_AFTER + 1)
       settle()
       expect(started).toEqual(["ws"])
       expect(socket.transport).toBe(FakeWebSocket)
@@ -390,7 +393,7 @@ describe("the wake probe with the real Phoenix Socket", () => {
       awayWithPathChange()
       const old = socket.conn
       wake()
-      vi.advanceTimersByTime(WAKE_PROBE_DEADLINE_MS + 1)
+      vi.advanceTimersByTime(DROP_AFTER + 1)
       // Errored once, at a moment the socket no longer said connected: for
       // LiveView that is a client-side loss, not a crashed view.
       expect(chanErrors.length).toBe(1)
@@ -420,7 +423,7 @@ describe("the wake probe with the real Phoenix Socket", () => {
       awayWithPathChange()
       const old = socket.conn
       wake()
-      vi.advanceTimersByTime(WAKE_PROBE_DEADLINE_MS + 1)
+      vi.advanceTimersByTime(DROP_AFTER + 1)
       const fresh = socket.conn
       fresh.accept()
       vi.advanceTimersByTime(50)
@@ -446,7 +449,7 @@ describe("the wake probe with the real Phoenix Socket", () => {
       hide()
       vi.advanceTimersByTime(58_400 - Date.now())
       wake(["visibilitychange"])
-      vi.advanceTimersByTime(WAKE_PROBE_DEADLINE_MS + 1) // dropped at about 59.9 s
+      vi.advanceTimersByTime(DROP_AFTER + 1) // dropped at about 59.9 s
       const fresh = socket.conn
       expect(started).toEqual(["ws"])
       expect(fresh.readyState).toBe(CONNECTING)
@@ -469,7 +472,7 @@ describe("the wake probe with the real Phoenix Socket", () => {
       socket.conn.mute = true
       vi.advanceTimersByTime(28_400 - Date.now())
       wake(["visibilitychange"])
-      vi.advanceTimersByTime(WAKE_PROBE_DEADLINE_MS + 1) // dropped at about 29.9 s; the old heartbeat was due at 30 s
+      vi.advanceTimersByTime(DROP_AFTER + 1) // dropped at about 29.9 s; the old heartbeat was due at 30 s
       const fresh = socket.conn
       const sendHeartbeat = vi.spyOn(socket, "sendHeartbeat")
       expect(socket.pendingHeartbeatRef).toBe(null)
@@ -578,21 +581,66 @@ describe("the wake probe with the real Phoenix Socket", () => {
     })
   })
 
-  describe("any message inside the deadline is a sign of life", () => {
-    it("the heartbeat's reply is held back but another message arrives: no drop, no channel error", () => {
+  describe("a message that is not the reply to the probe's own heartbeat", () => {
+    it("an old message right after the wake, then silence: dropped one deadline after that message", () => {
+      page()
+      awayWithPathChange()
+      const old = socket.conn
+      wake()
+      vi.advanceTimersByTime(30)
+      // Arrived before the network changed, delivered to the page only now.
+      old.serverSends(TOPIC, "diff", {})
+      const heardAt = Date.now()
+      vi.advanceTimersByTime(DROP_AFTER - 1)
+      expect(started).toEqual([])
+      expect(socket.conn).toBe(old)
+      vi.advanceTimersByTime(2)
+      expect(started).toEqual(["ws"])
+      expect(Date.now() - heardAt).toBeLessThanOrEqual(DROP_AFTER + 1)
+      expect(whats()).toEqual(["sent", "dropped"])
+    })
+
+    it("messages every second (a large page arriving) and the own reply after 5 s: not dropped, no channel error", () => {
       page()
       hide()
       vi.advanceTimersByTime(5000)
       const conn = socket.conn
-      conn.mute = true // the reply waits behind something large
+      conn.mute = true // the reply waits behind the page
       wake()
-      vi.advanceTimersByTime(1200)
-      conn.serverSends(TOPIC, "diff", {})
-      vi.advanceTimersByTime(10_000)
+      vi.advanceTimersByTime(1)
+      const probeRef = conn.heartbeats().at(-1).ref
+      for (let i = 0; i < 5; i++) {
+        vi.advanceTimersByTime(1000)
+        conn.serverSends(TOPIC, "diff", {})
+      }
+      expect(whats()).toEqual(["sent"])
+      conn.onmessage({data: JSON.stringify([null, probeRef, "phoenix", "phx_reply", {status: "ok", response: {}}])})
+      vi.advanceTimersByTime(20_000)
       expect(started).toEqual([])
       expect(socket.conn).toBe(conn)
       expect(chanErrors).toEqual([])
       expect(whats()).toEqual(["sent", "alive"])
+    })
+
+    it("messages every second and never the own reply: gives up at the cap without dropping; Phoenix's own heartbeat is what is left", () => {
+      page()
+      hide()
+      vi.advanceTimersByTime(1000)
+      const conn = socket.conn
+      conn.mute = true
+      wake()
+      for (let i = 0; i < 12; i++) {
+        vi.advanceTimersByTime(1000)
+        conn.serverSends(TOPIC, "diff", {})
+      }
+      expect(whats()).toEqual(["sent", "gave_up:cap"])
+      expect(started).toEqual([])
+      expect(socket.conn).toBe(conn)
+      expect(chanErrors).toEqual([])
+      // The backstop: the regular heartbeat goes out at 30 s, is not
+      // answered, and Phoenix's own timeout reconnects at 60 s.
+      vi.advanceTimersByTime(62_000 - Date.now())
+      expect(chanErrors.length).toBe(1)
     })
   })
 
@@ -609,7 +657,7 @@ describe("the wake probe with the real Phoenix Socket", () => {
       expect(started).toEqual([])
       expect(socket.conn).toBe(old)
       wake()
-      vi.advanceTimersByTime(WAKE_PROBE_DEADLINE_MS - 1)
+      vi.advanceTimersByTime(DROP_AFTER - 1)
       expect(probeFrames(old) - before).toBe(2)
       expect(started).toEqual([])
       vi.advanceTimersByTime(2)
@@ -655,7 +703,7 @@ describe("the wake probe with the real Phoenix Socket", () => {
       expect(probeFrames(old) - before).toBe(2)
       expect(whats()).toEqual(["sent", "again", "sent"])
       // The second probe runs on time and decides.
-      vi.advanceTimersByTime(WAKE_PROBE_DEADLINE_MS + 1)
+      vi.advanceTimersByTime(DROP_AFTER + 1)
       expect(started).toEqual(["ws"])
     })
 
@@ -771,6 +819,24 @@ describe("the wake probe with the real Phoenix Socket", () => {
       expect(started).toEqual([])
     })
 
+    it("does nothing in the gap of a deliberate disconnect: closeWasClean is set at once, but the conn stays until its send buffer is empty", () => {
+      page()
+      const conn = socket.conn
+      conn.bufferedAmount = 512 // something still to be sent
+      socket.disconnect()
+      vi.advanceTimersByTime(100)
+      // The gap: the page asked to disconnect, the conn is still there and still open.
+      expect(socket.closeWasClean).toBe(true)
+      expect(socket.conn).toBe(conn)
+      expect(socket.isConnected()).toBe(true)
+      expect(reconnectNow.dropDead("visible", conn)).toBe(false)
+      expect(socket.conn).toBe(conn)
+      conn.bufferedAmount = 0
+      vi.advanceTimersByTime(5000)
+      expect(socket.conn).toBe(null)
+      expect(started).toEqual([]) // nothing connected again, against the page's wish
+    })
+
     it("does nothing when a Phoenix internal it needs is missing (a later client): Phoenix's own timeout is what is left", () => {
       page()
       const conn = socket.conn
@@ -823,7 +889,7 @@ describe("the wake probe with the real Phoenix Socket", () => {
       const seen = indicator()
       awayWithPathChange()
       wake()
-      vi.advanceTimersByTime(WAKE_PROBE_DEADLINE_MS + 1)
+      vi.advanceTimersByTime(DROP_AFTER + 1)
       expect(seen.states).toEqual(["pending:client"])
       settle(1000)
       expect(channel.isJoined()).toBe(true)
@@ -886,7 +952,7 @@ describe("the wake probe with the real Phoenix Socket", () => {
       vi.advanceTimersByTime(5000)
       expect(socket.isConnected()).toBe(true)
       wake()
-      vi.advanceTimersByTime(WAKE_PROBE_DEADLINE_MS + 5)
+      vi.advanceTimersByTime(DROP_AFTER + 5)
       expect(posted()).toBe(1)
       expect(started).toEqual(["longpoll"])
       expect(socket.conn).not.toBe(conn)
