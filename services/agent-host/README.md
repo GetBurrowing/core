@@ -157,8 +157,13 @@ endpoint the owner chose. It is the one native agent with a real boundary:
 - **Fail closed**: before the bridge starts, the runner runs a self-test in
   the same sandbox (bwrap starts, `/etc/burrow-agents` absent, only `lo`,
   no_new_privs set, a TCP connect to the endpoint's own address fails). A
-  failure is reported as `crashed` with detail `sandbox_unavailable: <why>`
-  and the agent is not started.
+  failure is reported as `crashed` with detail `sandbox_unavailable: <why>`,
+  also in the daemon's log, and the agent is not started.
+- **The sandbox script** (`src/sandbox_exec.ts`) is what the bridge executes to
+  start the engine: `/etc/burrow-agents/<id>.sandbox-exec`, `root:burrow-sandboxed`
+  0550, paths only. The daemon writes it at every start, and at boot for an
+  agent that is up; the agent's user can run it and not change it. It is not
+  under `/run`, because Ubuntu 24.04 mounts that `noexec`. A stop removes it.
 - Its env file holds only `BURROW_AGENT_ID`, `BURROW_AGENT_HARNESS`,
   `BURROW_MCP_URL` (this install's own), the endpoint's URL and model, and
   the key. `agent.check_auth` answers from the bridge's status file; "Recent
