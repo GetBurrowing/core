@@ -8,15 +8,33 @@ defmodule PlatformWeb.Components.MoreSheet do
   ## Rows (task 01a1557a-807f stage 2)
 
   One list, no headings (Saru: it is a list), from
-  `IconRail.more_sheet_rows/2`: Voice and Tasks (they left the bar for the
-  sheet, task 01a18d9f stage 5), then every extension row the actor may see
-  (Social), then Email, Files, Skills, Org memory, Agents, Experiments,
-  Changelog. Inbox and Calendar are tabs in the bar, not rows here.
-  Canvases opens the Files browser filtered to canvases
-  (`/files?tab=browse&type=canvas`, rung 16). Games, after Canvases, opens
-  the Files browser filtered to games (`/files?tab=browse&type=game`, rung
-  21), and is present only while the game_stream kind is registered. A
-  module the actor
+  `IconRail.more_sheet_rows/3`: the person's destinations after their first
+  four (`Platform.Navigation`). With nothing saved that is Voice, then every
+  extension row the actor may see, then Email, Files, Agents, Skills, Org
+  memory, Changelog; Chat, Calendar, Inbox and Tasks are tabs in the bar,
+  not rows here. An Inbox row carries the Inbox count badge. Skills is drawn as the
+  child of Agents when it comes directly after it
+  (`IconRail.child_keys/1`): indented, with a smaller icon, still a 44px
+  row with the same focus ring. Without an Agents row it is an ordinary
+  row. Experiments is not a row: it is under Settings > Admin.
+  Games, after Files, opens the Files browser filtered to games
+  (`/files?tab=browse&type=game`, rung 21), and is present only while the
+  game_stream kind is registered and only for a person who turned it on.
+
+  Inside an iPhone app build whose native bar cannot draw one of the
+  person's four (its catalog is Chat, Calendar, Inbox), that item would be
+  unreachable: the app drops the key. So every such bar item is ALSO
+  rendered here, first, as a `data-native-fallback` row. app.css hides
+  those rows everywhere except under
+  `html[data-native-tab-bar]:not([data-native-tab-catalog~="2"])`; an app
+  build that can draw any key sets that attribute and they stay hidden.
+
+  The list ends with "Customize", on the sheet and on the page: a link to
+  the screen where the person arranges their own navigation
+  (`PlatformWeb.SettingsLive.Navigation`). It is not a destination. The
+  game dock's list has no such row.
+  There is no Canvases row: the Files
+  browser's Canvases filter lists them. A module the actor
   may not open, or one switched off (Email with Mail off), is absent and
   leaves no gap. Every row is one component, built-in or extension:
   a whole-width link that closes the sheet and navigates in one tap.
@@ -38,8 +56,11 @@ defmodule PlatformWeb.Components.MoreSheet do
 
   Rows are 44px, the touch-target floor, so every row a root admin with
   Mail on sees fits above the bar, with Settings pinned, in Safari's visible
-  390x664 and at 375x667. On a shorter screen the list scrolls, and a fade
-  with a chevron (`data-role="more-sheet-cue"`, just before the last row)
+  390x664 and at 375x667. That is seven rows and "Customize" since Canvases
+  and Experiments left and Tasks became a tab (task 01a2522a), two fewer
+  than the ten the sheet has room for; an
+  extension's rows, Games and Locations come on top where they apply. On a shorter screen the list scrolls, and a fade
+  with a chevron (`data-role="more-sheet-cue"`, just before the last row, "Customize")
   pins to the bottom of the list until the last row scrolls over it. CSS
   only (app.css `.more-sheet-cue`).
 
@@ -49,7 +70,8 @@ defmodule PlatformWeb.Components.MoreSheet do
   body, so it stays in view): the viewer's avatar, "Settings" and
   "<name> · profile, appearance, admin". It opens `/settings`, which now
   carries what the sheet used to: Admin, Prompts, Usage and sign out. It is
-  current on /settings, /control/usage, /admin and below, /admin/prompts.
+  current on /settings, /control/usage, /control/experiments, /admin and
+  below, /admin/prompts.
 
   ## Dismissal (task 01a1557a-807f stage 4)
 
@@ -107,7 +129,12 @@ defmodule PlatformWeb.Components.MoreSheet do
 
   attr(:user, :any,
     default: nil,
-    doc: "the viewer's `%User{}` record (avatar and id); optional"
+    doc: "the viewer's `%User{}` record (avatar, id and saved navigation order); optional"
+  )
+
+  attr(:inbox_unread_count, :any,
+    default: 0,
+    doc: "the viewer's unread inbox count; an Inbox row carries it as its badge"
   )
 
   def more_sheet(assigns) do
@@ -160,6 +187,7 @@ defmodule PlatformWeb.Components.MoreSheet do
   attr(:current_path, :string, default: nil)
   attr(:current_user, :any, default: nil)
   attr(:user, :any, default: nil)
+  attr(:inbox_unread_count, :any, default: 0)
 
   def more_entries(assigns) do
     entries = assigns[:entries] || entries_assigns(assigns).entries
@@ -190,30 +218,48 @@ defmodule PlatformWeb.Components.MoreSheet do
   defp more_rows(assigns) do
     ~H"""
     <nav class="more-sheet-list" aria-label="More destinations">
+      <%!-- Bar items an older iPhone app build cannot draw: shown only
+           inside such a build (app.css `[data-native-fallback]`). --%>
+      <.link
+        :for={dest <- @fallback_rows}
+        navigate={dest.path}
+        class="more-sheet-row focus-visible-ring"
+        data-native-fallback
+        data-destination={dest.key}
+        data-nav-label={dest.label}
+        aria-label={dest.label}
+      >
+        <IconRail.dest_icon dest={dest} class="more-sheet-icon size-5" />
+        <span class={["min-w-0", @label_class]}>{dest.label}</span>
+      </.link>
       <%= for {dest, index} <- Enum.with_index(@rows) do %>
-        <%!-- The scroll cue sits just before the last row, which covers it
-             once it is in view (app.css `.more-sheet-cue`). The page has
-             none: it is sheet chrome. --%>
-        <div
-          :if={@variant == :sheet and index == @last_index}
-          class="more-sheet-cue flex items-end justify-center bg-gradient-to-t from-base-100 pb-1 text-subtle"
-          data-role="more-sheet-cue"
-          aria-hidden="true"
-        >
-          <.icon name="hero-chevron-down" class="size-4" />
-        </div>
+        <.more_cue :if={@variant == :sheet and not @customize? and index == @last_index} />
         <.link
           navigate={dest.path}
           class={[
             "more-sheet-row focus-visible-ring",
+            dest.key in @child_keys && "more-sheet-row--child",
             dest.key == @current_key && "more-sheet-row--current"
           ]}
           data-destination={dest.key}
           data-nav-label={dest.label}
+          data-nav-child={dest.key in @child_keys && "true"}
           aria-current={if dest.key == @current_key, do: "page"}
-          aria-label={dest.label}
+          aria-label={
+            if dest.key == :inbox,
+              do: IconRail.inbox_aria_label(dest.label, @inbox_count),
+              else: dest.label
+          }
         >
-          <IconRail.dest_icon dest={dest} class="more-sheet-icon size-5" />
+          <span :if={dest.key == :inbox} class="icon-badge-anchor">
+            <IconRail.dest_icon dest={dest} class="more-sheet-icon size-5" />
+            <IconRail.inbox_badge id_prefix={"more-#{@variant}-inbox-badge"} count={@inbox_count} />
+          </span>
+          <IconRail.dest_icon
+            :if={dest.key != :inbox}
+            dest={dest}
+            class="more-sheet-icon size-5"
+          />
           <span class={["min-w-0", @label_class]}>{dest.label}</span>
           <.icon
             :if={dest.key == @current_key}
@@ -222,7 +268,37 @@ defmodule PlatformWeb.Components.MoreSheet do
           />
         </.link>
       <% end %>
+      <%!-- The last row: the way to the screen where the person arranges
+           their own navigation (`SettingsLive.Navigation`). It is not a
+           destination, so it carries no `data-destination`. The game dock's
+           list has none and ends with its last destination, as before. --%>
+      <.more_cue :if={@variant == :sheet and @customize?} />
+      <.link
+        :if={@customize?}
+        navigate={PlatformWeb.SettingsLive.Navigation.path()}
+        class="more-sheet-row focus-visible-ring text-subtle"
+        data-role="more-customize"
+        data-nav-label="Customize"
+      >
+        <.icon name="hero-adjustments-horizontal" class="more-sheet-icon size-5" />
+        <span class={["min-w-0", @label_class]}>Customize</span>
+      </.link>
     </nav>
+    """
+  end
+
+  # The scroll cue sits just before the list's last row, which covers it
+  # once it is in view (app.css `.more-sheet-cue`). The page has none: it is
+  # sheet chrome.
+  defp more_cue(assigns) do
+    ~H"""
+    <div
+      class="more-sheet-cue flex items-end justify-center bg-gradient-to-t from-base-100 pb-1 text-subtle"
+      data-role="more-sheet-cue"
+      aria-hidden="true"
+    >
+      <.icon name="hero-chevron-down" class="size-4" />
+    </div>
     """
   end
 
@@ -269,19 +345,28 @@ defmodule PlatformWeb.Components.MoreSheet do
 
   # Everything both presentations render from, computed once per render.
   defp entries_assigns(assigns) do
+    scope = assigns[:access_scope]
+    root_user = Map.get(assigns, :root_user, false)
+    user = assigns[:user]
+
     rows =
       if assigns[:gaming],
-        do:
-          IconRail.gaming_more_sheet_rows(
-            assigns[:access_scope],
-            Map.get(assigns, :root_user, false)
-          ),
-        else:
-          IconRail.more_sheet_rows(assigns[:access_scope], Map.get(assigns, :root_user, false))
+        do: IconRail.gaming_more_sheet_rows(scope, root_user, user),
+        else: IconRail.more_sheet_rows(scope, root_user, user)
+
+    # The game dock's More already lists the workspace tabs.
+    fallback_rows =
+      if assigns[:gaming],
+        do: [],
+        else: scope |> IconRail.tab_destinations(user) |> IconRail.native_fallback_rows()
 
     entries = %{
       rows: rows,
+      fallback_rows: fallback_rows,
+      inbox_count: assigns[:inbox_unread_count] || 0,
+      child_keys: IconRail.child_keys(rows),
       last_index: length(rows) - 1,
+      customize?: assigns[:gaming] != true,
       current_key:
         IconRail.more_sheet_current_key(rows, IconRail.nav_path(assigns[:current_path])),
       name: display_name(assigns[:current_user], assigns[:user]),

@@ -517,8 +517,13 @@ defmodule Platform.GameStream.ExtensionParityTest do
     @main_bundles ~w(canvas messaging task plan review space context_read federation memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask plugins play)
     @main_valid_bundles ~w(federation space context_read messaging review canvas task plan memory skill attachment files meetings mail experiments code_mode prototype access admin voice_ask plugins play)
     # Activity left the rail with its page (task 01a1557a-7a71 stage 4).
-    # Canvases joined it as the More sheet's row into the Files browser
-    # (task 01a1557a-b5f9 stage 3).
+    # Canvases (the More sheet's row into the Files browser) and Experiments
+    # left it with task 01a2522a, and they stay out. The plan, stage 1 A:
+    # "Remove :canvases from `@more_sheet_order` and from
+    # `core_destinations/0`" (canvases are found through Files). Stage 2 A:
+    # "Remove :experiments from `@more_sheet_order` and from
+    # `core_destinations/0`" (Experiments is a row of Settings > Admin). The
+    # same list as `@main_rail` in core's test/platform/extensions_test.exs.
     @main_rail [
       :chat,
       # The Voice tab (task 01a1557a-eab7 stage 2).
@@ -528,10 +533,8 @@ defmodule Platform.GameStream.ExtensionParityTest do
       :agents,
       :skills,
       :files,
-      :canvases,
       :context,
       :prompts,
-      :experiments,
       # Native Calendar destination, task 01a16991 stage 2.
       :calendar,
       :meetings,
@@ -854,14 +857,18 @@ defmodule Platform.GameStream.ExtensionParityTest do
              ]
     end
 
-    # The one rail change since main (task 01a1557a-efdd stage 1): More >
-    # Games, after Canvases, exists only while the game_stream kind is
-    # registered, i.e. with the flag on.
+    # The one rail change since main (task 01a1557a-efdd stage 1): Games,
+    # directly after Files, exists only while the game_stream kind is
+    # registered, i.e. with the flag on. It stood after Canvases until task
+    # 01a2522a stage 1 A removed that entry. (Whether a person SEES Games is
+    # their own choice since that task's stage 3, "Games is off until a
+    # person turns it on"; this list is the destinations, before anybody's
+    # order.)
     defp rail_for(false), do: @main_rail
 
     defp rail_for(true) do
-      {before, after_canvases} = Enum.split_while(@main_rail, &(&1 != :canvases))
-      before ++ [:canvases, :games] ++ tl(after_canvases)
+      {through_files, rest} = Enum.split_while(@main_rail, &(&1 != :context))
+      through_files ++ [:games] ++ rest
     end
 
     test "bundles, kinds, metrics and rail are main's, flag off and on" do

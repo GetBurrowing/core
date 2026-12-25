@@ -84,7 +84,9 @@ defmodule PlatformWeb.SettingsLive do
   `submit_feedback` handler asks the policy again, so a forged event on a
   disabled install does nothing. Users also needs the sign-in admin
   switch (`Platform.SignInAdmin.Config.enabled?/0`), without which its route
-  answers 404. The Admin row is absent when no sheet row is visible.
+  answers 404. The Admin row follows the NUMBER of visible sheet rows
+  (`PlatformWeb.SettingsLive.AdminEntry`): none, no row; one, that page's own
+  name, opening it directly; two or more, "Admin" and the sheet.
 
   ## Sign out
 
@@ -116,9 +118,9 @@ defmodule PlatformWeb.SettingsLive do
 
   One `@sheet` assign (`nil | :notifications | :admin | :sign_out |
   :feedback`), set to nil in `mount/3` unless `?sheet=notifications`,
-  `?sheet=admin` or (while feedback is enabled) `?sheet=feedback` names one;
-  `?sheet=appearance` opens the theme picker instead. Any other value is
-  ignored.
+  `?sheet=admin`, `?sheet=navigation` (`PlatformWeb.SettingsLive.Navigation`)
+  or (while feedback is enabled) `?sheet=feedback` names one;
+  `?sheet=appearance` opens the theme picker instead. Others are ignored.
   Every link here carries NO phx-click (a bare-string phx-click on a
   `navigate` link throws in LiveView, and a `JS.push` on a redirect link never
   arrives), so navigating away remounts and that is what closes a sheet.
@@ -135,9 +137,7 @@ defmodule PlatformWeb.SettingsLive do
   alias PlatformWeb.Components.NotificationState
   alias PlatformWeb.MeetingLive.CalendarWindow
   alias PlatformWeb.ModuleGate
-  alias PlatformWeb.SettingsLive.FeedbackSend
-  alias PlatformWeb.SettingsLive.MeetingRing
-  alias PlatformWeb.SettingsLive.Support
+  alias PlatformWeb.SettingsLive.{AdminEntry, FeedbackSend, MeetingRing, Navigation, Support}
 
   @usage_row %{
     role: "settings-usage",
@@ -150,6 +150,8 @@ defmodule PlatformWeb.SettingsLive do
   # tile titles in sentence case, so the hub and Settings agree. `:sign_in`
   # marks the row that also needs the sign-in admin switch. `:desktop_only`
   # marks a row hidden below lg (the theme editor is desktop only).
+  # Why Experiments is a row here although a member may read it: see
+  # `PlatformWeb.SettingsLive.AdminEntry`.
   @admin_rows [
     %{label: "Access", path: "/access", view: PlatformWeb.AccessLive},
     %{
@@ -165,6 +167,7 @@ defmodule PlatformWeb.SettingsLive do
     %{label: "Branding", path: "/admin/branding", view: PlatformWeb.AdminBrandingLive},
     %{label: "Cohost", path: "/admin/meeting-cohost", view: PlatformWeb.AdminMeetingCohostLive},
     %{label: "Custom roles", path: "/access/roles", view: PlatformWeb.AccessRolesLive},
+    %{label: "Experiments", path: "/control/experiments", view: PlatformWeb.ExperimentsLive},
     %{
       label: "External logins",
       path: "/admin/external-logins",
@@ -286,6 +289,9 @@ defmodule PlatformWeb.SettingsLive do
     do: assign(socket, :sheet, :notifications)
 
   defp open_from_params(socket, %{"sheet" => "admin"}), do: assign(socket, :sheet, :admin)
+
+  defp open_from_params(socket, %{"sheet" => "navigation"}),
+    do: assign(socket, :sheet, :navigation)
 
   defp open_from_params(socket, %{"sheet" => "learned_defaults"}),
     do: assign(socket, :sheet, :learned_defaults)
@@ -469,6 +475,12 @@ defmodule PlatformWeb.SettingsLive do
       when event in ~w(set_support_access end_support_session open_support_activity),
       do: Support.handle_event(event, params, socket)
 
+  def handle_event("nav_" <> _ = event, params, socket),
+    do: Navigation.handle_event(event, params, socket)
+
+  def handle_event("open_navigation_sheet", params, socket),
+    do: Navigation.handle_event("open_navigation_sheet", params, socket)
+
   def handle_event("open_notifications_sheet", _params, socket),
     do: {:noreply, assign(socket, :sheet, :notifications)}
 
@@ -497,7 +509,7 @@ defmodule PlatformWeb.SettingsLive do
     do: {:noreply, assign(socket, :delete_confirm, to_string(params["confirm"] || ""))}
 
   def handle_event("close_settings_sheet", _params, socket),
-    do: {:noreply, assign(socket, :sheet, nil)}
+    do: {:noreply, assign(socket, sheet: nil, nav_focus: nil)}
 
   def handle_event(
         "open_feedback_sheet",
@@ -639,6 +651,12 @@ defmodule PlatformWeb.SettingsLive do
             <span class="hero-chevron-right size-4 shrink-0 text-subtle" aria-hidden="true"></span>
           </span>
         </button>
+        <Navigation.row
+          access_scope={assigns[:access_scope]}
+          user={assigns[:current_user_record]}
+          class={row_class()}
+          value_class={value_class()}
+        />
 
         <p class={section_label_class()} data-role="settings-chat-label">Chat</p>
         <button
@@ -757,19 +775,12 @@ defmodule PlatformWeb.SettingsLive do
           <span class="hero-chevron-right size-4 shrink-0 text-subtle" aria-hidden="true"></span>
         </.link>
 
-        <button
-          :if={@admin_rows != []}
-          type="button"
-          phx-click="open_admin_sheet"
-          data-role="settings-admin"
+        <AdminEntry.row
+          rows={@admin_rows}
+          summary={admin_summary(@admin_rows)}
           class={row_class()}
-        >
-          <span class="shrink-0">Admin</span>
-          <span class="flex min-w-0 items-center gap-1">
-            <span class={value_class()}>{admin_summary(@admin_rows)}</span>
-            <span class="hero-chevron-right size-4 shrink-0 text-subtle" aria-hidden="true"></span>
-          </span>
-        </button>
+          value_class={value_class()}
+        />
 
         <Support.support_card
           :if={@support_admin?}
@@ -983,29 +994,19 @@ defmodule PlatformWeb.SettingsLive do
         />
       </.sheet>
 
-      <.sheet
-        id="settings-admin-sheet"
+      <AdminEntry.panel
+        rows={@admin_rows}
         open={@sheet == :admin}
-        placement={:bottom}
-        on_close="close_settings_sheet"
-        swipe_dismiss
-        handle_close
-      >
-        <:title>Admin</:title>
-        <p class={sheet_title_class()} aria-hidden="true">Admin</p>
-        <nav aria-label="Admin pages">
-          <.link
-            :for={row <- @admin_rows}
-            navigate={row.path}
-            data-role="settings-admin-row"
-            data-path={row.path}
-            class={[sheet_row_class(), Map.get(row, :desktop_only, false) && "max-lg:hidden"]}
-          >
-            <span class="min-w-0 truncate">{row.label}</span>
-            <span class="hero-chevron-right size-4 shrink-0 text-subtle" aria-hidden="true"></span>
-          </.link>
-        </nav>
-      </.sheet>
+        row_class={sheet_row_class()}
+        title_class={sheet_title_class()}
+      />
+      <Navigation.panel
+        open={@sheet == :navigation}
+        access_scope={assigns[:access_scope]}
+        user={assigns[:current_user_record]}
+        focus={assigns[:nav_focus]}
+        title_class={sheet_title_class()}
+      />
 
       <.sheet
         :if={@feedback_enabled}
