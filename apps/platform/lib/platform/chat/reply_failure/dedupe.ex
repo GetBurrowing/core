@@ -16,6 +16,13 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
     * `{:message, agent_id, message_id}` expires after `@message_ttl_ms`, so a
       re-dispatch of the same message after the window still posts nothing.
 
+  `{:told, agent_id, message_id}` says the message HAS its failure line
+  (task 01a29c1b). It is not the claim: `claim/4` also claims a message whose
+  line the agent window held back, and a post that fails leaves its claim
+  behind. In both cases the person sees no line, so nothing may treat the
+  message as told. `mark_told/3` writes it once the post has succeeded,
+  `told?/3` reads it, and it lives as long as the message claim.
+
   `{:auth_check, agent_id}` throttles the busy re-check's sign-in question
   to the agent host (`claim_auth_check/3`).
 
@@ -94,6 +101,31 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
     if claim_key({:message, agent_id, message_id}, now_ms + @message_ttl_ms, now_ms),
       do: :ok,
       else: :duplicate
+  end
+
+  @doc """
+  Note that `message_id` has its failure line from `agent_id`: the notice was
+  posted. Only `ReplyFailure.notify/2` calls it, after a successful post.
+  """
+  @spec mark_told(binary(), binary(), integer()) :: :ok
+  def mark_told(agent_id, message_id, now_ms \\ System.monotonic_time(:millisecond)) do
+    :ets.insert(@table, {{:told, agent_id, message_id}, now_ms + @message_ttl_ms})
+    :ok
+  end
+
+  @doc """
+  Whether `message_id` has its failure line from `agent_id` (`mark_told/3`).
+  Read-only, and live rows only. False rather than a raise when the table is
+  gone (its owner is restarting), because the watchdog reads it in its server.
+  """
+  @spec told?(binary(), binary(), integer()) :: boolean()
+  def told?(agent_id, message_id, now_ms \\ System.monotonic_time(:millisecond)) do
+    case :ets.lookup(@table, {:told, agent_id, message_id}) do
+      [{_key, expires_at}] -> expires_at > now_ms
+      [] -> false
+    end
+  rescue
+    ArgumentError -> false
   end
 
   @doc """
@@ -198,6 +230,19 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
     end
 
     :ok
+  end
+
+  @doc """
+  `agent_id`'s live waiting records among `message_ids`, left where they are.
+  One keyed lookup per id, like `mark_seen/3`: it runs on every model call.
+  """
+  @spec waiting(binary(), [binary()], integer()) :: [waiting()]
+  def waiting(agent_id, message_ids, now_ms \\ System.monotonic_time(:millisecond))
+      when is_binary(agent_id) and is_list(message_ids) do
+    for message_id <- message_ids,
+        {_key, expires_at, info} <- :ets.lookup(@table, {:waiting, agent_id, message_id}),
+        expires_at > now_ms,
+        do: info
   end
 
   @doc """
