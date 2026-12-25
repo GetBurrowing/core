@@ -467,14 +467,9 @@ defmodule PlatformWeb.Components.IconRail do
   # while the game_stream kind is registered, and only for a person who
   # turned it on. There is no Canvases row: the Files browser's own
   # Canvases filter is the way to that list. Skills comes directly after
-  # Agents in the default, which is what lets the lists draw it as Agents'
-  # child (`child_keys/1`). There is no Experiments row: that page is
+  # Agents in the default, and is a row like every other: same left edge,
+  # same icon size. There is no Experiments row: that page is
   # reached from Settings > Admin (see `@settings_paths`).
-
-  # A row drawn as the child of another: indented, with a smaller icon, on
-  # the desktop sidebar, the phone More sheet and the /more page. It stays
-  # its own destination with its own key and permission.
-  @child_rows %{skills: :agents}
 
   # The Settings row is pinned in the sheet's footer, not in the list. It is
   # current on /settings and on the pages it now carries (Usage, Admin and
@@ -510,25 +505,6 @@ defmodule PlatformWeb.Components.IconRail do
   @spec more_sheet_order() :: [atom()]
   def more_sheet_order,
     do: Platform.Navigation.default_order() -- Platform.Navigation.default_four()
-
-  @doc """
-  The keys of `rows` that are drawn as a child of the row before them.
-
-  A row is a child only when the row DIRECTLY before it in the list being
-  drawn is its parent: Skills under Agents. A person who may open Skills
-  but not Agents has no Agents row, so Skills is an ordinary row for them
-  and nobody loses the way in. The rule reads the rendered order, so it
-  holds wherever a list puts the two.
-  """
-  @spec child_keys([map()]) :: [atom()]
-  def child_keys(rows) do
-    rows
-    |> Enum.map(& &1.key)
-    |> Enum.chunk_every(2, 1, :discard)
-    |> Enum.flat_map(fn [before, key] ->
-      if Map.get(@child_rows, key) == before, do: [key], else: []
-    end)
-  end
 
   @doc "The paths on which the More sheet's pinned Settings row is current."
   @spec settings_paths() :: [String.t()]

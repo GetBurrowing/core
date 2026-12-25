@@ -548,9 +548,9 @@ status: 200
   
   
 
-</a><a class="sidebar-row focus-visible-ring sidebar-row--child text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="skills" data-module-id="skills" data-nav-child="true" data-nav-label="Skills" data-phx-link-state="push" data-phx-link="redirect" href="/skills">
+</a><a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="skills" data-module-id="skills" data-nav-label="Skills" data-phx-link-state="push" data-phx-link="redirect" href="/skills">
   <span class="icon-badge-anchor">
-    <span class="hero-book-open size-[14px] shrink-0"></span>
+    <span class="hero-book-open size-[18px] shrink-0"></span>
     
   </span>
   <span class="min-w-0 truncate">Skills</span>
@@ -1850,9 +1850,10 @@ status: 200
       
   <nav aria-label="More destinations" class="more-sheet-list">
   
-  <a aria-label="Tasks" class="more-sheet-row focus-visible-ring" data-destination="tasks" data-native-fallback data-nav-label="Tasks" data-phx-link-state="push" data-phx-link="redirect" href="/tasks">
+  <a aria-current="page" aria-label="Tasks" class="more-sheet-row focus-visible-ring more-sheet-row--current" data-destination="tasks" data-native-fallback data-nav-label="Tasks" data-phx-link-state="push" data-phx-link="redirect" href="/tasks">
     <span class="hero-rectangle-stack more-sheet-icon size-5"></span>
     <span class="min-w-0 truncate">Tasks</span>
+    <span class="hero-check more-sheet-check ml-auto size-5 shrink-0"></span>
   </a>
   
     
@@ -1880,7 +1881,7 @@ status: 200
     </a>
   
     
-    <a aria-label="Skills" class="more-sheet-row focus-visible-ring more-sheet-row--child" data-destination="skills" data-nav-child="true" data-nav-label="Skills" data-phx-link-state="push" data-phx-link="redirect" href="/skills">
+    <a aria-label="Skills" class="more-sheet-row focus-visible-ring" data-destination="skills" data-nav-label="Skills" data-phx-link-state="push" data-phx-link="redirect" href="/skills">
       
       <span class="hero-book-open more-sheet-icon size-5"></span>
       <span class="min-w-0 truncate">Skills</span>
