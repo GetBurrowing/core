@@ -192,6 +192,15 @@ defmodule Platform.Regression.SpawnPrimitiveInventoryAuditTest do
           "is idle) and then send/2 to the caller — no Repo call in the spawned process."
     },
 
+    %{
+      path: "lib/platform/app_stop.ex",
+      primitive: :spawn,
+      justification:
+        "end_after/3 (task 01a2abf5): the clock that ends the VM when a stop hangs. It has to " <>
+          "outlive every supervisor of the app, so it is a child of none. The spawned process " <>
+          "only sleeps, logs and halts — no Repo call."
+    },
+
     # ── Safe: pinned exemptions, must not be supervised away ──
     %{
       path: "lib/platform/federation/peers/peer_connection.ex",
