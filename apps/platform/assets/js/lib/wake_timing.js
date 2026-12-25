@@ -380,7 +380,7 @@ export function installWakeTiming({
       readout.id = READOUT_ID
       readout.setAttribute("data-wake-timing", "")
       readout.style.cssText =
-        "position:fixed;left:4px;right:4px;top:calc(env(safe-area-inset-top, 0px) + 4px);z-index:2147483000;" +
+        "position:fixed;left:4px;right:4px;top:calc(env(safe-area-inset-top, 0px) + 4px);z-index:1000;" +
         "margin:0;padding:4px 6px;font:10px/1.35 ui-monospace,Menlo,monospace;white-space:pre-wrap;" +
         "background:rgba(0,0,0,.82);color:#fff;border-radius:6px;max-height:40vh;overflow:auto;"
       readout.addEventListener("click", () => {
