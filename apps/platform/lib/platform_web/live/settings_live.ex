@@ -23,7 +23,7 @@ defmodule PlatformWeb.SettingsLive do
       also opened by `?sheet=learned_defaults`, where every ✦ "Why this?"
       line links), Usage, Admin.
     * Help: Send feedback (task 01a1a6a5 stage 5), only while feedback is
-      enabled (see Gating). Then Sign out, last.
+      enabled (see Gating). Then Privacy policy, always there, and Sign out.
 
   ## Send feedback
 
@@ -868,6 +868,17 @@ defmodule PlatformWeb.SettingsLive do
           </span>
           <span class="hero-chevron-right size-4 shrink-0 text-subtle" aria-hidden="true"></span>
         </button>
+
+        <a
+          href={Platform.PrivacyPolicy.url()}
+          target="_blank"
+          rel="noopener"
+          data-role="settings-privacy-policy"
+          class={["mt-4", row_class()]}
+        >
+          <span class="shrink-0">Privacy policy</span>
+          <.icon name="hero-arrow-top-right-on-square" class="size-4 shrink-0 text-subtle" />
+        </a>
 
         <button
           type="button"
