@@ -26,6 +26,19 @@ defmodule PlatformWeb do
   # shipped `.ico` moved under `images/`, which still serves it.
   def static_paths, do: ~w(assets audio fonts images robots.txt sw.js)
 
+  # Where they are. Looked up once: `Plug.Static` asks for every file, and with
+  # `from: :platform` that question goes to the one process that loads code, which can be
+  # waiting for the drive (task 01a2ad41).
+  def static_dir do
+    key = {__MODULE__, :static_dir}
+
+    with nil <- :persistent_term.get(key, nil) do
+      dir = Application.app_dir(:platform, "priv/static")
+      :persistent_term.put(key, dir)
+      dir
+    end
+  end
+
   def router do
     quote do
       use Phoenix.Router, helpers: false

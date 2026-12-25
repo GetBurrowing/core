@@ -800,6 +800,7 @@ Elixir.Platform.Vault.EncryptedBinary
 Elixir.Platform.Vault.Encryption
 Elixir.Platform.Vault.RefreshWorker
 Elixir.Platform.Vault.TelemetryHandler
+Elixir.PlatformWeb
 Elixir.PlatformWeb.AccountDeletionController
 Elixir.PlatformWeb.AdminLive
 Elixir.PlatformWeb.AgentConfig.Session
