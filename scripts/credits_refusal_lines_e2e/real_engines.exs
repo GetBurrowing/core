@@ -1,4 +1,4 @@
-# Cases 8 and 9 (task 01a29c1b), 14 to 17 (task 01a29e21) of
+# Cases 8 and 9 (task 01a29c1b), 14 to 18 (task 01a29e21) of
 # scripts/credits-refusal-lines-e2e.sh: the same
 # relay and stub gateway as rig.exs, with a REAL Claude Code and a REAL Codex. They
 # run in the agent host's own image, started by core as every hosted agent is, so
@@ -149,6 +149,29 @@ defmodule Rig.Model do
         call ++ [{"response.completed", %{response: %{id: "resp_#{n}", usage: usage}}}]
     )
   end
+
+  @doc "The end of a turn with `mb` MB of words, which the engine sends along from then on."
+  def bulk(conn, "messages", _body, mb) do
+    [start, block | _] = message(%{type: "text", text: ""})
+    [_, _, _ | rest] = message(%{type: "text", text: ""})
+    piece = {"content_block_delta", %{index: 0, delta: %{type: "text_delta", text: megabyte()}}}
+    sse(conn, [start, block] ++ List.duplicate(piece, mb) ++ rest)
+  end
+
+  def bulk(conn, "responses", _body, mb) do
+    n = System.unique_integer([:positive])
+    text = String.duplicate(megabyte(), mb)
+    item = %{type: "message", id: "msg_#{n}", role: "assistant", status: "completed", content: [%{type: "output_text", text: text}]}
+    usage = %{input_tokens: 10, output_tokens: 2, total_tokens: 12}
+
+    sse(conn, [
+      {"response.created", %{response: %{id: "resp_#{n}"}}},
+      {"response.output_item.done", %{output_index: 0, item: item}},
+      {"response.completed", %{response: %{id: "resp_#{n}", usage: usage}}}
+    ])
+  end
+
+  defp megabyte, do: String.duplicate("word word word w", 65_536)
 
   # The newest channel message, tag and all, as a model quotes it in a summary.
   defp summary(conn, body) do
@@ -628,21 +651,84 @@ defmodule Rig.Real do
     end)
   end
 
+  def pass("18"), do: really_large(:claude)
+  def pass("18-codex"), do: really_large(:codex)
+
+  @megabytes 26
+
+  # Requests of 26 MB, nothing declared large: first one agent and a place that is
+  # taken, then four agents who all want it at once.
+  defp really_large(engine) do
+    say("Case 18. Requests that really are large. Real #{engine}.")
+    begin()
+    busy(engine, "really", [80, nil])
+    all_at_once(engine)
+  end
+
+  defp grow!(agent, person) do
+    Rig.Cloud.script(agent.id, [{:bulk, @megabytes}])
+    since = now()
+    {_, _} = dm(person, agent, "Tell me everything")
+    wait(120, fn -> Enum.any?(Rig.Relay.rows(agent.id), &(&1.at >= since)) end)
+    Process.sleep(8_000)
+    Rig.Cloud.script(agent.id, [:real_answer])
+  end
+
+  defp all_at_once(engine) do
+    owner = person("Olive")
+    model = if engine == :codex, do: "stub-gpt", else: "claude-sonnet-5-5"
+
+    agents =
+      for name <- ~w(Una Vic Wes Zoe) do
+        name = if engine == :codex, do: name <> "a", else: name
+        {:ok, row, _} = NativeAgents.create(owner.id, %{name: name, usage: :metered, model: model})
+        agent = %{id: row.id, name: row.name, row: row}
+        start!(agent, owner)
+        grow!(agent, owner)
+        agent
+      end
+
+    for round <- 1..3 do
+      say()
+      say("- four agents at once, 20 s in the only place for each one's first request, round #{round}")
+      for agent <- agents, do: Rig.Cloud.script(agent.id, [{:slow, 20_000}, :real_answer])
+      asked = for agent <- agents, do: {agent, dm(person("Pat"), agent, "Question from Pat"), now()}
+
+      read = fn {agent, {space, message}, _} ->
+        for({id, line} <- told(space), id == message.id, do: line) ++ mine(space, agent, message)
+      end
+
+      wait(400, fn -> Enum.all?(asked, &(read.(&1) != [])) end)
+      Process.sleep(50_000)
+
+      for {agent, {space, message}, since} = one <- asked do
+        rows = for row <- Rig.Relay.rows(agent.id), row.agent == agent.id, row.at >= since, do: row
+        away = Enum.count(rows, &(&1.status in [429, 503, 529]))
+        first = Enum.find(messages(space), &(&1.id > message.id))
+        say("  #{agent.name}: turned away #{away} times; after #{first && secs(ms(first.inserted_at) - since)} s the person reads #{inspect(read.(one))}")
+        check("#{agent.name} has answered, and no line", read.(one) == ["On it."], read.(one))
+      end
+    end
+
+    for agent <- agents, do: AgentHost.stop_agent(agent.row)
+  end
+
   # When the place gets free, in seconds after the message, or never.
-  defp busy(engine) do
+  defp busy(engine, size \\ "declared", times \\ [55, 80, 150, nil]) do
     pat = person("Pat")
     name = if engine == :codex, do: "Lou", else: "Max"
 
     with_agent(name, engine, "the one place for large requests is taken", fn agent ->
       lock = {{PlatformWeb.AgentLlmRelayController, :large}, :rig}
+      if size == "really", do: grow!(agent, pat)
 
-      for free <- [55, 80, 150, nil] do
+      for free <- times do
         say()
         say("- the place gets free #{if free, do: "after #{free} s", else: "never"}")
         Rig.Cloud.script(agent.id, [:real_answer])
         true = :global.set_lock(lock, [node()])
         # Every request counts as large from here on.
-        Application.put_env(:platform, :rig_large, 0)
+        if size == "declared", do: Application.put_env(:platform, :rig_large, 0)
         {space, message} = dm(pat, agent, "Question from Pat")
         since = ms(message.inserted_at)
         read = fn -> for({id, line} <- told(space), id == message.id, do: line) ++ mine(space, agent, message) end

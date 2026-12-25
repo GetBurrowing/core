@@ -58,6 +58,7 @@ defmodule Rig.Cloud do
       `{:provider_error, status}`, the gateway's word for a provider that failed;
     * `:cut`, a stream that breaks off partway;
     * `:context_length`, a Codex conversation that is too large;
+    * `{:bulk, mb}`, that many MB of words; `{:slow, ms}`, a real answer after a while;
     * a function from the request's body to one of these.
   """
   def set(mode), do: Agent.update(__MODULE__, &%{&1 | mode: mode})
@@ -138,6 +139,13 @@ defmodule Rig.Cloud do
 
   defp respond(conn, {:provider_error, status}, _body),
     do: json(conn, status, %{error: %{code: "provider_error", message: @marker}})
+
+  defp respond(conn, {:bulk, mb}, body), do: Rig.Model.bulk(conn, List.last(conn.path_info), body, mb)
+
+  defp respond(conn, {:slow, ms}, body) do
+    Process.sleep(ms)
+    respond(conn, :real_answer, body)
+  end
 
   # What the gateway tells Codex about a conversation that is too large.
   defp respond(conn, :context_length, _body) do
@@ -1331,7 +1339,7 @@ true = Platform.Hosting.AgentUsage.metered_available?()
 Rig.say("")
 Rig.say("notice window: #{Platform.Chat.ReplyFailure.dedupe_window_ms()} ms")
 case System.fetch_env!("E2E_PASS") do
-  pass when pass in ~w(8 9 14 14-codex 15 15-codex 16 16-codex 17 17-codex) -> Rig.Real.pass(pass)
+  pass when pass in ~w(8 9 14 14-codex 15 15-codex 16 16-codex 17 17-codex 18 18-codex) -> Rig.Real.pass(pass)
   pass -> Rig.pass(pass)
 end
 
