@@ -1,0 +1,4 @@
+# The images' system packages are installed afresh once a week, with the first
+# release after Monday 00:00 UTC. For a security update that can't wait, raise
+# this number by one and merge: the next release installs them afresh.
+1
