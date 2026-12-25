@@ -257,9 +257,21 @@ defmodule Platform.OIDC do
   def http_adapter(configured \\ config(:http_adapter))
 
   def http_adapter(Assent.HTTPAdapter.Httpc),
-    do: {Assent.HTTPAdapter.Httpc, ssl: [cacertfile: CAStore.file_path()]}
+    do: {Assent.HTTPAdapter.Httpc, ssl: [cacertfile: cacertfile()]}
 
   def http_adapter(configured), do: configured
+
+  # Looked up once: every sign-in needs it, and the question goes to the one process that
+  # loads code, which can be waiting for the drive (task 01a2ad41).
+  defp cacertfile do
+    key = {__MODULE__, :cacertfile}
+
+    with nil <- :persistent_term.get(key, nil) do
+      file = CAStore.file_path()
+      :persistent_term.put(key, file)
+      file
+    end
+  end
 
   @required_settings [
     {:issuer, "OIDC_ISSUER"},
