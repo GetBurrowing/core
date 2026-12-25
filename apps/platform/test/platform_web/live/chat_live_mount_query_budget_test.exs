@@ -180,7 +180,8 @@ defmodule PlatformWeb.ChatLiveMountQueryBudgetTest do
     {:ok, view, html} = live(person.conn, person.path)
     statements = drain(tag, view.pid, :open)
     # The span was opened and closed: the count is of a whole mount.
-    assert Process.info(view.pid, :dictionary) |> elem(1) |> Keyword.get(@span) == :closed
+    {:dictionary, dictionary} = Process.info(view.pid, :dictionary)
+    assert List.keyfind(dictionary, @span, 0) == {@span, :closed}
     {view, html, statements}
   end
 
