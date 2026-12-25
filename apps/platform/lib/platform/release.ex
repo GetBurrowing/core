@@ -2,7 +2,8 @@ defmodule Platform.Release do
   @moduledoc """
   Release tasks for running Ecto migrations in production.
 
-  Usage (via release binary):
+  A production node with the full role migrates by itself when it starts
+  (`migrate_at_start/3`). By hand, via the release binary:
 
       /app/bin/platform eval "Platform.Release.migrate()"
       /app/bin/platform eval "Platform.Release.rollback(Platform.Repo, 20230101120000)"
@@ -42,6 +43,28 @@ defmodule Platform.Release do
           &Ecto.Migrator.run(&1, migrations_paths(&1), :up, all: true)
         )
     end
+  end
+
+  @doc """
+  Migrates at the beginning of `Platform.Application.start/2`, in the VM that then runs
+  the app (task 01a2ad41): a second VM only for this took about 0.8 seconds of every start.
+
+  Only with the full role (a web node never migrates, see `Platform.Role`) and only where
+  `config :platform, migrate_at_start: true` says so, which is production.
+
+  A migration that fails ends the VM at once with exit status 1 and the error on stderr,
+  as `bin/platform eval` does: nothing has started that could answer, and the container
+  starts again. Ecto locks `schema_migrations`, so of two nodes that start together one
+  waits for the other and then finds nothing left to do.
+  """
+  @spec migrate_at_start(Platform.Role.t(), (-> term()), (1 -> term())) :: term()
+  def migrate_at_start(role, migrate \\ &migrate/0, halt \\ &System.halt/1) do
+    if role == :full and Application.get_env(@app, :migrate_at_start, false), do: migrate.()
+    :ok
+  catch
+    kind, reason ->
+      IO.puts(:stderr, Exception.format(kind, reason, __STACKTRACE__))
+      halt.(1)
   end
 
   @doc """

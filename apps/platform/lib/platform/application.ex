@@ -12,6 +12,10 @@ defmodule Platform.Application do
 
     Platform.Config.validate!()
 
+    # The database first (task 01a2ad41): nothing below may see an old schema, and
+    # nothing may answer on one. A migration that fails ends the VM here.
+    Platform.Release.migrate_at_start(Platform.Role.role())
+
     # The terminal relay's refusal-audit window (task 01a17b17). An ETS table
     # owned by this start process; no DB.
     Platform.Terminal.init_refusals()
@@ -437,8 +441,8 @@ defmodule Platform.Application do
 
   # The web role's boot gate (task 01a155a6 stage 2): directly after
   # Vault.Encryption and Repo, which it reads, and before everything that
-  # serves. Under :full there is no gate; the full role migrates in the
-  # entrypoint and `Platform.Release.migrate/0`.
+  # serves. Under :full there is no gate; the full role migrates at the
+  # beginning of `start/2` (`Platform.Release.migrate_at_start/3`).
   defp maybe_add_web_boot_gate(children, :web) do
     {head, tail} = Enum.split_while(children, &(&1 != Platform.Repo))
     head ++ [hd(tail), Platform.Role.BootGate | tl(tail)]
