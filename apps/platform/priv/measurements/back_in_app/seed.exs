@@ -29,7 +29,11 @@ alias Platform.Accounts
 alias Platform.Chat
 
 {:ok, dev_user} =
-  Accounts.find_or_create_from_oidc(%{sub: "dev-local-user", email: "dev@localhost", name: "Dev User"})
+  Accounts.find_or_create_from_oidc(%{
+    sub: "dev-local-user",
+    email: "dev@localhost",
+    name: "Dev User"
+  })
 
 others =
   for {slug, name} <- [
@@ -40,13 +44,19 @@ others =
         {"perf-eve", "Eve Moreau"}
       ] do
     {:ok, u} =
-      Accounts.find_or_create_from_oidc(%{sub: "dev-#{slug}", email: "#{slug}@localhost", name: name})
+      Accounts.find_or_create_from_oidc(%{
+        sub: "dev-#{slug}",
+        email: "#{slug}@localhost",
+        name: name
+      })
 
     u
   end
 
 people = [dev_user | others]
-root_org = Platform.Tenancy.get_root_org() || raise "no root org in the dev DB; boot the dev server once"
+
+root_org =
+  Platform.Tenancy.get_root_org() || raise "no root org in the dev DB; boot the dev server once"
 
 lines = [
   "Pushed the branch, the rig is green.",

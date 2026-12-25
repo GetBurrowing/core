@@ -23,7 +23,10 @@ defmodule PlatformWeb.MountTimingTest do
 
   defp mount(socket, ms) do
     :telemetry.execute([:phoenix, :live_view, :mount, :start], %{}, %{socket: socket})
-    :telemetry.execute([:phoenix, :live_view, :mount, :stop], %{duration: ms * @ms}, %{socket: socket})
+
+    :telemetry.execute([:phoenix, :live_view, :mount, :stop], %{duration: ms * @ms}, %{
+      socket: socket
+    })
   end
 
   defp query(source, query_ms, queue_ms) do
@@ -38,12 +41,17 @@ defmodule PlatformWeb.MountTimingTest do
     :telemetry.execute(
       [:phoenix, :live_view, :handle_params, :stop],
       %{duration: ms * @ms},
-      %{socket: socket, params: %{"space_slug" => "secret-space"}, uri: "http://x/chat/secret-space"}
+      %{
+        socket: socket,
+        params: %{"space_slug" => "secret-space"},
+        uri: "http://x/chat/secret-space"
+      }
     )
   end
 
   defp render_stop(socket),
-    do: :telemetry.execute([:phoenix, :live_view, :render, :stop], %{duration: 0}, %{socket: socket})
+    do:
+      :telemetry.execute([:phoenix, :live_view, :render, :stop], %{duration: 0}, %{socket: socket})
 
   defp request_stop,
     do: :telemetry.execute([:phoenix, :endpoint, :stop], %{duration: 0}, %{conn: nil})
@@ -124,7 +132,15 @@ defmodule PlatformWeb.MountTimingTest do
   test "line/2 names at most six tables, the slowest first" do
     sources = for i <- 1..8, into: %{}, do: {"t#{i}", {1, i * @ms}}
 
-    acc = %{connected: true, mount: 0, params: 0, db: 36 * @ms, queue: 0, queries: 8, sources: sources}
+    acc = %{
+      connected: true,
+      mount: 0,
+      params: 0,
+      db: 36 * @ms,
+      queue: 0,
+      queries: 8,
+      sources: sources
+    }
 
     assert String.ends_with?(
              MountTiming.line(acc, 50 * @ms),
@@ -133,7 +149,10 @@ defmodule PlatformWeb.MountTimingTest do
   end
 
   test "a malformed event neither raises nor detaches the handler" do
-    :telemetry.execute([:phoenix, :live_view, :mount, :stop], %{}, %{socket: socket(PlatformWeb.ChatLive, true)})
+    :telemetry.execute([:phoenix, :live_view, :mount, :stop], %{}, %{
+      socket: socket(PlatformWeb.ChatLive, true)
+    })
+
     :telemetry.execute([:phoenix, :live_view, :mount, :start], %{}, %{socket: :nonsense})
 
     assert Enum.any?(
