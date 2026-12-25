@@ -1,0 +1,402 @@
+import {describe, it, expect, beforeEach, afterEach, vi} from "vitest"
+
+/**
+ * One wake, one reconnect (task 01a2ab9f stage 2), against the REAL Phoenix
+ * package the app bundles (see reconnect_now_phoenix_contract.test.js for how
+ * it is resolved).
+ *
+ * Phoenix registers its own `visibilitychange` listener on `window` when the
+ * module-level `window` exists, so a small window and document are put in
+ * place BEFORE the package is imported (vi.hoisted runs first). An event
+ * fired on the document reaches the document's listeners and then the
+ * window's, as it does in a browser, and honours stopPropagation.
+ *
+ * A "transport connection started" is one call of Phoenix's
+ * Socket#transportConnect: every connection Phoenix or reconnect_now.js
+ * starts goes through it, on either transport.
+ */
+
+const env = vi.hoisted(() => {
+  function target(parent) {
+    const listeners = {}
+    const t = {
+      addEventListener(type, fn) {
+        ;(listeners[type] ||= []).push(fn)
+      },
+      removeEventListener(type, fn) {
+        listeners[type] = (listeners[type] || []).filter((f) => f !== fn)
+      },
+      deliver(event) {
+        for (const fn of (listeners[event.type] || []).slice()) {
+          if (event.halted) return
+          fn(event)
+        }
+        if (parent && !event.stopped) parent.deliver(event)
+      },
+      fire(type) {
+        const event = {
+          type,
+          stopped: false,
+          halted: false,
+          stopPropagation() {
+            event.stopped = true
+          },
+          stopImmediatePropagation() {
+            event.stopped = true
+            event.halted = true
+          },
+        }
+        t.deliver(event)
+      },
+      reset() {
+        // Keep nothing from the test before. Phoenix adds its listeners per
+        // Socket and never removes them.
+        for (const type of Object.keys(listeners)) delete listeners[type]
+      },
+    }
+    return t
+  }
+  const win = target(null)
+  const doc = target(win)
+  doc.visibilityState = "visible"
+  // The real LongPoll transport polls through XMLHttpRequest. These requests
+  // never answer: a poll that was started stays "connecting".
+  class FakeXHR {
+    open() {}
+    setRequestHeader() {}
+    send() {}
+    abort() {}
+  }
+  win.XMLHttpRequest = FakeXHR
+  globalThis.window = win
+  globalThis.document = doc
+  globalThis.XMLHttpRequest = FakeXHR
+  return {win, doc}
+})
+
+import {Socket, LongPoll} from "../../../deps/phoenix"
+import {installReconnectNow, TEARDOWN_MAX_MS} from "../../js/lib/reconnect_now.js"
+
+const {win, doc} = env
+
+const CONNECTING = 0
+const OPEN = 1
+const CLOSING = 2
+const CLOSED = 3
+
+// A websocket that counts itself. It behaves like a browser's on close():
+// CLOSING at once, CLOSED a moment later, and a socket closed before it ever
+// opened reports an error first (which is what Phoenix reads as "the
+// websocket failed").
+class FakeWebSocket {
+  static made = []
+  constructor(url) {
+    this.url = url
+    this.readyState = CONNECTING
+    this.bufferedAmount = 0
+    FakeWebSocket.made.push(this)
+  }
+  send(data) {
+    const [, ref, topic, event] = JSON.parse(data)
+    if (topic === "phoenix" && event === "heartbeat") {
+      setTimeout(() => {
+        if (this.readyState === OPEN) this.onmessage({data: JSON.stringify([null, ref, "phoenix", "phx_reply", {status: "ok", response: {}}])})
+      }, 1)
+    }
+  }
+  // The server accepted.
+  accept() {
+    this.readyState = OPEN
+    this.onopen()
+  }
+  // The network or the operating system killed it.
+  die() {
+    this.readyState = CLOSED
+    this.onclose({code: 1006})
+  }
+  // It is on its way down and reports closed `ms` from now (never, if null).
+  startClosing(ms) {
+    this.readyState = CLOSING
+    if (ms !== null) setTimeout(() => this.die(), ms)
+  }
+  close() {
+    if (this.readyState >= CLOSING) return
+    const neverOpened = this.readyState === CONNECTING
+    this.readyState = CLOSING
+    setTimeout(() => {
+      this.readyState = CLOSED
+      if (neverOpened) this.onerror({type: "error"})
+      this.onclose({code: neverOpened ? 1006 : 1005})
+    }, 1)
+  }
+}
+
+const ORDERS = [
+  ["visibilitychange", "resume", "online"],
+  ["visibilitychange", "online", "resume"],
+  ["resume", "visibilitychange", "online"],
+  ["resume", "online", "visibilitychange"],
+  ["online", "visibilitychange", "resume"],
+  ["online", "resume", "visibilitychange"],
+]
+
+function fire(type) {
+  if (type === "online") win.fire("online")
+  else doc.fire(type)
+}
+
+describe("one wake, one reconnect, with the real Phoenix Socket", () => {
+  let socket, started, held
+
+  // A page whose websocket worked (health check passed), with reconnect_now
+  // installed the way app.js does it.
+  function page() {
+    const store = {}
+    socket = new Socket("ws://app.test/live", {
+      transport: FakeWebSocket,
+      longPollFallbackMs: 2500,
+      sessionStorage: {getItem: (k) => store[k] || null, setItem: (k, v) => (store[k] = v)},
+    })
+    const original = socket.transportConnect
+    socket.transportConnect = function countedTransportConnect(...args) {
+      started.push(this.transport === LongPoll ? "longpoll" : "ws")
+      return original.apply(this, args)
+    }
+    installReconnectNow({socket: () => socket, win, doc, isHeld: () => held, WebSocketClass: FakeWebSocket})
+    socket.connect()
+    socket.conn.accept()
+    vi.advanceTimersByTime(50)
+    expect(socket.primaryPassedHealthCheck).toBe(true)
+    expect(started).toEqual(["ws"])
+  }
+
+  function hide() {
+    doc.visibilityState = "hidden"
+    doc.fire("visibilitychange")
+  }
+
+  // The phone slept: the page went to the background and the socket died there.
+  function sleepWithDeadSocket() {
+    hide()
+    socket.conn.die()
+    vi.advanceTimersByTime(5000)
+    expect(socket.isConnected()).toBe(false)
+    started.length = 0
+  }
+
+  // Fire the wake. With `hiddenUntilVisible`, `resume` and `online` that come
+  // before `visibilitychange` find the page still hidden, as on a phone.
+  function wake(order, {hiddenUntilVisible = false} = {}) {
+    if (!hiddenUntilVisible) doc.visibilityState = "visible"
+    for (const type of order) {
+      if (type === "visibilitychange") doc.visibilityState = "visible"
+      fire(type)
+    }
+  }
+
+  // Let time pass (past the fallback threshold, the minimum gap and
+  // Phoenix's longest teardown wait). The server accepts a websocket 20 ms
+  // after it was started, unless it was closed before that.
+  function settle() {
+    for (let i = 0; i < 300; i++) {
+      vi.advanceTimersByTime(20)
+      const conn = socket.conn
+      if (conn instanceof FakeWebSocket && conn.readyState === CONNECTING) conn.accept()
+    }
+  }
+
+  function expectOneWebSocketReconnect() {
+    expect(started).toEqual(["ws"])
+    expect(socket.transport).toBe(FakeWebSocket)
+    expect(socket.isConnected()).toBe(true)
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    win.reset()
+    doc.reset()
+    doc.visibilityState = "visible"
+    FakeWebSocket.made = []
+    started = []
+    held = false
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("Phoenix listens for visibilitychange on the window in this setup (the premise of every test here)", () => {
+    page()
+    sleepWithDeadSocket()
+    wake(["visibilitychange"])
+    expect(started).toEqual(["ws"]) // before any timer ran: Phoenix's own handler
+  })
+
+  describe("socket closed at the wake", () => {
+    it.each(ORDERS)("%s, %s, %s with the page visible: one connection, on the websocket", (...order) => {
+      page()
+      sleepWithDeadSocket()
+      wake(order)
+      settle()
+      expectOneWebSocketReconnect()
+    })
+
+    it.each(ORDERS)("%s, %s, %s with the page hidden until visibilitychange: one connection, on the websocket", (...order) => {
+      page()
+      sleepWithDeadSocket()
+      wake(order, {hiddenUntilVisible: true})
+      settle()
+      expectOneWebSocketReconnect()
+    })
+
+    it("`resume` and `online` while hidden start nothing, however long the page stays hidden", () => {
+      page()
+      sleepWithDeadSocket()
+      fire("resume")
+      fire("online")
+      vi.advanceTimersByTime(3000)
+      expect(started).toEqual([])
+    })
+
+    it("`online` with the page visible (the network came back in front) reconnects at once", () => {
+      page()
+      socket.conn.die()
+      vi.advanceTimersByTime(700) // Phoenix's backoff has tried and failed a few times by now
+      for (const ws of FakeWebSocket.made) if (ws.readyState === CONNECTING) ws.die()
+      vi.advanceTimersByTime(1100)
+      for (const ws of FakeWebSocket.made) if (ws.readyState === CONNECTING) ws.die()
+      started.length = 0
+      fire("online")
+      vi.advanceTimersByTime(1)
+      expect(started.length).toBe(1)
+    })
+  })
+
+  describe("socket still CLOSING at the wake (Phoenix's teardown waits for it in steps of 150 ms)", () => {
+    function sleepWithClosingSocket() {
+      hide()
+      const old = socket.conn
+      old.readyState = CLOSING
+      vi.advanceTimersByTime(5000)
+      started.length = 0
+      return old
+    }
+
+    it.each(ORDERS)("%s, %s, %s, closed 400 ms after the wake: one connection, on the websocket", (...order) => {
+      page()
+      const old = sleepWithClosingSocket()
+      old.startClosing(400)
+      wake(order)
+      settle()
+      expectOneWebSocketReconnect()
+    })
+
+    it.each(ORDERS)("%s, %s, %s, never reported closed: one connection, on the websocket", (...order) => {
+      page()
+      const old = sleepWithClosingSocket()
+      old.startClosing(null)
+      wake(order)
+      settle()
+      expectOneWebSocketReconnect()
+    })
+
+    it("the connection is Phoenix's own, started when its teardown ends, and reconnect_now adds none", () => {
+      page()
+      const old = sleepWithClosingSocket()
+      old.startClosing(null)
+      const resets = vi.spyOn(socket.reconnectTimer, "reset")
+      wake(["visibilitychange", "resume", "online"])
+      vi.advanceTimersByTime(1499)
+      expect(started).toEqual([]) // 150 + 300 + 450 + 600 ms of waiting
+      vi.advanceTimersByTime(1)
+      expect(started).toEqual(["ws"])
+      expect(TEARDOWN_MAX_MS).toBeGreaterThan(3000)
+      // reconnect_now's own attempt would have reset the backoff timer first.
+      expect(resets).not.toHaveBeenCalled()
+      settle()
+      expectOneWebSocketReconnect()
+    })
+  })
+
+  describe("page on LongPoll after the websocket had worked", () => {
+    function fallenBackToLongPoll() {
+      page()
+      // What Phoenix's connectWithFallback does after a failed websocket retry.
+      socket.replaceTransport(LongPoll)
+      socket.transportConnect()
+      vi.advanceTimersByTime(5)
+      expect(socket.transport).toBe(LongPoll)
+      expect(socket.isConnected()).toBe(false)
+      hide()
+      vi.advanceTimersByTime(5000)
+      started.length = 0
+    }
+
+    it.each(ORDERS)("%s, %s, %s: the wake brings it back to the websocket", (...order) => {
+      fallenBackToLongPoll()
+      wake(order)
+      settle()
+      expect(socket.transport).toBe(FakeWebSocket)
+      expect(socket.isConnected()).toBe(true)
+      expect(started.filter((t) => t === "ws")).toEqual(["ws"])
+    })
+
+    it("a memorized fallback (the websocket never worked here) stays on LongPoll with one connection", () => {
+      fallenBackToLongPoll()
+      socket.storeSession("phx:fallback:LongPoll", "true")
+      wake(["visibilitychange", "resume", "online"])
+      vi.advanceTimersByTime(50)
+      expect(started).toEqual(["longpoll"])
+      expect(socket.transport).toBe(LongPoll)
+    })
+  })
+
+  it.each(ORDERS)("healthy socket, %s, %s, %s: nothing is started", (...order) => {
+    page()
+    hide()
+    vi.advanceTimersByTime(5000)
+    started.length = 0
+    const conn = socket.conn
+    wake(order)
+    vi.advanceTimersByTime(6000)
+    expect(started).toEqual([])
+    expect(socket.conn).toBe(conn)
+    expect(socket.isConnected()).toBe(true)
+  })
+
+  it("a held reload (busy upload) still skips the attempt", () => {
+    page()
+    socket.conn.die()
+    vi.advanceTimersByTime(700)
+    for (const ws of FakeWebSocket.made) if (ws.readyState === CONNECTING) ws.die()
+    vi.advanceTimersByTime(1100)
+    for (const ws of FakeWebSocket.made) if (ws.readyState === CONNECTING) ws.die()
+    started.length = 0
+    held = true
+    fire("online")
+    vi.advanceTimersByTime(1)
+    expect(started).toEqual([])
+  })
+
+  it("other listeners on the three events still receive them, whether added before or after", () => {
+    const seen = []
+    for (const type of ["visibilitychange", "resume"]) doc.addEventListener(type, () => seen.push(`before:${type}`))
+    win.addEventListener("online", () => seen.push("before:online"))
+    page()
+    for (const type of ["visibilitychange", "resume"]) doc.addEventListener(type, () => seen.push(`after:${type}`))
+    win.addEventListener("online", () => seen.push("after:online"))
+    win.addEventListener("visibilitychange", () => seen.push("window:visibilitychange"))
+    sleepWithDeadSocket()
+    seen.length = 0
+    wake(["visibilitychange", "resume", "online"])
+    expect(seen).toEqual([
+      "before:visibilitychange",
+      "after:visibilitychange",
+      "window:visibilitychange",
+      "before:resume",
+      "after:resume",
+      "before:online",
+      "after:online",
+    ])
+  })
+})

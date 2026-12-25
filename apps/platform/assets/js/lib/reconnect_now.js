@@ -45,9 +45,37 @@
 // The attempt goes through the socket's normal connect, so reconnect_escalation.js
 // sees it and its result through the same onOpen/onClose/page-loading events
 // as any backoff retry.
+//
+// ONE WAKE, ONE RECONNECT (task 01a2ab9f stage 2). Measured: both this module
+// and Phoenix's own `visibilitychange` handler fired on a wake. This module
+// listens on `document`, Phoenix on `window`, so this one ran first and
+// opened a websocket; about 1 ms later Phoenix saw a socket that was not
+// open, tore that half-open websocket down to reconnect itself, read the
+// torn-down attempt as a failed websocket and switched the page to LongPoll
+// for the rest of its life (3 of 3, against 0 of 3 with either handler
+// alone). Now:
+//   * No event acts by itself. Each one asks for a LOOK, which runs in a
+//     timer task right after the event has been delivered to everybody, so
+//     Phoenix's handler has gone first whatever the listener order. A burst
+//     shares one look. The events are not stopped: other listeners get them.
+//   * The look acts only if no new connection has been started since the
+//     wake began (the transportConnect stamp). The one exception is the
+//     return from LongPoll to the websocket above: Phoenix's wake reconnect
+//     stays on LongPoll, so the look drops that poll and connects on the
+//     websocket, as before.
+//   * A teardown Phoenix has under way counts as a connection about to
+//     start. Phoenix closes the old conn and waits in steps of 150 ms (up to
+//     1.5 s) for it to report closed before it connects. The look does
+//     nothing during that wait and looks once more when the teardown is over.
+//   * `resume` and `online` do nothing while the page is hidden; the
+//     `visibilitychange` that follows does the work.
 
 export const MIN_GAP_MS = 1000
 export const FRESH_OPEN_MS = 1000
+// Phoenix's teardown waits at most 1.5 s for the send buffer and 1.5 s for
+// the close (4 steps of 150 ms * tries, each). A teardown older than this was
+// stopped by a frozen page and is no longer waited for.
+export const TEARDOWN_MAX_MS = 4000
 
 export function installReconnectNow({
   socket = () => null,
@@ -57,14 +85,24 @@ export function installReconnectNow({
   isHeld = () => false,
   minGapMs = MIN_GAP_MS,
   freshOpenMs = FRESH_OPEN_MS,
+  teardownMaxMs = TEARDOWN_MAX_MS,
   WebSocketClass = typeof WebSocket === "undefined" ? null : WebSocket,
+  defer = (fn) => setTimeout(fn, 0),
 } = {}) {
   let lastAttempt = -Infinity
   let openStartedAt = -Infinity
   let stamped = null
+  let teardowns = 0
+  let teardownStartedAt = -Infinity
+  // The wake being handled: when its first event came, and why.
+  let wake = null
+  let lookQueued = false
+  let lookOwed = false
 
   // Stamp every transport open Phoenix starts (its own backoff retries
-  // included), so "connecting" can be told apart from a stuck retry loop.
+  // included), so "connecting" can be told apart from a stuck retry loop and
+  // a look can tell that a new connection has been started. Count Phoenix's
+  // teardowns the same way: each one ends by calling its callback.
   function stamp(s) {
     if (!s || stamped === s || typeof s.transportConnect !== "function") return
     stamped = s
@@ -73,7 +111,31 @@ export function installReconnectNow({
       openStartedAt = now()
       return original.apply(this, args)
     }
+    if (typeof s.teardown !== "function") return
+    const originalTeardown = s.teardown
+    s.teardown = function countedTeardown(callback, ...rest) {
+      teardowns += 1
+      teardownStartedAt = now()
+      let done = false
+      const finished = () => {
+        if (done) return
+        done = true
+        teardowns -= 1
+        try {
+          if (callback) callback()
+        } finally {
+          if (teardowns === 0 && lookOwed) {
+            lookOwed = false
+            look()
+          }
+        }
+      }
+      return originalTeardown.call(this, finished, ...rest)
+    }
   }
+
+  const teardownUnderWay = () => teardowns > 0 && now() - teardownStartedAt < teardownMaxMs
+  const hidden = () => doc.visibilityState === "hidden"
 
   const getSocket = () => {
     const s = typeof socket === "function" ? socket() : socket
@@ -103,13 +165,18 @@ export function installReconnectNow({
     s.conn = null
   }
 
-  function attempt(reason) {
+  // `since`: when the wake being looked at began. A connection started at or
+  // after it is Phoenix's own answer to the same wake.
+  function attempt(reason, since = Infinity) {
     const s = getSocket()
     if (!s) return false
     if (typeof s.isConnected === "function" && s.isConnected()) return false
     const longPoll = onLongPoll(s)
+    const backToWebSocket =
+      longPoll && s.primaryPassedHealthCheck && !fallbackMemorized(s) && typeof s.replaceTransport === "function"
     const connecting = typeof s.connectionState === "function" && s.connectionState() === "connecting"
     if (connecting && !longPoll && now() - openStartedAt < freshOpenMs) return false
+    if (openStartedAt >= since && !backToWebSocket) return false
     if (s.closeWasClean) return false
     if (isHeld()) return false
     const t = now()
@@ -117,21 +184,44 @@ export function installReconnectNow({
     lastAttempt = t
     if (s.reconnectTimer && typeof s.reconnectTimer.reset === "function") s.reconnectTimer.reset()
     abandon(s)
-    if (longPoll && s.primaryPassedHealthCheck && !fallbackMemorized(s) && typeof s.replaceTransport === "function") {
-      s.replaceTransport(WebSocketClass)
-    }
+    if (backToWebSocket) s.replaceTransport(WebSocketClass)
     s.connect()
     return reason || true
   }
 
-  const onOnline = () => attempt("online")
-  const onResume = () => attempt("resume")
+  // The look after a wake: Phoenix's own handler has run by now.
+  function look() {
+    lookQueued = false
+    if (!wake) return false
+    if (hidden()) {
+      wake = null
+      return false
+    }
+    getSocket()
+    if (teardownUnderWay()) {
+      lookOwed = true
+      return false
+    }
+    const {reason, at} = wake
+    wake = null
+    return attempt(reason, at)
+  }
+
+  function woke(reason) {
+    if (hidden()) return
+    getSocket() // a socket made since install is stamped before Phoenix connects it
+    if (!wake) wake = {reason, at: now()}
+    if (lookQueued) return
+    lookQueued = true
+    defer(look)
+  }
+
+  const onOnline = () => woke("online")
+  const onResume = () => woke("resume")
   // No `pageshow` listener: on a bfcache restore (a persisted pageshow)
   // LiveView 1.1 reloads the page itself (live_socket.js bindTopLevelEvents)
   // before this code could do anything useful.
-  const onVisibility = () => {
-    if (doc.visibilityState === "visible") attempt("visible")
-  }
+  const onVisibility = () => woke("visible")
 
   getSocket() // stamp Phoenix's own opens from the start
   win.addEventListener("online", onOnline)

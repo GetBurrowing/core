@@ -1,12 +1,19 @@
 import {describe, it, expect, beforeEach} from "vitest"
-import {installReconnectNow, MIN_GAP_MS, FRESH_OPEN_MS} from "../../js/lib/reconnect_now.js"
+import {installReconnectNow, MIN_GAP_MS, FRESH_OPEN_MS, TEARDOWN_MAX_MS} from "../../js/lib/reconnect_now.js"
 
 /**
  * Reconnect at once on foreground and network return (task 01a296f2 stage 2,
  * fixed after review). The fake socket mirrors the Phoenix Socket parts the
  * module touches: conn + connectionState/isConnected, closeWasClean,
  * reconnectTimer.reset, transport / replaceTransport / primaryPassedHealthCheck
- * / getSession (the LongPoll fallback), and connect() -> transportConnect().
+ * / getSession (the LongPoll fallback), connect() -> transportConnect(), and
+ * teardown(callback).
+ *
+ * Since task 01a2ab9f stage 2 an event only asks for a look, which runs in a
+ * timer task after the event (so Phoenix's own handler has gone first). The
+ * tests pass their own `defer` and run the queued looks with `look()`. The
+ * same rules against the real Phoenix package, in every order of the three
+ * events, are in reconnect_now_phoenix_wake.test.js.
  */
 
 class FakeWebSocket {}
@@ -67,6 +74,17 @@ function fakeSocket(clock) {
       s.connects += 1
       s.transportConnect()
     },
+    // Phoenix's teardown: the callback comes when the old conn has closed.
+    // Here the test decides when, with finishTeardown().
+    teardowns: [],
+    teardown(callback) {
+      s.teardowns.push(callback)
+    },
+    finishTeardown() {
+      const callback = s.teardowns.shift()
+      s.conn = null
+      if (callback) callback()
+    },
   }
   s.conn.onclose = (e) => s.socketCloses.push(e.code)
   return s
@@ -80,13 +98,19 @@ function fakeTarget() {
     removeEventListener: (t, fn) => {
       listeners[t] = (listeners[t] || []).filter((f) => f !== fn)
     },
-    fire: (t, e = {}) => (listeners[t] || []).forEach((fn) => fn(e)),
+    fire: (t, e = {}) => (listeners[t] || []).slice().forEach((fn) => fn(e)),
   }
 }
 
 describe("reconnect_now", () => {
-  let socket, win, doc, clock, held, api
+  let socket, win, doc, clock, held, api, queued, deferred
+  // Run the looks the events asked for.
+  const look = () => {
+    while (queued.length) queued.shift()()
+  }
   beforeEach(() => {
+    queued = []
+    deferred = 0
     clock = {t: 10_000}
     socket = fakeSocket(clock)
     win = fakeTarget()
@@ -99,7 +123,20 @@ describe("reconnect_now", () => {
       now: () => clock.t,
       isHeld: () => held,
       WebSocketClass: FakeWebSocket,
+      defer: (fn) => {
+        deferred += 1
+        queued.push(fn)
+      },
     })
+    // Every event is followed by its look, as the timer task would do it.
+    for (const target of [win, doc]) {
+      const fire = target.fire
+      target.fireOnly = fire
+      target.fire = (...args) => {
+        fire(...args)
+        look()
+      }
+    }
   })
 
   it("`online` while disconnected makes exactly one connect, with the backoff reset", () => {
@@ -236,5 +273,124 @@ describe("reconnect_now", () => {
     api.dispose()
     win.fire("online")
     expect(socket.connects).toBe(0)
+  })
+
+  describe("one wake, one reconnect (task 01a2ab9f stage 2)", () => {
+    it("an event does not act by itself: the connect comes with the look after it", () => {
+      win.fireOnly("online")
+      expect(socket.connects).toBe(0)
+      look()
+      expect(socket.connects).toBe(1)
+    })
+
+    it("a burst of the three events shares one look and makes one connect", () => {
+      win.fireOnly("online")
+      doc.fireOnly("visibilitychange")
+      doc.fireOnly("resume")
+      expect(deferred).toBe(1)
+      look()
+      expect(socket.connects).toBe(1)
+    })
+
+    it("does nothing when Phoenix started a connection between the event and the look", () => {
+      doc.fireOnly("visibilitychange")
+      // Phoenix's own visibilitychange handler: teardown, then connect.
+      socket.conn = null
+      socket.connect()
+      look()
+      expect(socket.connects).toBe(1) // Phoenix's, not a second one
+      expect(socket.resets).toBe(0)
+    })
+
+    it("a connection Phoenix started for the wake is left alone on a memorized LongPoll fallback too", () => {
+      socket.transport = FakeLongPoll
+      socket.session["phx:fallback:LongPoll"] = "true"
+      doc.fireOnly("visibilitychange")
+      socket.conn = null
+      socket.connect() // Phoenix reconnects, on LongPoll: "connecting" again
+      look()
+      expect(socket.connects).toBe(1)
+      expect(socket.opens.length).toBe(1)
+    })
+
+    it("the return from LongPoll to the websocket still happens after Phoenix reconnected on LongPoll", () => {
+      socket.transport = FakeLongPoll
+      doc.fireOnly("visibilitychange")
+      socket.conn = null
+      socket.connect() // Phoenix, still on LongPoll
+      look()
+      expect(socket.opens.map((o) => o.transport)).toEqual([FakeLongPoll, FakeWebSocket])
+      expect(socket.socketCloses).toEqual([]) // the dropped poll's close did not reach the socket
+    })
+
+    it("`resume` and `online` while the page is hidden do nothing, and ask for no look", () => {
+      doc.visibilityState = "hidden"
+      doc.fireOnly("resume")
+      win.fireOnly("online")
+      expect(deferred).toBe(0)
+      look()
+      expect(socket.connects).toBe(0)
+
+      doc.visibilityState = "visible"
+      doc.fire("visibilitychange")
+      expect(socket.connects).toBe(1)
+    })
+
+    it("a look that finds the page hidden again does nothing", () => {
+      win.fireOnly("online")
+      doc.visibilityState = "hidden"
+      look()
+      expect(socket.connects).toBe(0)
+    })
+
+    it("while Phoenix's teardown is under way the look waits, and looks again when it is over", () => {
+      socket.conn.readyState = "closing"
+      doc.fireOnly("visibilitychange")
+      socket.teardown(() => socket.connect()) // Phoenix: teardown(() => this.connect())
+      look()
+      expect(socket.connects).toBe(0)
+
+      clock.t += 450
+      socket.finishTeardown() // the old conn closed; Phoenix connects
+      expect(socket.connects).toBe(1)
+      expect(socket.resets).toBe(0) // and this module added nothing
+    })
+
+    it("a teardown that ends without a connection is followed by this module's own", () => {
+      socket.conn.readyState = "closing"
+      win.fireOnly("online")
+      socket.teardown(() => {}) // e.g. Phoenix's heartbeat timeout: it only schedules a backoff retry
+      look()
+      expect(socket.connects).toBe(0)
+      clock.t += 150
+      socket.finishTeardown()
+      expect(socket.connects).toBe(1)
+      expect(socket.resets).toBe(1)
+    })
+
+    it("a teardown older than TEARDOWN_MAX_MS (stopped by a frozen page) is not waited for", () => {
+      socket.conn.readyState = "closing"
+      socket.teardown(() => socket.connect())
+      clock.t += TEARDOWN_MAX_MS
+      win.fire("online")
+      expect(socket.connects).toBe(1)
+    })
+
+    it("leaves the events alone for other listeners", () => {
+      const seen = []
+      const event = (type) => ({
+        type,
+        stopPropagation: () => seen.push("stopped"),
+        stopImmediatePropagation: () => seen.push("stopped"),
+        preventDefault: () => seen.push("prevented"),
+      })
+      win.addEventListener("online", (e) => seen.push(e.type))
+      doc.addEventListener("resume", (e) => seen.push(e.type))
+      doc.addEventListener("visibilitychange", (e) => seen.push(e.type))
+      win.fire("online", event("online"))
+      doc.fire("resume", event("resume"))
+      doc.fire("visibilitychange", event("visibilitychange"))
+      expect(seen).toEqual(["online", "resume", "visibilitychange"])
+    })
   })
 })
