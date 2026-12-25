@@ -24,10 +24,10 @@ on a vendor host. Each run:
      soak-fail either, so a passing fault costs that hour and not the commit.
      "unavailable", or anything that isn't a number, counts like a number above
      0. A /health without the field is an older core: the run goes on.
-     force doesn't skip this. A worker needs a moment to fail, so 0 is believed only from a second
-     reading, two minutes after the first, of the same commit.
-     The number is the answering node's own. A web node runs no background
-     workers and always says 0: both URLs must reach the install's FULL node.
+     force doesn't skip this. A worker needs a moment to fail, so 0 is believed
+     only from a second reading, two minutes after the first, of the same commit.
+     The number is the answering node's own. A web node runs only a few of
+     the workers: both URLs must reach the install's FULL node.
   4. Prunes soak and soak-fail refs older than 14 days.
   5. Promotes S iff ALL of:
        * count(refs/soak/<S>/*) >= STABLE_SOAK_HOURS (default 24): real
