@@ -133,6 +133,7 @@ defmodule Platform.BackgroundWorkers do
     Platform.Plugins.Supervisor => @parent,
     Platform.Plugins.Loader => "loads the plugins at the start, and then only when it is asked",
     Platform.Agents.ContextBroker => "works only when it is asked",
+    Platform.DatabaseAway.Check => "works only when it is asked",
     Platform.CodeMode.Slots => "works only when it is asked",
     Platform.CodeMode.Permits => "works only when it is asked",
     Platform.Canvas.ScriptEngine.Slots => "works only when it is asked",
