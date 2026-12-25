@@ -231,7 +231,9 @@ defmodule Platform.Plugins.KitCanvasLimitTest do
       |> LazyHTML.query(".pk-canvas")
       |> LazyHTML.to_html()
 
-    assert unavailable =~ "This canvas isn't available."
+    assert unavailable =~ "pk-canvas-empty"
+    assert unavailable =~ "available."
+    refute unavailable =~ "pk-canvas-ready"
 
     last_section =
       page
