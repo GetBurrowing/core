@@ -16,6 +16,7 @@ defmodule PlatformWeb.ChatLive.MeetingRefusalStrapTest do
   use PlatformWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
+  import Platform.AgentUsageFixtures, only: [link!: 1]
 
   alias Platform.Accounts.User
   alias Platform.Chat
@@ -179,6 +180,12 @@ defmodule PlatformWeb.ChatLive.MeetingRefusalStrapTest do
     assert strap(phone).text == strap(view).text
     assert strap(phone).action == ""
     assert strap(phone).href == nil
+
+    # Nor while a payment is under way.
+    link!(%{credit_purchase: %{id: "p1", state: :confirming, since: DateTime.utc_now()}})
+    paying = conn |> admin_conn() |> put_connect_params(%{"store_app" => false}) |> join!(path)
+    assert strap(paying).text == strap(view).text
+    assert {strap(paying).action, strap(paying).href} == {"", nil}
 
     :ok = ServiceState.stt_recovered()
     refute strap(view).text =~ "Transcription stopped"

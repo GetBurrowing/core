@@ -17,7 +17,7 @@ defmodule PlatformWeb.ControlCenter.ModelListLiveTest do
   use PlatformWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
-  import Platform.AgentUsageFixtures, only: [link!: 0]
+  import Platform.AgentUsageFixtures, only: [link!: 0, link!: 1]
 
   alias Platform.AgentHost.Reconciler
   alias Platform.Agents.Character
@@ -79,8 +79,8 @@ defmodule PlatformWeb.ControlCenter.ModelListLiveTest do
     Enum.reverse(claudes ++ gpts)
   end
 
-  defp offer!(models, credits_left \\ 18_200) do
-    link!()
+  defp offer!(models, credits_left \\ 18_200, link? \\ true) do
+    if link?, do: link!()
 
     Req.Test.stub(AgentUsage, fn conn ->
       case conn.request_path do
@@ -216,6 +216,17 @@ defmodule PlatformWeb.ControlCenter.ModelListLiveTest do
       assert link =~ ~s(href="/admin#agent-usage")
 
       {view, form, _list} = open(surface, admin, true)
+      html = view |> element(form) |> render()
+      assert html =~ "Out of Burrow credits.", inspect(surface)
+      refute html =~ "Add credits", inspect(surface)
+    end
+
+    # A payment is under way: not again.
+    link!(%{credit_purchase: %{id: "p1", state: :confirming, since: DateTime.utc_now()}})
+    offer!(eight("claude-a"), 0, false)
+
+    for surface <- @surfaces do
+      {view, form, _list} = open(surface, admin, false)
       html = view |> element(form) |> render()
       assert html =~ "Out of Burrow credits.", inspect(surface)
       refute html =~ "Add credits", inspect(surface)

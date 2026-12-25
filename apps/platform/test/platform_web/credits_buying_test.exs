@@ -462,6 +462,8 @@ defmodule PlatformWeb.CreditsBuyingTest do
         refute refused_row(admin, false) =~ "Add credits"
         refute Platform.Hosting.CreditPurchases.offer_buy?(admin, false)
         refute Platform.Hosting.CreditPurchases.offer_buy?(admin.id, false)
+        # What the credits card asks.
+        refute Platform.Hosting.CreditPurchases.offer_unless_refused?(admin, false)
       end
 
       for state <- [:open, :credited, :failed, :closed] do
