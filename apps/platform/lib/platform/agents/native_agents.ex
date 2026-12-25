@@ -50,7 +50,7 @@ defmodule Platform.Agents.NativeAgents do
 
   require Logger
 
-  alias Platform.Agents.{Agent, AgentRuntime, Manners, MemoryContext, WorkspaceFile}
+  alias Platform.Agents.{Agent, AgentRuntime, CreditsWeb, Manners, MemoryContext, WorkspaceFile}
   alias Platform.Federation
   alias Platform.Repo
   alias Platform.Tenancy
@@ -982,7 +982,9 @@ defmodule Platform.Agents.NativeAgents do
   `%{"key", "content", "version"}`. Every agent's instructions file carries
   the handoff rule (`Platform.Agents.Manners.ensure/1`, added only if
   absent). For the Burrow agent (`Platform.Agents.Burrow`) it also carries a
-  generated owner / admins section, read from the database on every call.
+  generated owner / admins section, read from the database on every call. An
+  agent on Burrow credits is told that it can't search the web, and Claude
+  Code's search is denied (`Platform.Agents.CreditsWeb`).
   """
   @spec start_files(Agent.t()) :: [map()]
   def start_files(%Agent{} = agent) do
@@ -1004,9 +1006,9 @@ defmodule Platform.Agents.NativeAgents do
       # (task 01a1b733). Not stored: versions and drift are unaffected.
       content =
         cond do
-          f.file_key != key -> f.content
-          burrow? -> Manners.ensure(f.content) <> section
-          true -> Manners.ensure(f.content)
+          f.file_key != key -> CreditsWeb.for_start(f.content, agent, f.file_key, key)
+          burrow? -> CreditsWeb.for_start(Manners.ensure(f.content), agent, key, key) <> section
+          true -> CreditsWeb.for_start(Manners.ensure(f.content), agent, key, key)
         end
 
       %{"key" => f.file_key, "content" => content, "version" => f.version}

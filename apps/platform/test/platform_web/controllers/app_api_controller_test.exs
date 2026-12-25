@@ -232,6 +232,42 @@ defmodule PlatformWeb.AppApiControllerTest do
     end
   end
 
+  # The apps sign a person out on a 401 and on nothing else, so a database that
+  # is away must never look like a bearer that is not valid (task 01a2acb1).
+  describe "while the database is away" do
+    setup do
+      # A repo of its own that finds nothing listening.
+      name = :app_api_database_away
+
+      start_supervised!(
+        {Repo,
+         name: name,
+         hostname: "127.0.0.1",
+         port: 1,
+         pool: DBConnection.ConnectionPool,
+         pool_size: 1,
+         queue_target: 20,
+         queue_interval: 20,
+         log: false}
+      )
+
+      %{previous: Repo.put_dynamic_repo(name)}
+    end
+
+    @tag :capture_log
+    test "a good bearer gets a server error, never a 401, and is good again after", %{
+      conn: conn,
+      token: token,
+      previous: previous
+    } do
+      assert_error_sent(500, fn -> conn |> bearer(token) |> post("/api/app/handoff") end)
+
+      Repo.put_dynamic_repo(previous)
+      conn = conn |> bearer(token) |> post("/api/app/handoff")
+      assert %{"handoff_url" => _} = json_response(conn, 200)
+    end
+  end
+
   describe "POST /api/app/handoff" do
     defp handoff_path(handoff_url) do
       %URI{path: path, query: query} = URI.parse(handoff_url)
@@ -901,6 +937,20 @@ defmodule PlatformWeb.AppApiControllerTest do
 
       assert %{"message" => %{"id" => _}} = json_response(sent, 201)
       assert count_in(space.id) == 1
+    end
+
+    test "Siri's send with only the old consent is refused and posts nothing",
+         %{conn: conn, space: space} do
+      user = old_consent_user!()
+      add_user!(space.id, user.id)
+      add_agent!(space.id, agent!("Asked again").id)
+      %{token: token} = app_session!(user)
+
+      refused =
+        conn |> bearer(token) |> post("/api/app/spaces/#{space.id}/messages", %{"text" => "hi"})
+
+      assert json_response(refused, 403) == %{"error" => "ai_disclosure_required"}
+      assert count_in(space.id) == 0
     end
 
     test "an agent_id mention into a people-only space is gated too",

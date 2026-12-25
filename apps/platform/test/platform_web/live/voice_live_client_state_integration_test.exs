@@ -29,7 +29,7 @@ defmodule PlatformWeb.VoiceLiveClientStateIntegrationTest do
         name: "Voice viewer",
         email: "client_state_#{n}@example.com",
         oidc_sub: "client-state-#{n}",
-        preferences: %{"ai_disclosure_acknowledged_at" => "2026-01-01T00:00:00Z"}
+        preferences: %{Platform.Chat.AiDisclosure.preference_key() => "2026-01-01T00:00:00Z"}
       })
 
     from(a in Agent, where: a.slug == "meeting-assistant")

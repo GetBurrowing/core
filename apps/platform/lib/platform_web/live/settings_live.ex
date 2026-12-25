@@ -23,7 +23,7 @@ defmodule PlatformWeb.SettingsLive do
       also opened by `?sheet=learned_defaults`, where every ✦ "Why this?"
       line links), Usage, Admin.
     * Help: Send feedback (task 01a1a6a5 stage 5), only while feedback is
-      enabled (see Gating). Then Sign out, last.
+      enabled (see Gating). Then Privacy policy, always there, and Sign out.
 
   ## Send feedback
 
@@ -135,6 +135,7 @@ defmodule PlatformWeb.SettingsLive do
   alias PlatformWeb.Components.NotificationState
   alias PlatformWeb.MeetingLive.CalendarWindow
   alias PlatformWeb.ModuleGate
+  alias PlatformWeb.SettingsLive.FeedbackSend
   alias PlatformWeb.SettingsLive.MeetingRing
   alias PlatformWeb.SettingsLive.Support
 
@@ -868,6 +869,17 @@ defmodule PlatformWeb.SettingsLive do
           <span class="hero-chevron-right size-4 shrink-0 text-subtle" aria-hidden="true"></span>
         </button>
 
+        <a
+          href={Platform.PrivacyPolicy.url()}
+          target="_blank"
+          rel="noopener"
+          data-role="settings-privacy-policy"
+          class={["mt-4", row_class()]}
+        >
+          <span class="shrink-0">Privacy policy</span>
+          <.icon name="hero-arrow-top-right-on-square" class="size-4 shrink-0 text-subtle" />
+        </a>
+
         <button
           type="button"
           phx-click="open_sign_out_sheet"
@@ -1102,25 +1114,10 @@ defmodule PlatformWeb.SettingsLive do
             </select>
           </div>
 
-          <p
-            :if={@feedback_error}
-            data-role="feedback-error"
-            role="alert"
-            class="flex items-start gap-2 text-[13px] text-base-content"
-          >
-            <span class="hero-exclamation-circle size-4 mt-0.5 shrink-0" aria-hidden="true"></span>
-            <span>{@feedback_error}</span>
-          </p>
-
-          <button
-            type="submit"
-            data-role="feedback-submit"
+          <FeedbackSend.footer
+            error={@feedback_error}
             disabled={blank?(@feedback_form[:text].value)}
-            phx-disable-with="Sending…"
-            class="btn btn-primary min-h-11 w-full rounded-[var(--radius-field)] focus-visible-ring"
-          >
-            Send
-          </button>
+          />
         </.form>
       </.sheet>
 

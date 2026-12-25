@@ -28,6 +28,13 @@ Claude Code (agent, ANTHROPIC_BASE_URL=<core>/api/agents/llm, brk_ key)
   each of `OPUS`, `SONNET`, `HAIKU` and `FABLE`, and nothing else.
 * The relay rewrites the request's `model` to the agent's chosen model, so
   cost is pinned to what the picker showed.
+* A metered agent can't search the web: the providers' search is billed per
+  search, which credits do not cover. Its instructions file and the connection to
+  Burrow's tools tell it so, and Claude Code's WebSearch is denied
+  (`Platform.Agents.CreditsWeb`). None of this is stored, so it is gone at the
+  next start after the agent leaves credits. Opening a page by its address works:
+  the agent's own machine fetches it (WebFetch, or `curl`), and WebFetch's summary
+  is an ordinary model call through the relay.
 
 ## Token rule
 

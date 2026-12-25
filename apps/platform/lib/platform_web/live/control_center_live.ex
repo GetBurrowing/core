@@ -445,6 +445,8 @@ defmodule PlatformWeb.ControlCenterLive do
       harness: entry.harness,
       host: AgentHost.host(),
       observed_at: entry.observed && entry.observed.observed_at,
+      # Why it needs a login, when the host said (task: show the login step).
+      login_reason: NativeStatus.login_reason(entry.observed),
       # An openai_compatible agent's sandbox / endpoint condition (task 01a2337d).
       condition: Platform.AgentHost.Condition.of(entry.observed),
       restarting?: restarting?,
