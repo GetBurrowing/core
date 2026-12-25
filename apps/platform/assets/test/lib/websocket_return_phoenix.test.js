@@ -998,8 +998,13 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
       // the websocket), and its fallback starts the count again once.
       const steps = [10, 50, 100, 150, 200, 250, 500, 1000, 2000, 5000]
       expect(ws[0]).toBe(10)
-      expect(gaps.slice(0, 10)).toEqual(steps.map((ms) => ms + 5))
-      expect(gaps.slice(10).every((ms) => ms === 5005)).toBe(true)
+      // What one failed retry takes on top of its step: 5 ms with the 1.8.5
+      // client, 7 with 1.8.19 (the next retry is scheduled by the poll's
+      // close there, not by the websocket's).
+      const extra = gaps[0] - steps[0]
+      expect([5, 7]).toContain(extra)
+      expect(gaps.slice(0, 10)).toEqual(steps.map((ms) => ms + extra))
+      expect(gaps.slice(10).every((ms) => ms === 5000 + extra)).toBe(true)
       expect(ws.length).toBeLessThanOrEqual(16)
     })
 
@@ -1045,7 +1050,8 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
       // (reload_guard's nudge does it this way): it stays on LongPoll.
       server.breakPoll()
       run(100)
-      socket.reconnectTimer.scheduleTimeout()
+      // The 1.8.19 client retries a broken poll by itself; 1.8.5 does not.
+      if (!socket.isConnected()) socket.reconnectTimer.scheduleTimeout()
       run(10_000)
       expect(started).toEqual(["ws", "longpoll", "longpoll"])
       expect(onLongPoll()).toBe(true)

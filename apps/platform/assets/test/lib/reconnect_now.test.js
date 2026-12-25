@@ -92,7 +92,7 @@ function fakeSocket(clock) {
     },
     finishTeardown(old) {
       const callback = s.teardowns.shift()
-      if (s.conn === old) s.conn = null
+      if (s.conn === old) setConn(s, null)
       if (callback) callback()
     },
   }
@@ -305,24 +305,24 @@ describe("reconnect_now", () => {
       expect(socket.connects).toBe(1)
     })
 
-    it("starts nothing when Phoenix started a connection between the event and the look, and cancels the retry left from the old close", () => {
+    it("does nothing when Phoenix started a connection between the event and the look", () => {
       doc.fireOnly("visibilitychange")
       // Phoenix's own visibilitychange handler: teardown, then connect.
-      socket.conn = null
+      setConn(socket, null)
       socket.connect()
       look()
       expect(socket.connects).toBe(1) // Phoenix's, not a second one
-      // The retry timer of the old close would tear Phoenix's new websocket
-      // down (extension of stage 2; the real package shows it in
-      // reconnect_now_phoenix_wake.test.js).
-      expect(socket.resets).toBe(1)
+      // The retry left from the old close is Phoenix's to cancel since
+      // 1.8.19 (its visibility handler resets the timer, and every
+      // transportConnect clears it; pinned in the contract test).
+      expect(socket.resets).toBe(0)
     })
 
     it("a connection Phoenix started for the wake is left alone on a memorized LongPoll fallback too", () => {
       socket.transport = FakeLongPoll
       socket.session["phx:fallback:LongPoll"] = "true"
       doc.fireOnly("visibilitychange")
-      socket.conn = null
+      setConn(socket, null)
       socket.connect() // Phoenix reconnects, on LongPoll: "connecting" again
       look()
       expect(socket.connects).toBe(1)
@@ -332,7 +332,7 @@ describe("reconnect_now", () => {
     it("the return from LongPoll to the websocket still happens after Phoenix reconnected on LongPoll", () => {
       socket.transport = FakeLongPoll
       doc.fireOnly("visibilitychange")
-      socket.conn = null
+      setConn(socket, null)
       socket.connect() // Phoenix, still on LongPoll
       look()
       expect(socket.opens.map((o) => o.transport)).toEqual([FakeLongPoll, FakeWebSocket])
@@ -384,7 +384,7 @@ describe("reconnect_now", () => {
         socket.teardown(() => {})
         const open = socket.conn
         open.readyState = "open"
-        socket.conn = fakeConn("connecting")
+        setConn(socket, fakeConn("connecting"))
         socket.finishTeardown(open)
         expect(socket.resets).toBe(3)
       })
@@ -403,9 +403,9 @@ describe("reconnect_now", () => {
         expect(socket.resets).toBe(0)
 
         socket.transport = FakeLongPoll
-        socket.conn = old
+        setConn(socket, old)
         socket.teardown(() => {})
-        socket.conn = fakeConn("connecting") // a LongPoll retry loop reads "connecting" too
+        setConn(socket, fakeConn("connecting")) // a LongPoll retry loop reads "connecting" too
         socket.finishTeardown(old)
         expect(socket.resets).toBe(0)
       })

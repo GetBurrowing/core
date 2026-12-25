@@ -101,9 +101,54 @@ describe("the Phoenix internals reconnect_now.js relies on", () => {
     expect(String(Socket.prototype.teardown)).toContain("waitForSocketClosed")
   })
 
-  it("the heartbeat timeout's teardown ends by scheduling a backoff retry, and the retry tears down and connects (why reconnect_now cancels it)", () => {
-    expect(String(Socket.prototype.heartbeatTimeout)).toMatch(/teardown\(\(\) => this\.reconnectTimer\.scheduleTimeout\(\)/)
-    expect(String(socket().reconnectTimer.callback)).toMatch(/teardown\(\(\) => this\.connect\(\)\)/)
+  it("the heartbeat timeout's teardown ends by scheduling a backoff retry and the retry tears down and connects, both only if no connect happened meanwhile (teardownAndReconnect)", () => {
+    expect(String(Socket.prototype.heartbeatTimeout)).toMatch(/teardownAndReconnect\(\(\) => this\.reconnectTimer\.scheduleTimeout\(\)/)
+    expect(String(socket().reconnectTimer.callback)).toMatch(/teardownAndReconnect\(\(\) => this\.connect\(\)\)/)
+    const src = String(Socket.prototype.teardownAndReconnect)
+    expect(src).toContain("connectClock !== this.connectClock")
+    expect(src).toContain("connection.ended")
+  })
+
+  it("the client cancels a retry left from an old close by itself: its visibility handler resets the retry timer and every transportConnect clears it (why reconnect_now no longer does)", () => {
+    expect(String(Socket.prototype.handleVisibilityChange)).toMatch(/this\.reconnectTimer\.reset\(\);\s*this\.teardownAndReconnect\(/)
+    expect(String(Socket.prototype.transportConnect)).toContain("clearTimeout(this.reconnectTimer.timer)")
+    vi.useFakeTimers()
+    try {
+      const built = []
+      class FakeTransport {
+        constructor() {
+          this.readyState = 0
+          built.push(this)
+        }
+        close() {
+          this.readyState = 3
+        }
+      }
+      const s = new Socket("ws://app.test/live", {transport: FakeTransport})
+      s.connect()
+      // An unclean close: the client schedules its retry, 10 ms away.
+      built[0].readyState = 3
+      built[0].onclose({code: 1006})
+      expect(s.reconnectTimer.timer).not.toBe(null)
+      let fired = 0
+      const callback = s.reconnectTimer.callback
+      s.reconnectTimer.callback = () => {
+        fired += 1
+        callback()
+      }
+      // Something connects inside those 10 ms, as the client's own wake handler does.
+      s.connection = null
+      s.transportConnect()
+      expect(built).toHaveLength(2)
+      vi.advanceTimersByTime(1000)
+      // The leftover retry never ran, so the new transport was not torn down.
+      expect(fired).toBe(0)
+      expect(s.conn).toBe(built[1])
+      expect(built).toHaveLength(2)
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
   })
 
   it("`conn` is read-only and returns the transport of `connection`, which starts not `ended`", () => {
@@ -187,7 +232,7 @@ describe("the Phoenix internals reconnect_now.js relies on", () => {
     }
   })
   describe("what dropDead leans on (task 01a2ab9f stage 4)", () => {
-    it("`conn` can be assigned null, reads back null, and connect() then starts a new transport (abandon() does this)", () => {
+    it("`connection` can be assigned null, `conn` then reads null, and connect() starts a new transport (abandon() does this)", () => {
       const s = socket()
       let made = 0
       s.transport = class {
@@ -199,7 +244,7 @@ describe("the Phoenix internals reconnect_now.js relies on", () => {
       s.connect()
       clearTimeout(s.fallbackTimer)
       expect(s.isConnected()).toBe(true)
-      s.conn = null
+      s.connection = null
       expect(s.conn).toBe(null)
       expect(s.isConnected()).toBe(false)
       s.connect()
@@ -217,27 +262,39 @@ describe("the Phoenix internals reconnect_now.js relies on", () => {
       expect(Object.prototype.hasOwnProperty.call(s, "heartbeatTimeoutTimer")).toBe(true)
     })
 
-    it("the heartbeat timeout acts only while pendingHeartbeatRef is set, and tears down whatever conn the socket has THEN (why both are cleared before a new connection opens)", () => {
-      const s = socket()
-      const closed = []
-      const conn = {readyState: 0, bufferedAmount: 0, close: (code) => closed.push(code)}
-      s.conn = conn
-      s.pendingHeartbeatRef = null
-      s.heartbeatTimeout()
-      expect(closed).toEqual([])
-      s.pendingHeartbeatRef = "7"
-      s.heartbeatTimeout()
-      expect(closed).toEqual([1000])
-      expect(s.pendingHeartbeatRef).toBe(null)
-      conn.readyState = 3
-      s.reconnectTimer.reset()
+    it("the heartbeat timeout acts only while pendingHeartbeatRef is set, and closes whatever connection the socket has THEN (why the heartbeats are cleared before a new connection opens)", () => {
+      vi.useFakeTimers()
+      try {
+        const closed = []
+        const s = socket()
+        s.transport = class {
+          constructor() {
+            this.readyState = 0
+            this.bufferedAmount = 0
+          }
+          close(code) {
+            closed.push(code)
+            this.readyState = 3
+          }
+        }
+        s.transportConnect()
+        s.pendingHeartbeatRef = null
+        s.heartbeatTimeout()
+        expect(closed).toEqual([])
+        s.pendingHeartbeatRef = "7"
+        s.heartbeatTimeout()
+        expect(closed).toEqual([1000])
+        expect(s.pendingHeartbeatRef).toBe(null)
+      } finally {
+        vi.clearAllTimers()
+        vi.useRealTimers()
+      }
     })
 
-    it("an open resets the heartbeat by itself (so the old timers matter only while the new connection is opening)", () => {
+    it("an open resets the heartbeat by itself, and clearHeartbeats now forgets the pending heartbeat too (dropDead's own `pendingHeartbeatRef = null` is a second belt)", () => {
       expect(String(Socket.prototype.onConnOpen)).toContain("this.resetHeartbeat()")
-      const src = String(Socket.prototype.resetHeartbeat)
-      expect(src).toContain("this.pendingHeartbeatRef = null")
-      expect(src).toContain("this.clearHeartbeats()")
+      expect(String(Socket.prototype.resetHeartbeat)).toContain("this.clearHeartbeats()")
+      expect(String(Socket.prototype.clearHeartbeats)).toContain("this.pendingHeartbeatRef = null")
     })
 
     it("triggerChanError errors a joined channel, and an errored channel rejoins when the socket opens", () => {
@@ -267,34 +324,49 @@ describe("the Phoenix internals reconnect_now.js relies on", () => {
   })
 
   describe("what wake_probe.js uses", () => {
-    it("push of a heartbeat frame reaches the conn when connected, with the ref from makeRef", () => {
+    // A socket whose transport is open and records what is sent.
+    function openSocketRecording() {
       const s = socket()
       const sent = []
-      s.conn = {readyState: 1, send: (data) => sent.push(JSON.parse(data))}
+      s.transport = class {
+        constructor() {
+          this.readyState = 1
+        }
+        send(data) {
+          sent.push(JSON.parse(data))
+        }
+        close() {}
+      }
+      s.transportConnect()
+      return {s, sent}
+    }
+
+    it("push of a heartbeat frame reaches the conn when connected, with the ref from makeRef", () => {
+      const {s, sent} = openSocketRecording()
       const ref = s.makeRef()
       expect(typeof ref).toBe("string")
       s.push({topic: "phoenix", event: "heartbeat", payload: {}, ref})
       expect(sent).toEqual([[null, ref, "phoenix", "heartbeat", {}]])
     })
 
-    it("onMessage hears EVERY decoded message, whatever its topic, and off([ref]) removes the listener", () => {
-      const s = socket()
+    it("onMessage hears EVERY decoded message of the current connection, whatever its topic, and off([ref]) removes the listener", () => {
+      const {s} = openSocketRecording()
       const heard = []
       const ref = s.onMessage((msg) => heard.push(msg.topic))
-      s.onConnMessage({data: JSON.stringify([null, "1", "phoenix", "phx_reply", {status: "ok"}])})
-      s.onConnMessage({data: JSON.stringify([null, null, "lv:x", "diff", {}])})
+      s.conn.onmessage({data: JSON.stringify([null, "1", "phoenix", "phx_reply", {status: "ok"}])})
+      s.conn.onmessage({data: JSON.stringify([null, null, "lv:x", "diff", {}])})
       expect(heard).toEqual(["phoenix", "lv:x"])
       s.off([ref])
-      s.onConnMessage({data: JSON.stringify([null, null, "lv:x", "diff", {}])})
+      s.conn.onmessage({data: JSON.stringify([null, null, "lv:x", "diff", {}])})
       expect(heard.length).toBe(2)
     })
 
     it("a reply to a ref that is not the pending heartbeat's leaves Phoenix's own heartbeat alone", () => {
-      const s = socket()
+      const {s} = openSocketRecording()
       s.pendingHeartbeatRef = "41"
-      s.onConnMessage({data: JSON.stringify([null, "42", "phoenix", "phx_reply", {status: "ok"}])})
+      s.conn.onmessage({data: JSON.stringify([null, "42", "phoenix", "phx_reply", {status: "ok"}])})
       expect(s.pendingHeartbeatRef).toBe("41")
-      s.onConnMessage({data: JSON.stringify([null, "41", "phoenix", "phx_reply", {status: "ok"}])})
+      s.conn.onmessage({data: JSON.stringify([null, "41", "phoenix", "phx_reply", {status: "ok"}])})
       expect(s.pendingHeartbeatRef).toBe(null)
       s.clearHeartbeats()
     })
@@ -532,13 +604,13 @@ describe("installReconnectNow against the bundled Socket", () => {
  * loaded, so this block loads its own copy of the client with a fake one.
  */
 describe("one wake with Phoenix's own handlers beside ours", () => {
-  const MOST_PER_WAKE = 2
+  const MOST_PER_WAKE = 1
   // Transports started per wake, in the order of ORDERS below.
   const MEASURED = {
-    "offline 20 s, page hidden": [2, 2, 1, 1, 2, 2],
-    "offline 20 s, page visible": [2, 2, 2, 2, 2, 2],
-    "transport dead without a close, hidden 60 s": [2, 2, 1, 1, 2, 2],
-    "transport dead without a close, visible 2 s": [1, 2, 1, 1, 2, 2],
+    "offline 20 s, page hidden": [1, 1, 1, 1, 1, 1],
+    "offline 20 s, page visible": [1, 1, 1, 1, 1, 1],
+    "transport dead without a close, hidden 60 s": [1, 1, 1, 1, 1, 1],
+    "transport dead without a close, visible 2 s": [1, 1, 1, 1, 1, 1],
   }
   const ORDERS = [
     ["visibilitychange", "resume", "online"],
