@@ -93,11 +93,6 @@ defmodule Platform.Design.MoreSheetContrastGuardTest do
                         {[], ".more-sheet-row--current::before"},
                         {[], ".more-sheet-icon"},
                         {[], ".more-sheet-check"},
-                        # Task 01a2522a stage 2: a row drawn under the row
-                        # before it (Skills under Agents). Left padding and
-                        # a smaller icon; no paint.
-                        {[], ".more-sheet-row--child"},
-                        {[], ".more-sheet-row--child .more-sheet-icon"},
                         {[], ".more-sheet .sheet-actions"},
                         {[], ".more-sheet .sheet-handle"},
                         # Fit and scroll cue: the body's padding, the sticky
