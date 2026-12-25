@@ -203,7 +203,10 @@ defmodule Platform.Hosting.AgentUsageCodexTest do
       {:ok, own, _} = NativeAgents.create(owner.id, %{name: "Own", harness: "codex"})
 
       line = "You can't search the web here. Say so if somebody asks for it."
-      told = fn agent -> for f <- NativeAgents.start_files(agent), f["content"] =~ line, do: f["key"] end
+
+      told = fn agent ->
+        for f <- NativeAgents.start_files(agent), f["content"] =~ line, do: f["key"]
+      end
 
       assert told.(codex) == ["AGENTS.md"]
       assert told.(claude) == []
