@@ -1268,12 +1268,12 @@ defmodule PlatformWeb.ControlCenterLive do
   # The models couldn't be loaded, or the key for them didn't come: ask again.
   defp handle_control_event("character_connect_retry", _params, socket) do
     case socket.assigns.character_connect do
-      %{phase: :pick_model} = c ->
-        {:noreply, open_models(socket, %{c | picker: nil})}
+      %{phase: :pick_model, picker: %{status: :failed}} = c ->
+        {:noreply, open_models(socket, %{c | retried?: true})}
 
       %{phase: :choose, pending: :late} = c ->
         CloudLink.refresh_after_purchase()
-        {:noreply, put_connect(socket, %{c | pending: true})}
+        {:noreply, put_connect(socket, %{c | pending: true, retried?: true})}
 
       _ ->
         {:noreply, socket}
@@ -2054,6 +2054,7 @@ defmodule PlatformWeb.ControlCenterLive do
       linked?: opts.linked?,
       stopped: opts.stopped,
       way: if(awaiting?, do: nil, else: List.first(ways)),
+      retried?: false,
       picker: nil,
       refusal: nil
     }
@@ -2094,7 +2095,7 @@ defmodule PlatformWeb.ControlCenterLive do
     picker =
       case connect.picker do
         %{status: :ready} = picker -> picker
-        _none -> MeteredPicker.loading(admin?, credits?)
+        _none -> %{MeteredPicker.loading(admin?, credits?) | retried?: connect.retried?}
       end
 
     socket
@@ -2134,6 +2135,7 @@ defmodule PlatformWeb.ControlCenterLive do
           | way: way,
             awaiting?: held.awaiting? or now.awaiting?,
             pending: now.pending && (held.pending || true),
+            retried?: held.retried?,
             refusal: held.refusal
         }
 

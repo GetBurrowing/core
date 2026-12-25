@@ -60,7 +60,8 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
       name_error: nil,
       default: nil,
       expanded: [],
-      focus_model: nil
+      focus_model: nil,
+      retried?: false
     }
   end
 
@@ -273,6 +274,9 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
         change(%{new | expanded: old.expanded}, %{"model" => old.selected, "name" => old.name})
   end
 
+  # The person pressed Retry, and that button goes away: the focus goes to the model
+  # that is chosen (`load/2` chooses one).
+  def reread(%{status: :ready} = new, %{retried?: true}), do: %{new | focus_model: new.selected}
   def reread(new, _old), do: new
 
   @doc "Keep the chosen model and typed name (`phx-change`)."
@@ -519,7 +523,8 @@ defmodule PlatformWeb.ControlCenter.MeteredPicker do
   attr :describedby, :any, default: nil
 
   defp model_card(assigns) do
-    # A Show all insert mounts only the new rows and focuses the first.
+    # A Show all insert mounts only the new rows and focuses the first. After Retry
+    # they are all new (`reread/2`).
     focus? = assigns.picker[:focus_model] == assigns.model["model"]
 
     assigns =

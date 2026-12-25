@@ -402,8 +402,15 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
   def handle_event("models_back", _params, socket),
     do: {:noreply, socket |> assign(:phase, :steps) |> assign(:picker, nil)}
 
-  def handle_event("models_retry", _params, %{assigns: %{phase: :pick_model}} = socket),
-    do: {:noreply, open_models(socket)}
+  def handle_event("models_retry", _params, socket) do
+    case socket.assigns do
+      %{phase: :pick_model, picker: %{status: :failed}} ->
+        {:noreply, socket |> open_models() |> update(:picker, &%{&1 | retried?: true})}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
 
   def handle_event("pick_model", %{"model" => model}, socket) when is_binary(model) do
     case socket.assigns.picker do
@@ -645,6 +652,7 @@ defmodule PlatformWeb.ControlCenter.CharacterBuilder do
                 id="ba-model-list"
                 picker={@picker}
                 retry="models_retry"
+                retry_class="ba-btn sm self-start"
                 target={@myself}
               />
               <button

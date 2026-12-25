@@ -41,8 +41,6 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   """
   use Phoenix.Component
 
-  alias Phoenix.LiveView.JS
-
   import PlatformWeb.AgentPortrait, only: [agent_portrait: 1]
 
   alias Platform.Access.Agents, as: AccessAgents
@@ -326,11 +324,13 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
   @doc """
   The metered model step: the gateway's offer (`MeteredPicker.model_list/1`,
   field `model`), then the picker's blocked line if any, and Retry where the models
-  couldn't be loaded (`retry` is its event, `target` its component).
+  couldn't be loaded (`retry` is its event, `target` its component, `retry_class` its
+  look). While a retry runs, the button stays, so that the focus has a place.
   """
   attr :id, :string, required: true
   attr :picker, :map, required: true
   attr :retry, :string, required: true
+  attr :retry_class, :string, default: "btn btn-outline"
   attr :target, :any, default: nil
 
   def model_choices(assigns) do
@@ -341,20 +341,19 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
       <MeteredPicker.model_list id={@id} name="model" picker={@picker}>
         <p :if={@picker.status == :loading} class="text-sm">Loading models…</p>
       </MeteredPicker.model_list>
-      <p
-        :if={@blocked && @picker.status != :loading}
-        id={"#{@id}-blocked"}
-        class="text-sm"
-        role="status"
-      >
-        {@blocked}
-        <MeteredPicker.add_credits picker={@picker} />
-        <MeteredPicker.contact_support picker={@picker} />
-      </p>
+      <div role="status">
+        <p :if={@blocked && @picker.status != :loading} id={"#{@id}-blocked"} class="text-sm">
+          {@blocked}
+          <MeteredPicker.add_credits picker={@picker} />
+          <MeteredPicker.contact_support picker={@picker} />
+        </p>
+      </div>
       <.retry
-        :if={@picker.status == :failed}
+        :if={@picker.status == :failed or (@picker.status == :loading and @picker.retried?)}
         id={"#{@id}-retry"}
         event={@retry}
+        class={@retry_class}
+        busy?={@picker.status == :loading}
         target={@target}
       />
     </div>
@@ -363,6 +362,8 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
 
   attr :id, :string, required: true
   attr :event, :string, required: true
+  attr :class, :string, default: "btn btn-outline"
+  attr :busy?, :boolean, required: true
   attr :target, :any, default: nil
 
   defp retry(assigns) do
@@ -372,7 +373,8 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
       type="button"
       phx-click={@event}
       phx-target={@target}
-      class="btn btn-outline min-h-11"
+      class={[@class, "min-h-11", @busy? && "btn-disabled"]}
+      aria-disabled={@busy? && "true"}
     >
       Retry
     </button>
@@ -468,9 +470,12 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
       phx-key="Escape"
     >
       <div
+        id="character-connect-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="character-connect-title"
+        phx-hook="KeepFocus"
+        data-focus="character-connect-model-form character-connect-strip"
         class="max-h-full w-full max-w-lg overflow-y-auto rounded-t-box bg-base-100 p-5 text-base-content sm:rounded-box"
       >
         <h2 id="character-connect-title" class="sr-only">Connect {@connect.agent.name}</h2>
@@ -489,7 +494,6 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
               phx-change="character_connect_model_pick"
               phx-submit="character_connect_model"
               tabindex="-1"
-              phx-mounted={JS.focus()}
               class="space-y-4 outline-none"
             >
               <.strip id="character-connect-strip" name={@connect.agent.name} agent={@connect.agent} />
@@ -510,7 +514,10 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
                 <button
                   id="character-connect-submit"
                   type="submit"
-                  class="btn btn-primary min-h-11"
+                  class={[
+                    "btn btn-primary min-h-11",
+                    MeteredPicker.blocked_reason(@connect.picker) && "btn-disabled"
+                  ]}
                   aria-disabled={to_string(MeteredPicker.blocked_reason(@connect.picker) != nil)}
                 >
                   Bring {@connect.agent.name} to life
@@ -542,9 +549,10 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
                   {if @connect.pending == :late, do: "Couldn't load models.", else: "Loading models…"}
                 </p>
                 <.retry
-                  :if={@connect.pending == :late}
+                  :if={@connect.pending == :late or @connect.retried?}
                   id="character-connect-pending-retry"
                   event="character_connect_retry"
+                  busy?={@connect.pending != :late}
                 />
               </div>
               <.fieldset

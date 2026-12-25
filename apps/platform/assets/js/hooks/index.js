@@ -42,6 +42,7 @@ import InlineFocus from "./inline_focus"
 import InviteSearchEnter from "./invite_search_enter"
 import InlineThread from "./inline_thread"
 import KanbanDragDrop from "./kanban_drag_drop"
+import {KeepFocus} from "./keep_focus"
 import LazyInlineCanvas from "./lazy_inline_canvas"
 import TasksMyListRows from "./tasks_my_list_rows"
 import MessageGestures from "./message_gestures"
@@ -159,6 +160,7 @@ export default {
   InviteSearchEnter,
   InlineThread,
   KanbanDragDrop,
+  KeepFocus,
   TasksMyListRows,
   LocalTime,
   MessageGestures,
