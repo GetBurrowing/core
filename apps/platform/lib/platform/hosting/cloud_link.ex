@@ -36,7 +36,9 @@ defmodule Platform.Hosting.CloudLink do
   Polled every `config :platform, :burrow_cloud_link_poll_ms` (default
   300_000) and on demand (`refresh/0`, the admin panel). A 404, a timeout or
   any other failure keeps the last applied state (GatewayRoute caches it in
-  the vault, so it also survives a restart) and logs a code. Requests are
+  the vault, so it also survives a restart) and logs a code. So does an answer
+  that can't be stored because the database is away: it is not acknowledged,
+  and the next poll asks again. Requests are
   bounded at 10 s. Nothing on a request path calls this module.
   """
 
@@ -44,6 +46,7 @@ defmodule Platform.Hosting.CloudLink do
 
   require Logger
 
+  alias Platform.DatabaseAway
   alias Platform.Hosting.GatewayRoute
   alias Platform.Hosting.SystemMail
   alias Platform.Rollup.Link
@@ -123,27 +126,22 @@ defmodule Platform.Hosting.CloudLink do
     end
   end
 
-  # An answer that can't be stored, because the database is away, is dropped: the next
-  # regular poll asks again. Ending here would restart this process, which polls at
-  # once and ends again, until the application's supervisor gives up. Waiting for a
-  # connection that is lost is an exit, which `rescue` doesn't see.
+  # With the database away the whole answer is dropped, unacknowledged, and the next
+  # regular poll asks again. Ending here instead would restart this process, which polls
+  # at once and ends again, until the application's supervisor gives up.
   defp apply_answer(state, link) do
-    {reply, applied} = apply_gateway(state, link)
-    # The rollup rides the same answer (task 01a23287 stage 3) and is
-    # applied AFTER the gateway, in its own step: whatever it does, the
-    # gateway's outcome above is the reply.
-    # The sender rides it too (task 01a284fb stage 3), last and
-    # isolated the same way.
-    {reply, applied |> apply_rollup(link) |> apply_system_mail(link)}
-  rescue
-    _error in [DBConnection.ConnectionError, Postgrex.Error] -> not_stored(state)
-  catch
-    :exit, {_reason, {DBConnection.Holder, :checkout, _args}} -> not_stored(state)
-  end
+    case apply_gateway(state, link) do
+      {{:error, :database_away}, _state} = dropped ->
+        dropped
 
-  defp not_stored(state) do
-    log("not_stored")
-    {{:error, :not_stored}, state}
+      # The rollup rides the same answer (task 01a23287 stage 3) and is
+      # applied AFTER the gateway, in its own step: whatever it does, the
+      # gateway's outcome above is the reply.
+      # The sender rides it too (task 01a284fb stage 3), last and
+      # isolated the same way.
+      {reply, state} ->
+        {reply, state |> apply_rollup(link) |> apply_system_mail(link)}
+    end
   end
 
   defp apply_gateway(state, link) do
@@ -188,6 +186,13 @@ defmodule Platform.Hosting.CloudLink do
     _ ->
       log("rollup_failed")
       state
+  catch
+    kind, reason ->
+      if DatabaseAway.away?(kind, reason),
+        do: log("rollup_failed"),
+        else: :erlang.raise(kind, reason, __STACKTRACE__)
+
+      state
   end
 
   # `system_mail: null` (or an older cloud) changes nothing and sends
@@ -212,6 +217,13 @@ defmodule Platform.Hosting.CloudLink do
   rescue
     _ ->
       log("system_mail_failed")
+      state
+  catch
+    kind, reason ->
+      if DatabaseAway.away?(kind, reason),
+        do: log("system_mail_failed"),
+        else: :erlang.raise(kind, reason, __STACKTRACE__)
+
       state
   end
 
