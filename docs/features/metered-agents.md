@@ -26,6 +26,10 @@ Claude Code (agent, ANTHROPIC_BASE_URL=<core>/api/agents/llm, brk_ key)
   `NativeLogin.claude_max_output_tokens/1`), the picked model under `ANTHROPIC_MODEL`,
   `ANTHROPIC_SMALL_FAST_MODEL` and one `ANTHROPIC_DEFAULT_<ALIAS>_MODEL` for
   each of `OPUS`, `SONNET`, `HAIKU` and `FABLE`, and nothing else.
+  The agent host refuses every command line that contains a secret from this
+  env. A new entry that is no secret belongs in the fixed list behind
+  `NativeLogin.setting_names/1`; otherwise a short value like `1` stops agents
+  from starting.
 * The relay rewrites the request's `model` to the agent's chosen model, so
   cost is pinned to what the picker showed.
 

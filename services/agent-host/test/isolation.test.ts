@@ -379,6 +379,25 @@ d("agent files are written as the agent, inside its work dir only", () => {
     expect(last.files_applied).toEqual(applied);
   }, 60_000);
 
+  // Core task 01a2ac7c. "1" is in nearly every command line, this agent's id included.
+  test("a setting of 1 marked by core starts the agent; unmarked, the start is refused and the log names the variable", async () => {
+    const lines: string[] = [];
+    const own = new SecretRegistry();
+    const fresh = new Host({ ...deps, runner: liveRunner(own), secrets: own, log: (l) => void lines.push(l) }, transport, "contained");
+    const payload = { ...startPayload(E, "tokE-01a10322-ISOLATION-eeeeeeeeeeeeeeeeeeeeeeee"), files: [{ key: "CLAUDE.md", content: "# E\n", version: 3 }], env: { SOME_SETTING: "1" } };
+    const invocation = () => text(sh(["systemctl", "show", unitName(E), "--property=InvocationID", "--value"]).stdout).trim();
+    const before = invocation();
+    await fresh.handleStart({ ...payload, settings: ["SOME_SETTING"] });
+    expect(lines.filter((l) => l.includes("secret"))).toEqual([]);
+    expect(invocation()).not.toBe(before);
+    expect(readFileSync(envFile(E), "utf8")).toContain("SOME_SETTING='1'");
+
+    const running = invocation();
+    await fresh.handleStart(payload);
+    expect(lines.filter((l) => l.includes("contains a secret value (SOME_SETTING)"))).toHaveLength(1);
+    expect(invocation()).toBe(running);
+  }, 60_000);
+
   // Stage 7 round 2, gate case 7008: an owner who replaces CLAUDE.md (here
   // "# E", with no `@BURROW_CONVENTIONS.md`) must not unload the conventions.
   test("an owner-replaced CLAUDE.md still leaves Burrow's conventions in the agent's user memory", async () => {
