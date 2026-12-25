@@ -578,7 +578,7 @@ defmodule Platform.Chat.UnreadCountsComparisonTest do
 
     # A HIDDEN kind: a plugin's background space is never counted.
     {:ok, background} =
-      Platform.Plugins.Spaces.get_or_create("unread-cmp", "doc-#{u()}", name: "Background")
+      Platform.Plugins.Spaces.get_or_create("unread_cmp", "doc-#{u()}", name: "Background")
 
     seat!(background, "user", ctx.viewer.id)
     post!(background, seat!(background, "user", ctx.other.id), 4)
