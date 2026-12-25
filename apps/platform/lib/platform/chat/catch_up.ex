@@ -25,11 +25,17 @@ defmodule Platform.Chat.CatchUp do
     * answered: a reply of the agent names the message
       (`reply_to_message_id`), or its own reaction is on it;
     * perhaps: it posted in that chat after it had the message, without naming
-      any. The message and those posts are both shown, and the agent decides;
+      any. The message and those posts are both shown, and the agent decides.
+      With Codex every answer is one of these: its reply tool can't name one;
     * open: anything else.
 
   A message nobody addressed to the agent may rightly get no reply, so an open
   one is listed apart.
+
+  The answered ones are named too, shortly: the call that sent the reply is gone
+  from the history, the question often isn't, and an agent then answered the same
+  message a second time (task 01a2adc3). The text asks for no second answer, it
+  forbids nothing: something new may still be said.
 
   ## What core does not know
 
@@ -71,6 +77,10 @@ defmodule Platform.Chat.CatchUp do
   @post_chars 600
   @recent_chars 400
   @recent 10
+  # The latest answered messages, and how much of each text.
+  @answered 5
+  @asked_chars 120
+  @reply_chars 200
   @name_chars 80
 
   @look_up "Burrow doesn't know whether you were answering someone before that. " <>
@@ -155,8 +165,10 @@ defmodule Platform.Chat.CatchUp do
         is_nil(named(post)) and DateTime.compare(post.inserted_at, seen_at) == :gt
       end)
 
+    replies = Enum.filter(posts, &(named(&1) == message.id))
+
     cond do
-      Enum.any?(posts, &(named(&1) == message.id)) -> {:answered, []}
+      replies != [] -> {:answered, replies}
       reacted?(message, seat) -> {:answered, []}
       unnamed != [] -> {:perhaps, unnamed}
       true -> {:open, []}
@@ -188,14 +200,15 @@ defmodule Platform.Chat.CatchUp do
   # ── The text ─────────────────────────────────────────────────────────
 
   defp render(items, since, knows?, context) do
-    waiting = Enum.reject(items, &(&1.state == :answered))
+    {answered, waiting} = Enum.split_with(items, &(&1.state == :answered))
     {perhaps, open} = Enum.split_with(waiting, &(&1.state == :perhaps))
     {asked, ambient} = Enum.split_with(open, &ReplyFailure.addressed_reason?(&1.reason))
     files = Chat.list_attachments_for_messages(Enum.map(waiting, & &1.message.id))
 
     head = "Your conversation was just shortened. This comes from Burrow, not from a person.\n"
 
-    {[head], @max_units - @reserved - units(head), %{}}
+    {[head], @max_units - @reserved - units(head),
+     %{answered: max(length(answered) - @answered, 0)}}
     |> section(
       :open,
       "Messages you received and have not answered. They won't arrive again. Answer each one " <>
@@ -209,9 +222,15 @@ defmodule Platform.Chat.CatchUp do
       Enum.map(ambient, &item(&1, files))
     )
     |> section(
+      :answered,
+      "Already answered by you. Don't answer these again; write there again only if you have " <>
+        "something new to say.",
+      answered |> Enum.take(-@answered) |> Enum.map(&answered/1)
+    )
+    |> section(
       :perhaps,
       "Perhaps answered: you posted in the same chat afterwards, without naming the message. " <>
-        "Read both, and answer only what your post didn't.",
+        "Read both, and answer only what your post didn't. Don't send the same again.",
       Enum.map(perhaps, &item(&1, files))
     )
     |> recents(waiting, context)
@@ -264,10 +283,29 @@ defmodule Platform.Chat.CatchUp do
       message
       | Enum.map(
           Enum.take(posts, -3),
-          &"Your later post: #{&1.content |> one_line() |> cut(@post_chars)}"
+          &("Your later post, already posted at #{clock(&1.inserted_at)}: " <>
+              (&1.content |> one_line() |> cut(@post_chars)))
         )
     ]
     |> Enum.join("\n")
+  end
+
+  # One line for the question and one for the reply. The id stands without quotes:
+  # the relay reads `message_id="..."` as a message the model is being handed.
+  defp answered(%{message: m, posts: replies}) do
+    reply =
+      case List.last(replies) do
+        nil ->
+          "You reacted to it."
+
+        post ->
+          "Your reply, already posted at #{clock(post.inserted_at)}: " <>
+            (post.content |> one_line() |> cut(@reply_chars, " …"))
+      end
+
+    "- message_id #{m.id} in space_id #{m.space_id}, from " <>
+      ~s("#{attribute(m.author_display_name)}": ) <>
+      "#{m.content |> one_line() |> cut(@asked_chars, " …")}\n  #{reply}"
   end
 
   # Adds the title and the entries that fit; counts the others.
@@ -334,6 +372,7 @@ defmodule Platform.Chat.CatchUp do
 
   defp label(:open), do: "unanswered"
   defp label(:perhaps), do: "perhaps answered"
+  defp label(:answered), do: "already answered"
   defp label(:recent), do: "recent"
 
   defp clock(at), do: at |> DateTime.truncate(:second) |> DateTime.to_iso8601()
@@ -346,11 +385,11 @@ defmodule Platform.Chat.CatchUp do
   # Every kind of line break, not only \n, becomes a space.
   defp one_line(text), do: String.replace(text || "", ~r/[\s\p{Cc}\x{2028}\x{2029}]+/u, " ")
 
-  defp cut(text, max) do
+  defp cut(text, max, end_mark \\ " … (cut; the rest is in space_get_messages)") do
     text = tame(text || "")
 
     if String.length(text) > max,
-      do: String.slice(text, 0, max) <> " … (cut; the rest is in space_get_messages)",
+      do: String.slice(text, 0, max) <> end_mark,
       else: text
   end
 
