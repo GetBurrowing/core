@@ -191,7 +191,6 @@ defmodule Platform.Regression.SpawnPrimitiveInventoryAuditTest do
           "Wasmex.StoreOrCaller.get_fuel/1 on a run's wasm Store (it returns once the Store " <>
           "is idle) and then send/2 to the caller — no Repo call in the spawned process."
     },
-
     %{
       path: "lib/platform/app_stop.ex",
       primitive: :spawn,
