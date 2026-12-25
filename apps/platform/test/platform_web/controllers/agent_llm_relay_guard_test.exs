@@ -446,6 +446,20 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
     for {route, _} <- made, do: assert(call(route).status == 200)
   end
 
+  # Mutant: the relay doesn't say it -> red.
+  test "a call that reached the gateway needs the database no more", %{owner: owner} do
+    test = self()
+
+    for route <- routes(owner) do
+      gateway_works()
+      Platform.AppStop.handle_request([:bandit, :request, :start], %{}, %{}, nil)
+      assert [{_, _, false}] = :ets.lookup(:app_stop, {:request, test})
+      assert call(route).status == 200
+      assert [{_, _, true}] = :ets.lookup(:app_stop, {:request, test})
+      Platform.AppStop.handle_request([:bandit, :request, :stop], %{}, %{}, nil)
+    end
+  end
+
   # Its owner rests after a fault, and its table is gone. Mutant: that lets a call
   # through -> red.
   test "no call reaches the gateway while it can't be counted, and then they do again", %{

@@ -536,6 +536,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # ── Forward and stream ────────────────────────────────────────────────
 
   defp forward(conn, agent, call, kind, url, token, body) do
+    Platform.AppStop.needs_no_database()
     headers = forward_headers(conn, kind, token, agent)
 
     initial = %{

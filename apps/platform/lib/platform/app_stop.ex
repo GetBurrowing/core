@@ -8,7 +8,9 @@ defmodule Platform.AppStop do
 
     1. For up to 7 seconds core goes on answering everything, as long as requests that
        were running when the signal came still run: an agent's model call, an upload.
-       With nothing running it stops at once. `draining?/0` is true meanwhile.
+       With nothing running it stops at once. `draining?/0` is true meanwhile. If the
+       database is away, only requests that go on without it are worth that wait
+       (`needs_no_database/0`): every other one can only fail.
     2. The requests that still run are cut, all at the same moment. The web server
        would stop them one after the other, each with its own wait.
     3. The app stops. `stopping?/0` is true from then on: what a process writes when it
@@ -75,12 +77,24 @@ defmodule Platform.AppStop do
   @spec stopping_without_database?() :: boolean()
   def stopping_without_database?, do: stopping?() and read(:database) == :away
 
+  @doc """
+  Called by a request that from now on only passes on what somebody else sends, like a
+  model's answer: a stop waits for it even while the database is away.
+  """
+  @spec needs_no_database() :: :ok
+  def needs_no_database do
+    _ = :ets.update_element(@table, {:request, self()}, {3, true})
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
   @doc false
   # A request that is upgraded to a socket ends here with the upgrade. A long poll is
   # an open page that waits, not work.
   def handle_request([:bandit, :request, :start], _measurements, metadata, _config) do
     unless match?(%{conn: %{request_path: "/live/longpoll"}}, metadata),
-      do: write({{:request, self()}, now()})
+      do: write({{:request, self()}, now(), false})
   end
 
   def handle_request([:bandit, :request, _ended], _measurements, _metadata, _config),
@@ -96,17 +110,26 @@ defmodule Platform.AppStop do
 
   @doc false
   def drain(drain_ms, ask \\ fn -> true end) do
+    until = now() + drain_ms
     running = requests()
     write({:phase, :draining})
+    database = note_database(ask)
 
-    if running != [] do
-      Logger.info("[AppStop] told to stop, waiting for #{length(running)} running requests")
-      wait(running, now() + drain_ms)
+    worth =
+      if database == :away,
+        do: Enum.filter(running, fn {_pid, _since, without?} -> without? end),
+        else: running
+
+    if worth != [] do
+      Logger.info("[AppStop] told to stop, waiting for #{length(worth)} running requests")
+      wait(worth, until)
     end
 
-    # Without the database a request that needs it is not done in a moment either.
-    young_ms = if note_database(ask) == :away, do: 0, else: @young_ms
-    cut = for {pid, since} <- requests(), now() - since >= young_ms, do: pid
+    # It may have come or gone meanwhile. Without it, a request that needs it is not
+    # done in a moment either.
+    database = if worth == [], do: database, else: note_database(ask)
+    young_ms = if database == :away, do: 0, else: @young_ms
+    cut = for {pid, since, _} <- requests(), now() - since >= young_ms, do: pid
     if cut != [], do: Logger.warning("[AppStop] cutting #{length(cut)} running requests")
     Enum.each(cut, &Process.exit(&1, :kill))
     :ok
@@ -141,7 +164,8 @@ defmodule Platform.AppStop do
 
   defp wait(running, until) do
     # The same connection may be at its next request already: that is a new one.
-    left = Enum.filter(requests(), &(&1 in running))
+    known = Map.new(running, fn {pid, since, _} -> {pid, since} end)
+    left = for {pid, since, _} = row <- requests(), known[pid] == since, do: row
 
     if left != [] and now() < until do
       Process.sleep(@look_ms)
@@ -151,7 +175,9 @@ defmodule Platform.AppStop do
 
   # A connection that died without a word left its row.
   defp requests do
-    for {{:request, pid}, since} <- :ets.tab2list(@table), Process.alive?(pid), do: {pid, since}
+    for {{:request, pid}, since, without?} <- :ets.tab2list(@table),
+        Process.alive?(pid),
+        do: {pid, since, without?}
   end
 
   # Not linked, and no child of the app: it has to outlive both.

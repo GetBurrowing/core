@@ -16,6 +16,7 @@ defmodule Platform.AppStopTest do
     def init(test), do: test
 
     def call(conn, test) do
+      if conn.request_path == "/model", do: Platform.AppStop.needs_no_database()
       send(test, {:request, conn.request_path, self()})
 
       receive do
@@ -102,6 +103,43 @@ defmodule Platform.AppStopTest do
     # And nobody asks for it a second time.
     log = capture_log(fn -> AppStop.stopping(database?: fn -> flunk("asked again") end) end)
     assert log =~ "without the database"
+  end
+
+  # A request that waits for a database nobody can reach only holds up the stop; a
+  # model's answer comes all the same. Mutants: asks for the database only after the
+  # wait, waits for everything, waits for nothing -> red.
+  test "without the database only what goes on without it is waited for", %{port: port} do
+    {stuck, _pid} = request!(port)
+    Process.sleep(1_000)
+    {ms, log} = timed(fn -> AppStop.drain(5_000, fn -> false end) end)
+    assert ms < 500
+    assert {:error, _} = Task.await(stuck, 1_000)
+    refute log =~ "waiting for"
+
+    {stuck, _pid} = request!(port)
+    {answer, answer_pid} = request!(port, "/model")
+    Process.send_after(answer_pid, :answer, 1_200)
+    {ms, log} = timed(fn -> AppStop.drain(5_000, fn -> false end) end)
+    assert ms in 1_000..2_200
+    assert {:ok, %{body: "whole"}} = Task.await(answer)
+    assert {:error, _} = Task.await(stuck, 1_000)
+    assert log =~ "waiting for 1 running requests"
+  end
+
+  # Mutant: believes the first answer to the end, and an open canvas is lost -> red.
+  test "a database that is back after the wait counts", %{port: port} do
+    {answer, pid} = request!(port, "/model")
+    Process.send_after(pid, :answer, 300)
+    {:ok, asked} = Agent.start_link(fn -> 0 end)
+    ask = fn -> Agent.get_and_update(asked, &{&1 > 0, &1 + 1}) end
+
+    capture_log(fn ->
+      AppStop.drain(5_000, ask)
+      AppStop.stopping()
+    end)
+
+    assert {:ok, %{status: 200}} = Task.await(answer)
+    refute AppStop.stopping_without_database?()
   end
 
   # Mutant: waits for whatever runs, so a busy install waits to the end -> red.
