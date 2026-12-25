@@ -339,6 +339,7 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
       assert :global.set_lock(lock, [node()], 0)
       conn = large.()
       assert conn.status == if(route.name == :responses, do: 503, else: 529)
+
       assert get_resp_header(conn, "retry-after") ==
                if(route.name == :responses, do: ["8"], else: ["10"])
 

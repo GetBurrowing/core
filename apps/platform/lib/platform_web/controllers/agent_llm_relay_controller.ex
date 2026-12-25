@@ -351,7 +351,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
       end
 
       case :global.trans(own, with_place, [node()], 0) do
-        :aborted -> conn |> drop_body(@max_body) |> no_place(agent, dialect)
+        :aborted ->
+          conn |> drop_body(@max_body) |> no_place(agent, dialect)
 
         conn ->
           # The web server keeps this process for the connection's next request.
