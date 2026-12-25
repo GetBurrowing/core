@@ -8,8 +8,9 @@ defmodule Platform.Inbox.ReconcileComparisonTest do
 
   THE REFERENCE is the reconcile as it was before this stage: one clause per
   row, the `chat_mention` clause asking `Platform.Chat.message_read_by_user?/2`
-  (two queries) for each row. It is kept here as private functions and nowhere
-  in `lib`. The comparison runs the reference inside a rolled-back transaction,
+  (two queries) for each row. That function is gone from `lib` with this
+  stage: without a caller it was a second definition of "read". The copy
+  below is the only one left, and it stays, because it is the reference. The comparison runs the reference inside a rolled-back transaction,
   then the function, over the same rows, and asserts
 
     * the same set of dismissed rows, and
@@ -55,8 +56,9 @@ defmodule Platform.Inbox.ReconcileComparisonTest do
   #
   # Copied from `Platform.Inbox` (`reconcile_for_user/1`, every `row_stale?/1`
   # clause, `review_row_stale?/1`, `review_row_task_id/1`) and `Platform.Chat`
-  # (`message_read_by_user?/2`) at 19ffb9771, unchanged apart from module
-  # prefixes and one thing: the reference does not rescue. A reference that
+  # (`message_read_by_user?/2`, since deleted from `lib`) at 19ffb9771,
+  # unchanged apart from module prefixes and one thing: the reference does
+  # not rescue. A reference that
   # raised and returned `:ok` would agree with anything.
   # Do not "fix" it: it is what the new way has to equal.
 
@@ -512,6 +514,56 @@ defmodule Platform.Inbox.ReconcileComparisonTest do
       refute MapSet.member?(new_dismissed, bad.id)
       refute MapSet.member?(new_dismissed, zero.id)
       refute MapSet.member?(new_dismissed, all_f.id)
+    end
+
+    # The cases `message_read_by_user?/2` had tests for, before it was
+    # deleted, on the rule that replaced it: read, unread, no read position,
+    # not in the space, message gone.
+    test "read and unread around the cursor, no cursor, no seat, no message" do
+      me = user!("cases")
+      writer = user!("cases-writer")
+
+      space = space!()
+      seat = seat!(space, "user", me.id)
+      writer_seat = seat!(space, "user", writer.id)
+      [earlier] = post!(space, writer_seat, 1)
+      Process.sleep(2)
+      [later] = post!(space, writer_seat, 1)
+      assert earlier < later
+      read_up_to!(seat, earlier)
+
+      unopened = space!()
+      _no_cursor = seat!(unopened, "user", me.id)
+      unopened_writer = seat!(unopened, "user", writer.id)
+      [in_unopened] = post!(unopened, unopened_writer, 1)
+
+      elsewhere = space!()
+      elsewhere_writer = seat!(elsewhere, "user", writer.id)
+      [in_elsewhere] = post!(elsewhere, elsewhere_writer, 1)
+
+      read = mention!(me, earlier)
+      unread = mention!(me, later)
+      no_cursor = mention!(me, in_unopened)
+      no_seat = mention!(me, in_elsewhere)
+      no_message = mention!(me, Ecto.UUID.generate())
+
+      {reference_dismissed, _} = run_reference(me)
+      {dismissed, _} = run_new(me)
+
+      assert dismissed == MapSet.new([read.id])
+      assert dismissed == reference_dismissed
+
+      for row <- [unread, no_cursor, no_seat, no_message] do
+        refute MapSet.member?(dismissed, row.id)
+      end
+    end
+
+    test "an id that is no uuid, or no id at all, answers :ok and touches nothing" do
+      %{me: me} = everything!()
+
+      assert :ok = Inbox.reconcile_for_user("not-a-uuid")
+      assert :ok = Inbox.reconcile_for_user(nil)
+      assert MapSet.size(dismissed_ids(me)) == 0
     end
 
     test "a second run dismisses nothing and sends nothing" do
