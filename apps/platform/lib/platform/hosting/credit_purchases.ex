@@ -13,7 +13,8 @@ defmodule Platform.Hosting.CreditPurchases do
   ## Where it is offered
 
   `offer_buy?/2` is the ONE question every buy or add link asks, on every
-  surface. It is false while the install is stopped over an unpaid invoice; in
+  surface. It is false while the install is stopped over an unpaid invoice; while a
+  payment is under way; in
   the iPhone and Android apps, whose stores have rules about buying, unless
   `config :platform, :credits_buy_in_phone_apps` is true; and until the page has
   connected, because only then is it known where the page runs. This decides what
@@ -63,26 +64,29 @@ defmodule Platform.Hosting.CreditPurchases do
   def may_buy?(_nobody), do: false
 
   @doc """
-  Whether to show `user` a link to buy or add credits. `store_app` is true in the
-  iPhone and Android apps, false in a browser and the Mac app, nil until the
-  page has connected. Never while the install is stopped over an unpaid invoice,
-  which is settled first, nor while a payment is under way.
+  Whether to show `user` a link to buy or add credits: the one rule, for every place that
+  has such a link. `store_app` is true in the iPhone and Android apps, false in a browser
+  and the Mac app, nil until the page has connected. Never while the install is stopped
+  over an unpaid invoice, which is settled first, nor while a payment is under way.
   """
   @spec offer_buy?(term(), boolean() | nil) :: boolean()
   def offer_buy?(user, store_app),
-    do: buys_here?(user, store_app) and not settling?(view().state)
-
-  @doc """
-  Whether `user` buys credits here at all: `offer_buy?/2`, or a payment is under way.
-  For a place that says how it is going.
-  """
-  @spec buys_here?(term(), boolean() | nil) :: boolean()
-  def buys_here?(user, store_app),
     do: offer_unless_refused?(user, store_app) and not refused_over_invoice?()
 
   @doc "`offer_buy?/2` for a page that weighs a refusal over the invoice itself."
   @spec offer_unless_refused?(term(), boolean() | nil) :: boolean()
   def offer_unless_refused?(user, store_app),
+    do: buyer?(user, store_app) and not settling?(view().state)
+
+  @doc """
+  Whether `user` buys credits here at all: `offer_buy?/2`, or a payment is under way.
+  Only for a place that says how that payment is going.
+  """
+  @spec buys_here?(term(), boolean() | nil) :: boolean()
+  def buys_here?(user, store_app),
+    do: buyer?(user, store_app) and not refused_over_invoice?()
+
+  defp buyer?(user, store_app),
     do: place?(store_app) and not view().suspended? and may_buy?(user)
 
   @doc "Whether the standing refusal is one over an unpaid invoice."

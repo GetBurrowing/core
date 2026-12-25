@@ -619,7 +619,7 @@ defmodule PlatformWeb.ControlCenter.CharacterWays do
     %{
       buying
       | href: CreditsBuying.buy_href(chooser_path(agent)),
-        offer?: if(buying.credits_on?, do: buying.offer?, else: buy?)
+        offer?: buying.offer? and (buying.credits_on? or buy?)
     }
   end
 
