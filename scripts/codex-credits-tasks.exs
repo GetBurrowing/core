@@ -9,20 +9,29 @@
 #      without Burrow's model list".
 #   2. Run this with the label "before", in the core container:
 #        bin/platform rpc "label = \"before\"; owner = \"<email of the owner>\"; $(cat codex-credits-tasks.exs)"
-#   3. Put the file back, and run it again with the label "after".
+#   3. Put the file back, and run it again with the label "after" and, as `before`, the
+#      line the first run ended with:
+#        bin/platform rpc "label = \"after\"; before = %{...}; owner = \"...\"; $(cat codex-credits-tasks.exs)"
+#      It then says for each model whether at least as many tasks were solved, and what
+#      they cost together, compared with the first run.
 #
 # "before" is without the list only: web search is off in both. For the version before
 # this task as a whole, run step 2 on that version.
 #
 # Each run makes three agents of that owner's, sends every task as a chat message,
 # waits for the answer, checks it, and stops the agents (delete them afterwards). The
-# checks compare with values worked out here or read the database, never the model's
-# own word for it. One line per task, a total per model; what an agent cost is on the
-# install's credits page.
+# first task goes out in the moment the agent is reported running, when Codex may not be
+# connected to Burrow's tools yet. The checks compare with values worked out here or read
+# the database, never the model's own word for it. The credits are the install's gateway's
+# count for the agent, for the whole conversation: with the list Codex keeps about four
+# times as much of a tool's output, which a first request's size does not show.
+#
+# One run per side is one sample: a difference of a task may be chance.
 import Ecto.Query
 alias Platform.{AgentHost, Chat, Repo}
 alias Platform.Agents.NativeAgents
 alias Platform.Chat.{Message, Reaction, ReplyFailure}
+alias Platform.Hosting.AgentUsage
 
 given = binding()
 label = given[:label] || raise("set label")
@@ -38,7 +47,8 @@ squares = Enum.sum(for i <- 1..5000, rem(i, 7) == 3, do: i * i)
 says = fn want -> fn text, _message -> String.contains?(text, want) end end
 
 tasks = [
-  {"answer in the chat", "Answer with exactly this and nothing else: ready-#{n}",
+  {"first message after the start: answer in the chat",
+   "Answer with exactly this and nothing else: ready-#{n}",
    fn text, _ -> String.trim(text) == "ready-#{n}" end},
   {"write a file",
    "Create the file check-#{n}/a.txt with these five lines, each ended by a newline:\n\n```\n#{first}```\n\nThen answer with the file's sha256.",
@@ -89,53 +99,85 @@ running? = fn agent ->
   match?(%{state: s} when s in [:running, "running"], AgentHost.status(agent.id))
 end
 
-for model <- ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.3-astra"] do
-  name = "Check #{model} #{label} #{n}"
-  {:ok, agent, _} = NativeAgents.create(owner.id, %{name: name, usage: :metered, model: model})
-  :ok = AgentHost.start_agent(agent)
-
-  if within.(240, fn -> running?.(agent) end) do
-    Process.sleep(5_000)
-
-    passed =
-      for {task, text, check} <- tasks do
-        {:ok, space, message} = Chat.post_to_agent_dm(owner.id, agent.id, text)
-        started = System.monotonic_time(:second)
-
-        answers = fn ->
-          Repo.all(
-            from(m in Message,
-              where:
-                m.space_id == ^space.id and m.id > ^message.id and
-                  m.participant_id != ^message.participant_id,
-              order_by: m.id
-            )
-          )
-          |> Enum.reject(&ReplyFailure.notice?/1)
-        end
-
-        # An answer may come in several messages, so any of them counts.
-        ok? =
-          within.(wait_s, fn -> Enum.any?(answers.(), &check.(&1.content, message)) end) == true
-
-        took = System.monotonic_time(:second) - started
-        got = answers.() |> Enum.map_join(" | ", & &1.content) |> String.slice(0, 160)
-
-        IO.puts(
-          "TASK #{label} #{model} #{if ok?, do: "ok  ", else: "FAIL"} #{took}s #{task}" <>
-            if(ok?, do: "", else: "; got: " <> inspect(got))
-        )
-
-        Process.sleep(5_000)
-        ok?
-      end
-
-    IO.puts("TOTAL #{label} #{model} #{Enum.count(passed, & &1)} of #{length(passed)}")
-  else
-    IO.puts("TOTAL #{label} #{model} NOT RUN: the agent did not start")
+# The gateway counts a request when it has ended, so wait until the figure rests.
+credits = fn agent ->
+  read = fn ->
+    with {:ok, %{usage: %{"by_agent" => rows}}} <- AgentUsage.usage(),
+         %{"millicredits" => used} <- Enum.find(rows, &(&1["agent_ref"] == agent.id)) do
+      used
+    else
+      _ -> nil
+    end
   end
 
-  AgentHost.stop_agent(agent)
+  Enum.reduce_while(1..12, read.(), fn _, last ->
+    Process.sleep(5_000)
+    now = read.()
+    if now == last, do: {:halt, now}, else: {:cont, now}
+  end)
 end
 
-:ok
+results =
+  for model <- ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.3-astra"] do
+    name = "Check #{model} #{label} #{n}"
+    {:ok, agent, _} = NativeAgents.create(owner.id, %{name: name, usage: :metered, model: model})
+    :ok = AgentHost.start_agent(agent)
+
+    if within.(240, fn -> running?.(agent) end) do
+      passed =
+        for {task, text, check} <- tasks do
+          {:ok, space, message} = Chat.post_to_agent_dm(owner.id, agent.id, text)
+          started = System.monotonic_time(:second)
+
+          answers = fn ->
+            Repo.all(
+              from(m in Message,
+                where:
+                  m.space_id == ^space.id and m.id > ^message.id and
+                    m.participant_id != ^message.participant_id,
+                order_by: m.id
+              )
+            )
+            |> Enum.reject(&ReplyFailure.notice?/1)
+          end
+
+          # An answer may come in several messages, so any of them counts.
+          ok? =
+            within.(wait_s, fn -> Enum.any?(answers.(), &check.(&1.content, message)) end) == true
+
+          took = System.monotonic_time(:second) - started
+          got = answers.() |> Enum.map_join(" | ", & &1.content) |> String.slice(0, 160)
+
+          IO.puts(
+            "TASK #{label} #{model} #{if ok?, do: "ok  ", else: "FAIL"} #{took}s #{task}" <>
+              if(ok?, do: "", else: "; got: " <> inspect(got))
+          )
+
+          Process.sleep(5_000)
+          ok?
+        end
+
+      solved = Enum.count(passed, & &1)
+      used = credits.(agent)
+      AgentHost.stop_agent(agent)
+      cost = if used, do: "#{used} millicredits", else: "credits not known"
+      IO.puts("TOTAL #{label} #{model} #{solved} of #{length(passed)}, #{cost}")
+      {model, {solved, used}}
+    else
+      AgentHost.stop_agent(agent)
+      IO.puts("TOTAL #{label} #{model} NOT RUN: the agent did not start")
+      {model, {0, nil}}
+    end
+  end
+
+for {model, {solved, used}} <- results, {solved_before, used_before} <- [given[:before][model]] do
+  cost =
+    if is_integer(used) and is_integer(used_before) and used_before > 0,
+      do: "#{round(100 * used / used_before)} % of the credits",
+      else: "credits NOT COMPARED"
+
+  verdict = if solved >= solved_before, do: "ok  ", else: "FAIL"
+  IO.puts("COMPARED #{model} #{verdict} solved #{solved}, before #{solved_before}; #{cost}")
+end
+
+IO.puts("RESULT #{label}: before = #{inspect(Map.new(results))}")
