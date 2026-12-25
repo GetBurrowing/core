@@ -47,9 +47,10 @@ Claude Code (agent, ANTHROPIC_BASE_URL=<core>/api/agents/llm, brk_ key)
 Claude Code runs the agent host's hook (`services/agent-host/src/compact_hook.ts`)
 right after it shortened a conversation. The hook asks core
 (`GET /api/runtime/catch_up`, `Platform.Chat.CatchUp`) which messages the agent
-had received and not answered, and which it did answer, with the start of its
-reply: the call that sent it is gone from the history, and without that line an
-agent answered the same message twice. Claude reads that before its next step. If
+had received and not answered, and where it already replied or only reacted: the
+call that sent a reply is gone from the history, and without that line an agent
+answered the same message twice. A reply can be an announcement, so the text
+never calls a message done. Claude reads that before its next step. If
 core can't be asked, it reads that it should look its chats up. After a summary
 that failed, the hook holds further tries back for a quarter of an hour.
 

@@ -22,20 +22,27 @@ defmodule Platform.Chat.CatchUp do
   Stricter than `ReplyFailure`'s rule, because here a wrong "answered" loses a
   reply:
 
-    * answered: a reply of the agent names the message
-      (`reply_to_message_id`), or its own reaction is on it;
+    * replied: a reply of the agent names the message (`reply_to_message_id`);
     * perhaps: it posted in that chat after it had the message, without naming
       any. The message and those posts are both shown, and the agent decides.
       With Codex every answer is one of these: its reply tool can't name one;
+    * reacted: its own reaction is on the message, and nothing else;
     * open: anything else.
 
   A message nobody addressed to the agent may rightly get no reply, so an open
   one is listed apart.
 
-  The answered ones are named too, shortly: the call that sent the reply is gone
-  from the history, the question often isn't, and an agent then answered the same
-  message a second time (task 01a2adc3). The text asks for no second answer, it
-  forbids nothing: something new may still be said.
+  The replies are named too, shortly: the call that sent one is gone from the
+  history, the question often isn't, and an agent then answered the same message
+  a second time (task 01a2adc3).
+
+  But a reply is not the end of the work. "I'll look into it", an hour of work,
+  and the shortening in the middle of it is the usual case, and a result that
+  never comes is worse than a second reply. Core can't tell an announcement from
+  an answer, so the text never calls a message done: it says what was posted,
+  not to send that again, and to finish what was only announced. The same goes
+  for a reaction. And only with nothing listed at all does it say that nothing
+  is waiting.
 
   ## What core does not know
 
@@ -84,9 +91,10 @@ defmodule Platform.Chat.CatchUp do
   @post_chars 600
   @recent_chars 400
   @recent 10
-  # The latest answered messages, and how much of each text.
-  @answered 5
-  @asked_chars 120
+  # The latest messages with a reply, or a reaction, and how much of each text.
+  # Enough of the question to go on with the work it asked for.
+  @latest 5
+  @asked_chars 400
   @reply_chars 200
   @name_chars 80
 
@@ -192,9 +200,9 @@ defmodule Platform.Chat.CatchUp do
     replies = Enum.filter(posts, &(named(&1) == message.id))
 
     cond do
-      replies != [] -> {:answered, replies}
-      reacted?(message, seat) -> {:answered, []}
+      replies != [] -> {:replied, replies}
       unnamed != [] -> {:perhaps, unnamed}
+      reacted?(message, seat) -> {:reacted, []}
       true -> {:open, []}
     end
   end
@@ -224,15 +232,22 @@ defmodule Platform.Chat.CatchUp do
   # ── The text ─────────────────────────────────────────────────────────
 
   defp render(items, since, knows?, context) do
-    {answered, waiting} = Enum.split_with(items, &(&1.state == :answered))
-    {perhaps, open} = Enum.split_with(waiting, &(&1.state == :perhaps))
+    by_state = Enum.group_by(items, & &1.state)
+
+    [replied, reacted, perhaps, open] =
+      for s <- [:replied, :reacted, :perhaps, :open], do: by_state[s] || []
+
+    waiting = Enum.filter(items, &(&1.state in [:perhaps, :open]))
     {asked, ambient} = Enum.split_with(open, &ReplyFailure.addressed_reason?(&1.reason))
     files = Chat.list_attachments_for_messages(Enum.map(waiting, & &1.message.id))
 
     head = "Your conversation was just shortened. This comes from Burrow, not from a person.\n"
 
     {[head], @max_units - @reserved - units(head),
-     %{answered: max(length(answered) - @answered, 0)}}
+     %{
+       replied: max(length(replied) - @latest, 0),
+       reacted: max(length(reacted) - @latest, 0)
+     }}
     |> section(
       :open,
       "Messages you received and have not answered. They won't arrive again. Answer each one " <>
@@ -246,26 +261,33 @@ defmodule Platform.Chat.CatchUp do
       Enum.map(ambient, &item(&1, files))
     )
     |> section(
-      :answered,
-      "Already answered by you. Don't answer these again; write there again only if you have " <>
-        "something new to say.",
-      answered |> Enum.take(-@answered) |> Enum.map(&answered/1)
+      :reacted,
+      "You only reacted to these. If you still owe an answer, give it.",
+      reacted |> Enum.take(-@latest) |> Enum.map(&line/1)
+    )
+    |> section(
+      :replied,
+      "You already posted these replies. Don't send the same again. If a reply only announced " <>
+        "something, finish the work and send the result.",
+      replied |> Enum.take(-@latest) |> Enum.map(&line/1)
     )
     |> section(:perhaps, perhaps_title(knows?), Enum.map(perhaps, &item(&1, files)))
     |> recents(if(knows? == :own_plan, do: [], else: waiting), context)
-    |> finish(waiting, since, knows?)
+    |> finish(items, since, knows?)
   end
 
   # On an own plan the message may not have reached the agent yet.
   defp perhaps_title(:own_plan),
     do:
       "Perhaps answered: you posted in the same chat after these came in, without naming one. " <>
-        "Compare before you answer one of them, and don't send the same again."
+        "Compare before you answer one of them, and don't send the same again. If a post only " <>
+        "announced something, finish the work and send the result."
 
   defp perhaps_title(_knows?),
     do:
       "Perhaps answered: you posted in the same chat afterwards, without naming the message. " <>
-        "Read both, and answer only what your post didn't. Don't send the same again."
+        "Read both, and answer only what your post didn't. Don't send the same again. If a post " <>
+        "only announced something, finish the work and send the result."
 
   defp recents(acc, waiting, context) do
     listed = Enum.map(waiting, & &1.message.id)
@@ -320,22 +342,22 @@ defmodule Platform.Chat.CatchUp do
     |> Enum.join("\n")
   end
 
-  # One line for the question and one for the reply. The id stands without quotes:
+  # One line for the question and one for the last reply, if any. The id stands without quotes:
   # the relay reads `message_id="..."` as a message the model is being handed.
-  defp answered(%{message: m, posts: replies}) do
+  defp line(%{message: m, posts: replies}) do
     reply =
       case List.last(replies) do
         nil ->
-          "You reacted to it."
+          ""
 
         post ->
-          "Your reply, already posted at #{clock(post.inserted_at)}: " <>
+          "\n  Your reply, already posted at #{clock(post.inserted_at)}: " <>
             (post.content |> one_line() |> cut(@reply_chars, " …"))
       end
 
     "- message_id #{m.id} in space_id #{m.space_id}, from " <>
       ~s("#{attribute(m.author_display_name)}": ) <>
-      "#{m.content |> one_line() |> cut(@asked_chars, " …")}\n  #{reply}"
+      (m.content |> one_line() |> cut(@asked_chars)) <> reply
   end
 
   # Adds the title and the entries that fit; counts the others.
@@ -368,7 +390,7 @@ defmodule Platform.Chat.CatchUp do
     end
   end
 
-  defp finish({parts, _left, out}, waiting, since, knows?) do
+  defp finish({parts, _left, out}, items, since, knows?) do
     left_out =
       case for {kind, n} <- out, n > 0, do: "#{n} #{label(kind)}" do
         [] ->
@@ -379,7 +401,7 @@ defmodule Platform.Chat.CatchUp do
       end
 
     none =
-      if waiting == [] and knows? == true,
+      if items == [] and knows? == true,
         do: "No message that reached you since then is waiting for your answer."
 
     last = [
@@ -406,7 +428,8 @@ defmodule Platform.Chat.CatchUp do
 
   defp label(:open), do: "unanswered"
   defp label(:perhaps), do: "perhaps answered"
-  defp label(:answered), do: "already answered"
+  defp label(:replied), do: "with a reply of yours"
+  defp label(:reacted), do: "with only a reaction of yours"
   defp label(:recent), do: "recent"
 
   defp clock(at), do: at |> DateTime.truncate(:second) |> DateTime.to_iso8601()
