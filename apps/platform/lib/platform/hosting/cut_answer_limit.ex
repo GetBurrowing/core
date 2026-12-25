@@ -166,17 +166,30 @@ defmodule Platform.Hosting.CutAnswerLimit do
   end
 
   @doc """
-  The turn of `key` is over: forgets its row and answers whom to tell, `carried` when
-  there is no row.
+  The messages the turn of `key` is for, once `check/4` let a request through: the
+  row's, or `carried` when there is no row. For `finish/2`, when its answer is over.
   """
-  @spec finish({binary(), thread()}, [binary()]) :: [binary()]
-  def finish({_agent_id, thread} = key, carried) do
-    case :ets.take(@table, key) do
-      [{^key, _row, _total, _last, ids, _touched}] -> to_tell(thread, ids)
-      [] -> to_tell(thread, carried)
+  @spec turn_ids({binary(), thread()}, [binary()]) :: [binary()]
+  def turn_ids(key, carried) do
+    case :ets.lookup(@table, key) do
+      [{^key, _row, _total, _last, ids, _touched}] -> ids
+      [] -> carried
     end
   rescue
-    ArgumentError -> to_tell(thread, carried)
+    ArgumentError -> carried
+  end
+
+  @doc """
+  The turn that was for `ids` (`turn_ids/2`) is over. Answers whom to tell and
+  forgets the row, unless somebody has written since: that is the next turn's row,
+  and who wrote is not told of this one's end.
+  """
+  @spec finish({binary(), thread()}, [binary()]) :: [binary()]
+  def finish({_agent_id, thread} = key, ids) do
+    :ets.match_delete(@table, {key, :_, :_, :_, ids, :_})
+    to_tell(thread, ids)
+  rescue
+    ArgumentError -> to_tell(thread, ids)
   end
 
   @doc """

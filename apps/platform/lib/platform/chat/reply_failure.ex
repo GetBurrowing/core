@@ -529,6 +529,20 @@ defmodule Platform.Chat.ReplyFailure do
         }
 
   @doc """
+  What the newest call said of those of `message_ids` that wait, for a caller that
+  judges its own call once the answer is over: by then a newer call may have spoken.
+  """
+  @spec said(binary(), [binary()]) :: said()
+  def said(agent_id, message_ids) do
+    for %{message_id: id} = record <- Dedupe.waiting(agent_id, message_ids),
+        into: %{},
+        do: {id, Map.take(record, [:owed_since, :after_last_post?])}
+  rescue
+    # The table is gone while its owner restarts.
+    ArgumentError -> %{}
+  end
+
+  @doc """
   Whether one of `message_ids` had a post as the last thing the agent did before
   its newest call, or the call that `said` so. A turn that ends there is only logged.
   """

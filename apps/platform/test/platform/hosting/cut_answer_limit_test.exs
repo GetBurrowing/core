@@ -178,10 +178,21 @@ defmodule Platform.Hosting.CutAnswerLimitTest do
   test "finish forgets the row and answers whom to tell", %{agent: agent} do
     answers(agent, ["a"], "U")
     answers(agent, ["b"], "UUUUU")
-    assert CutAnswerLimit.finish({agent, :main}, ["b"]) == ["a", "b"]
-    assert CutAnswerLimit.finish({agent, :main}, ["b"]) == ["b"]
+    key = {agent, :main}
+    ids = CutAnswerLimit.turn_ids(key, ["b"])
+    assert CutAnswerLimit.finish(key, ids) == ["a", "b"]
+    assert CutAnswerLimit.turn_ids(key, ["b"]) == ["b"]
     assert ask(agent, ["b"]) == :ok
     assert CutAnswerLimit.finish({agent, "sub"}, ["b"]) == []
+  end
+
+  test "finish leaves the row when somebody has written since", %{agent: agent} do
+    key = {agent, :main}
+    answers(agent, ["a"], "U")
+    ids = CutAnswerLimit.turn_ids(key, ["a"])
+    answers(agent, ["a", "b"], "U")
+    assert CutAnswerLimit.finish(key, ids) == ["a"]
+    assert CutAnswerLimit.turn_ids(key, []) == ["a", "b"]
   end
 
   test "on Codex the tool loop ends with a call's output, developer messages left out", %{

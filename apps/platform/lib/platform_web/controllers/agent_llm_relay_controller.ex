@@ -255,12 +255,13 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # conn.private keys: the key check's result, the ids of the chat messages the
   # request body carried, the call as `FailedCalls` knows it, if it does, and the
   # thread whose cut answers are counted, for a main call on the Claude route, and
-  # for a turn's call on Codex's.
+  # for a turn's call on Codex's, whose turn goes with it (`remember_turn/1`).
   @agent :agent_llm_relay_agent
   @carried :agent_llm_relay_carried
   @tracked :agent_llm_relay_tracked
   @thread :agent_llm_relay_thread
   @codex_thread :agent_llm_relay_codex_thread
+  @codex_turn :agent_llm_relay_codex_turn
 
   # The answer that ends a turn of cut answers: what the agent reads as its own
   # last words. Never in chat.
@@ -478,11 +479,11 @@ defmodule PlatformWeb.AgentLlmRelayController do
       case codex_limit(conn, last_item) do
         :ok ->
           url = String.trim_trailing(base_url, "/") <> "/openai/v1/responses"
-          forward(conn, agent, call, :responses, url, token, body)
+          forward(remember_turn(conn), agent, call, :responses, url, token, body)
 
         {_how, counts} ->
           AgentGuard.failed(call)
-          tell_cut_off(agent.id, counts.ids, "row=#{counts.row} total=#{counts.total}")
+          tell_cut_off(agent.id, counts.ids, %{}, "row=#{counts.row} total=#{counts.total}")
           sse_answer(conn, CodexAnswer.ended_turn())
       end
     else
@@ -511,11 +512,20 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   defp codex_limit(_conn, _last_item), do: :ok
 
+  # Whom this turn is for, and what this request said of it: when the answer is
+  # over, somebody else's request may have written over both.
+  defp remember_turn(%{private: %{@codex_thread => {agent_id, _thread} = key}} = conn) do
+    ids = CutAnswerLimit.turn_ids(key, conn.private[@carried] || [])
+    put_private(conn, @codex_turn, {ids, ReplyFailure.said(agent_id, ids)})
+  end
+
+  defp remember_turn(conn), do: conn
+
   # How an answer to Codex ended (`CodexAnswer.feed/2`).
   defp codex_ended(conn, :end_turn) do
     {agent_id, _thread} = key = conn.private[@codex_thread]
-    ids = CutAnswerLimit.finish(key, conn.private[@carried] || [])
-    tell_cut_off(agent_id, ids, "how=codex")
+    {ids, said} = conn.private[@codex_turn]
+    tell_cut_off(agent_id, CutAnswerLimit.finish(key, ids), said, "how=codex")
   end
 
   defp codex_ended(conn, verdict) when verdict in [:cut, :tool_use],
@@ -523,8 +533,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   defp codex_ended(_conn, _verdict), do: :ok
 
-  defp tell_cut_off(agent_id, ids, what) do
-    told = ReplyFailure.notify_failed_call(agent_id, :answer_cut_off, %{}, ids)
+  defp tell_cut_off(agent_id, ids, said, what) do
+    told = ReplyFailure.notify_failed_call(agent_id, :answer_cut_off, %{}, ids, said)
 
     Logger.info(
       "[agent_llm_relay] cut answers ended a turn agent=#{agent_id} #{what} " <>

@@ -14,7 +14,10 @@ defmodule PlatformWeb.AgentLlmRelayCodexCutTest do
     * send the lost reasoning on -> "the next message" goes red;
     * tap what Codex gets instead of what came -> "charged" goes red;
     * remember which reasoning was lost, instead of reading the request -> "byte for
-      byte" goes red.
+      byte" goes red;
+    * say "couldn't finish replying" -> "begun and then cut off" goes red;
+    * go by the newest request's word, or tell everybody the thread knows, or forget
+      the next turn's row -> "cut off while a second person writes" goes red.
   """
   use PlatformWeb.ConnCase, async: false
 
@@ -227,6 +230,78 @@ defmodule PlatformWeb.AgentLlmRelayCodexCutTest do
     gateway_answers(cut([]))
     ask(key, [second], after: output())
     assert {told(first_space), told(second_space)} == {[first.id], [second.id]}
+  end
+
+  # The model was given the message, and the agent has posted a first word.
+  defp first_word!(agent, key) do
+    {space, message} = waiting_message!(agent, :mention)
+    gateway_answers(stream([], :whole))
+    ask(key, [message])
+    post!(space, seat!(space, agent), "I'll read it")
+
+    reply = %{
+      @call
+      | name: "mcp__burrow_channel__burrow_reply",
+        arguments: Jason.encode!(%{space_id: space.id})
+    }
+
+    {space, message, [reply, List.last(output())]}
+  end
+
+  test "begun and then cut off: only the line that it ran out of room", %{agent: agent, key: key} do
+    {space, message, replied} = first_word!(agent, key)
+    gateway_answers(cut([@reasoning]))
+    ask(key, [message], after: replied ++ output())
+    assert [%{content: @line} = notice] = notices(space)
+    refute Map.has_key?(notice.metadata, "unfinished")
+
+    # The post was the last thing it did: a reply.
+    {space, message, replied} = first_word!(agent, key)
+    gateway_answers(cut([@reasoning]))
+    ask(key, [message], after: replied)
+    assert told(space) == []
+  end
+
+  # The second request begins and ends while the first answer still comes: Codex has
+  # given that turn up, and the relay reads its answer to the end.
+  test "cut off while a second person writes: the first reads the line, the second nothing", %{
+    agent: agent,
+    key: key
+  } do
+    half = %{type: "message", role: "assistant", content: [%{type: "output_text", text: "Half"}]}
+
+    for begun? <- [true, false], between <- [[], [half]] do
+      {space, first, before} =
+        if begun?,
+          do: first_word!(agent, key),
+          else: Tuple.insert_at(waiting_message!(agent, :mention), 2, [])
+
+      history = before ++ output()
+      {second_space, second} = waiting_message!(agent, :mention)
+      second_asks = &ask(key, [first], after: history ++ between ++ [tagged(second)] ++ &1)
+      whole = stream([@call], :whole)
+
+      Req.Test.stub(@relay, fn conn ->
+        {:ok, sent, conn} = Plug.Conn.read_body(conn)
+        second? = sent =~ second.id
+        unless second?, do: assert(second_asks.([]).resp_body == whole)
+
+        conn
+        |> Plug.Conn.put_resp_content_type("text/event-stream", nil)
+        |> Plug.Conn.send_resp(200, if(second?, do: whole, else: cut([@reasoning])))
+      end)
+
+      assert ask(key, [first], after: history).resp_body =~ @stopped
+      assert [%{content: @line}] = notices(space), inspect({begun?, between})
+      assert told(second_space) == [], inspect({begun?, between})
+
+      # The second one's turn is still known: when a compaction then drops the tag and
+      # the answer is cut, that person reads the line.
+      gateway_answers(cut([@reasoning]))
+      ask(key, [], after: output())
+      assert told(second_space) == [second.id]
+      assert told(space) == [first.id]
+    end
   end
 
   test "own work and a sub-agent: ended, and nobody reads a line", %{agent: agent, key: key} do
