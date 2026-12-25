@@ -137,6 +137,28 @@ defmodule Platform.CodeLoadingTest do
     assert_raise RuntimeError, ~r/no list of words/, fn -> CodeLoading.check!(ctx.root) end
   end
 
+  # Mutant: the list is empty, or a page is missing -> red.
+  test "the recorded list has the first pages, the sign-in and the agents' channel" do
+    names = "priv/first_modules.txt" |> File.read!() |> String.split("\n", trim: true)
+    assert length(names) > 1_000
+
+    for module <- [
+          PlatformWeb.ChatLive,
+          PlatformWeb.TasksLive,
+          PlatformWeb.CalendarLive,
+          PlatformWeb.SettingsLive,
+          PlatformWeb.FilesLive,
+          PlatformWeb.InboxLive,
+          PlatformWeb.AuthController,
+          PlatformWeb.SignInSetupController,
+          PlatformWeb.RuntimeChannel,
+          Platform.Federation.ToolSurface
+        ] do
+      assert Code.ensure_loaded?(module)
+      assert Atom.to_string(module) in names
+    end
+  end
+
   test "outside a release nothing happens" do
     assert CodeLoading.prepare(nil) == nil
     assert CodeLoading.await(nil) == :ok
