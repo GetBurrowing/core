@@ -152,6 +152,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "task 01a1934d stage 5: `acknowledged?/1` and `acknowledge/1` take the viewer's user id from the chat LiveView socket (`MessagesHooks.viewer_user_id/1`, the session's current_user_id); each checks it with Platform.UUID.valid?/1 before `where: u.id == ^user_id`, and a malformed id is false / {:error, :not_found}. Pinned by ai_disclosure_test.exs \"an unknown or malformed id is not found and not acknowledged\". The third guard is `check/3`'s `load_space/1` (task 01a1934d, the shared gate), which checks a space id with Platform.UUID.valid?/1 before `Repo.get(Space, id)`"},
     {"platform/chat/ai_disclosure.ex", :get, "Space", 1, :must_cast,
      "task 01a1934d: `check/3` may be handed a space id (the Voice API passes the DM's `conn.space_id`; a caller could pass a path segment); `load_space/1` checks it with Platform.UUID.valid?/1 first and a malformed id is nil, which `reaches_agent?/2` answers false"},
+    {"platform/chat/catch_up.ex", :get, "Agent", 1, :safe_internal,
+     "task 01a2adc3: `text/1` reads `agent_id` off the `%AgentRuntime{}` the token loaded from the DB (a binary_id column), guarded with is_binary/1; the request carries no id"},
     {"platform/chat/moderation.ex", :get, "ContentReport", 1, :must_cast,
      "task 01a1934d stage 3: `get_report/1` takes the report id from the /admin/reports LiveView `resolve` event params; it is checked with Platform.UUID.valid?/1 first and a malformed id is nil, so `resolve_report/3` answers {:error, :not_found}"},
     {"platform/chat/moderation.ex", :get, "Participant", 1, :safe_internal,
