@@ -444,7 +444,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
     test "an unpaid invoice comes first: no button anywhere", %{admin: admin} do
       prepaid!(%{ai_usage_suspended: true})
       assert {"/admin", card(open!(admin, "/admin"))} == {"/admin", {"", []}}
-      refute refused_row(admin, false) =~ "Add credits"
+      assert page_value(admin, false) == false
       # What the model pickers and the meeting notice ask.
       refute Platform.Hosting.CreditPurchases.offer_buy?(admin, false)
       refute Platform.Hosting.CreditPurchases.offer_buy?(admin.id, false)
@@ -459,7 +459,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
         prepaid!(Map.put(on, :credit_purchase, payment))
         assert {_said, buttons} = card(open!(admin, "/admin"))
         assert buttons -- ["Check again"] == []
-        refute refused_row(admin, false) =~ "Add credits"
+        assert page_value(admin, false) == false
         refute Platform.Hosting.CreditPurchases.offer_buy?(admin, false)
         refute Platform.Hosting.CreditPurchases.offer_buy?(admin.id, false)
         # What the credits card asks.
@@ -592,7 +592,7 @@ defmodule PlatformWeb.CreditsBuyingTest do
 
       # Where no balance is read the refusal alone decides.
       refute Platform.Hosting.CreditPurchases.offer_buy?(admin, false)
-      refute refused_row(admin, false) =~ "Add credits"
+      assert page_value(admin, false) == false
 
       # The next answer ends it, and the open page hears of it.
       prepaid!(refusal)
@@ -809,6 +809,22 @@ defmodule PlatformWeb.CreditsBuyingTest do
   end
 
   describe "the other places that name it" do
+    # What a chat page opened now keeps (`PlatformWeb.CreditsOffer`).
+    defp page_value(viewer, store_app) do
+      socket = %Phoenix.LiveView.Socket{
+        private: %{live_temp: %{}, lifecycle: %Phoenix.LiveView.Lifecycle{}}
+      }
+
+      socket
+      |> Phoenix.Component.assign(
+        current_user_record: viewer,
+        root_admin?: Platform.Tenancy.root_admin?(viewer),
+        store_app: store_app
+      )
+      |> PlatformWeb.CreditsOffer.attach()
+      |> then(& &1.assigns.offer_credits)
+    end
+
     defp refused_row(viewer, store_app) do
       msg = %{
         id: Ecto.UUID.generate(),
@@ -818,12 +834,13 @@ defmodule PlatformWeb.CreditsBuyingTest do
       render_component(&PlatformWeb.Components.ReplyFailureRow.row/1,
         msg: msg,
         viewer_user_id: viewer.id,
-        store_app: store_app
+        offer_credits: page_value(viewer, store_app)
       )
     end
 
     # Mutant: chat not asking offer_buy? -> red.
     test "chat: Add credits opens the panel, for an admin in a browser", ctx do
+      prepaid!(%{})
       html = refused_row(ctx.admin, false)
       assert html =~ "Add credits"
       assert html =~ ~s(href="/admin#agent-usage")
