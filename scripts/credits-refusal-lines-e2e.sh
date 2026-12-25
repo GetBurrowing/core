@@ -8,7 +8,7 @@
 #       [--only NAMES] [--elixir-image IMAGE] [--mix-cache DIR] [--out DIR]
 #       [--subnet A.B.C] [--calm PERCENT]
 #
-#   --case N              1 to 13, repeatable; default 1 to 7, 10 and 12
+#   --case N              1 to 15, repeatable; default 1 to 7, 10 and 12
 #   --only NAMES          cases 8, 9, 11 and 13: only the agents of these names, such as
 #                         Ada,Cleo; to repeat one, never as the result of a case
 #   --ref REF             test core at this commit instead of HEAD, with this
@@ -85,9 +85,9 @@
 #        scripts/credits-refusal-lines-e2e.sh --case 10 --ref c006e6d94
 #  11. REAL Claude Code and cut-off answers, at core's real limits. First a second
 #      person who writes in the middle of the turn, twice; then four cut answers,
-#      three and a good one, a reply first, five file writes and a good answer, eight
-#      (core ends that turn after the sixth, case 13), and a compaction. Prints the
-#      longest pause after a cut answer. About 15 min:
+#      three and a good one, a reply first, a reply and a tool first, five file writes
+#      and a good answer, eight (core ends that turn after the sixth, case 13), and a
+#      compaction. Prints the longest pause after a cut answer. About 20 min:
 #        scripts/credits-refusal-lines-e2e.sh --case 11
 #  12. Turns that core ENDS ITSELF (task 01a29e24): after 6 cut answers in a row, or
 #      20 for one message. File writes, whole tool calls, a good answer after five,
@@ -106,8 +106,17 @@
 #      one that keeps only the second person's tag; a sub-agent; both rules meeting; the 20 for one message. Prints every request and
 #      how each turn ended. About 25 min:
 #        scripts/credits-refusal-lines-e2e.sh --case 13
+#  14. REAL Claude Code, then real Codex, refused in the middle of a turn (task
+#      01a29e21): after "I'll read it" and a tool; the same, but the third try
+#      succeeds; after the whole answer; and two people, one with an answer. After
+#      each, the next message is answered. --case 14-codex runs only Codex:
+#        scripts/credits-refusal-lines-e2e.sh --case 14
+#  15. The same two engines and EVERY kind of refusal, one message each: exactly
+#      one sentence, and the next message is answered. Core's
+#      own 413 and 400 are not in it: they tell nobody until the change after #538:
+#        scripts/credits-refusal-lines-e2e.sh --case 15
 #
-# RUN 8, 9, 11 AND 13 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF
+# RUN 8, 9, 11, 13, 14 AND 15 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF
 # in services/agent-host/versions.env changes, and 12 with the latter two, as Codex
 # ends a turn of cut answers itself. When core's line comes rests on how
 # Claude Code retries, on it obeying `x-should-retry: false`, and on it asking again
@@ -124,15 +133,15 @@
 # gateway (a stub on 127.0.0.1 that counts calls and answers what the case says)
 # and the engines (a stand-in that renders the channel tag from the broadcast the
 # way burrow-cli's bridge does and calls the relay on the Claude or Codex route).
-# In cases 8, 9, 11 and 13 the engines are real too: the agent host's own image, with the
+# In cases 8, 9, 11 and 13 to 15 the engines are real too: the agent host's own image, with the
 # pinned burrow-cli, Claude Code and Codex, started by core. There the providers'
 # names lead to 127.0.0.1, where a small stand-in tells Claude Code that channels
 # are switched on (scripts/agent_guard_outage_e2e/anthropic_flags.ts).
 # The notice window is the default, 300 s, except in the second half of case 3.
 #
 # Everything runs in containers on a network of its own with a throwaway
-# Postgres in memory, and all of it is removed at the end. Needs podman, and for cases 8,
-# 9, 11 and 13 the network, for the image's tools and the agents' channel plugin.
+# Postgres in memory, and all of it is removed at the end. Needs podman, and for the
+# real engines the network, for the image's tools and the agents' channel plugin.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -164,7 +173,11 @@ for c in "${CASES[@]}"; do
     1|2|4|5|6|7|10) PASSES+=("$c") ;;
     8|9) PASSES+=("$c"); REAL=1 ;;
     11|13) PASSES+=("$c"); REAL=1 COMPACT=1 ;;
-    *) echo "--case is 1 to 13" >&2; exit 2 ;;
+    14) PASSES+=(14 14-codex); REAL=1 ;;
+    15) PASSES+=(15 15-codex); REAL=1 ;;
+    14-codex) PASSES+=("$c"); REAL=1 ;;
+    15-codex) PASSES+=("$c"); REAL=1 ;;
+    *) echo "--case is 1 to 15" >&2; exit 2 ;;
   esac
 done
 command -v podman >/dev/null || { echo "podman is required" >&2; exit 2; }

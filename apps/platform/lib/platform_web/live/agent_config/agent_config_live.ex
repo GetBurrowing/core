@@ -668,10 +668,14 @@ defmodule PlatformWeb.AgentConfigLive do
   defp reload_section(socket), do: socket
 
   defp after_write(socket, ed, {:ok, sha}) do
+    saved = saved_content(socket, ed)
+
     socket
+    |> assign(:file_form, to_form(%{"content" => saved}, as: :file))
     |> assign(:editor, %{
       ed
-      | original: ed.draft,
+      | original: saved,
+        draft: saved,
         base_sha: sha,
         conflict: nil,
         compare: nil,
@@ -688,6 +692,17 @@ defmodule PlatformWeb.AgentConfigLive do
 
   defp after_write(socket, ed, {:error, reason}),
     do: assign(socket, :editor, %{ed | failure: write_failure(reason)})
+
+  # Core may store less than was sent (`CreditsWeb.for_storing/5`), and the next
+  # save starts from what the editor holds.
+  defp saved_content(%{assigns: %{info: %{backend: :workspace_store}} = assigns}, ed) do
+    case ConfigFiles.read(assigns.actor, assigns.agent, ed.path) do
+      {:ok, %{content: content}} -> content
+      _ -> ed.draft
+    end
+  end
+
+  defp saved_content(_socket, ed), do: ed.draft
 
   defp reload_section_after_save(%{assigns: %{section: s}} = socket)
        when s in [:skills, :subagents, :commands],
