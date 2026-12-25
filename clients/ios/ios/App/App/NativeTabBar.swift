@@ -248,6 +248,15 @@ enum NativeTabBarBackdrop {
         return current ?? (luminance > crossover ? .light : .dark)
     }
 
+    /// The style that wins inside the hysteresis band. The snapshot holds
+    /// the bar itself, so after the web changed from light to dark the bar's
+    /// own light glass measures inside the band (0.156 on the Burrow preset)
+    /// and would keep itself light for good. So the web's scheme wins, and
+    /// `current` only until the web has sent one.
+    static func tie(web: UIUserInterfaceStyle, current: UIUserInterfaceStyle?) -> UIUserInterfaceStyle? {
+        web == .unspecified ? current : web
+    }
+
     /// The mean WCAG relative luminance (0...1) of an image, nil if it
     /// cannot be read.
     static func luminance(of image: CGImage) -> Double? {
@@ -479,6 +488,8 @@ final class StandaloneTabBarHost: NSObject, NativeTabBarHosting, UITabBarDelegat
     }
 
     func render(_ state: NativeTabBarState) {
+        // A backdrop sampled under the web's other scheme says nothing now.
+        if state.interfaceStyle != self.state.interfaceStyle { backdropStyle = nil }
         self.state = state
         if state.items != renderedKeys {
             renderedKeys = state.items
@@ -651,6 +662,8 @@ final class ControllerTabBarHost: NSObject, NativeTabBarHosting, UITabBarControl
     }
 
     func render(_ state: NativeTabBarState) {
+        // A backdrop sampled under the web's other scheme says nothing now.
+        if state.interfaceStyle != self.state.interfaceStyle { backdropStyle = nil }
         self.state = state
         if !state.items.isEmpty, state.items != shell.keys {
             let previous = shell.selectedTab?.identifier

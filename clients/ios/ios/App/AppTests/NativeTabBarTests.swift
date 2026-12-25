@@ -204,6 +204,29 @@ final class NativeTabBarTests: XCTestCase {
         XCTAssertEqual(rgba(host.bar.tintColor), [0xf4, 0x77, 0x21, 0xff])
     }
 
+    /// After a switch to dark the bar must not stay light because it
+    /// measures its own light glass.
+    func testAChangeOfTheWebsSchemeIsNotHeldBackByTheBarsOwnGlass() {
+        let host = StandaloneTabBarHost()
+        host.install(in: UIViewController())
+        let ink = ["selected": "#8b3b04ff", "unselected": "#000000ff"]
+        let light = state(["items": four, "visible": true, "ink": ink, "scheme": "light"])
+        host.render(light)
+        host.applyBackdrop(.light)
+        host.render(state(["ink": ["selected": "#f47721ff", "unselected": "#eeeff1ff"], "scheme": "dark"], from: light))
+        XCTAssertNil(host.backdropStyle)
+        XCTAssertEqual(host.bar.overrideUserInterfaceStyle, .dark)
+        XCTAssertEqual(rgba(host.bar.tintColor), [0xf4, 0x77, 0x21, 0xff])
+
+        let ownGlass = 0.156
+        func style(web: UIUserInterfaceStyle) -> UIUserInterfaceStyle {
+            NativeTabBarBackdrop.style(forLuminance: ownGlass, current: NativeTabBarBackdrop.tie(web: web, current: .light))
+        }
+        XCTAssertEqual(style(web: .dark), .dark)
+        XCTAssertEqual(style(web: .light), .light)
+        XCTAssertEqual(style(web: .unspecified), .light, "no scheme yet: the current style stays")
+    }
+
     func testStateStartsHiddenWithNoItemsAndNoBadge() {
         let start = NativeTabBarState()
         XCTAssertFalse(start.visible)

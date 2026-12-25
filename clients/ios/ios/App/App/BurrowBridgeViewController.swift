@@ -734,7 +734,7 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
                 #if DEBUG
                     let before = self.tabBarHost?.bar.overrideUserInterfaceStyle
                 #endif
-                let current = self.tabBarHost?.backdropStyle
+                let current = NativeTabBarBackdrop.tie(web: self.tabBarState.interfaceStyle, current: self.tabBarHost?.backdropStyle)
                 self.tabBarHost?.applyBackdrop(NativeTabBarBackdrop.style(forLuminance: luminance, current: current))
                 #if DEBUG
                     // Only the flat backdrop pages wait on the style; a report at
