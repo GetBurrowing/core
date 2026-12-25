@@ -83,9 +83,46 @@ defmodule PlatformWeb.AgentLlmRelayController do
       A WAITING agent's body is read: the wait ends by itself, so a message
       queued behind this one may still be answered.
 
+  A refusal in Anthropic's shape carries `x-should-retry: false`: the line is
+  posted at the first try, so no later one may answer after it.
+
   KNOWN LIMIT: when an engine compacts its conversation in the middle of a
   turn and the tag is lost, that message is not matched. It falls to the
   no-reply watchdog.
+
+  ## Failed calls on the Claude route (task 01a29c1b)
+
+  Anything else that goes wrong: the gateway cannot be reached, it answers
+  `provider_error` or a provider's own error, or a 200 breaks off. Claude Code
+  retries most of these, so no line is posted at the first one.
+  `Platform.Chat.ReplyFailure.FailedCalls` gets one verdict per call that has
+  `tools` and carries a waiting message, beside the guard's, and says when to
+  give up. The answer then carries `x-should-retry: false`, which Claude Code
+  2.1.354 obeys at once, and the line is in chat.
+
+    * 401, 402, 403: our key or account with the provider. Give up at once, and
+      on every call, waited for or not: no retry repairs our account, and Claude
+      Code would try the 502 it gets instead 11 times. It gets a 502 because after
+      a 401 its screen would read "Please run /login", and the agent be taken for
+      one that must sign in;
+    * 408, 409, 429, 5xx, an unreachable gateway: give up after a minute;
+    * a 200 without its end (`message_stop`, or a JSON answer): the same, but
+      with no header left to send;
+    * any other 4xx: the engine changes its request and tries again within a
+      moment, so the line comes some seconds after the last try.
+
+  The line reads as `gateway_provider_unavailable` for `provider_error` (whatever
+  its status: a 402 there is OUR account with the provider, never this install's
+  credits), for an unreachable gateway and for the statuses in the first two
+  groups, else as `unknown`. The provider's text never leaves the answer to the
+  engine. Status and body are otherwise what they were.
+
+  CODEX GETS NO LINE FROM HERE. burrow-cli (0.33.0) posts one itself, as the
+  agent, when a Codex turn fails; core's would be the second.
+
+  A stream that breaks after its first bytes is broken off towards the engine
+  too. Nothing can be written after them: a second answer would land in the
+  middle of the first, and a clean end would pass the piece off as whole.
 
   ## Codex: the OpenAI Responses route (task 01a22e45 stage 3)
 
@@ -138,6 +175,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   require Logger
 
   alias Platform.Chat.ReplyFailure
+  alias Platform.Chat.ReplyFailure.FailedCalls
   alias Platform.Hosting.{AgentGuard, AgentUsage, UsageNotices}
   alias Platform.Hosting.AgentUsage.{Gateway, RelayKey}
 
@@ -145,6 +183,10 @@ defmodule PlatformWeb.AgentLlmRelayController do
   @max_tap 1024 * 1024
   @timeout_ms 600_000
   @anthropic_version "2023-06-01"
+
+  # A provider's word on OUR key or account; the 4xx Claude Code retries.
+  @provider_account [401, 402, 403]
+  @retried [408, 409, 429]
 
   # gateway code -> {http status, anthropic error type, ReplyFailure cause}
   @refusals %{
@@ -168,10 +210,11 @@ defmodule PlatformWeb.AgentLlmRelayController do
     agent_usage_off: "Agent usage is off for this install."
   }
 
-  # conn.private keys: the key check's result, and the ids of the chat
-  # messages the request body carried.
+  # conn.private keys: the key check's result, the ids of the chat messages the
+  # request body carried, and the call as `FailedCalls` knows it, if it does.
   @agent :agent_llm_relay_agent
   @carried :agent_llm_relay_carried
+  @tracked :agent_llm_relay_tracked
 
   plug(:verify_key)
 
@@ -243,8 +286,9 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # gives it one verdict (see the moduledoc).
   defp relay_admitted(conn, agent, call, path, kind) do
     with {:ok, raw, conn} <- read_all(conn, []),
-         {:ok, body} <- pin_model(raw, agent),
+         {:ok, body, main?} <- pin_model(raw, agent),
          {:gateway, base_url, token} <- route() do
+      conn = if main? and kind == :messages, do: track(conn, agent), else: conn
       forward(conn, agent, call, kind, String.trim_trailing(base_url, "/") <> path, token, body)
     else
       not_sent ->
@@ -252,6 +296,9 @@ defmodule PlatformWeb.AgentLlmRelayController do
         relay_not_sent(conn, agent, not_sent)
     end
   end
+
+  defp track(conn, agent),
+    do: put_private(conn, @tracked, FailedCalls.started(agent.id, conn.private[@carried] || []))
 
   defp relay_not_sent(conn, agent, {:refuse, code}), do: refuse(conn, agent, code)
 
@@ -408,7 +455,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
     message = Map.fetch!(@messages, cause)
 
     case dialect do
-      :anthropic -> anthropic_error(conn, status, type, message)
+      :anthropic -> conn |> no_retry() |> anthropic_error(status, type, message)
       :openai -> responses_refusal(conn, code)
     end
   end
@@ -424,12 +471,11 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
     code = code || :gateway_provider_unavailable
     Logger.info("[agent_llm_relay] waiting agent=#{agent.id} code=#{code}")
-
-    conn =
-      if dialect == :anthropic, do: put_resp_header(conn, "x-should-retry", "false"), else: conn
-
     refuse(conn, agent, code, dialect)
   end
+
+  # Claude Code 2.1.354 stops at once on an error with this header.
+  defp no_retry(conn), do: put_resp_header(conn, "x-should-retry", "false")
 
   # The messages the call carried once its body was read, even when there are
   # none; else every waiting message (see the moduledoc). A refusal by
@@ -508,12 +554,17 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   defp notice_details(code), do: %{"code" => Atom.to_string(code)}
 
+  # Also whether this is a main call: Claude Code's side requests (such as
+  # session titles) carry the same messages, but no tools.
   defp pin_model(raw, agent) do
     model = get_in(agent.metadata, ["usage", "model"])
 
     case Jason.decode(raw) do
-      {:ok, %{} = body} -> {:ok, Jason.encode!(Map.put(body, "model", model))}
-      _ -> {:error, :invalid_json}
+      {:ok, %{} = body} ->
+        {:ok, Jason.encode!(Map.put(body, "model", model)), match?(%{"tools" => [_ | _]}, body)}
+
+      _ ->
+        {:error, :invalid_json}
     end
   end
 
@@ -521,10 +572,17 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   defp forward(conn, agent, call, kind, url, token, body) do
     headers = forward_headers(conn, kind, token, agent)
+    tracked = conn.private[@tracked]
+    # Req hands back nothing of an answer that breaks, so the conn it was
+    # streaming to is kept here as well.
+    streaming = {__MODULE__, make_ref()}
 
     initial = %{
       conn: conn,
       call: call,
+      tracked: tracked,
+      streaming: streaming,
+      ended: false,
       started: false,
       tap: "",
       raw: [],
@@ -539,9 +597,13 @@ defmodule PlatformWeb.AgentLlmRelayController do
       {:cont, {req, Req.Response.put_private(resp, :relay, on_data(state, resp, data))}}
     end
 
-    case Req.post(req(), url: url, body: body, headers: headers, into: into) do
+    answer = Req.post(req(), url: url, body: body, headers: headers, into: into)
+    streamed_to = Process.delete(streaming)
+
+    case answer do
       {:ok, %Req.Response{status: status} = resp} when status in 200..299 ->
         state = Map.get(resp.private, :relay, initial)
+        _ = track_end(state, resp)
         # `tap_line/2` has counted an SSE answer that cost something already.
         if sse?(resp), do: AgentGuard.failed(call), else: AgentGuard.counted(call)
         conn = finish_ok(state, resp)
@@ -559,12 +621,47 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
       # Also a stream that broke: Req hands back nothing of it, but if it had
       # reported usage, `tap_line/2` has counted it already.
-      {:error, _exception} ->
+      {:error, _exception} when streamed_to == nil ->
         AgentGuard.failed(call)
         Logger.warning("[agent_llm_relay] gateway unreachable agent=#{agent.id}")
-        unreachable(conn, kind)
+
+        conn
+        |> track_failure(:retry, :gateway_provider_unavailable, "")
+        |> unreachable(kind)
+
+      # Does nothing when `tap_line/2` has seen the answer's end already.
+      {:error, _exception} ->
+        AgentGuard.failed(call)
+        Logger.warning("[agent_llm_relay] stream broke agent=#{agent.id}")
+        _ = FailedCalls.failed(tracked, :broken, :unknown, %{})
+        break_off(streamed_to)
     end
   end
+
+  # An SSE answer needs its `message_stop`, which `tap_line/2` has reported.
+  defp track_end(%{ended: true}, _resp), do: :ok
+
+  defp track_end(state, resp) do
+    if state.started and json?(resp),
+      do: FailedCalls.succeeded(state.tracked),
+      else: FailedCalls.failed(state.tracked, :broken, :unknown, %{})
+  end
+
+  # The verdict on a failed call whose answer is still to be written: with the
+  # header when the engine is to stop.
+  defp track_failure(conn, class, cause, body) do
+    case FailedCalls.failed(conn.private[@tracked], class, cause, failure_details(cause, body)) do
+      :give_up -> no_retry(conn)
+      :wait -> conn
+    end
+  end
+
+  # Close the connection without the answer's last chunk. This is how Bandit is
+  # told to; any other adapter (the tests') just ends.
+  defp break_off(%{adapter: {Bandit.Adapter, _}}),
+    do: raise(Bandit.TransportError, message: "the model's answer broke off", error: :closed)
+
+  defp break_off(conn), do: conn
 
   defp unreachable(conn, :responses),
     do:
@@ -629,13 +726,18 @@ defmodule PlatformWeb.AgentLlmRelayController do
         [] -> state.conn
       end
 
-    %{state | conn: Plug.Conn.send_chunked(conn, resp.status), started: true}
+    conn = Plug.Conn.send_chunked(conn, resp.status)
+    Process.put(state.streaming, conn)
+    %{state | conn: conn, started: true}
   end
 
-  defp sse?(resp) do
+  defp sse?(resp), do: content_type?(resp, "text/event-stream")
+  defp json?(resp), do: content_type?(resp, "application/json")
+
+  defp content_type?(resp, type) do
     resp
     |> Req.Response.get_header("content-type")
-    |> Enum.any?(&(&1 |> String.downcase() |> String.starts_with?("text/event-stream")))
+    |> Enum.any?(&(&1 |> String.downcase() |> String.starts_with?(type)))
   end
 
   defp finish_ok(%{started: true, conn: conn}, _resp), do: conn
@@ -675,7 +777,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
       {:ok, %{"type" => "message_stop"}} ->
         AgentGuard.counted(state.call)
-        state
+        FailedCalls.succeeded(state.tracked)
+        %{state | ended: true}
 
       # OpenAI Responses: usage only on the terminal event.
       {:ok, %{"type" => type} = event} when type in ["response.completed", "response.incomplete"] ->
@@ -750,23 +853,69 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
     if code && Map.has_key?(@refusals, code) do
       dialect = if kind == :responses, do: :openai, else: :anthropic
+      FailedCalls.ended(conn.private[@tracked])
       refuse(conn, agent, code, dialect, refusal_provider(body))
     else
       Logger.warning("[agent_llm_relay] gateway status=#{resp.status} agent=#{agent.id}")
+      call_failed(conn, kind, resp, body)
+    end
+  end
 
-      # Responses errors pass through for Codex as they are. The provider's
-      # own Anthropic-shaped errors pass through too; anything else from the
-      # gateway (e.g. its `{"error": {"code": "provider_error"}}`) is put in
-      # Anthropic's shape for Claude Code.
-      if kind == :responses or anthropic_error?(body),
-        do: passthrough(conn, resp.status, resp, body),
-        else:
-          anthropic_error(
-            conn,
-            resp.status,
-            error_type(resp.status),
-            "The model service returned an error."
-          )
+  # Responses errors pass through for Codex as they are.
+  defp call_failed(conn, :responses, resp, body), do: passthrough(conn, resp.status, resp, body)
+
+  # The provider's own Anthropic-shaped errors pass through too; anything else
+  # from the gateway (e.g. its `{"error": {"code": "provider_error"}}`) is put
+  # in Anthropic's shape for Claude Code. Our own key or account with the
+  # provider is never the engine's to know: a 502.
+  defp call_failed(conn, _kind, %{status: status} = resp, body) do
+    conn = track_failure(conn, failure_class(status), failure_cause(status, body), body)
+    message = "The model service returned an error."
+
+    cond do
+      status in @provider_account ->
+        conn |> no_retry() |> anthropic_error(502, "api_error", message)
+
+      anthropic_error?(body) ->
+        passthrough(conn, status, resp, body)
+
+      true ->
+        anthropic_error(conn, status, error_type(status), message)
+    end
+  end
+
+  # See the moduledoc, "Failed calls on the Claude route".
+  defp failure_class(status) when status in @provider_account, do: :stop
+
+  defp failure_class(status) when status in 400..499 and status not in @retried, do: :decide
+  defp failure_class(_status), do: :retry
+
+  defp failure_cause(status, body) do
+    if provider_error(body) || status in @provider_account || status in @retried || status >= 500,
+      do: :gateway_provider_unavailable,
+      else: :unknown
+  end
+
+  # Only our own code, and the provider's name when the GATEWAY gave it.
+  defp failure_details(:gateway_provider_unavailable = cause, body) do
+    details = %{"code" => Atom.to_string(cause)}
+
+    case provider_error(body) do
+      %{"provider_label" => label} when is_binary(label) and label != "" ->
+        Map.put(details, "provider_label", label)
+
+      _ ->
+        details
+    end
+  end
+
+  defp failure_details(_cause, _body), do: %{}
+
+  # The gateway's word for a provider that failed, whatever the status it gives.
+  defp provider_error(body) do
+    case Jason.decode(body) do
+      {:ok, %{"error" => %{"code" => "provider_error"} = error}} -> error
+      _ -> nil
     end
   end
 
