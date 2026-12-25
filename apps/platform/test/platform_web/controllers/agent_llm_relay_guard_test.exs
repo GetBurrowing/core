@@ -323,8 +323,6 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
   test "one large request at a time: the next is told to try again, and reads nothing", %{
     owner: owner
   } do
-    Application.put_env(:platform, :agent_llm_relay_large_tries, 0)
-    on_exit(fn -> Application.delete_env(:platform, :agent_llm_relay_large_tries) end)
     # Not `self()`: that is the caller here, who may take its own lock again.
     lock = {{@relay, :large}, :another_call}
     gateway_works()
@@ -341,7 +339,10 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
       assert :global.set_lock(lock, [node()], 0)
       conn = large.()
       assert conn.status == if(route.name == :responses, do: 503, else: 529)
-      assert get_resp_header(conn, "retry-after") == ["10"]
+      # Codex makes 30 tries and Claude Code 11: about two minutes for both.
+      assert get_resp_header(conn, "retry-after") ==
+               if(route.name == :responses, do: ["4"], else: ["10"])
+
       assert get_resp_header(conn, "x-should-retry") == []
       assert {gateway_calls(), guard_count(route.agent)} == {0, 0}
       # Any other call goes on.

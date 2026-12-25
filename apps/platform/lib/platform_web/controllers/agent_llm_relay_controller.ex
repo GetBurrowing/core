@@ -101,10 +101,14 @@ defmodule PlatformWeb.AgentLlmRelayController do
   past `@max_body` in one step does not come back. Claude Code gets a 413.
 
   Memory: such a call is held here about three times over, and an install can have
-  4 GB for everything. So a body above `@large` waits for the one that is on its
-  way, half a minute or so, before its first byte is read (`one_large/4`). Then the
-  answer is that the service is overloaded, which both engines try again by
-  themselves. A body whose length nobody said may not grow beyond `@large`.
+  4 GB for everything. So while one body above `@large` is on its way, the answer to
+  the next is that the service is overloaded, before it is kept anywhere
+  (`one_large/4`). Both engines try that again by themselves, after `@come_back`
+  seconds: a place that gets free within a minute is found, and after two minutes at
+  most the turn fails and the person reads so. Core does not wait itself, because that
+  would come on top of every try: Codex 0.162.0 makes 30 (15 to shorten its history),
+  Claude Code 2.1.354 makes 11. A body whose length nobody said may not grow beyond
+  `@large`.
 
   KNOWN LIMIT: when an engine compacts its conversation in the middle of a
   turn and the tag is lost, that message is not matched. It falls to the
@@ -202,6 +206,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # Above the gateway's own limit, see "A conversation that is too large".
   @max_body 60 * 1024 * 1024
   @large 25 * 1024 * 1024
+  # Seconds, see the moduledoc.
+  @come_back %{anthropic: 10, openai: 4}
   @max_tap 1024 * 1024
   @timeout_ms 600_000
   @anthropic_version "2023-06-01"
@@ -325,9 +331,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
     if (content_length(conn) || 0) <= @large do
       fun.()
     else
-      tries = Application.get_env(:platform, :agent_llm_relay_large_tries, 12)
-
-      case :global.trans({{__MODULE__, :large}, self()}, fun, [node()], tries) do
+      case :global.trans({{__MODULE__, :large}, self()}, fun, [node()], 0) do
         :aborted ->
           AgentGuard.failed(call)
           Logger.warning("[agent_llm_relay] another large request is on its way")
@@ -358,7 +362,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
   end
 
   defp overloaded(conn, dialect) do
-    conn = put_resp_header(conn, "retry-after", "10")
+    conn = put_resp_header(conn, "retry-after", "#{@come_back[dialect]}")
     message = "The model service is overloaded. Try again."
 
     if dialect == :anthropic,

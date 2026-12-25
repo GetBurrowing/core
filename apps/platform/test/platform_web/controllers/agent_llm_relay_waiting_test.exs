@@ -1010,21 +1010,19 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
     end
 
     # Our own: the place for a large request is taken.
-    Application.put_env(:platform, :agent_llm_relay_large_tries, 0)
-    on_exit(fn -> Application.delete_env(:platform, :agent_llm_relay_large_tries) end)
     lock = {{@relay, :large}, :another_call}
     assert :global.set_lock(lock, [node()], 0)
     on_exit(fn -> :global.del_lock(lock, [node()]) end)
     large = %{x: String.duplicate("x", 26 * 1024 * 1024)}
 
-    for {route, line} <- [
-          {claude(owner), "HTTP/1.1 529 Overloaded\r\n"},
-          {codex(owner), "HTTP/1.1 503 Service Unavailable\r\n"}
+    for {route, line, seconds} <- [
+          {claude(owner), "HTTP/1.1 529 Overloaded\r\n", 10},
+          {codex(owner), "HTTP/1.1 503 Service Unavailable\r\n", 4}
         ] do
       {_space, message} = waiting_message!(route.agent)
       answer = raw_call(port, route, message, large)
       assert String.starts_with?(answer, line)
-      assert answer =~ "retry-after: 10\r\n"
+      assert answer =~ "retry-after: #{seconds}\r\n"
       assert answer =~ "overloaded"
     end
   end
