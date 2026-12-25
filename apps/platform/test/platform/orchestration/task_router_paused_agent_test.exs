@@ -141,6 +141,8 @@ defmodule Platform.Orchestration.TaskRouterPausedAgentTest do
       for minutes <- [170, 105] do
         paused_since!(ctx.agent, minutes)
         :ok = AgentPause.finish(ctx.agent.id)
+        # Measured by a clock the next step does not use.
+        forget!(ctx.agent)
       end
 
       {:ok, _} = AgentGuard.trip(ctx.agent, "requests")
