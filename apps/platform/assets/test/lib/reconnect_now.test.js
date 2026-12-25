@@ -294,14 +294,17 @@ describe("reconnect_now", () => {
       expect(socket.connects).toBe(1)
     })
 
-    it("does nothing when Phoenix started a connection between the event and the look", () => {
+    it("starts nothing when Phoenix started a connection between the event and the look, and cancels the retry left from the old close", () => {
       doc.fireOnly("visibilitychange")
       // Phoenix's own visibilitychange handler: teardown, then connect.
       socket.conn = null
       socket.connect()
       look()
       expect(socket.connects).toBe(1) // Phoenix's, not a second one
-      expect(socket.resets).toBe(0)
+      // The retry timer of the old close would tear Phoenix's new websocket
+      // down (extension of stage 2; the real package shows it in
+      // reconnect_now_phoenix_wake.test.js).
+      expect(socket.resets).toBe(1)
     })
 
     it("a connection Phoenix started for the wake is left alone on a memorized LongPoll fallback too", () => {

@@ -74,6 +74,18 @@
 //     and a newer websocket is opening or open, the retry it has just
 //     scheduled is cancelled. Not when the newer one has already failed:
 //     then the retry is needed.
+//   * THE RETRY LEFT FROM THE CLOSE (extension of stage 2). Phoenix answers
+//     an unclean close by scheduling a retry, 10 ms later on the first try.
+//     A wake inside those 10 ms makes Phoenix's own handler connect at once,
+//     and the retry timer still left from the close then tore that new
+//     websocket down; Phoenix read it as a failed websocket and the page
+//     went to LongPoll (measured 5 of 5 with the close 0 ms before the wake,
+//     0 of 5 from 100 ms on, where the retry had already run while hidden
+//     and started nothing). So when the look finds that Phoenix has started
+//     a websocket since the wake began and it is still opening, it cancels
+//     that timer. If the new websocket then fails, its own close schedules
+//     the next retry as usual. A wake between the retry timer and the look
+//     (the last millisecond of the 10) is not covered.
 //   * `resume` and `online` do nothing while the page is hidden; the
 //     `visibilitychange` that follows does the work.
 //   * `resume` or `online` can reach the page in an EARLIER task than the
@@ -225,6 +237,12 @@ export function installReconnectNow({
     const longPoll = onLongPoll(s)
     const backToWebSocket = shouldGoBackToWebSocket(s)
     const connecting = typeof s.connectionState === "function" && s.connectionState() === "connecting"
+    // Phoenix has answered this wake with a websocket of its own and it is
+    // still opening: the retry timer left from the old close must not tear
+    // it down (see THE RETRY LEFT FROM THE CLOSE above).
+    if (connecting && !longPoll && openStartedAt >= since && s.reconnectTimer && typeof s.reconnectTimer.reset === "function") {
+      s.reconnectTimer.reset()
+    }
     if (connecting && !longPoll && now() - openStartedAt < freshOpenMs) return false
     if (openStartedAt >= since && !backToWebSocket) return false
     if (s.closeWasClean) return false

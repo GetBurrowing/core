@@ -275,6 +275,66 @@ describe("one wake, one reconnect, with the real Phoenix Socket", () => {
     })
   })
 
+  describe("socket closed at the very moment of the wake (the retry timer of that close is still pending)", () => {
+    // Phoenix answers an unclean close by scheduling a retry, 10 ms later on
+    // the first try. A wake inside those 10 ms makes Phoenix connect at once;
+    // the retry timer left from the close then tore that new websocket down,
+    // Phoenix read the torn-down websocket as a failed one and the page went
+    // to LongPoll (measured 5 of 5 with the close 0 ms before the wake).
+    function dieJustBeforeTheWake(gapMs) {
+      hide()
+      vi.advanceTimersByTime(5000)
+      socket.conn.die()
+      vi.advanceTimersByTime(gapMs)
+      expect(started).toEqual(["ws"]) // page()'s own; nothing since
+      started.length = 0
+    }
+
+    const GAPS = [0, 1, 5, 9]
+
+    it.each(GAPS.flatMap((gap) => ORDERS.map((order) => [gap, ...order])))(
+      "closed %i ms before %s, %s, %s: one connection, on the websocket",
+      (gap, ...order) => {
+        page()
+        dieJustBeforeTheWake(gap)
+        wake(order)
+        settle()
+        expectOneWebSocketReconnect()
+      },
+    )
+
+    it("the websocket Phoenix started at the wake is the very one still open afterwards", () => {
+      page()
+      dieJustBeforeTheWake(0)
+      wake(["visibilitychange", "resume", "online"])
+      expect(started).toEqual(["ws"])
+      const fresh = socket.conn
+      settle()
+      expect(socket.conn).toBe(fresh)
+      expect(socket.isConnected()).toBe(true)
+    })
+
+    it("the retry is cancelled for this wake only: when the new websocket is refused, Phoenix's next retry still connects", () => {
+      page()
+      dieJustBeforeTheWake(0)
+      wake(["visibilitychange", "resume", "online"])
+      vi.advanceTimersByTime(5)
+      const refused = socket.conn
+      refused.die()
+      settle()
+      expect(socket.conn).not.toBe(refused)
+      expect(socket.isConnected()).toBe(true)
+    })
+
+    it("a close 10 ms or more before the wake needs no cancelling: the retry ran while hidden and started nothing", () => {
+      page()
+      dieJustBeforeTheWake(10)
+      wake(["visibilitychange", "resume", "online"])
+      settle()
+      expectOneWebSocketReconnect()
+    })
+  })
+
   describe("`resume` or `online` in an earlier task than visibilitychange, the page already reported visible", () => {
     const CASES = ["resume", "online"].flatMap((first) => [0, 10, 50].map((gap) => [first, gap]))
 
