@@ -792,8 +792,6 @@ defmodule PlatformWeb.ChatLive do
 
     socket =
       socket
-      # Whether a line in the log may offer to add credits.
-      |> PlatformWeb.CreditsOffer.attach()
       |> PlatformWeb.ChatLive.ExecutionActivityHooks.attach()
       # Ahead of MessagesHooks: both look at "send_message" before the send
       # (the tray guard, then large files; task 01a1557a-9de3).

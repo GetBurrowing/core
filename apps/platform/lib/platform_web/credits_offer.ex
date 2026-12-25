@@ -2,13 +2,14 @@ defmodule PlatformWeb.CreditsOffer do
   @moduledoc """
   Whether a chat or meeting page may offer its viewer to add credits right now, as one
   value that follows Burrow Cloud's news (task 01a29583 stage 7). Lines and notices read
-  it; none asks `Platform.Hosting.CreditPurchases` for itself.
+  it; none asks `Platform.Hosting.CreditPurchases` for itself. Both kinds of page get it
+  from `PlatformWeb.ChatLive.MeetingServiceHooks.attach/1`.
 
   `:offer_credits`:
 
     * `true` or `false`: `CreditPurchases.offer_buy?/2`, asked when the page opens and
       again at every `Platform.Hosting.GatewayRoute.subscribe/0` message;
-    * `nil`: never on this page. The viewer isn't an install admin, the page runs in a
+    * `nil`, or not assigned (the chat inside a meeting): never on this page. The viewer isn't an install admin, the page runs in a
       phone app or doesn't say where, or the install isn't linked to Burrow Cloud. Then
       nothing is subscribed to.
   """

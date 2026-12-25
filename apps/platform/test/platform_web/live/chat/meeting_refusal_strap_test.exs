@@ -166,6 +166,7 @@ defmodule PlatformWeb.ChatLive.MeetingRefusalStrapTest do
 
   test "an empty agent pool: an admin reads out of Burrow credits; recovery is back",
        %{conn: conn, path: path} do
+    link!(%{})
     view = conn |> admin_conn() |> put_connect_params(%{"store_app" => false}) |> join!(path)
     :ok = ServiceState.stt_refused(:out_of_credits, %{action: "buy_agent_credits"})
 

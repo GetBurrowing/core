@@ -75,7 +75,8 @@ defmodule PlatformWeb.ChatLive.MeetingServiceHooks do
         else: assign_defaults(socket)
 
     socket
-    # First: its hook has the new value before the one here reads it.
+    # For the notice, and for the lines of the chat page. First: its hook has the new
+    # value before the one here reads it.
     |> CreditsOffer.attach()
     |> detach_hook(:meeting_service_events, :handle_event)
     |> detach_hook(:meeting_service_info, :handle_info)

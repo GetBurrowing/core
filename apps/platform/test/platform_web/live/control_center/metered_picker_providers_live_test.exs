@@ -203,7 +203,8 @@ defmodule PlatformWeb.ControlCenter.MeteredPickerProvidersLiveTest do
 
       assert card_models(doc) == ["fake-claude", "fake-claude-big"]
       refute form_html(view) =~ "OpenRouter"
-      refute has_element?(view, "#native-agent-form[phx-change]")
+      # What is typed and chosen is told here too (credits_offer_test.exs).
+      assert has_element?(view, "#native-agent-form[phx-change=metered_change]")
     end
 
     # burrow-cloud main 8150580a (`Gateway.Models.entry/4`) lists only
