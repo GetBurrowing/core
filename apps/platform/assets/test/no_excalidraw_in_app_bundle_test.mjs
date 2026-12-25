@@ -226,7 +226,17 @@ const ASSETS = resolve(HERE, "..");
 // island in the bundle: the growth is the library's own client code. Three
 // 1 KB steps cover the overage; one more leaves room for main's next merge.
 // 1173 KB still catches the ~8.2 MB leak.
-const MAX_BYTES = 1173 * 1024;
+//
+// Raised from 1173 KB to 1189 KB (1,217,536 bytes) on 25 Dec 2026 by task
+// 01a2ab9f (back in the app faster: one quiet reconnect, on the websocket):
+// measured in CI, the with-Play bundle was 1,214,425 bytes on head a2fac1d4
+// (run 51832877639), 13,273 over 1173 KB. First-party reconnect code (the
+// way back from long polling, the wake timing readout), no new dependency
+// and no island in the bundle. Sixteen 1 KB steps cover the overage and
+// leave about 3 KB. Ticket 01a2ae93-d8e8-7000-bcd0-33b7bf9c96c1 trims the
+// bundle; the ceiling is to be lowered again there. 1189 KB still catches
+// the ~8.2 MB leak.
+const MAX_BYTES = 1189 * 1024;
 
 // The profile also sets `env: %{"NODE_PATH" => [.../deps, build_path]}`, and
 // that half was missing here until this commit. js/app.js has exactly three
