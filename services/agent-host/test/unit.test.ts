@@ -22,8 +22,9 @@ import {
 } from "../src/ids.ts";
 import { holdSecrets, loginScreenStatus, observe, parseShow, parseStart, renderEnvFile } from "../src/agents.ts";
 import { HOLD_MS, LOOK_UP, WINDOW_ENV, catchUp, compactArgs, hookPaths, mayTry, worked } from "../src/compact_hook.ts";
+import { codexHooks, reconcileCodexHooks } from "../src/codex_hooks.ts";
 import { PACKAGED_RUNNER, dropIn, templateUnit } from "../src/units.ts";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { PhoenixChannel, agentHostUrl, backoffMs, type SocketLike } from "../src/phoenix.ts";
 import { writeRelayConfig } from "../src/codex_login.ts";
@@ -1578,6 +1579,71 @@ describe("around a shortened history (core task 01a2ac7d)", () => {
       expect(await run("session-start", { source: "compact" })).toEqual({ out: "open: one\n", code: 0 });
       expect((await run("pre-compact", { trigger: "auto" })).code).toBe(0);
       expect(await run("session-start", { source: "compact", agent_id: "sub" })).toEqual({ out: "", code: 0 });
+    } finally {
+      core.stop(true);
+    }
+  });
+});
+
+describe("Codex's hook after a shortening (core task 01a2adc3)", () => {
+  const dir = mkdtempSync(resolve(tmpdir(), "agent-host-codex-hooks-"));
+  const path = `${dir}/etc/codex/hooks.json`;
+  const script = resolve(import.meta.dir, "../src/compact_hook.ts");
+
+  test("a file every user can read, for shortenings only, that names no agent", () => {
+    const log: string[] = [];
+    expect(reconcileCodexHooks((l) => log.push(l), path, codexHooks("/usr/local/bin/bun", "/opt/x y/compact_hook.ts"))).toBe("written");
+    expect(statSync(path).mode & 0o777).toBe(0o644);
+    const { hooks } = JSON.parse(readFileSync(path, "utf8"));
+    expect(Object.keys(hooks)).toEqual(["SessionStart"]);
+    expect(hooks.SessionStart).toHaveLength(1);
+    expect(hooks.SessionStart[0].matcher).toBe("compact");
+    expect(hooks.SessionStart[0].hooks).toEqual([
+      {
+        type: "command",
+        command: "[ ! -r '/opt/x y/compact_hook.ts' ] || exec '/usr/local/bin/bun' run '/opt/x y/compact_hook.ts' '' '' codex-session-start",
+        timeout: 30,
+        additionalContextLimit: 0,
+      },
+    ]);
+  });
+
+  test("kept while it is current, renewed after an update, and an owner's own file is left alone", () => {
+    const log: string[] = [];
+    const say = (l: string) => log.push(l);
+    expect(reconcileCodexHooks(say, path, codexHooks("/bun", "/one"))).toBe("written");
+    log.length = 0;
+    expect(reconcileCodexHooks(say, path, codexHooks("/bun", "/one"))).toBe("kept");
+    expect(log).toEqual([]);
+    expect(reconcileCodexHooks(say, path, codexHooks("/bun", "/two"))).toBe("written");
+    expect(readFileSync(path, "utf8")).toContain("'/two'");
+    const theirs = '{"hooks":{"Stop":[]}}';
+    writeFileSync(path, theirs);
+    expect(reconcileCodexHooks(say, path, codexHooks("/bun", "/two"))).toBe("foreign");
+    expect(readFileSync(path, "utf8")).toBe(theirs);
+    expect(log.at(-1)).toContain("is not ours");
+  });
+
+  test("as Codex runs it: an agent reads core's answer, a person's own Codex nothing, and a missing script is no error", async () => {
+    const home = `${dir}/home`;
+    const paths = hookPaths(home, `${home}/work`);
+    mkdirSync(dirname(paths.record), { recursive: true });
+    const core = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r) => new Response(r.headers.get("authorization") === "Bearer tok-CANARY-01a2adc3" ? "answered: one" : "", { status: 200 }) });
+    writeFileSync(paths.record, JSON.stringify({ burrowUrl: `http://127.0.0.1:${core.port}` }));
+    writeFileSync(paths.credentials, JSON.stringify({ token: "tok-CANARY-01a2adc3" }));
+    const run = async (command: string, who: string, cwd: string) => {
+      const input = JSON.stringify({ hook_event_name: "SessionStart", source: "compact", cwd });
+      const p = Bun.spawn(["sh", "-c", command], { stdin: new Blob([input]), stdout: "pipe", stderr: "pipe", env: { ...process.env, HOME: who } });
+      return { out: await new Response(p.stdout).text(), err: await new Response(p.stderr).text(), code: await p.exited };
+    };
+    const command = JSON.parse(codexHooks(process.execPath, script)).hooks.SessionStart[0].hooks[0].command;
+    try {
+      expect(await run(command, home, `${home}/work`)).toEqual({ out: "answered: one\n", err: "", code: 0 });
+      // A person on the same machine, and an agent's user in another folder.
+      expect(await run(command, `${dir}/person`, `${dir}/person/code`)).toEqual({ out: "", err: "", code: 0 });
+      expect(await run(command, home, "/srv/elsewhere")).toEqual({ out: "", err: "", code: 0 });
+      const gone = JSON.parse(codexHooks(process.execPath, "/opt/gone/compact_hook.ts")).hooks.SessionStart[0].hooks[0].command;
+      expect(await run(gone, home, `${home}/work`)).toEqual({ out: "", err: "", code: 0 });
     } finally {
       core.stop(true);
     }

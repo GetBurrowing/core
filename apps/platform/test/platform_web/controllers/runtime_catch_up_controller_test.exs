@@ -54,6 +54,10 @@ defmodule PlatformWeb.RuntimeCatchUpControllerTest do
   # Created before core started, as every agent is after an update.
   defp agent!(owner, name) do
     {agent, _} = metered_agent!(owner, "#{name} #{System.unique_integer([:positive])}")
+    with_token!(agent)
+  end
+
+  defp with_token!(agent) do
     agent = agent |> Ecto.Changeset.change(inserted_at: long_ago(agent)) |> Repo.update!()
     token = AgentRuntime.generate_token()
 
@@ -396,6 +400,62 @@ defmodule PlatformWeb.RuntimeCatchUpControllerTest do
              text |> String.split(["\n", "\r"]) |> Enum.filter(&String.starts_with?(&1, "#"))
 
     refute text =~ "<message"
+  end
+
+  # Its model calls don't pass Burrow, so nothing marks a message as received.
+  describe "an agent on its owner's own plan (task 01a2adc3)" do
+    setup ctx do
+      name = "Own #{System.unique_integer([:positive])}"
+
+      {:ok, agent, _} =
+        Platform.Agents.NativeAgents.create(ctx.owner.id, %{name: name, harness: "codex"})
+
+      {agent, token} = with_token!(agent)
+      space = space!()
+      %{own: agent, own_token: token, space: space, seat: seat!(space, agent)}
+    end
+
+    test "gets what it answered, and never hears that something or nothing is open", ctx do
+      pat = person!(ctx.space, "Pat")
+      question = deliver!(ctx.own, post!(ctx.space, pat, "How many?"))
+      waiting = deliver!(ctx.own, post!(ctx.space, person!(ctx.space, "Sam"), "And now?"))
+      other = space!()
+      seat!(other, ctx.own)
+      elsewhere = deliver!(ctx.own, post!(other, person!(other, "Kim"), "Are you there?"))
+      reply!(ctx.space, ctx.seat, "Twelve.", question)
+      text = catch_up(ctx.own_token)
+
+      assert part(text, @answered) =~ "message_id #{question.id}"
+      assert part(text, @answered) =~ "Twelve."
+      assert part(text, @open) == ""
+      for m <- [waiting, elsewhere], do: refute(text =~ m.id)
+      refute text =~ @nothing
+      assert text =~ "Burrow can't see which other messages reached you."
+      assert text =~ "written to you since"
+    end
+
+    test "a post that names nothing (Codex can't) comes with the messages before it", ctx do
+      pat = person!(ctx.space, "Pat")
+      question = deliver!(ctx.own, post!(ctx.space, pat, "How many?"))
+      reply!(ctx.space, ctx.seat, "Twelve.")
+      later = deliver!(ctx.own, post!(ctx.space, pat, "Thanks, and tomorrow?"))
+      text = catch_up(ctx.own_token)
+
+      assert part(text, @perhaps) =~ question.id
+      assert part(text, @perhaps) =~ ~r/already posted at \S+: Twelve\./
+      assert part(text, @perhaps) =~ "don't send the same again"
+      # It may still be on its way: naming it could bring a second answer.
+      refute text =~ later.id
+      refute text =~ "tomorrow"
+      refute text =~ @nothing
+    end
+
+    test "with nothing to name it only says what Burrow can't see", ctx do
+      text = catch_up(ctx.own_token)
+      refute text =~ "## "
+      refute text =~ @nothing
+      assert text =~ "Burrow can't see which other messages reached you."
+    end
   end
 
   test "with nothing open it says since when that holds, and what to do about older work", ctx do

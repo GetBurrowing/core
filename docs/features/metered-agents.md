@@ -53,6 +53,12 @@ agent answered the same message twice. Claude reads that before its next step. I
 core can't be asked, it reads that it should look its chats up. After a summary
 that failed, the hook holds further tries back for a quarter of an hour.
 
+Codex shortens by itself on every plan, keeps the person's messages and drops
+its own calls, the replies among them. The agent host writes a hook for it into
+`/etc/codex/hooks.json` (`services/agent-host/src/codex_hooks.ts`) that asks the
+same address. An agent on its owner's own plan gets only what it answered or
+posted: its calls don't pass Burrow, so core can't say what reached it.
+
 ## Token rule
 
 The `bgw_` token is never exposed through any Burrow surface; if an agent

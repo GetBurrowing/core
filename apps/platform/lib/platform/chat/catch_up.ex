@@ -44,6 +44,13 @@ defmodule Platform.Chat.CatchUp do
   that. When core started later than that window and the agent is older than
   core's start, it says that it doesn't know, and to look the chats up.
 
+  ## An agent on its owner's own plan
+
+  Its model calls don't pass Burrow, so nobody knows which messages reached it
+  (task 01a2adc3; Codex shortens on every plan). It gets only what is certain:
+  the messages it answered, and those after which it posted in the same chat.
+  Nothing is ever called open there, and the text never says that nothing is.
+
   ## What people wrote
 
   Names and messages are other people's text, and this text comes from Burrow.
@@ -63,7 +70,7 @@ defmodule Platform.Chat.CatchUp do
   import Ecto.Query, only: [from: 2]
 
   alias Platform.Access
-  alias Platform.Agents.{Agent, AgentRuntime}
+  alias Platform.Agents.{Agent, AgentRuntime, NativeLogin}
   alias Platform.Chat
   alias Platform.Chat.{Message, Participant, ReplyFailure}
   alias Platform.Chat.ReplyFailure.Dedupe
@@ -87,12 +94,27 @@ defmodule Platform.Chat.CatchUp do
              "Look up the chats you were working in with space_get_messages before you " <>
              "go on, and answer what is still open there."
 
+  @own_plan "Burrow can't see which other messages reached you. If you aren't sure what is " <>
+              "still open, look up the chats you were working in with space_get_messages."
+
   @doc "The text for `runtime`'s agent. Read-only."
   @spec text(AgentRuntime.t()) :: String.t()
   def text(%AgentRuntime{agent_id: agent_id} = runtime) when is_binary(agent_id) do
     {started_at, records} = Dedupe.list_waiting(agent_id)
-    {seen, unseen} = Enum.split_with(records, & &1.seen_at)
     scope = Access.Scope.for_runtime(runtime)
+
+    if NativeLogin.metered?(Repo.get(Agent, agent_id)),
+      do: relayed(records, started_at, agent_id, scope),
+      else: own_plan(records, started_at, agent_id, scope)
+  end
+
+  defp own_plan(records, started_at, agent_id, scope) do
+    items = records |> load(agent_id, scope) |> Enum.reject(&(&1.state == :open))
+    render(items, since(started_at), :own_plan, %{agent_id: agent_id})
+  end
+
+  defp relayed(records, started_at, agent_id, scope) do
+    {seen, unseen} = Enum.split_with(records, & &1.seen_at)
 
     seen
     |> load(agent_id, scope)
@@ -162,7 +184,9 @@ defmodule Platform.Chat.CatchUp do
 
     unnamed =
       Enum.filter(posts, fn post ->
-        is_nil(named(post)) and DateTime.compare(post.inserted_at, seen_at) == :gt
+        # Without a mark: after the message was written.
+        is_nil(named(post)) and
+          DateTime.compare(post.inserted_at, seen_at || message.inserted_at) == :gt
       end)
 
     replies = Enum.filter(posts, &(named(&1) == message.id))
@@ -227,15 +251,21 @@ defmodule Platform.Chat.CatchUp do
         "something new to say.",
       answered |> Enum.take(-@answered) |> Enum.map(&answered/1)
     )
-    |> section(
-      :perhaps,
-      "Perhaps answered: you posted in the same chat afterwards, without naming the message. " <>
-        "Read both, and answer only what your post didn't. Don't send the same again.",
-      Enum.map(perhaps, &item(&1, files))
-    )
-    |> recents(waiting, context)
+    |> section(:perhaps, perhaps_title(knows?), Enum.map(perhaps, &item(&1, files)))
+    |> recents(if(knows? == :own_plan, do: [], else: waiting), context)
     |> finish(waiting, since, knows?)
   end
+
+  # On an own plan the message may not have reached the agent yet.
+  defp perhaps_title(:own_plan),
+    do:
+      "Perhaps answered: you posted in the same chat after these came in, without naming one. " <>
+        "Compare before you answer one of them, and don't send the same again."
+
+  defp perhaps_title(_knows?),
+    do:
+      "Perhaps answered: you posted in the same chat afterwards, without naming the message. " <>
+        "Read both, and answer only what your post didn't. Don't send the same again."
 
   defp recents(acc, waiting, context) do
     listed = Enum.map(waiting, & &1.message.id)
@@ -349,17 +379,21 @@ defmodule Platform.Chat.CatchUp do
       end
 
     none =
-      if waiting == [] and knows?,
+      if waiting == [] and knows? == true,
         do: "No message that reached you since then is waiting for your answer."
 
     last = [
       left_out,
-      "This covers messages that reached you since #{clock(since)}.",
+      if(knows? == :own_plan,
+        do: "This covers messages written to you since #{clock(since)}.",
+        else: "This covers messages that reached you since #{clock(since)}."
+      ),
       none,
-      if(knows?,
-        do: "If you were working on something older, look it up with space_get_messages.",
-        else: @look_up
-      )
+      case knows? do
+        true -> "If you were working on something older, look it up with space_get_messages."
+        false -> @look_up
+        :own_plan -> @own_plan
+      end
     ]
 
     IO.iodata_to_binary([

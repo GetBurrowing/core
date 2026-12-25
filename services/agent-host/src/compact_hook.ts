@@ -19,11 +19,17 @@
  * refused, Claude Code 2.1.354 made four extra requests before every model
  * call. Exit 2 blocks the try and the conversation goes on as it is.
  *
+ * `codex-session-start` is the same for Codex, for every agent on any plan
+ * (core task 01a2adc3, codex_hooks.ts): Codex keeps the person's messages when
+ * it shortens and drops its own calls, the replies among them, so an agent
+ * answered the same message twice. That hook is the machine's, so it also runs
+ * for a person's own Codex, and there it prints nothing.
+ *
  * Nothing is written into a settings file of the agent's: the hooks reach
  * Claude in a file of their own, named by `--settings` at the launch, which
  * Claude Code merges with the agent's own settings.
  */
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { connectionKey } from "./ids.ts";
 
@@ -53,7 +59,7 @@ export function hookPaths(home: string, work: string) {
 }
 export type HookPaths = ReturnType<typeof hookPaths>;
 
-const quoted = (word: string): string => `'${word.replace(/'/g, `'\\''`)}'`;
+export const quoted = (word: string): string => `'${word.replace(/'/g, `'\\''`)}'`;
 
 /** The settings file `--settings` names. `command` runs this file. Pure. */
 export function hookSettings(command: string[]): string {
@@ -136,8 +142,14 @@ export function worked(paths: HookPaths): void {
 
 if (import.meta.main) {
   const [home = "", work = "", verb = ""] = process.argv.slice(2);
+  const input = (await Bun.stdin.json().catch(() => ({}))) as { agent_id?: unknown; cwd?: unknown };
+  if (verb === "codex-session-start") {
+    // Which agent it is stands in no argument: the file is the same for all.
+    const own = hookPaths(process.env.HOME ?? "", String(input.cwd ?? ""));
+    if (existsSync(own.record)) console.log(await catchUp(own, { fetch, sleep: (ms) => Bun.sleep(ms), now: Date.now }));
+    process.exit(0);
+  }
   const paths = hookPaths(home, work);
-  const input = (await Bun.stdin.json().catch(() => ({}))) as { agent_id?: unknown };
   // A subagent's own history: it holds no chat, and its tries are not the agent's.
   if (input.agent_id !== undefined) process.exit(0);
   if (verb === "session-start") {
