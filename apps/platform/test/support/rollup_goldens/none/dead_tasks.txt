@@ -506,8 +506,13 @@ status: 200
     </div>
 
     
-    <div class="mt-2 border-t border-edge px-2 pt-3 pb-1 text-xs font-[650] uppercase tracking-[.08em] text-subtle" data-role="sidebar-more-label">
-      More
+    <div class="mt-2 flex shrink-0 items-center border-t border-edge px-2 pt-3 pb-1 text-xs text-subtle" data-role="sidebar-more-head">
+      <span class="font-[650] uppercase tracking-[.08em]" data-role="sidebar-more-label">
+        More
+      </span>
+      <a class="ml-auto rounded-box px-1 lg:hover:text-base-content focus-visible-ring" data-phx-link-state="push" data-phx-link="redirect" data-role="sidebar-customize" href="/settings?sheet=navigation">
+        Customize
+      </a>
     </div>
 
     <a class="sidebar-row focus-visible-ring text-subtle lg:hover:bg-base-300 lg:hover:text-base-content" data-destination="voice" data-module-id="voice" data-nav-label="Voice" data-phx-link-state="push" data-phx-link="redirect" href="/voice">
@@ -1851,7 +1856,6 @@ status: 200
   </a>
   
     
-    
     <a aria-label="Voice" class="more-sheet-row focus-visible-ring" data-destination="voice" data-nav-label="Voice" data-phx-link-state="push" data-phx-link="redirect" href="/voice">
       
       <span class="hero-microphone more-sheet-icon size-5"></span>
@@ -1859,7 +1863,6 @@ status: 200
       
     </a>
   
-    
     
     <a aria-label="Files" class="more-sheet-row focus-visible-ring" data-destination="files" data-nav-label="Files" data-phx-link-state="push" data-phx-link="redirect" href="/files">
       
@@ -1869,7 +1872,6 @@ status: 200
     </a>
   
     
-    
     <a aria-label="Agents" class="more-sheet-row focus-visible-ring" data-destination="agents" data-nav-label="Agents" data-phx-link-state="push" data-phx-link="redirect" href="/control">
       
       <span class="hero-cpu-chip more-sheet-icon size-5"></span>
@@ -1877,7 +1879,6 @@ status: 200
       
     </a>
   
-    
     
     <a aria-label="Skills" class="more-sheet-row focus-visible-ring more-sheet-row--child" data-destination="skills" data-nav-child="true" data-nav-label="Skills" data-phx-link-state="push" data-phx-link="redirect" href="/skills">
       
@@ -1887,7 +1888,6 @@ status: 200
     </a>
   
     
-    
     <a aria-label="Org memory" class="more-sheet-row focus-visible-ring" data-destination="context" data-nav-label="Org memory" data-phx-link-state="push" data-phx-link="redirect" href="/org_memory">
       
       <span class="hero-building-library more-sheet-icon size-5"></span>
@@ -1896,9 +1896,6 @@ status: 200
     </a>
   
     
-    <div aria-hidden="true" class="more-sheet-cue flex items-end justify-center bg-gradient-to-t from-base-100 pb-1 text-subtle" data-role="more-sheet-cue">
-      <span class="hero-chevron-down size-4"></span>
-    </div>
     <a aria-label="Changelog" class="more-sheet-row focus-visible-ring" data-destination="changelog" data-nav-label="Changelog" data-phx-link-state="push" data-phx-link="redirect" href="/changelog">
       
       <span class="hero-newspaper more-sheet-icon size-5"></span>
@@ -1906,6 +1903,14 @@ status: 200
       
     </a>
   
+  
+  <div aria-hidden="true" class="more-sheet-cue flex items-end justify-center bg-gradient-to-t from-base-100 pb-1 text-subtle" data-role="more-sheet-cue">
+  <span class="hero-chevron-down size-4"></span>
+</div>
+  <a class="more-sheet-row focus-visible-ring text-subtle" data-nav-label="Customize" data-phx-link-state="push" data-phx-link="redirect" data-role="more-customize" href="/settings?sheet=navigation">
+    <span class="hero-adjustments-horizontal more-sheet-icon size-5"></span>
+    <span class="min-w-0 truncate">Customize</span>
+  </a>
 </nav>
 
   
