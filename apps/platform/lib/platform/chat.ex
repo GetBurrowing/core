@@ -2886,7 +2886,7 @@ defmodule Platform.Chat do
   # `post_message/2`'s `:mark_read_for`: forward-only, scoped to the message's
   # own space so a participant id from another space moves nothing, and held
   # back when the rows it would pass include an unread non-voice message (the
-  # same rows `count_unread/3` counts), so that message's badge survives.
+  # same rows `unread_counts_for_user/1` counts), so that message's badge survives.
   defp mark_read_on_post(%Message{} = msg, participant_pk) when is_binary(participant_pk) do
     passed_non_voice =
       from(m in Message,
@@ -9054,7 +9054,7 @@ defmodule Platform.Chat do
 
   Derived, never stored: we load the message's space, load that user's
   participant row for the space, and compare UUIDv7 ids against the
-  `last_read_message_id` watermark — the same ordering `count_unread/3` uses,
+  `last_read_message_id` watermark — the same ordering `unread_counts_for_user/1` uses,
   and the same instinct as ADR 0023. A stored `read_at` would be a second
   source of truth that could disagree with the watermark.
 
@@ -9086,29 +9086,96 @@ defmodule Platform.Chat do
 
   def message_read_by_user?(_message_id, _user_id), do: false
 
+  # A space the reader has never opened shows at most this many unread
+  # (the cap `count_unread/4` applied with `min/2` before task 01a2abe6).
+  @never_opened_unread_cap 10
+
   @doc """
   Return `%{space_id => unread_count}` for every space the user participates in.
 
   Uses UUIDv7 ordering (`id > last_read_message_id`) to count newer messages.
+
+  THE SINGLE DEFINITION OF "UNREAD", per space of the person's own
+  `participant_type: "user"` rows (every kind a person reaches, archived
+  spaces and spaces set to Off included):
+
+    * top-level only (`thread_id` nil), not deleted, not the person's own
+      (`participant_id` is not their row in that space), newer than the read
+      cursor;
+    * never opened (no cursor): all such messages, capped at
+      #{@never_opened_unread_cap};
+    * minus what the reader blocked, muted or reported
+      (`Platform.Chat.Moderation.exclude_hidden/2`): it never renders for
+      them, so a badge counting it could not be cleared by reading (task
+      01a1934d stage 7);
+    * a space with nothing unread is absent from the map.
+
+  ONE QUERY for all spaces (task 01a2abe6 stage 2; it was one count per
+  space): a lateral subquery per participant row, see
+  `unread_messages_query/1`.
   """
   @spec unread_counts_for_user(binary()) :: %{binary() => non_neg_integer()}
   def unread_counts_for_user(user_id) do
+    unread = from(u in subquery(unread_messages_query(user_id)), select: %{count: count(u.id)})
+
     from(p in Participant,
+      as: :participant,
       join: s in Space,
       as: :space,
       on: s.id == p.space_id,
+      inner_lateral_join: c in subquery(unread),
+      on: true,
       where: p.participant_id == ^user_id and p.participant_type == "user",
-      select: {p.space_id, p.last_read_message_id, p.id}
+      where: c.count > 0,
+      select: {p.space_id, c.count}
     )
     # A hidden kind never shows an unread pill (`PeopleVisible`, task 01a246e2
     # stage 2); every kind a person reaches keeps its count.
     |> PeopleVisible.scope(kinds: PeopleVisible.reachable_kinds(), marker: false)
     |> Repo.all()
-    |> Enum.map(fn {space_id, last_read_id, participant_pk} ->
-      {space_id, count_unread(space_id, last_read_id, participant_pk, user_id)}
-    end)
-    |> Enum.filter(fn {_, count} -> count > 0 end)
     |> Map.new()
+  end
+
+  # The unread messages of ONE participant row, correlated on an outer
+  # `chat_participants` binding named `:participant`.
+  #
+  #   * `Message` is the ROOT of this query and stays its first binding:
+  #     `Moderation.exclude_hidden/2` filters the first binding of the query
+  #     it is given, so with participants first it would address the wrong
+  #     table.
+  #   * The cursor is one comparison for both cases. A row with no cursor
+  #     compares against the nil UUID, which every message id is greater
+  #     than, so "never opened" reads the whole space through the same
+  #     `chat_messages_space_idx (space_id, id DESC)` range as a row with a
+  #     cursor. An `is_nil(cursor) or m.id > cursor` would keep the id out of
+  #     the index condition.
+  #   * THE CAP IS A LIMIT INSIDE THE SUBQUERY, AFTER EVERY FILTER (the
+  #     moderation `where`s are added to this same query, so they come before
+  #     it too). That gives the number `min(count, cap)` gave without reading
+  #     a whole never-opened space. A row with a cursor has no limit
+  #     (`LIMIT NULL`): its count is not capped.
+  defp unread_messages_query(user_id) do
+    from(m in Message,
+      where: m.space_id == parent_as(:participant).space_id,
+      where:
+        m.id >
+          fragment(
+            "coalesce(?, '00000000-0000-0000-0000-000000000000'::uuid)",
+            parent_as(:participant).last_read_message_id
+          ),
+      where: is_nil(m.thread_id) and is_nil(m.deleted_at),
+      # participant.id is the internal chat_participants.id (PK), which is
+      # what chat_messages.participant_id references via foreign key.
+      where: m.participant_id != parent_as(:participant).id,
+      limit:
+        fragment(
+          "CASE WHEN ? IS NULL THEN ?::integer END",
+          parent_as(:participant).last_read_message_id,
+          ^@never_opened_unread_cap
+        ),
+      select: %{id: m.id}
+    )
+    |> Platform.Chat.Moderation.exclude_hidden(user_id)
   end
 
   # The space kinds the Chat surface actually renders as conversations, and so
@@ -9234,7 +9301,7 @@ defmodule Platform.Chat do
   function exists to close, so do not give either one its own membership query.
 
   Each space is stamped with ITS OWN newest top-level, non-deleted message id.
-  Never one shared "latest" id: message ids are UUIDv7, `count_unread/3`
+  Never one shared "latest" id: message ids are UUIDv7, the unread count
   compares `m.id > last_read`, and an id borrowed from a busier space carries a
   later timestamp, which would suppress genuinely new messages in a quiet space
   until wall clock caught up.
@@ -9246,7 +9313,7 @@ defmodule Platform.Chat do
   the same hazard), so the guard lives in the `where` clause here.
 
   A cosmetic mismatch, written down so it is not filed as a bug: the no-cursor
-  clause of `count_unread/3` is capped at `min(10)`, so a conversation the
+  clause of `unread_counts_for_user/1` is capped at 10, so a conversation the
   viewer has never opened contributes at most 10 to the badge however many
   messages it holds. This function clears all of them, so it can clear more
   messages than the badge displayed. Harmless, and confusing if undocumented.
@@ -9404,7 +9471,7 @@ defmodule Platform.Chat do
   # query rather than N.
   #
   # Thread replies and soft-deleted rows are excluded on purpose: they are the
-  # same rows `count_unread/3` refuses to count, so stamping the cursor past
+  # same rows `unread_counts_for_user/1` refuses to count, so stamping the cursor past
   # one would move the watermark over a message that was never unread and
   # change what the next genuine post reports.
   defp newest_top_level_message_ids([]), do: %{}
@@ -9449,35 +9516,6 @@ defmodule Platform.Chat do
       |> Repo.update_all(set: [last_read_message_id: tip_id])
 
     updated > 0
-  end
-
-  # participant_pk is the internal chat_participants.id (PK), which is what
-  # chat_messages.participant_id references via foreign key.
-  # What the reader blocked, muted or reported is not unread: it never
-  # renders for them, so a badge counting it could not be cleared by reading
-  # (task 01a1934d stage 7; `Platform.Chat.Moderation.exclude_hidden/2`, the
-  # same filter `messages_query/2` applies under `:hide_blocked_for`).
-  defp count_unread(space_id, nil, participant_pk, user_id) do
-    from(m in Message,
-      where:
-        m.space_id == ^space_id and is_nil(m.thread_id) and is_nil(m.deleted_at) and
-          m.participant_id != ^participant_pk,
-      select: count(m.id)
-    )
-    |> Platform.Chat.Moderation.exclude_hidden(user_id)
-    |> Repo.one()
-    |> min(10)
-  end
-
-  defp count_unread(space_id, last_read_id, participant_pk, user_id) do
-    from(m in Message,
-      where:
-        m.space_id == ^space_id and m.id > ^last_read_id and is_nil(m.thread_id) and
-          is_nil(m.deleted_at) and m.participant_id != ^participant_pk,
-      select: count(m.id)
-    )
-    |> Platform.Chat.Moderation.exclude_hidden(user_id)
-    |> Repo.one()
   end
 
   defp publish_message_posted(msg, opts \\ []) do
