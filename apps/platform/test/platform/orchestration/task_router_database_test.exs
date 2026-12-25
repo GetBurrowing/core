@@ -311,18 +311,26 @@ defmodule Platform.Orchestration.TaskRouterDatabaseTest do
       assert alarm =~ "never acked"
       assert turn!(context.pid, :check_no_ack).timers == []
       assert length(alarms(context.task)) == 1
+
+      # It went off, so another outage doesn't begin it again.
+      # Mutant: every alarm is renewed -> red.
+      outage!(context.pid, [:reassess_dependency_waits, :check_no_ack])
+      assert LeaseManager.get(context.task.id).no_ack_fired?
+      assert length(alarms(context.task)) == 1
     end
 
     # Mutant: the time runs from the first sending -> red.
     test "and that isn't acknowledged goes out again after a restart, with a new time", context do
+      # As measured: seven minutes after the first sending.
       ago = DateTime.add(DateTime.utc_now(), -419)
+      update!(context.stage, started_at: DateTime.add(ago, -1))
 
-      Repo.update_all(
+      sent =
         from(e in Platform.Orchestration.RuntimeEvent,
           where: e.task_id == ^context.task.id and e.event_type == "execution.dispatch_attempt"
-        ),
-        set: [occurred_at: ago]
-      )
+        )
+
+      assert {1, _} = Repo.update_all(sent, set: [occurred_at: ago])
 
       GenServer.stop(context.pid)
       assert LeaseManager.get(context.task.id) == nil
