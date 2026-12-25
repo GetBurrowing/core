@@ -37,7 +37,7 @@ export const LOOK_UP =
  * The first line of the text. The hook stops for a helper, but Claude Code's
  * fork starts with the agent's whole history, and an earlier text is in it.
  */
-export const NOT_FOR_HELPERS = "If you are a helper of another agent, ignore this.";
+export const NOT_FOR_HELPERS = "If you are a helper, subagent or fork of another agent, ignore this.";
 
 /** How long no new try is made after one that did not work. */
 export const HOLD_MS = 15 * 60_000;
