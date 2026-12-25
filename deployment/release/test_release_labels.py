@@ -6,6 +6,7 @@ image without git (CI's installer job); the one test that checks the real
 tree id needs a real git checkout and says so when it is skipped.
 """
 
+import datetime
 import hashlib
 import importlib.util
 import os
@@ -29,6 +30,7 @@ BUILD_ARGS = (
     "BURROW_IRREVERSIBLE_MIGRATIONS=${{ steps.release-labels.outputs.irreversible }}",
     "BURROW_UPDATER_SHA256=${{ steps.release-labels.outputs.updater_sha256 }}",
     "AGENT_HOST_TREE=${{ steps.release-labels.outputs.agent_host_tree }}",
+    "RUNTIME_PACKAGES=${{ steps.release-labels.outputs.runtime_packages }}",
 )
 LABEL_STEP_RUN = 'run: python3 deployment/release/release_labels.py >> "$GITHUB_OUTPUT"'
 AGENT_HOST_DOCKERFILE = os.path.join(REPO_ROOT, "services", "agent-host", "Dockerfile")
@@ -105,7 +107,7 @@ class ReleaseLabelsTest(unittest.TestCase):
         self.assertRegex(
             out,
             r"^irreversible=v1:[0-9A-Za-z_,]*\nupdater_sha256=[0-9a-f]{64}\n"
-            rf"agent_host_tree={FAKE_TREE}\n$",
+            rf"agent_host_tree={FAKE_TREE}\nruntime_packages=[0-9]{{4}}-W[0-9]{{2}}-[0-9]+\n$",
         )
 
     def test_agent_host_tree_line_is_what_git_says(self):
@@ -177,6 +179,63 @@ class ReleaseLabelsTest(unittest.TestCase):
                     r"""(?m)^RUN printf '%s' "\$\{AGENT_HOST_TREE:-unknown\}" > priv/agent_host_tree$""",
                 )
                 self.assertLess(build.index("priv/agent_host_tree"), build.index("RUN mix release"))
+
+    def test_the_packages_value_is_the_utc_week_and_the_counter(self):
+        def at(*args, tz=datetime.UTC):
+            return release_labels.runtime_packages(datetime.datetime(*args, tzinfo=tz))
+
+        counter = at(2026, 12, 25).rsplit("-", 1)[1]
+        self.assertEqual(at(2026, 12, 21), f"2026-W52-{counter}")  # Monday, 00:00
+        self.assertEqual(at(2026, 12, 27, 23, 59), f"2026-W52-{counter}")
+        self.assertEqual(at(2026, 12, 28), f"2026-W53-{counter}")
+        # The ISO year, or the last days of a year would name a week twice.
+        self.assertEqual(at(2027, 1, 3), f"2026-W53-{counter}")
+        self.assertEqual(at(2027, 1, 4), f"2027-W01-{counter}")
+
+    def test_the_counter_changes_the_value_and_garbage_fails(self):
+        path = os.path.join(tempfile.mkdtemp(prefix="packages-"), "n.txt")
+        self.addCleanup(shutil.rmtree, os.path.dirname(path), True)
+        now = datetime.datetime(2026, 12, 25, tzinfo=datetime.UTC)
+        for text, want in (("# why\n1\n", "2026-W52-1"), ("2\n", "2026-W52-2"), ("\n", None), ("x\n", None)):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            with self.subTest(text=text):
+                if want:
+                    self.assertEqual(release_labels.runtime_packages(now, path), want)
+                else:
+                    self.assertRaises(ValueError, release_labels.runtime_packages, now, path)
+
+    def test_nothing_that_changes_with_a_commit_stands_above_a_layer(self):
+        # Task 01a2adf9: an ARG is part of every step below it, used or not.
+        per_commit = {
+            "GIT_SHA", "BURROW_IRREVERSIBLE_MIGRATIONS", "BURROW_UPDATER_SHA256", "AGENT_HOST_TREE",
+        }  # fmt: skip
+        for rel in DOCKERFILES:
+            with self.subTest(dockerfile=rel):
+                text = read(os.path.join(REPO_ROOT, rel))
+                text = re.sub(r"(?m)^\s*#.*\n", "", text.split(RUNTIME_MARKER, 1)[1])
+                steps = re.findall(r"(?m)^([A-Z]+) (.*)$", text.replace("\\\n", " "))
+                args = {v.split("=")[0]: i for i, (k, v) in enumerate(steps) if k == "ARG"}
+                self.assertEqual(set(args), per_commit | {"RUNTIME_PACKAGES"})
+                last = max(i for i, (k, _) in enumerate(steps) if k in ("RUN", "COPY", "ADD", "WORKDIR"))
+                for name in per_commit:
+                    self.assertGreater(args[name], last, name)
+                # The week in front of both package steps, and right there: the
+                # ffmpeg layer above doesn't change with it.
+                installs = [i for i, (k, v) in enumerate(steps) if "apt-get install" in v]
+                self.assertEqual(len(installs), 2)
+                self.assertEqual(args["RUNTIME_PACKAGES"] + 1, installs[0])
+
+    def test_ci_takes_the_packages_from_the_last_release(self):
+        for rel, tag in zip(DOCKERFILES, ("core-edge", "play-edge"), strict=True):
+            with self.subTest(dockerfile=rel):
+                ((_, step),) = self.build_steps(rel)
+                self.assertRegex(
+                    step,
+                    r"cache-from: \|\n\s+type=gha,scope=\S.*\n"
+                    rf"\s+type=registry,ref=ghcr\.io/getburrowing/core:{tag}\n",
+                )
+                self.assertRegex(step, r"cache-to: \|\n\s+type=gha,mode=max,scope=\S.*\n\s+type=inline\n")
 
     def build_steps(self, dockerfile):
         """(job text, step text) for every ci.yml step that builds ``dockerfile``."""
