@@ -557,10 +557,19 @@ defmodule PlatformWeb.Components.IconRail do
     end
   end
 
-  @doc "Every heroicon class core's own destinations name, so present in core's CSS."
+  @doc """
+  Every heroicon class core's own destinations name, so present in core's CSS.
+
+  `hero-beaker` was the Experiments row's icon until that row moved into
+  Settings > Admin. It stays in this list, named here so core's CSS keeps
+  the class, because a plugin's item may already use it.
+  """
   @spec core_icon_names() :: [String.t()]
-  def core_icon_names,
-    do: Enum.uniq(["hero-puzzle-piece" | Enum.map(core_destinations(), & &1.hero_icon)])
+  def core_icon_names do
+    Enum.uniq(
+      ["hero-puzzle-piece", "hero-beaker"] ++ Enum.map(core_destinations(), & &1.hero_icon)
+    )
+  end
 
   @doc """
   A destination row's icon: the plugin's own SVG (`:icon_url`) painted as a
