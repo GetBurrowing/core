@@ -1017,7 +1017,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
 
     for {route, line, seconds} <- [
           {claude(owner), "HTTP/1.1 529 Overloaded\r\n", 10},
-          {codex(owner), "HTTP/1.1 503 Service Unavailable\r\n", 4}
+          {codex(owner), "HTTP/1.1 503 Service Unavailable\r\n", 8}
         ] do
       {_space, message} = waiting_message!(route.agent)
       answer = raw_call(port, route, message, large)

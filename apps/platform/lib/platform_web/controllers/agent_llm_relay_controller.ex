@@ -104,11 +104,16 @@ defmodule PlatformWeb.AgentLlmRelayController do
   4 GB for everything. So while one body above `@large` is on its way, the answer to
   the next is that the service is overloaded, before it is kept anywhere
   (`one_large/4`). Both engines try that again by themselves, after `@come_back`
-  seconds: a place that gets free within a minute is found, and after two minutes at
-  most the turn fails and the person reads so. Core does not wait itself, because that
-  would come on top of every try: Codex 0.162.0 makes 30 (15 to shorten its history),
-  Claude Code 2.1.354 makes 11. A body whose length nobody said may not grow beyond
-  `@large`.
+  seconds, and after two minutes at most the turn fails and the person reads so. Core
+  does not wait itself, because that would come on top of every try.
+
+  Claude Code 2.1.354 ends it after its 11 tries. Codex 0.162.0 makes 30, or 15 to
+  shorten its history, so core ends it: from `@give_up_ms` on the answer is a 429,
+  which Codex does not try again. Never `context_length_exceeded` here: Codex would
+  shorten a history that nothing is wrong with. Tried with four agents that need the
+  place for 20 s each: with 4 s between tries one gave up, with 8 s all got through.
+
+  A body whose length nobody said may not grow beyond `@large`.
 
   KNOWN LIMIT: when an engine compacts its conversation in the middle of a
   turn and the tag is lost, that message is not matched. It falls to the
@@ -207,7 +212,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
   @max_body 60 * 1024 * 1024
   @large 25 * 1024 * 1024
   # Seconds, see the moduledoc.
-  @come_back %{anthropic: 10, openai: 4}
+  @come_back %{anthropic: 10, openai: 8}
+  @give_up_ms 110_000
   @max_tap 1024 * 1024
   @timeout_ms 600_000
   @anthropic_version "2023-06-01"
@@ -339,10 +345,13 @@ defmodule PlatformWeb.AgentLlmRelayController do
     else
       own = {{__MODULE__, :large}, self()}
 
-      case :global.trans(own, fn -> admitted(conn, agent, dialect, send_on) end, [node()], 0) do
-        :aborted ->
-          Logger.warning("[agent_llm_relay] no place for a large request agent=#{agent.id}")
-          conn |> drop_body(@max_body) |> overloaded(dialect)
+      with_place = fn ->
+        AgentGuard.forget_turned_away(agent.id, thread(conn))
+        admitted(conn, agent, dialect, send_on)
+      end
+
+      case :global.trans(own, with_place, [node()], 0) do
+        :aborted -> conn |> drop_body(@max_body) |> no_place(agent, dialect)
 
         conn ->
           # The web server keeps this process for the connection's next request.
@@ -351,6 +360,27 @@ defmodule PlatformWeb.AgentLlmRelayController do
       end
     end
   end
+
+  defp no_place(conn, agent, dialect) do
+    waited = AgentGuard.turned_away(agent.id, thread(conn))
+
+    Logger.warning(
+      "[agent_llm_relay] no place for a large request agent=#{agent.id} for_ms=#{waited}"
+    )
+
+    if dialect == :openai and waited >= @give_up_ms do
+      # The next message has its own two minutes.
+      AgentGuard.forget_turned_away(agent.id, thread(conn))
+      message = "The model service is overloaded. Try again later."
+      openai_error(conn, 429, "server_error", "overloaded", message)
+    else
+      overloaded(conn, dialect)
+    end
+  end
+
+  # Codex has a conversation for each chat, and says which. The hash: an agent can put
+  # anything there.
+  defp thread(conn), do: :erlang.phash2(header(conn, "thread-id"))
 
   defp admitted(conn, agent, dialect, send_on) do
     case admit(agent) do
