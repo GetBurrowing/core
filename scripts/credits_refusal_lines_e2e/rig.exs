@@ -1331,7 +1331,7 @@ true = Platform.Hosting.AgentUsage.metered_available?()
 Rig.say("")
 Rig.say("notice window: #{Platform.Chat.ReplyFailure.dedupe_window_ms()} ms")
 case System.fetch_env!("E2E_PASS") do
-  pass when pass in ~w(8 9 14 14-codex 15 15-codex 16 16-codex) -> Rig.Real.pass(pass)
+  pass when pass in ~w(8 9 14 14-codex 15 15-codex 16 16-codex 17 17-codex) -> Rig.Real.pass(pass)
   pass -> Rig.pass(pass)
 end
 

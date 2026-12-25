@@ -234,7 +234,8 @@ Core reads the refused request itself
 Core itself refuses a body over 60 MB, one it cannot read, and a second large one
 that waited too long for the first. On the Claude route each counts as a failed
 call: "Something went wrong before <Agent> could reply." comes 5 s after the last
-try, or, for the third, by the rule for a 529. If the agent goes on, nobody is told.
+try. For the third, core lets the engine try for two minutes and then stops it, and
+the line comes at that moment. If the agent goes on, nobody is told.
 
 A Codex thread over 60 MB does not come back, whatever Codex does. Every channel has
 a thread of its own, so its people read:

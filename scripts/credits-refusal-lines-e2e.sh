@@ -8,7 +8,7 @@
 #       [--elixir-image IMAGE] [--mix-cache DIR] [--out DIR]
 #       [--subnet A.B.C] [--calm PERCENT]
 #
-#   --case N              1 to 9 and 14 to 16, repeatable; default 1 to 7
+#   --case N              1 to 9 and 14 to 17, repeatable; default 1 to 7
 #   --ref REF             test core at this commit instead of HEAD, with this
 #                         checkout's copy of the rig (for the control on main)
 #   --elixir-image IMAGE  Elixir 1.20 / OTP 28 with git, CA certificates and a C
@@ -84,12 +84,14 @@
 #        scripts/credits-refusal-lines-e2e.sh --case 15
 #  16. A request above core's own limit, with both engines: one sentence, and what
 #      the agent does with the next message there and in another channel. The rig
-#      lowers the limit of 60 MB for a moment, in this run's copy of core only. Then
-#      a request that waits for the one place for large ones: refused until the
-#      engine gives up, one sentence; refused twice and then let in, the answer:
+#      lowers the limit of 60 MB for a moment, in this run's copy of core only:
 #        scripts/credits-refusal-lines-e2e.sh --case 16
+#  17. A large request while another one has the only place, which gets free after
+#      55, 80 or 150 s, or never: in time the answer and no line, else one sentence
+#      after about two minutes and no answer after it:
+#        scripts/credits-refusal-lines-e2e.sh --case 17
 #
-# RUN 8, 9 AND 14 TO 16 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF in
+# RUN 8, 9 AND 14 TO 17 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF in
 # services/agent-host/versions.env changes. When core's line comes rests on how
 # Claude Code retries and on it obeying `x-should-retry: false`.
 #
@@ -104,7 +106,7 @@
 # gateway (a stub on 127.0.0.1 that counts calls and answers what the case says)
 # and the engines (a stand-in that renders the channel tag from the broadcast the
 # way burrow-cli's bridge does and calls the relay on the Claude or Codex route).
-# In cases 8, 9 and 14 to 16 the engines are real too: the agent host's own image, with the
+# In cases 8, 9 and 14 to 17 the engines are real too: the agent host's own image, with the
 # pinned burrow-cli, Claude Code and Codex, started by core. There the providers'
 # names lead to 127.0.0.1, where a small stand-in tells Claude Code that channels
 # are switched on (scripts/agent_guard_outage_e2e/anthropic_flags.ts).
@@ -144,10 +146,11 @@ for c in "${CASES[@]}"; do
     14) PASSES+=(14 14-codex); REAL=1 ;;
     15) PASSES+=(15 15-codex); REAL=1 ;;
     16) PASSES+=(16 16-codex); REAL=1 LIMIT=1 ;;
-    16-codex) PASSES+=("$c"); REAL=1 LIMIT=1 ;;
+    17) PASSES+=(17 17-codex); REAL=1 LIMIT=1 ;;
+    16-codex|17-codex) PASSES+=("$c"); REAL=1 LIMIT=1 ;;
     14-codex) PASSES+=("$c"); REAL=1 ;;
     15-codex) PASSES+=("$c"); REAL=1 ;;
-    *) echo "--case is 1 to 9 or 14 to 16" >&2; exit 2 ;;
+    *) echo "--case is 1 to 9 or 14 to 17" >&2; exit 2 ;;
   esac
 done
 command -v podman >/dev/null || { echo "podman is required" >&2; exit 2; }

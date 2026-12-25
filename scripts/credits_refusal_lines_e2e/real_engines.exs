@@ -1,4 +1,4 @@
-# Cases 8 and 9 (task 01a29c1b), 14 to 16 (task 01a29e21) of
+# Cases 8 and 9 (task 01a29c1b), 14 to 17 (task 01a29e21) of
 # scripts/credits-refusal-lines-e2e.sh: the same
 # relay and stub gateway as rig.exs, with a REAL Claude Code and a REAL Codex. They
 # run in the agent host's own image, started by core as every hosted agent is, so
@@ -514,6 +514,14 @@ defmodule Rig.Real do
   defp own_refusals(engine) do
     too_large(engine)
     if engine == :claude, do: small_enough()
+  end
+
+  def pass("17"), do: no_place(:claude)
+  def pass("17-codex"), do: no_place(:codex)
+
+  defp no_place(engine) do
+    say("Case 17. The one place for large requests is taken. Real #{engine}.")
+    begin()
     busy(engine)
   end
 
@@ -620,47 +628,47 @@ defmodule Rig.Real do
     end)
   end
 
+  # When the place gets free, in seconds after the message, or never.
   defp busy(engine) do
     pat = person("Pat")
     name = if engine == :codex, do: "Lou", else: "Max"
 
     with_agent(name, engine, "the one place for large requests is taken", fn agent ->
-      Rig.Cloud.script(agent.id, [:real_answer])
       lock = {{PlatformWeb.AgentLlmRelayController, :large}, :rig}
-      refused = fn since -> Enum.count(Rig.Relay.rows(agent.id), &(&1.at >= since and &1.status in [429, 503, 529])) end
-      read = fn space, message -> for({id, line} <- told(space), id == message.id, do: line) ++ mine(space, agent, message) end
 
-      for {what, tries} <- [{"every try is refused", nil}, {"refused twice, then let in", 2}] do
+      for free <- [55, 80, 150, nil] do
         say()
-        say("- #{what}")
+        say("- the place gets free #{if free, do: "after #{free} s", else: "never"}")
+        Rig.Cloud.script(agent.id, [:real_answer])
         true = :global.set_lock(lock, [node()])
         # Every request counts as large from here on.
         Application.put_env(:platform, :rig_large, 0)
         {space, message} = dm(pat, agent, "Question from Pat")
         since = ms(message.inserted_at)
+        read = fn -> for({id, line} <- told(space), id == message.id, do: line) ++ mine(space, agent, message) end
 
-        if tries do
-          wait(60, fn -> refused.(since) >= tries end)
+        if free do
+          Process.sleep(max(0, since + free * 1_000 - now()))
           :global.del_lock(lock, [node()])
         end
 
-        wait(300, fn -> read.(space, message) != [] end)
+        wait(260, fn -> read.() != [] end)
         # Longer than the longest pause between two tries, 40 s.
         Process.sleep(50_000)
         seen(agent, since)
-        say("  #{inspect(read.(space, message))}")
 
-        if tries do
-          check("the answer, and no line", read.(space, message) == ["On it."], read.(space, message))
-        else
-          line = headline(name) <> "Something went wrong before #{name} could reply."
-          one = if engine == :codex, do: Rig.Engine.bridge(), else: line
-          check("one sentence", read.(space, message) == [one], read.(space, message))
-        end
+        posts =
+          for m <- messages(space), m.id > message.id, m.content_type == "system" or m.author_agent_id == agent.id,
+              do: say("  +#{secs(ms(m.inserted_at) - since)}  the person reads: #{inspect(m.content)}")
 
+        _ = posts
+        line = headline(name) <> "Something went wrong before #{name} could reply."
+        one = if engine == :codex, do: Rig.Engine.bridge(), else: line
+        expected = if free in [55, 80], do: ["On it."], else: [one]
+        check(if(free in [55, 80], do: "the answer, and no line", else: "one sentence, and no answer after it"), read.() == expected, read.())
         Application.delete_env(:platform, :rig_large)
         :global.del_lock(lock, [node()])
-        still_answers(agent, pat, what)
+        still_answers(agent, pat, "free after #{inspect(free)}")
       end
     end)
   end
