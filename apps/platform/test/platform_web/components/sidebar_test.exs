@@ -104,7 +104,7 @@ defmodule PlatformWeb.Components.SidebarTest do
         # Positive control: both halves are populated, and the rail half is
         # exactly desktop_rail_keys/0.
         assert Enum.take(expected, 4) == IconRail.desktop_rail_keys()
-        assert Enum.at(expected, 4) == :inbox
+        assert Enum.at(expected, 4) == :voice
         assert length(expected) > 5
         # Task 01a1b8a5 stage 4: Meetings is on neither half.
         refute :meetings in expected
@@ -117,17 +117,32 @@ defmodule PlatformWeb.Components.SidebarTest do
           Enum.map(IconRail.tab_destinations(nil), & &1.key) ++
             Enum.map(IconRail.more_sheet_rows(nil, root_user), & &1.key)
 
-        assert Enum.sort(phone) == Enum.sort(expected)
+        # Task 01a2522a stage 3: one order on both, not only one set.
+        assert phone == expected
       end
     end
 
     # Task 01a1b8a5 stage 4: Meetings retired from the rail (prototype
     # 01a178d2 v7 `#rail-meetings` absent); Calendar stays.
-    test "the rail order is Chat, Voice, Tasks, Calendar, then More with Inbox first" do
-      assert IconRail.desktop_rail_keys() == [:chat, :voice, :tasks, :calendar]
-      keys = row_keys(render_sidebar(%{root_user: true}))
-      assert Enum.take(keys, 5) == [:chat, :voice, :tasks, :calendar, :inbox]
+    # Task 01a2522a stage 3: the top group is the default's first four (it
+    # was Chat, Voice, Tasks, Calendar), then More with Voice first.
+    test "the top group is Chat, Calendar, Inbox, Tasks, then More with Voice first" do
+      assert IconRail.desktop_rail_keys() == [:chat, :calendar, :inbox, :tasks]
+      html = render_sidebar(%{root_user: true})
+      keys = row_keys(html)
+      assert Enum.take(keys, 5) == [:chat, :calendar, :inbox, :tasks, :voice]
       refute :meetings in keys
+
+      # The four sit in their own bracketed group, labelled; the rest follows
+      # the More label.
+      d = doc(html)
+
+      assert d
+             |> q(~s(#sidebar-nav [data-role="sidebar-four"] .sidebar-row))
+             |> LazyHTML.attribute("data-destination") == ~w(chat calendar inbox tasks)
+
+      assert d |> q(~s([data-role="sidebar-four-label"])) |> Enum.map(&text/1) == ["Your four"]
+      assert d |> q(~s([data-role="sidebar-four"][aria-label="Your four"])) |> Enum.count() == 1
     end
 
     test "equal desktop rail ++ desktop More rows for a root admin's Scope and a restricted one" do
@@ -151,14 +166,15 @@ defmodule PlatformWeb.Components.SidebarTest do
       # Control: the two scopes really differ, so the restricted render is
       # not the root render under another name.
       assert row_keys(render_sidebar(%{access_scope: guest})) == [:chat]
-      assert length(row_keys(render_sidebar(%{access_scope: root}))) > 10
+      # (Ten rows since task 01a2522a stage 2: Canvases and Experiments left.)
+      assert length(row_keys(render_sidebar(%{access_scope: root}))) >= 10
     end
 
     test "labels are the destination labels, More rows under a More label" do
       html = render_sidebar(%{root_user: true})
       labels = html |> doc() |> q("#sidebar-nav .sidebar-row span.truncate") |> Enum.map(&text/1)
 
-      assert Enum.take(labels, 5) == ["Chat", "Voice", "Tasks", "Calendar", "Inbox"]
+      assert Enum.take(labels, 5) == ["Chat", "Calendar", "Inbox", "Tasks", "Voice"]
       refute "Meetings" in labels
       assert "Inbox" in labels
       assert "Org memory" in labels
@@ -168,16 +184,16 @@ defmodule PlatformWeb.Components.SidebarTest do
              ]
     end
 
-    test "an extension's rail item arrives through the rail_items seam right after Inbox" do
+    test "an extension's rail item arrives through the rail_items seam right after Voice" do
       before = Sidebar.row_keys(nil, false)
       refute :fixture in before
 
       Platform.FixtureExtension.register()
 
       keys = row_keys(render_sidebar(%{}))
-      inbox_at = Enum.find_index(keys, &(&1 == :inbox))
-      assert is_integer(inbox_at)
-      assert Enum.at(keys, inbox_at + 1) == :fixture
+      voice_at = Enum.find_index(keys, &(&1 == :voice))
+      assert is_integer(voice_at)
+      assert Enum.at(keys, voice_at + 1) == :fixture
     end
 
     test "More rows use the More sheet's icons; module rows the tab bar's outline set" do
@@ -198,8 +214,9 @@ defmodule PlatformWeb.Components.SidebarTest do
       assert icon.("chat") == IconRail.tab_icon(:chat, false)
       assert icon.("calendar") == IconRail.tab_icon(:calendar, false)
 
-      inbox = Enum.find(IconRail.desktop_more_rows(nil, true), &(&1.key == :inbox))
-      assert icon.("inbox") == inbox.hero_icon
+      # A More row paints its destination's own icon.
+      files = Enum.find(IconRail.desktop_more_rows(nil, true), &(&1.key == :files))
+      assert icon.("files") == files.hero_icon
     end
   end
 
@@ -243,13 +260,16 @@ defmodule PlatformWeb.Components.SidebarTest do
                ["agents"]
     end
 
-    test "Canvases is current on its filtered browser URL, Files elsewhere under /files" do
+    test "Files is current on every /files URL, the canvases filter included" do
+      # Task 01a2522a stage 1: there is no Canvases row any more.
       d = render_sidebar(%{current_path: "/files?tab=browse&type=canvas"}) |> doc()
+
+      assert d |> q(~s(.sidebar-row[data-destination="canvases"])) |> Enum.count() == 0
 
       assert d
              |> q(~s(.sidebar-row[aria-current="page"]))
              |> LazyHTML.attribute("data-destination") ==
-               ["canvases"]
+               ["files"]
 
       d = render_sidebar(%{current_path: "/files/abc"}) |> doc()
 

@@ -154,7 +154,10 @@ defmodule Platform.Design.DesktopShellContrastGuardTest do
                         # 2px higher on the row so its ring clears the label.
                         # Geometry only; its paint is held by
                         # error_token_contrast_guard_test.exs.
-                        {[], ".sidebar-row .inbox-badge"}
+                        {[], ".sidebar-row .inbox-badge"},
+                        # Task 01a2522a stage 2: a row drawn under the row
+                        # before it (Skills under Agents). Left padding only.
+                        {[], ".sidebar-row--child"}
                       ])
 
   @colour_literal ~r/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(|\boklch\(|\boklab\(|\blab\(|\blch\(|\bhwb\(/

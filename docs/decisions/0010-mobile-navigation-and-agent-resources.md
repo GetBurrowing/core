@@ -164,3 +164,9 @@ Those are follow-up design and implementation tasks.
 2. Complete an **Agent Resources** design pass for mobile-first browser/detail IA
 3. Define Chat mobile browser/detail behavior using Option A
 4. Apply the same pattern to future modules rather than inventing one-off navigation models
+
+---
+
+## Amendment: the four are each person's choice
+
+The first four destinations (the phone bar's tabs and the desktop sidebar's top group) are no longer a fixed list: each person's own order decides them, stored per person on the server (`Platform.Navigation`), with Chat, Calendar, Inbox, Tasks as the default for a person who saved nothing.

@@ -69,10 +69,10 @@ defmodule Platform.Chat.ReplyFailure.UnfinishedTurn do
   def read(_body, []), do: @none
 
   def read(%{"messages" => messages}, ids) when is_list(messages),
-    do: messages |> Enum.flat_map(&claude/1) |> judge(ids)
+    do: messages |> this_turn(&claude/1) |> judge(ids)
 
   def read(%{"input" => input}, ids) when is_list(input),
-    do: input |> Enum.flat_map(&codex/1) |> judge(ids)
+    do: input |> this_turn(&codex/1) |> judge(ids)
 
   def read(_body, _ids), do: @none
 
@@ -151,8 +151,8 @@ defmodule Platform.Chat.ReplyFailure.UnfinishedTurn do
 
   # ── The verdict ───────────────────────────────────────────────────────
 
-  defp judge(events, ids) do
-    turn = events |> this_turn() |> posts_first()
+  defp judge(turn, ids) do
+    turn = posts_first(turn)
     # A reaction counts as a post only in a turn that has none.
     posts = if Enum.any?(turn, &tool?(&1, @posts)), do: @posts, else: @reactions
 
@@ -166,14 +166,19 @@ defmodule Platform.Chat.ReplyFailure.UnfinishedTurn do
     |> verdict()
   end
 
-  # Since the last chat message that came right after :words.
-  defp this_turn(events) do
-    events
-    |> Enum.reduce([], fn
-      {:chat, _} = chat, [:words | _] -> [chat]
-      event, turn -> [event | turn]
-    end)
+  # Since the last chat message that came right after :words, or everything if none
+  # did. Read from the end: the earlier turns can be many thousand messages. An item
+  # is words, tools or a delivery, never two of them; its last event decides.
+  defp this_turn(items, events) do
+    items
     |> Enum.reverse()
+    |> Enum.reduce_while([], fn item, turn ->
+      found = events.(item)
+
+      if List.last(found) == :words and match?([{:chat, _} | _], turn),
+        do: {:halt, turn},
+        else: {:cont, found ++ turn}
+    end)
   end
 
   # Of the tools called at once, the posts first: a post cannot contain what a
