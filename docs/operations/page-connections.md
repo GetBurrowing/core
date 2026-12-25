@@ -52,6 +52,10 @@ the page did not send a valid value; the shortest line is
   later lines say `app`. The two commands below therefore count each page
   under the client of its LAST line of the day.
 * A page open across midnight counts in both days.
+* The three params travel in the address of the connection, like all connect
+  params, not in the page's address. A proxy in front of the install that logs
+  full addresses therefore also logs the mark, next to the visitor's address.
+  Leave the query part out of such a log.
 
 ## Two commands
 

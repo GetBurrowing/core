@@ -4,7 +4,7 @@
 //
 //   pc_mark   12 hex characters made once per page load, so the log can tell
 //             one page connecting five times from five pages. It is held in
-//             this closure only: never in storage, a cookie, the URL, the DOM,
+//             this closure only: never in storage, a cookie, the page's address, the DOM,
 //             `window` or the console, and it is tied to no person or sign-in.
 //   pc_n      1 plus the number of times this page's socket has OPENED. The
 //             socket's params function is also read on every LiveView join,
