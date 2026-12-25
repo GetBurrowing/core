@@ -344,7 +344,7 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
                if(route.name == :responses, do: ["4"], else: ["10"])
 
       assert get_resp_header(conn, "x-should-retry") == []
-      assert {gateway_calls(), guard_count(route.agent)} == {0, 0}
+      assert {gateway_calls(), guard_count(route.agent)} == {0, nil}
       # Any other call goes on.
       assert call(route).status == 200
       assert gateway_calls() == 1
@@ -352,6 +352,36 @@ defmodule PlatformWeb.AgentLlmRelayGuardTest do
       :global.del_lock(lock, [node()])
       # Read now, and refused for what it is; twice, so the lock was given back.
       for _ <- 1..2, do: assert(large.().status == 400)
+    end
+  end
+
+  # One message makes Codex try 30 times. Mutant: the guard asked before the place.
+  test "a try without a place is nothing the agent did: the guard never hears of it", %{
+    owner: owner
+  } do
+    # Five of either would stop the agent.
+    guard!(max_requests_per_min: 5, max_failed: 5)
+    lock = {{@relay, :large}, :another_call}
+    gateway_works()
+
+    for route <- routes(owner) do
+      assert :global.set_lock(lock, [node()], 0)
+
+      for _ <- 1..30 do
+        conn =
+          route
+          |> authorized()
+          |> put_req_header("content-length", "#{26 * 1024 * 1024}")
+          |> post(path(route.name), "[]")
+
+        assert conn.status == if(route.name == :responses, do: 503, else: 529)
+      end
+
+      :global.del_lock(lock, [node()])
+      assert guard_count(route.agent) == nil
+      refute AgentGuard.paused?(Repo.reload!(route.agent))
+      assert call(route).status == 200
+      assert guard_count(route.agent) == 1
     end
   end
 

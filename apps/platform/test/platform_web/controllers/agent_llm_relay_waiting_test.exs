@@ -985,7 +985,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
   # Task 01a2adac: the test adapter takes any number, the real server raises on one that it
   # has no name for, and the engine saw a closed connection. Red without `sendable_status`
   # or without the name in config.exs.
-  test "every status of a provider arrives over a real connection, an unknown one as a 502", %{
+  test "every status of a provider arrives over a real connection, an unknown one by its kind", %{
     owner: owner
   } do
     Req.Test.set_req_test_to_shared(%{})
@@ -997,7 +997,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
       )
 
     {:ok, {_address, port}} = ThousandIsland.listener_info(server)
-    theirs = [{529, 529}, {503, 503}, {500, 500}, {429, 429}, {499, 502}]
+    theirs = [{529, 529}, {503, 503}, {500, 500}, {429, 429}, {430, 400}, {498, 400}, {499, 502}]
     known = for status <- 520..528, do: {status, 502}
 
     for route <- [claude(owner), codex(owner)], {status, arrives} <- theirs ++ known do

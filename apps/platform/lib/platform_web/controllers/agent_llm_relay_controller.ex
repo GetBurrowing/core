@@ -293,10 +293,16 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   # Every answer of this controller goes through here just before it is sent. A provider can
   # answer a number that the web server doesn't know (522 and the like, from the machines in
-  # front of it), and sending that raises. 529 has a name, see config.exs.
+  # front of it), and sending that raises. 529 has a name, see config.exs. An unknown 4xx
+  # stays a refusal, a 400: a 502 would be tried again and refused each time. 499 only says
+  # that a connection was cut off. burrow-cloud's gateway does the same.
   defp sendable_status(conn, _opts) do
     register_before_send(conn, fn conn ->
-      if sendable?(conn.status), do: conn, else: %{conn | status: 502}
+      cond do
+        sendable?(conn.status) -> conn
+        conn.status in 400..498 -> %{conn | status: 400}
+        true -> %{conn | status: 502}
+      end
     end)
   end
 
@@ -317,24 +323,25 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   defp relay_for(conn, agent, path, kind) do
     with :ok <- not_paused(agent),
-         :ok <- available(),
-         {:ok, call} <- admit(agent) do
-      one_large(conn, call, :anthropic, fn -> relay_admitted(conn, agent, call, path, kind) end)
+         :ok <- available() do
+      one_large(conn, agent, :anthropic, &relay_admitted(conn, agent, &1, path, kind))
     else
-      {:waiting, code} -> refuse_waiting(conn, agent, code, :anthropic)
       {:refuse, code} -> refuse(conn, agent, code)
     end
   end
 
-  # One large body at a time, see the moduledoc. The lock goes with its process.
-  defp one_large(conn, call, dialect, fun) do
+  # One large body at a time, see the moduledoc. The lock goes with its process. The
+  # guard only hears of a call that has its place: a try that core itself turned away is
+  # nothing the agent did.
+  defp one_large(conn, agent, dialect, send_on) do
     if (content_length(conn) || 0) <= @large do
-      fun.()
+      admitted(conn, agent, dialect, send_on)
     else
-      case :global.trans({{__MODULE__, :large}, self()}, fun, [node()], 0) do
+      own = {{__MODULE__, :large}, self()}
+
+      case :global.trans(own, fn -> admitted(conn, agent, dialect, send_on) end, [node()], 0) do
         :aborted ->
-          AgentGuard.failed(call)
-          Logger.warning("[agent_llm_relay] another large request is on its way")
+          Logger.warning("[agent_llm_relay] no place for a large request agent=#{agent.id}")
           conn |> drop_body(@max_body) |> overloaded(dialect)
 
         conn ->
@@ -342,6 +349,14 @@ defmodule PlatformWeb.AgentLlmRelayController do
           :erlang.garbage_collect()
           conn
       end
+    end
+  end
+
+  defp admitted(conn, agent, dialect, send_on) do
+    case admit(agent) do
+      {:ok, call} -> send_on.(call)
+      {:waiting, code} -> refuse_waiting(conn, agent, code, dialect)
+      {:refuse, code} -> refuse(conn, agent, code, dialect)
     end
   end
 
@@ -404,13 +419,9 @@ defmodule PlatformWeb.AgentLlmRelayController do
   defp responses_for(conn, agent) do
     with :ok <- codex(agent),
          :ok <- not_paused(agent),
-         :ok <- available(),
-         {:ok, call} <- admit(agent) do
-      one_large(conn, call, :openai, fn -> responses_admitted(conn, agent, call) end)
+         :ok <- available() do
+      one_large(conn, agent, :openai, &responses_admitted(conn, agent, &1))
     else
-      {:waiting, code} ->
-        refuse_waiting(conn, agent, code, :openai)
-
       {:refuse, code} ->
         refuse(conn, agent, code, :openai)
 
