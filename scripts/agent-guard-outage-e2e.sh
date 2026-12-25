@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # agent-guard-outage-e2e.sh: what people read, and what the guard does, when a
 # credits agent's model calls keep failing (task 01a29bff), or find no free
-# connection to the gateway (task 01a29e90). Manual check, never in CI. No real provider and no money: the gateway is a stub on 127.0.0.1 and
+# connection to the gateway (task 01a29e90), and how it goes on after a pause
+# (task 01a2ad97). Manual check, never in CI. No real provider and no money: the gateway is a stub on 127.0.0.1 and
 # every credential is fake.
 #
 #   scripts/agent-guard-outage-e2e.sh [--case N]... [--ref REF]
 #       [--elixir-image IMAGE] [--mix-cache DIR] [--core-build DIR] [--out DIR]
 #
-#   --case N              1 to 7, silent or unreachable; repeatable; default 1 to 7
+#   --case N              1 to 8, silent or unreachable; repeatable; default 1 to 8
 #   --ref REF             test core at this commit instead of HEAD, with this
 #                         checkout's rig and agent host (for the control on main)
 #   --elixir-image IMAGE  Elixir 1.20 / OTP 28 with git, CA certificates and a C
@@ -29,7 +30,8 @@
 #      reached in the middle of two Codex turns.
 #   3. The same limit at its default, on both routes, with a plain HTTP client:
 #      1000 failed calls, then 180 s. 4 to 9 min.
-#   4. 61 successful calls in a minute still pause the agent, on both routes.
+#   4. 61 successful calls in a minute still pause the agent, on both routes. A
+#      message to it is kept, and answered once after an admin's Resume.
 #   5. Real Claude Code against an agent that waits.
 #   6. All 50 connections to the gateway are busy, at the default limits. Eight
 #      people write to ONE Codex agent. Each reads one line, nobody reads
@@ -40,6 +42,9 @@
 #      THE CONTROL for 6 and 7, a main from before task 01a29e90, must end in
 #      RESULT: FAIL, with "paused" lines in 6 and sums that are too small in 7:
 #        scripts/agent-guard-outage-e2e.sh --case 6 --case 7 --ref ccd7c69f0
+#   8. The pause ends by itself, on both routes: the turn it cut short goes on
+#      without anybody writing, and the messages kept meanwhile are answered once.
+#      About 5 min, with a pause of 60 s instead of 10 min.
 #   silent, unreachable   Two measurements, each on its own: the gateway takes
 #      every request and never answers (35 min), or no connection to it is ever
 #      made (12 min). When does a Codex user read a line, after how many calls?
@@ -85,8 +90,8 @@ while [ $# -gt 0 ]; do
     *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
-[ ${#CASES[@]} -gt 0 ] || CASES=(1 2 3 4 5 6 7)
-for c in "${CASES[@]}"; do case "$c" in [1-7]|silent|unreachable) ;; *) echo "--case is 1 to 7, silent or unreachable" >&2; exit 2 ;; esac; done
+[ ${#CASES[@]} -gt 0 ] || CASES=(1 2 3 4 5 6 7 8)
+for c in "${CASES[@]}"; do case "$c" in [1-8]|silent|unreachable) ;; *) echo "--case is 1 to 8, silent or unreachable" >&2; exit 2 ;; esac; done
 command -v podman >/dev/null || { echo "podman is required" >&2; exit 2; }
 SHA="$(git -C "$ROOT" rev-parse --verify "$REF^{commit}")"
 CORE_KEY="$(git -C "$ROOT" rev-parse "$SHA:apps")"

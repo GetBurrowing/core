@@ -89,11 +89,15 @@ defmodule PlatformWeb.AgentLlmRelayController do
       this agent counts. A call that names none is the agent's own work and
       tells nobody; a message queued behind it is told when its own turn is
       refused;
-    * core refused before reading the body (`agent_paused`,
-      `agent_usage_off`): every message waiting for the agent, because none of
-      its calls can succeed until someone acts. The body is not read for this.
+    * core refused before reading the body (`agent_usage_off`): every message
+      waiting for the agent, because none of its calls can succeed until someone
+      acts. The body is not read for this.
       A WAITING agent's body is read: the wait ends by itself, so a message
       queued behind this one may still be answered.
+
+  A PAUSED agent is another matter (task 01a2ad97): its pause ends, and its
+  messages wait for that. `Platform.Chat.PausedAgent` keeps them, and posts one line
+  for each chat. The body is read for the space the refused turn was about.
 
   KNOWN LIMIT: when an engine compacts its conversation in the middle of a
   turn and the tag is lost, that message is not matched. It falls to the

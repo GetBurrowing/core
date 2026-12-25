@@ -1,4 +1,4 @@
-# The core side of scripts/agent-guard-outage-e2e.sh (tasks 01a29bff, 01a29e90): core's dev
+# The core side of scripts/agent-guard-outage-e2e.sh (tasks 01a29bff, 01a29e90, 01a2ad97): core's dev
 # server, a stub usage gateway on 127.0.0.1, and the cases named in E2E_CASES.
 # The agents are real: they run in the agent host's container, which connects
 # here. Lines starting `E2E ` are the result; the rest is core's own log. Exits
@@ -411,10 +411,10 @@ defmodule Rig do
       "#{name} couldn't reply to this message.\n" <>
         "#{name} can't reply right now: the model service is down."
 
-  def paused_line(name),
-    do:
-      "#{name} couldn't reply to this message.\n" <>
-        "#{name} is paused for spending too fast. Ask an admin to resume it."
+  def paused_line(name, minutes) do
+    "#{name} did a lot in a short time and is taking a break; it goes on by itself in about " <>
+      if(minutes == 1, do: "1 minute.", else: "#{minutes} minutes.")
+  end
 
   # ── Output ──────────────────────────────────────────────────────────────
 
@@ -702,7 +702,7 @@ defmodule Cases do
 
         ok? =
           texts == [bridge(), "On it."] and
-            not Enum.any?(texts, &(&1 =~ ~r/paused|spending too fast/))
+            not Enum.any?(texts, &(&1 =~ ~r/paused|taking a break|spending too fast/))
 
         check("#{agent.name}, #{p.name}: one line, one answer, nothing about a pause", ok?, texts)
         unless ok?, do: print(space, since)
@@ -825,17 +825,57 @@ defmodule Cases do
       wait(60, fn -> shown(space) != [] end)
       Process.sleep(60_000)
       print(space, asked)
-      check("a person reads the paused line once, also a minute later", texts(space) == [paused_line(name)], texts(space))
+      check("a person reads that it takes a break, once", texts(space) == [paused_line(name, 10)], texts(space))
       tries = Enum.count(Rig.Relay.rows(agent.id), &(&1.at >= asked and &1.status in [200, 403]))
-      say("  the engine made #{tries} request(s) for #{String.slice(message.id, 0, 8)}")
+      check("the engine made no request for #{String.slice(message.id, 0, 8)}: it is kept", tries == 0, tries)
       check("it is still paused", paused?(agent), usage(agent))
       check("a member can't resume it", AgentGuard.resume(member, agent.row) == {:error, :forbidden})
       {:ok, _} = AgentGuard.resume(ctx.admin, Repo.get!(Platform.Agents.Agent, agent.id))
       again = now()
       dm(member, agent, "And now?")
-      answered = fn -> Enum.any?(shown(space), &(&1.at >= again and &1.text == "On it.")) end
-      wait(90, answered)
-      check("after an admin's Resume it answers", answered.(), texts(space))
+      answers = fn -> Enum.count(shown(space), &(&1.at >= again and &1.text == "On it.")) end
+      wait(120, fn -> answers.() == 2 end)
+      Process.sleep(10_000)
+      check("after an admin's Resume it answers both messages, each once", answers.() == 2, texts(space))
+      stop(agent)
+    end
+  end
+
+  def run("8", ctx) do
+    say("Case 8. A pause ends by itself, on both routes, with nobody writing or clicking (60 s here).")
+
+    for {name, engine} <- [{"Fred", :codex}, {"Fay", :claude}] do
+      agent = ctx.admin |> agent(name, engine) |> start!(ctx.admin)
+      say(" #{name} (#{engine})")
+      wait(70, fn -> early_in?(60_000, 1_000) end)
+      # The first call of the turn answers; the second, which would end it, is one too many.
+      guard(max_requests_per_min: 1, pause_s: [60, 90])
+      since = now()
+      {space, _} = dm(person("Alice"), agent, "Do the big job")
+      wait(60, fn -> paused?(agent) and Enum.any?(shown(space), &(&1.from == :core)) end)
+      check("its turn was cut short, and it says so once", texts(space) == ["On it.", paused_line(name, 1)], texts(space))
+      guard(pause_s: [60, 90])
+
+      kept = for who <- ["Bob", "Carol"], do: who |> person() |> dm(agent, "Question from #{who}") |> elem(0)
+      Process.sleep(5_000)
+      check("two others read it too", Enum.map(kept, &texts/1) == [[paused_line(name, 1)], [paused_line(name, 1)]], Enum.map(kept, &texts/1))
+      calls = fn -> Enum.count(Rig.Cloud.calls(agent.id), &(&1 >= since)) end
+      before = calls.()
+
+      wait(120, fn -> not paused?(agent) end)
+      time("from the message to the end of the pause", now() - since)
+      goes_on = fn -> Enum.count(shown(space), &(&1.from == :agent)) == 2 end
+      wait(90, goes_on)
+      check("it goes on with the big job by itself", goes_on.(), texts(space))
+      wait(90, fn -> Enum.all?(kept, &(length(texts(&1)) == 2)) end)
+      Process.sleep(10_000)
+
+      for s <- kept,
+          do: check("a kept message is answered once", texts(s) == [paused_line(name, 1), "On it."], texts(s))
+
+      check("the model was called again", calls.() > before, calls.())
+      for s <- [space | kept], do: print(s, since)
+      guard_defaults()
       stop(agent)
     end
   end
