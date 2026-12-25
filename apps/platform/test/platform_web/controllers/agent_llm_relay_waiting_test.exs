@@ -1314,7 +1314,7 @@ defmodule PlatformWeb.AgentLlmRelayWaitingTest do
   test "an id that lies across two pieces is found, wherever it is cut", %{owner: owner} do
     route = codex(owner)
 
-    for cut <- [1, 12, 14, 30, 49, 50] do
+    for cut <- [1, 12, 14, 30, 45, 48, 49, 50] do
       {space, message} = waiting_message!(route.agent)
       tag = Jason.encode!(channel_tag(message))
       {at, _} = :binary.match(tag, "message_id=")

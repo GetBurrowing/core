@@ -512,7 +512,8 @@ defmodule Platform.Chat.ReplyFailure do
   @spec waiting_in_space(binary(), binary()) :: [binary()]
   def waiting_in_space(agent_id, space_id) do
     ids =
-      for %{message_id: id, reason: reason} <- Dedupe.waiting(agent_id, Dedupe.waiting_ids(agent_id)),
+      for %{message_id: id, reason: reason} <-
+            Dedupe.waiting(agent_id, Dedupe.waiting_ids(agent_id)),
           addressed_reason?(reason),
           do: id
 
