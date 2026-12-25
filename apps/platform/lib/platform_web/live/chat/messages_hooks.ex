@@ -1936,7 +1936,7 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
     raw = Chat.list_reactions_for_messages(ids)
     attention = Chat.attention_by_message_ids(ids)
 
-    Enum.map(messages, fn msg ->
+    Enum.map(PlatformWeb.Components.ReplyFailureRow.with_agents(messages), fn msg ->
       reactions = Map.get(raw, msg.id, [])
 
       groups =
@@ -1952,7 +1952,6 @@ defmodule PlatformWeb.ChatLive.MessagesHooks do
     |> LinkCards.annotate(viewer_user_id(socket))
     |> annotate_learned_notices(socket)
     |> VoiceBlocks.annotate(time_zone: socket.assigns[:goal_time_zone])
-    |> PlatformWeb.Components.ReplyFailureRow.with_agents()
   end
 
   # The acted-for-you notices (learned defaults, task 01a1b6a1 stage 4) for

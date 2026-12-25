@@ -543,6 +543,19 @@ defmodule Platform.Hosting.CloudLinkTest do
       assert Process.read_timer(before) == false
     end
 
+    # Mutant: what was known here before the link counts as the latest one -> red.
+    test "a purchase that ended before the link, and that nobody here knew of, ends nothing" do
+      linked!()
+      latest!("p0", "credited")
+      pid = start_link!(CloudLink)
+      _ = :sys.get_state(pid)
+      latest!("p1", "credited")
+      assert {:ok, _} = CloudLink.purchase_url("/admin")
+      _ = :sys.get_state(pid)
+      look!(pid)
+      assert next_look(pid) in 5_000..10_000
+    end
+
     # Mutant: an earlier purchase's end counts -> red in the first test.
     test "it is over at once when this purchase is credited or failed" do
       for {state, over?} <- [
