@@ -305,6 +305,111 @@ defmodule Platform.Chat.ReplyFailure.UnfinishedTurnTest do
     end
   end
 
+  describe "read from the end" do
+    # Entries that say nothing about the turn, between any two others.
+    @noise %{
+      claude: [%{"role" => "system", "content" => "x"}, %{"role" => "other"}, nil],
+      codex: [
+        %{"type" => "reasoning", "summary" => []},
+        %{"type" => "message", "role" => "developer", "content" => []},
+        %{"type" => "compaction", "encrypted_content" => "x"},
+        nil
+      ]
+    }
+
+    test "entries that say nothing don't move the beginning of the turn" do
+      steps = [
+        chat([{@a, "s1"}]),
+        {:calls, [reply("s1")]},
+        {:calls, [read()]},
+        {:says, "Done."},
+        chat([{@b, "s1"}]),
+        {:calls, [reply("s1")]},
+        {:calls, [read()]}
+      ]
+
+      for engine <- @engines do
+        key = if engine == :claude, do: "messages", else: "input"
+        body = request(engine, steps)
+        noisy = Map.update!(body, key, &Enum.flat_map(&1, fn item -> [item | @noise[engine]] end))
+        assert UnfinishedTurn.read(body, @ids).owed == [@b]
+        assert UnfinishedTurn.read(noisy, @ids).owed == [@b]
+      end
+    end
+
+    test "a conversation in which no turn began is read as a whole" do
+      # Shortened: it starts in the middle of a turn, or with the summary.
+      assert_turn([{:calls, [read()]}, chat([{@a, "s1"}]), {:calls, [reply("s1"), read()]}], [@a])
+      assert_turn([chat([{@a, "s1"}]), {:calls, [reply("s1")]}], [], @a)
+      assert_turn([], [])
+    end
+
+    test "the same answer as from the front, for 4,000 made-up conversations" do
+      _ = :rand.seed(:exsss, {1, 2, 3})
+
+      answers =
+        for n <- 1..2_000, engine <- @engines do
+          body = made_up(engine)
+          ids = Enum.take_random(@ids, :rand.uniform(4) - 1)
+          answer = UnfinishedTurn.read(body, ids)
+          assert answer == Platform.UnfinishedTurnFromTheFront.read(body, ids), inspect({n, body, ids})
+          answer
+        end
+
+      # They are not all alike: each kind of answer comes up often.
+      assert Enum.count(answers, &(&1.owed != [])) > 200
+      assert Enum.count(answers, &(length(&1.owed) > 1)) > 20
+      assert Enum.count(answers, &(&1.after_last_post != nil)) > 100
+      assert Enum.count(answers, &(&1 == UnfinishedTurn.none())) > 200
+    end
+
+    defp made_up(engine) do
+      key = if engine == :claude, do: "messages", else: "input"
+      steps = for _ <- 1..:rand.uniform(14), do: made_up_step()
+
+      engine
+      |> request(steps)
+      |> Map.update!(key, fn items ->
+        items = Enum.flat_map(items, &with_noise(&1, engine))
+        # Shortened: anything may be its first entry.
+        if :rand.uniform(4) == 1, do: Enum.drop(items, :rand.uniform(5)), else: items
+      end)
+    end
+
+    defp with_noise(item, engine) do
+      item = if engine == :claude and :rand.uniform(4) == 1, do: with_a_message(item), else: item
+      if :rand.uniform(3) == 1, do: [item, Enum.random(@noise[engine])], else: [item]
+    end
+
+    # A message that came during the turn stands in the entry with the tools' results.
+    defp with_a_message(%{"role" => "user", "content" => [%{"type" => "tool_result"} | _] = results}),
+      do: %{"role" => "user", "content" => results ++ [text("text", tag(a_message()))]}
+
+    defp with_a_message(item), do: item
+
+    defp made_up_step do
+      case :rand.uniform(10) do
+        n when n <= 3 -> chat(for _ <- 1..:rand.uniform(3), do: a_message())
+        n when n <= 5 -> {:says, "Done."}
+        _ -> {:calls, for(_ <- 1..:rand.uniform(3), do: a_call())}
+      end
+    end
+
+    # Three ids only, so that messages are often delivered again.
+    defp a_message, do: {Enum.random(@ids), Enum.random(["s1", "s2"])}
+
+    defp a_call do
+      Enum.random([
+        read(),
+        {"shell", %{}},
+        reply(Enum.random(["s1", "s2", nil])),
+        reply("s1", %{"in_reply_to_message_id" => Enum.random(@ids)}),
+        {"mcp__burrow__react", %{"message_id" => Enum.random(@ids)}},
+        {"burrow_typing", %{}}
+      ])
+    end
+  end
+
   test "a shape it does not know says nothing" do
     for body <- [
           nil,
