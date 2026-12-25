@@ -366,4 +366,22 @@ final class InstallOpenerTests: XCTestCase {
         XCTAssertFalse(refused("/chat", 503))
         XCTAssertFalse(refused("/auth/app/handoff", 503, main: false))
     }
+
+    /// The tap that launches the app comes between `viewDidLoad` and
+    /// `viewDidAppear`. Its page must wait there, not be opened and then
+    /// replaced by the start page.
+    @MainActor
+    func testATapThatLaunchesTheAppWaitsUntilTheShellHasStarted() {
+        let router = NotificationRouter.shared
+        let (handler, openWeb, intents) = (router.openHandler, CallController.shared.openWeb, IntentNavigator.handler)
+        defer {
+            router.openHandler = handler
+            CallController.shared.openWeb = openWeb
+            IntentNavigator.handler = intents
+        }
+        router.openHandler = nil
+        let shell = BurrowBridgeViewController()
+        shell.loadViewIfNeeded()
+        XCTAssertNil(router.openHandler, "loaded, not started: the router keeps the tap")
+    }
 }

@@ -299,17 +299,6 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
             Task { @MainActor in Self.handleBecameActive() }
         }
 
-        NotificationRouter.shared.openHandler = { [weak self] install, url in
-            guard let self else { return }
-            // Task 01a1261e: a tap that moves the app to ANOTHER install says so.
-            #if DEBUG
-                self.geometryProbe?.notificationOpen(url)
-            #endif
-            let switching = SwitchBanner.shouldShow(currentHost: self.currentInstall?.host, targetHost: install.host)
-            self.open(install, at: url)
-            if switching { self.switchBanner.show(SwitchBanner.message(install.displayName), in: self) }
-        }
-
         // Per-install unread changed: the web shell re-asks
         // `SuiteNative.installBadges()` (task 01a1261e; contract from stage 3).
         badgesObservation = NotificationCenter.default.addObserver(
@@ -330,10 +319,27 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         }
     }
 
+    /// Set once the shell has started. A tap that comes earlier (it launched
+    /// the app) is parked by the router and taken in `viewDidAppear`; opened
+    /// at once, its page was replaced by the start page (task 01a2acb1).
+    private func takeNotificationOpens() {
+        NotificationRouter.shared.openHandler = { [weak self] install, url in
+            guard let self else { return }
+            // Task 01a1261e: a tap that moves the app to ANOTHER install says so.
+            #if DEBUG
+                self.geometryProbe?.notificationOpen(url)
+            #endif
+            let switching = SwitchBanner.shouldShow(currentHost: self.currentInstall?.host, targetHost: install.host)
+            self.open(install, at: url)
+            if switching { self.switchBanner.show(SwitchBanner.message(install.displayName), in: self) }
+        }
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         guard !didStart else { return }
         didStart = true
+        takeNotificationOpens()
         WebLoadLog.logger.notice(
             "viewDidAppear isLoading=\(self.webView?.isLoading ?? false) current=\(WebLoadLog.describe(self.webView?.url), privacy: .public)")
         if let request = recoveryRequest {
@@ -350,6 +356,7 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
             if let host = request.url?.host { addTabBarScript(host: host) }
             navTrace?.noteShellLoad("recreated-capacitor", url: request.url, webView: webView)
             webView?.load(request)
+            if let (install, url) = NotificationRouter.shared.takePendingOpen() { open(install, at: url) }
             return
         }
         #if DEBUG
@@ -412,6 +419,8 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         replacement.policy = policy
         replacement.wantedPage = wantedPage
         opener.cancel()
+        // Parked until the replacement has started.
+        NotificationRouter.shared.openHandler = nil
         replacement.tabBarState = tabBarState
         replacement.navBack = navBack
         if #available(iOS 18, *), let shell = shell as? DuoShellController {
