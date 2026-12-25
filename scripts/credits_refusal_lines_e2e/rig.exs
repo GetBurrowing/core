@@ -1713,11 +1713,13 @@ defmodule Rig do
   # The model calls that reached the gateway for `message`.
   defp made(agent, message), do: Enum.count(Rig.Cloud.log(agent.id), &(message.id in &1.ids))
 
-  # `at`: when the line came: with the request that core answered itself.
+  # `at`: when the line came: during the request that core ended the turn with. Not
+  # by a time from its start: that is the machine's speed, and on the Codex route the
+  # gateway's own answer is in it.
   defp check_ended(at, tries) do
     last = List.last(tries)
     check("core answered the last request itself, and that was the end", last != nil and last[:answer] == :ended, last)
-    check("the line came with it", at != nil and last != nil and (at - last.at) in 0..1_500, at && last && at - last.at)
+    check("the line came with it", at != nil and last != nil and at in last.at..(last.ended + 200), at && last && {at - last.at, last.ended - last.at})
   end
 
   # `at`: when the line came. It must come `cut_ms` after the last answer.
