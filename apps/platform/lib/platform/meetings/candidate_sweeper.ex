@@ -12,6 +12,7 @@ defmodule Platform.Meetings.CandidateSweeper do
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Meetings.Candidates
 
   @default_tick_interval_ms 1_000
@@ -171,7 +172,9 @@ defmodule Platform.Meetings.CandidateSweeper do
     # must not take down the countdown for every other meeting on the
     # node, and `restart: :permanent` would simply retry the same row.
     try do
-      sweep_all(batch_size: state.batch_size, grace_ms: state.unclassified_grace_ms)
+      BackgroundSweep.turn(__MODULE__, fn ->
+        sweep_all(batch_size: state.batch_size, grace_ms: state.unclassified_grace_ms)
+      end)
     rescue
       error ->
         Logger.error(

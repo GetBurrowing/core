@@ -325,6 +325,30 @@ defmodule Platform.Memory.Insights do
   end
 
   @doc """
+  The least confidence at which the digest acts on an insight of `run_id`
+  unattended: `key` is `"auto_apply_min_confidence"` or `"min_confidence"`. The
+  control's value when the arm carries none, but `:unreadable` when the arm or
+  its value couldn't be read: a control in its place could be the lower one.
+  """
+  @spec read_min_confidence(String.t(), String.t()) :: {:ok, String.t()} | :unreadable
+  def read_min_confidence(run_id, key) when is_binary(run_id) do
+    subject = Subject.new(InsightSynthesis.subject_type(), run_id)
+
+    payload =
+      case Surfaces.read(InsightSynthesis.key(), InsightSynthesis.target(), subject) do
+        {:ok, {:variant, _experiment, _slug, %{} = payload}} -> payload
+        {:ok, {:default, %{} = payload}} -> payload
+        {:ok, :none} -> %{}
+        {:error, _reason} -> :unreadable
+      end
+
+    with %{} <- payload do
+      confidence = payload[key] || InsightSynthesis.control()[key]
+      if is_map_key(@confidence_rank, confidence), do: {:ok, confidence}, else: :unreadable
+    end
+  end
+
+  @doc """
   The `memory.insight_synthesis` payload for `run_id`: the assigned arm's,
   else the surface default, else the control. Never raises.
   """

@@ -74,10 +74,15 @@ FAKE = textwrap.dedent(
             rc = 2
     elif tool == "curl":
         resp = st["health"].get(args[-1])
+        if isinstance(resp, list):  # one answer after the other, the last one stays
+            resp = resp.pop(0) if len(resp) > 1 else resp[0]
         if resp is None or resp.get("rc", 0) != 0:
             rc = 22
+            sys.stderr.write(f"curl: (22) Could not resolve host: {args[-1]}\n")
         else:
             out = resp["body"] if isinstance(resp["body"], str) else json.dumps(resp["body"])
+    elif tool == "sleep":
+        pass
     elif tool == "imagetools":
         if args[0] == "inspect":
             ref = args[1]
@@ -146,6 +151,7 @@ class PromoteHarness(unittest.TestCase):
             "PROMOTE_IMAGETOOLS": (
                 f"{shlex.quote(sys.executable)} {shlex.quote(self.fake)} imagetools"
             ),
+            "PROMOTE_SLEEP": f"{shlex.quote(sys.executable)} {shlex.quote(self.fake)} sleep",
             "PROMOTE_NOW": NOW.isoformat(),
             "STABLE_PROD_HEALTH_URL": "prod-health",
             "STABLE_CANARY_HEALTH_URL": "canary-health",
@@ -205,6 +211,23 @@ class HoldAndConfigTest(PromoteHarness):
         self.assertEqual(self.run_promote(STABLE_CANARY_HEALTH_URL=""), 1)
         self.assertEqual(self.creates(), [])
 
+    def test_the_public_log_never_says_an_address(self):
+        fine = {"body": {"status": "ok", "commit": S, "workers_resting": 0}}
+        said = {"body": {"status": "ok", "commit": S, "workers_resting": "at prod-health"}}
+        for name, prod, canary in (
+            ("both answer", fine, fine),
+            ("no answer", {"rc": 22}, {"rc": 22}),
+            ("no JSON", {"body": "<a href=prod-health>canary-health</a>"}, fine),
+            ("repeats it", said, fine),
+            ("no answer the second time", [fine, {"rc": 22}], fine),
+        ):
+            with self.subTest(name):
+                self.state["health"] = {"prod-health": prod, "canary-health": canary}
+                self.run_promote()
+                self.assertIn("prod: healthy=", self.output)
+                self.assertNotIn("prod-health", self.output)
+                self.assertNotIn("canary-health", self.output)
+
     def test_both_urls_are_probed(self):
         self.run_promote()
         self.assertEqual([c[-1] for c in self.calls("curl")], ["prod-health", "canary-health"])
@@ -255,6 +278,117 @@ class ObservationTest(PromoteHarness):
         self.state["push_fail"] = True
         self.assertEqual(self.run_promote(), 1)
         self.assertEqual(self.creates(), [])
+
+
+class RestingWorkersTest(PromoteHarness):
+    """`workers_resting` in /health (task 01a2aa81). S is ready to promote in every case."""
+
+    def setUp(self):
+        super().setUp()
+        self.state["remote"].update(soak_refs(S, range(1, 30)))
+
+    def says(self, install, *answers):
+        """One /health answer after the other; None leaves the field out."""
+        self.state["health"][f"{install}-health"] = [
+            {"body": {"status": "ok", "commit": S}
+             | ({} if value is None else {"workers_resting": value})}
+            for value in answers
+        ]
+
+    def assert_stopped(self, install, why):
+        self.assertEqual(self.creates(), [])
+        self.assertEqual(self.state["tags"], {})
+        self.assertRegex(self.output, f"error: {install}: background workers can't run .*{why}")
+        self.assertNotIn(f"refs/soak/{S}/{HOUR}", self.state["remote"])
+        self.assertEqual(self.remote_refs("refs/soak-fail/"), [])
+
+    def test_none_resting_on_both_promotes(self):
+        self.says("prod", 0)
+        self.says("canary", 0)
+        self.assertEqual(self.run_promote(), 0)
+        self.assertIn(f"refs/soak/{S}/{HOUR}", self.state["remote"])
+        self.assertEqual(len(self.creates()), 2)
+
+    def test_a_number_above_0_stops_and_names_the_install(self):
+        for install, other in (("prod", "canary"), ("canary", "prod")):
+            with self.subTest(install=install):
+                self.says(install, 2)
+                self.says(other, 0)
+                self.assertEqual(self.run_promote(), 1)
+                self.assert_stopped(install, "workers_resting=2")
+                self.assertNotIn(f"error: {other}", self.output)
+
+    def test_unavailable_or_no_number_is_like_a_number_above_0(self):
+        for value in ("unavailable", "0", False, -1, [], 0.5):
+            with self.subTest(value=value):
+                self.says("prod", 0)
+                self.says("canary", value)
+                self.assertEqual(self.run_promote(), 1)
+                self.assert_stopped("canary", "workers_resting")
+
+    def test_a_present_null_is_no_number_either(self):
+        self.says("prod", 0)
+        self.state["health"]["canary-health"] = {
+            "body": {"status": "ok", "commit": S, "workers_resting": None}
+        }
+        self.assertEqual(self.run_promote(), 1)
+        self.assert_stopped("canary", "workers_resting isn.t a number")
+
+    def test_an_older_core_without_the_field_goes_on_without_waiting(self):
+        self.assertEqual(self.run_promote(), 0)
+        self.assertEqual(len(self.creates()), 2)
+        self.assertEqual(self.calls("sleep"), [])
+
+    def test_an_older_core_on_one_install_does_not_hide_the_other(self):
+        self.says("prod", None)
+        self.says("canary", 0, 1)
+        self.assertEqual(self.run_promote(), 1)
+        self.assert_stopped("canary", "workers_resting=1")
+
+    def test_0_is_believed_from_a_second_reading_two_minutes_later(self):
+        self.says("prod", 0, 3)
+        self.says("canary", 0)
+        self.assertEqual(self.run_promote(), 1)
+        self.assert_stopped("prod", "workers_resting=3")
+        steps = [(e[0], e[-1]) for e in self.state["log"] if e[0] in ("curl", "sleep")]
+        self.assertEqual(steps, [
+            ("curl", "prod-health"), ("curl", "canary-health"), ("sleep", "120"),
+            ("curl", "prod-health"), ("curl", "canary-health"),
+        ])
+
+    def test_an_install_that_changed_while_waiting_has_only_just_started(self):
+        ok = {"body": {"status": "ok", "commit": S, "workers_resting": 0}}
+        for second in (
+            {"body": {"status": "ok", "commit": T, "workers_resting": 0}},
+            {"body": {"status": "ok", "commit": S}},
+            {"rc": 7},
+        ):
+            with self.subTest(second=second):
+                self.says("prod", 0)
+                self.state["health"]["canary-health"] = [ok, second]
+                self.assertEqual(self.run_promote(), 1)
+                self.assert_stopped("canary", "restarted or gone")
+
+    def test_a_wait_that_failed_is_no_wait(self):
+        self.says("prod", 0)
+        self.says("canary", 0)
+        self.assertEqual(self.run_promote(PROMOTE_SLEEP="false"), 1)
+        self.assert_stopped("prod", "couldn't wait")
+
+    def test_force_does_not_skip_it(self):
+        self.says("prod", 1)
+        self.says("canary", 0)
+        self.assertEqual(self.run_promote(PROMOTE_FORCE="true", PROMOTE_SHA=S), 1)
+        self.assert_stopped("prod", "workers_resting=1")
+
+    def test_the_next_hour_goes_on_when_the_worker_recovered(self):
+        self.says("prod", 1)
+        self.says("canary", 0)
+        self.run_promote()
+        self.says("prod", 0)
+        self.state["log"] = []
+        self.assertEqual(self.run_promote(), 0)
+        self.assertEqual(len(self.creates()), 2)
 
 
 class PromotionTest(PromoteHarness):
@@ -518,13 +652,10 @@ class WorkflowTextTest(unittest.TestCase):
         self.assertRegex(text, r"(?m)^  contents: write$")
         self.assertRegex(text, r"(?m)^  packages: write$")
         self.assertRegex(text, r"(?m)^    runs-on: ubuntu-latest$")
-        for var in (
-            "STABLE_PROD_HEALTH_URL",
-            "STABLE_CANARY_HEALTH_URL",
-            "STABLE_SOAK_HOURS",
-            "STABLE_HOLD",
-        ):
+        for var in ("STABLE_SOAK_HOURS", "STABLE_HOLD"):
             self.assertIn(f"{var}: ${{{{ vars.{var} }}}}", text)
+        for secret in ("STABLE_PROD_HEALTH_URL", "STABLE_CANARY_HEALTH_URL"):
+            self.assertIn(f"{secret}: ${{{{ secrets.{secret} }}}}", text)
         self.assertIn("python3 deployment/release/promote_stable.py", text)
 
     def test_no_url_in_the_promotion_files(self):
@@ -533,6 +664,13 @@ class WorkflowTextTest(unittest.TestCase):
         for name, text in (("promote_stable.py", script), ("promote-stable.yml", self.promote)):
             with self.subTest(file=name):
                 self.assertNotRegex(text, r"https?://")
+
+    def test_no_workflow_passes_an_address_as_a_variable(self):
+        # The log of a run is public and shows a step's variables in plain text.
+        folder = os.path.dirname(PROMOTE_WORKFLOW)
+        for name in sorted(os.listdir(folder)):
+            with self.subTest(file=name), open(os.path.join(folder, name), encoding="utf-8") as f:
+                self.assertNotRegex(f.read(), r"vars(\.|\[\W*)STABLE_\w*HEALTH_URL")
 
 
 if __name__ == "__main__":

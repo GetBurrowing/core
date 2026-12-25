@@ -64,6 +64,10 @@ defmodule Platform.Org.Wiki.Indexer do
       events for it still accumulate in its pending set and go out with
       that retry. Before this, every unrelated journal append resent every
       failed page immediately, whatever the backoff said.
+    * **A database that is away isn't a failed attempt.** The rows are read
+      at flush time. If they can't be, their ids stay pending and the corpus
+      is held like one in backoff for `retry_max_ms`, without counting
+      towards `max_attempts`, however long the database stays away.
     * **Retries are bounded.** When a corpus has failed `max_attempts`
       times in a row, the indexer logs one `Logger.error` line naming the
       corpus, the ids, the attempt count and the last reason, emits
@@ -110,6 +114,7 @@ defmodule Platform.Org.Wiki.Indexer do
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Memory
   alias Platform.Org.Wiki
   alias Platform.Org.Wiki.Indexer.Payload
@@ -177,7 +182,8 @@ defmodule Platform.Org.Wiki.Indexer do
       flush_timer: nil,
       retry_attempts: %{pages: 0, journal: 0, deletes: 0},
       # Monotonic ms at which a corpus in backoff may be retried; nil when
-      # the corpus has no failure outstanding.
+      # the corpus has no failure outstanding. Set without an attempt counted
+      # when the rows couldn't be read because the database was away.
       retry_due_at: %{pages: nil, journal: nil, deletes: nil},
       retry_timer: nil,
       tick_ms: Keyword.get(opts, :tick_ms, config(:tick_ms, @default_tick_ms)),
@@ -343,14 +349,13 @@ defmodule Platform.Org.Wiki.Indexer do
 
   defp dispatchable?(state, kind, mode, now) do
     cond do
-      state.retry_attempts[kind] == 0 -> true
+      state.retry_due_at[kind] == nil -> true
       mode == :force -> true
       mode == :retry -> due?(state.retry_due_at[kind], now)
       true -> false
     end
   end
 
-  defp due?(nil, _now), do: true
   defp due?(due_at, now), do: due_at <= now
 
   defp dispatch_corpus(:pages, ids, state), do: ingest_corpus(:pages, ids, state, &load_page/1)
@@ -374,23 +379,26 @@ defmodule Platform.Org.Wiki.Indexer do
   defp ingest_corpus(_kind, [], _state, _loader), do: %{result: :ok, count: 0}
 
   defp ingest_corpus(kind, ids, state, loader) do
-    entries =
-      ids
-      |> Enum.map(loader)
-      |> Enum.reject(&is_nil/1)
+    waiting = "#{length(ids)} of #{kind} stay waiting"
 
-    if entries == [] do
-      %{result: :ok, count: 0}
-    else
-      case entries
-           |> Enum.chunk_every(state.max_batch_size)
-           |> ingest_chunks() do
-        :ok ->
-          %{result: :ok, count: length(entries)}
+    # No row is one that was deleted; a row that couldn't be read is not.
+    case BackgroundSweep.turn(__MODULE__, waiting, fn -> Enum.map(ids, loader) end) do
+      {:ok, entries} -> ingest_entries(kind, Enum.reject(entries, &is_nil/1), state)
+      :database_away -> %{result: {:error, {kind, :database_away}}, count: 0}
+    end
+  end
 
-        {:error, reason} ->
-          %{result: {:error, {kind, reason}}, count: 0}
-      end
+  defp ingest_entries(_kind, [], _state), do: %{result: :ok, count: 0}
+
+  defp ingest_entries(kind, entries, state) do
+    case entries
+         |> Enum.chunk_every(state.max_batch_size)
+         |> ingest_chunks() do
+      :ok ->
+        %{result: :ok, count: length(entries)}
+
+      {:error, reason} ->
+        %{result: {:error, {kind, reason}}, count: 0}
     end
   end
 
@@ -432,6 +440,15 @@ defmodule Platform.Org.Wiki.Indexer do
     |> Map.put(pending_key(kind), %{})
     |> put_in([:retry_attempts, kind], 0)
     |> put_in([:retry_due_at, kind], nil)
+  end
+
+  # Nothing was tried: the ids stay where they are.
+  defp reconcile_pending(state, kind, {:error, {_kind, :database_away}}, _ids) do
+    put_in(
+      state,
+      [:retry_due_at, kind],
+      System.monotonic_time(:millisecond) + state.retry_max_ms
+    )
   end
 
   defp reconcile_pending(state, kind, {:error, {_kind, reason}}, ids) do
@@ -505,7 +522,6 @@ defmodule Platform.Org.Wiki.Indexer do
 
     due =
       @corpora
-      |> Enum.filter(&(state.retry_attempts[&1] > 0))
       |> Enum.map(&state.retry_due_at[&1])
       |> Enum.reject(&is_nil/1)
 
@@ -521,7 +537,7 @@ defmodule Platform.Org.Wiki.Indexer do
 
     unheld_pending? =
       Enum.any?(@corpora, fn kind ->
-        state.retry_attempts[kind] == 0 and map_size(Map.fetch!(state, pending_key(kind))) > 0
+        state.retry_due_at[kind] == nil and map_size(Map.fetch!(state, pending_key(kind))) > 0
       end)
 
     if unheld_pending?, do: schedule_flush(state), else: state

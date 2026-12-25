@@ -27,6 +27,7 @@ defmodule Platform.Federation.Peers.Boot do
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Federation.Peers
   alias Platform.Federation.Peers.Config
   alias Platform.Federation.Peers.Peer
@@ -102,16 +103,20 @@ defmodule Platform.Federation.Peers.Boot do
   def handle_call(:scan, _from, state), do: {:reply, :ok, scan(state)}
 
   defp scan(state) do
-    peers =
-      try do
-        Peers.list_peers(status: "active")
-      rescue
-        error ->
-          Logger.warning("[federation] peer boot scan failed: #{Exception.message(error)}")
-          []
-      end
+    # A list that couldn't be read leaves everything as it is.
+    case BackgroundSweep.turn(__MODULE__, &active_peers/0) do
+      {:ok, peers} -> Enum.reduce(peers, state, &start/2)
+      :database_away -> state
+    end
+  end
 
-    Enum.reduce(peers, state, &start/2)
+  defp active_peers do
+    Peers.list_peers(status: "active")
+  rescue
+    error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+      Logger.warning("[federation] peer boot scan failed: #{Exception.message(error)}")
+      []
   end
 
   defp start(%Peer{} = peer, state) do

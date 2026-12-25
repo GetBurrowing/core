@@ -3,6 +3,8 @@
 
 Unlike the NIF eval smoke, this runs the image's real migrate-and-start CMD,
 with feedback enabled so extension validation exercises the boot-order guard.
+A background worker that can't start doesn't end the app and doesn't show in
+/health, so the check then asks the running app which of them had to rest.
 No customer credentials, host ports or persistent databases are used.
 """
 
@@ -94,6 +96,27 @@ def healthy(text, revision):
         return False
 
 
+# Long enough for a worker that starts, fails and rests again and again.
+SETTLE = 120
+RESTING = "WORKERS_RESTING="
+ASK_RESTING = (
+    f'IO.puts("{RESTING}" <> inspect(Enum.map('
+    "Platform.BackgroundWorkers.resting(), & &1.id), limit: :infinity))"
+)
+
+
+def require_running_workers(app):
+    """Fail the release when a background worker rests, or can't be asked about."""
+    reply = docker("exec", app, "/app/bin/platform", "rpc", ASK_RESTING, check=False)
+    for line in reply.stdout.splitlines():
+        if line.startswith(RESTING):
+            resting = line[len(RESTING):].strip()
+            if resting != "[]":
+                raise RuntimeError(f"background workers can't run: {resting}")
+            return
+    raise RuntimeError(f"the app didn't say which background workers rest (exit {reply.returncode})")
+
+
 def wait_for(check, seconds, label):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -153,7 +176,9 @@ def boot(image, revision):
             return reply.returncode == 0 and healthy(reply.stdout, revision)
 
         wait_for(ready, 180, "release HTTP health with expected revision")
-        print(f"RELEASE_BOOT_PASS: {revision}; fresh database; feedback enabled")
+        time.sleep(SETTLE)
+        require_running_workers(app)
+        print(f"RELEASE_BOOT_PASS: {revision}; fresh database; feedback enabled; no worker rests")
     except Exception:
         # The generated values are not useful credentials, but redact them anyway.
         logs = docker("logs", "--tail", "100", app, check=False)

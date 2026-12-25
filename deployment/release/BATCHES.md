@@ -35,8 +35,10 @@ cannot reuse hours from the other policy. Rollbacks and probe failures
 disqualify the candidate under the selected policy. Switching policy is a
 release-policy decision, not an automatic reaction to a failure.
 
-Configure `STABLE_PROD_HEALTH_URL` (required in both mode),
-`STABLE_CANARY_HEALTH_URL`, `STABLE_SOAK_HOURS=24`, then activate batches.
+Set the repository secrets `STABLE_PROD_HEALTH_URL` (required in both mode) and
+`STABLE_CANARY_HEALTH_URL`, and the repository variable `STABLE_SOAK_HOURS=24`, then
+activate batches. The addresses are never variables: the log of a run is public and
+shows variables in plain text.
 Batch promotion refuses a value below 24. Promotion uses only the current
 candidate and real successful hourly observations, never tag age or a
 historical revision that happened to pass. `STABLE_HOLD=true` freezes both

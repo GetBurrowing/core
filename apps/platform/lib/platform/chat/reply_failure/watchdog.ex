@@ -85,6 +85,7 @@ defmodule Platform.Chat.ReplyFailure.Watchdog do
   use GenServer
 
   alias Platform.Agents.{Agent, NativeAgents}
+  alias Platform.BackgroundSweep
   alias Platform.Chat.Message
 
   @default_window_ms 45_000
@@ -400,17 +401,25 @@ defmodule Platform.Chat.ReplyFailure.Watchdog do
   # to 10 s, so it never runs in this server.
   defp verdict(entry) do
     Task.Supervisor.start_child(Platform.TaskSupervisor, fn ->
+      later = "message #{entry.message_id} judged a window later"
+
       result =
         try do
-          Platform.Chat.ReplyFailure.no_response(entry)
+          BackgroundSweep.turn(__MODULE__, later, fn ->
+            Platform.Chat.ReplyFailure.no_response(entry)
+          end)
         rescue
           # A test's sandbox owner can be gone by the time a watch fires.
           DBConnection.OwnershipError -> :ok
         end
 
       case result do
-        {:busy, busy} ->
+        {:ok, {:busy, busy}} ->
           GenServer.cast(__MODULE__, {:busy, entry, busy})
+
+        # Nobody was told, and what the space shows is still on: keep watching.
+        :database_away ->
+          GenServer.cast(__MODULE__, {:busy, entry, entry.busy})
 
         _ ->
           GenServer.cast(

@@ -3,6 +3,8 @@ defmodule PlatformWeb.HealthController do
 
   require Logger
 
+  alias Platform.Hosting.CloudLink
+  alias Platform.Hosting.GatewayRoute
   alias Platform.Meetings.Readiness
   alias Platform.SignInAdmin.Config, as: KeyConfig
 
@@ -81,11 +83,28 @@ defmodule PlatformWeb.HealthController do
   # The updater's own view of the refresh (result, tree, setup_rewritten,
   # agents_restart_pending, ...) is `update.agent_host`
   # (`Platform.Updates.health_summary/0`).
+  #
+  # Gateway route (task 01a2aa81 stage 2): the body carries `gateway_route:
+  # "unreadable"` on an install linked to Burrow Cloud whose stored gateway row
+  # is there but can't be read or decrypted: the install then uses no gateway,
+  # and no answer of Burrow Cloud is written over that row. That word only, and
+  # the key is absent otherwise. Status stays 200 and `status` stays "ok".
+  #
+  # Resting workers (task 01a2aa81): the body always carries `workers_resting`,
+  # how many background workers can't run right now or couldn't within the last 5
+  # minutes (`Platform.BackgroundWorkers.resting/1`). The number only: this answer
+  # is public, so no names. It counts THIS node: a web node runs only a few of the
+  # workers, so ask the full node. In the first two minutes after a
+  # start 0 says nothing yet. "unavailable" when the read fails, with one warning that
+  # names only the exception. Status stays 200 and `status` stays "ok" whatever it
+  # says, so that nothing restarts or rolls back a whole app for one worker; the
+  # promotion to stable (`deployment/release/promote_stable.py`) stops at it.
   def index(conn, params) do
     body = %{
       status: "ok",
       commit: Platform.BuildInfo.commit(),
-      meetings: meetings_public()
+      meetings: meetings_public(),
+      workers_resting: workers_resting()
     }
 
     body =
@@ -105,6 +124,11 @@ defmodule PlatformWeb.HealthController do
         states when map_size(states) > 0 -> Map.put(body, :modules, states)
         _ -> body
       end
+
+    body =
+      if CloudLink.configured?() and GatewayRoute.unreadable?(),
+        do: Map.put(body, :gateway_route, "unreadable"),
+        else: body
 
     body =
       if params["deep"] == "memory" and key_matches?(conn),
@@ -172,6 +196,22 @@ defmodule PlatformWeb.HealthController do
     e ->
       Logger.warning("health: module state read failed: #{inspect(e.__struct__)}")
       :unavailable
+  end
+
+  # The app-env override exists only so a test can inject a failing read.
+  defp workers_resting do
+    reader =
+      Application.get_env(
+        :platform,
+        :health_workers_resting_reader,
+        &Platform.BackgroundWorkers.resting/0
+      )
+
+    length(reader.())
+  rescue
+    e ->
+      Logger.warning("health: resting workers read failed: #{inspect(e.__struct__)}")
+      "unavailable"
   end
 
   defp key_matches?(conn),

@@ -21,6 +21,7 @@ defmodule Platform.Memory.Insights.Purger do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Platform.BackgroundSweep
   alias Platform.Memory.Insight
   alias Platform.Repo
 
@@ -54,14 +55,14 @@ defmodule Platform.Memory.Insights.Purger do
 
   @impl true
   def init(_opts) do
-    schedule_next_tick()
+    schedule_next_tick(BackgroundSweep.first_delay(@tick_interval_ms))
     {:ok, %{}}
   end
 
   @impl true
   def handle_info(:tick, state) do
     try do
-      {:ok, _} = sweep()
+      BackgroundSweep.turn(__MODULE__, &sweep/0)
     rescue
       error ->
         Logger.error(
@@ -73,5 +74,6 @@ defmodule Platform.Memory.Insights.Purger do
     {:noreply, state}
   end
 
-  defp schedule_next_tick, do: Process.send_after(self(), :tick, @tick_interval_ms)
+  defp schedule_next_tick(delay \\ @tick_interval_ms),
+    do: Process.send_after(self(), :tick, delay)
 end

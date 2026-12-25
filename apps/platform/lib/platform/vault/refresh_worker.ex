@@ -52,6 +52,7 @@ defmodule Platform.Vault.RefreshWorker do
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Vault
   alias Platform.Vault.OAuth
 
@@ -91,14 +92,14 @@ defmodule Platform.Vault.RefreshWorker do
   @impl GenServer
   def init(opts) do
     state = build_state(opts)
-    schedule_check(state)
+    Process.send_after(self(), :check, BackgroundSweep.first_delay(state.check_interval_ms))
     Logger.info("Platform.Vault.RefreshWorker started (interval=#{state.check_interval_ms}ms)")
     {:ok, state}
   end
 
   @impl GenServer
   def handle_info(:check, state) do
-    run_sweep(state)
+    BackgroundSweep.turn(__MODULE__, fn -> run_sweep(state) end)
     schedule_check(state)
     {:noreply, state}
   end

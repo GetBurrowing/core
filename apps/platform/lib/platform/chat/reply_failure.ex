@@ -602,6 +602,8 @@ defmodule Platform.Chat.ReplyFailure do
     end
   rescue
     error ->
+      Platform.BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+
       Logger.warning(
         "[ReplyFailure] no_response failed for agent=#{inspect(agent_id)}: #{Exception.message(error)}"
       )

@@ -108,6 +108,7 @@ defmodule Platform.Memory.Insights.Disseminator do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Platform.BackgroundSweep
   alias Platform.Inbox
   alias Platform.Memory.Briefing
   alias Platform.Memory.Insight
@@ -230,13 +231,16 @@ defmodule Platform.Memory.Insights.Disseminator do
     n
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+
       Logger.warning(
         "[insight_disseminator] section delivery failed: #{Exception.message(error)}"
       )
 
       0
   catch
-    kind, _reason ->
+    kind, reason ->
+      BackgroundSweep.pass_on_away(kind, reason, __STACKTRACE__)
       Logger.warning("[insight_disseminator] section delivery failed: #{kind}")
       0
   end
@@ -352,6 +356,8 @@ defmodule Platform.Memory.Insights.Disseminator do
         Outside.draft(insight, agent)
       rescue
         error ->
+          BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+
           Logger.warning(
             "[insight_disseminator] outside draft for #{insight.id} raised: " <>
               Exception.message(error)
@@ -363,9 +369,13 @@ defmodule Platform.Memory.Insights.Disseminator do
   defp safe_apply(insight, now) do
     Actions.apply_unattended(insight, now: now)
   rescue
-    error -> {:error, {:raised, Exception.message(error)}}
+    error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+      {:error, {:raised, Exception.message(error)}}
   catch
-    kind, reason -> {:error, {kind, reason}}
+    kind, reason ->
+      BackgroundSweep.pass_on_away(kind, reason, __STACKTRACE__)
+      {:error, {kind, reason}}
   end
 
   @doc "The America/Chicago calendar date of `now`."
@@ -556,8 +566,10 @@ defmodule Platform.Memory.Insights.Disseminator do
   @impl true
   def handle_info(:tick, state) do
     try do
-      {:ok, summary} = run()
-      Logger.info("[insight_disseminator] run: #{inspect(summary)}")
+      BackgroundSweep.turn(__MODULE__, fn ->
+        {:ok, summary} = run()
+        Logger.info("[insight_disseminator] run: #{inspect(summary)}")
+      end)
     rescue
       error ->
         Logger.error(

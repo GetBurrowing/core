@@ -278,6 +278,7 @@ defmodule Platform.Meetings.IntentDispatcher do
   require Logger
 
   alias Platform.Agents.Agent
+  alias Platform.BackgroundSweep
   alias Platform.Federation.ToolAuthorization
   alias Platform.Meetings
   alias Platform.Meetings.AssistantFallback
@@ -442,7 +443,18 @@ defmodule Platform.Meetings.IntentDispatcher do
   # contract, and auto-firing N cancels nobody asked for would race the
   # 90s ack window and manufacture `:cancelled_late` rows for work that
   # had already landed.
+  #
+  # With the database away nothing is claimed; the next tick drains the queue.
   defp do_drain(meeting_id, state) do
+    lost = "meeting #{meeting_id} not drained"
+
+    case BackgroundSweep.turn(__MODULE__, lost, fn -> drain_unmuted(meeting_id, state) end) do
+      {:ok, drained} -> drained
+      :database_away -> {:database_away, state}
+    end
+  end
+
+  defp drain_unmuted(meeting_id, state) do
     if Meetings.intent_muted?(meeting_id) do
       {:muted, state}
     else

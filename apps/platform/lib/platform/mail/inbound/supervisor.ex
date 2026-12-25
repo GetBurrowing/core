@@ -14,6 +14,8 @@ defmodule Platform.Mail.Inbound.Supervisor do
   """
   use Supervisor
 
+  alias Platform.BackgroundSweep
+
   def start_link(opts \\ []) do
     Supervisor.start_link(__MODULE__, opts, name: __MODULE__)
   end
@@ -38,10 +40,26 @@ defmodule Platform.Mail.Inbound.Supervisor do
     Supervisor.init(children, strategy: :rest_for_one)
   end
 
-  # A boot failure (e.g. the DB not ready) must not take the tree down; the
-  # next account save re-syncs its poller.
-  defp boot do
-    Platform.Mail.Inbound.start_all_pollers()
+  # A boot failure must not take the tree down; the next account save re-syncs
+  # its poller. With the database away it tries again until it could ask: nothing
+  # else starts the pollers of accounts nobody saves.
+  defp boot(failures \\ 1) do
+    case start_pollers() do
+      :database_away ->
+        Process.sleep(BackgroundSweep.retry_delay(1_000, failures, BackgroundSweep.again_ms()))
+        boot(failures + 1)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp start_pollers do
+    BackgroundSweep.turn(
+      __MODULE__,
+      "no pollers yet",
+      &Platform.Mail.Inbound.start_all_pollers/0
+    )
   rescue
     error ->
       require Logger

@@ -29,6 +29,7 @@ defmodule Platform.Agents.SystemEventScheduler do
   require Logger
 
   alias Platform.Agents.{Historian, HistorianDispatcher}
+  alias Platform.BackgroundSweep
   alias Platform.Org.TenantsSummary
   alias Platform.Tasks.Projects
 
@@ -100,7 +101,8 @@ defmodule Platform.Agents.SystemEventScheduler do
   windows up to the real `DateTime.utc_now/0`. Intended for tests and
   operator-triggered checks.
   """
-  @spec run_anchor_check_now(DateTime.t()) :: [{binary() | nil, non_neg_integer()}]
+  @spec run_anchor_check_now(DateTime.t()) ::
+          [{binary() | nil, non_neg_integer()}] | {:error, :database_away}
   def run_anchor_check_now(%DateTime{} = now \\ DateTime.utc_now()) do
     GenServer.call(__MODULE__, {:run_anchor_check_now, now}, :timer.minutes(2))
   end
@@ -112,7 +114,8 @@ defmodule Platform.Agents.SystemEventScheduler do
   of `{workspace_id, action}` tuples where `action` is `:fired`, `:debounced`,
   or `:under_threshold`.
   """
-  @spec run_threshold_check_now() :: [{binary() | nil, :fired | :debounced | :under_threshold}]
+  @spec run_threshold_check_now() ::
+          [{binary() | nil, :fired | :debounced | :under_threshold}] | {:error, :database_away}
   def run_threshold_check_now do
     GenServer.call(__MODULE__, :run_threshold_check_now, :timer.minutes(2))
   end
@@ -249,17 +252,20 @@ defmodule Platform.Agents.SystemEventScheduler do
   @impl GenServer
   def handle_info(:check, state) do
     now = DateTime.utc_now()
-    new_last_fired = check_and_fire(now, state)
-    _ = run_threshold_sweep(now)
-    new_tenants_last = maybe_fire_tenants_summary(now, state.tenants_summary_last_run_at)
-    schedule_check(state)
+    steps = [&anchor_step/2, &threshold_step/2, &tenants_summary_step/2]
 
-    {:noreply,
-     %{
-       state
-       | last_fired: new_last_fired,
-         tenants_summary_last_run_at: new_tenants_last
-     }}
+    # A step that finds the database away ends the turn with the state it began
+    # with; what an earlier step fired stays recorded, so it isn't fired twice.
+    state =
+      Enum.reduce_while(steps, state, fn step, state ->
+        case BackgroundSweep.turn(__MODULE__, fn -> step.(now, state) end) do
+          {:ok, state} -> {:cont, state}
+          :database_away -> {:halt, state}
+        end
+      end)
+
+    schedule_check(state)
+    {:noreply, state}
   end
 
   @impl GenServer
@@ -270,33 +276,54 @@ defmodule Platform.Agents.SystemEventScheduler do
 
   @impl GenServer
   def handle_call({:run_anchor_check_now, now}, _from, state) do
-    new_last_fired = check_and_fire(now, state)
+    case BackgroundSweep.turn(__MODULE__, fn -> check_and_fire(now, state) end) do
+      {:ok, new_last_fired} ->
+        fired =
+          for {key, fired_at} <- new_last_fired,
+              Map.get(state.last_fired, key) != fired_at,
+              do: key
 
-    fired =
-      for {key, fired_at} <- new_last_fired,
-          Map.get(state.last_fired, key) != fired_at,
-          do: key
+        {:reply, fired, %{state | last_fired: new_last_fired}}
 
-    {:reply, fired, %{state | last_fired: new_last_fired}}
+      :database_away ->
+        {:reply, {:error, :database_away}, state}
+    end
   end
 
   @impl GenServer
   def handle_call(:run_threshold_check_now, _from, state) do
-    results = run_threshold_sweep(DateTime.utc_now())
-    {:reply, results, state}
+    case BackgroundSweep.turn(__MODULE__, fn -> run_threshold_sweep(DateTime.utc_now()) end) do
+      {:ok, results} -> {:reply, results, state}
+      :database_away -> {:reply, {:error, :database_away}, state}
+    end
   end
 
   @impl GenServer
   def handle_call({:recompute_tenants_summary_now, opts}, _from, state) do
-    result = run_tenants_summary(opts)
+    case BackgroundSweep.turn(__MODULE__, fn -> run_tenants_summary(opts) end) do
+      {:ok, {:ok, _} = result} ->
+        {:reply, result, %{state | tenants_summary_last_run_at: DateTime.utc_now()}}
 
-    new_state =
-      case result do
-        {:ok, _} -> %{state | tenants_summary_last_run_at: DateTime.utc_now()}
-        _ -> state
-      end
+      {:ok, result} ->
+        {:reply, result, state}
 
-    {:reply, result, new_state}
+      :database_away ->
+        {:reply, {:error, :database_away}, state}
+    end
+  end
+
+  # ── The steps of a turn ──────────────────────────────────────────────────────
+
+  defp anchor_step(now, state), do: %{state | last_fired: check_and_fire(now, state)}
+
+  defp threshold_step(now, state) do
+    _ = run_threshold_sweep(now)
+    state
+  end
+
+  defp tenants_summary_step(now, state) do
+    last_run_at = maybe_fire_tenants_summary(now, state.tenants_summary_last_run_at)
+    %{state | tenants_summary_last_run_at: last_run_at}
   end
 
   # ── Scheduling ───────────────────────────────────────────────────────────────
@@ -561,6 +588,8 @@ defmodule Platform.Agents.SystemEventScheduler do
     Historian.pending_tokens(workspace_id)
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+
       Logger.warning(
         "[SystemEventScheduler] Historian.pending_tokens/1 raised " <>
           "workspace=#{inspect(workspace_id)}: #{Exception.message(error)}"
@@ -573,6 +602,8 @@ defmodule Platform.Agents.SystemEventScheduler do
     Historian.last_run_at(workspace_id)
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+
       Logger.warning(
         "[SystemEventScheduler] Historian.last_run_at/1 raised " <>
           "workspace=#{inspect(workspace_id)}: #{Exception.message(error)}"
@@ -585,6 +616,8 @@ defmodule Platform.Agents.SystemEventScheduler do
     Historian.mark_run_started(workspace_id)
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+
       Logger.warning(
         "[SystemEventScheduler] Historian.mark_run_started/1 raised " <>
           "workspace=#{inspect(workspace_id)}: #{Exception.message(error)}"
@@ -612,6 +645,8 @@ defmodule Platform.Agents.SystemEventScheduler do
     TenantsSummary.recompute(opts)
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+
       Logger.error(
         "[SystemEventScheduler] TenantsSummary.recompute/1 raised: " <>
           Exception.message(error)

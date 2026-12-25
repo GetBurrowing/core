@@ -28,6 +28,7 @@ defmodule Platform.Social.PublishRetry do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Platform.BackgroundSweep
   alias Platform.Repo
   alias Platform.Social.{Account, Approvals, Post, Profile, Publishing}
 
@@ -95,10 +96,9 @@ defmodule Platform.Social.PublishRetry do
   end
 
   defp sweep do
-    for {org_id, post_id} <- due() do
-      result = retry(org_id, post_id)
-      Approvals.rerender_latest(post_id)
-      {post_id, result}
+    case BackgroundSweep.turn(__MODULE__, &retry_due/0) do
+      {:ok, results} -> results
+      :database_away -> []
     end
   rescue
     error ->
@@ -106,10 +106,20 @@ defmodule Platform.Social.PublishRetry do
       []
   end
 
+  defp retry_due do
+    for {org_id, post_id} <- due() do
+      result = retry(org_id, post_id)
+      Approvals.rerender_latest(post_id)
+      {post_id, result}
+    end
+  end
+
   defp retry(org_id, post_id) do
     Publishing.publish_post(org_id, post_id)
   rescue
     error ->
+      BackgroundSweep.pass_on_away(error, __STACKTRACE__)
+
       Logger.warning(
         "[Social.PublishRetry] post #{post_id} retry raised: #{Exception.message(error)}"
       )
