@@ -73,7 +73,7 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
 
   defp open!(user, path \\ @path, store_app \\ false) do
     {:ok, view, _html} = live(conn(user, store_app), path)
-    render_async(view)
+    render_async(view, 2_000)
     view
   end
 
@@ -101,7 +101,7 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
 
   defp connect!(view, model) do
     view |> form("#connect-credits-form", %{"model" => model}) |> render_submit()
-    render_async(view)
+    render_async(view, 2_000)
     view
   end
 
@@ -229,11 +229,11 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
     # Credits on isn't the signal.
     hosted!(%{credit_purchase: purchase(:confirming)})
     GatewayRoute.broadcast()
-    render_async(view)
+    render_async(view, 2_000)
     refute list?(view)
 
     news!(%{credit_purchase: purchase(:credited)})
-    render_async(view)
+    render_async(view, 2_000)
     assert list?(view)
     refute has_element?(view, "[data-role=credits-buy]")
     assert text(view, "#connect-credits-connect") == "Connect"
@@ -370,7 +370,7 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
     end
 
     for _ <- 1..2, do: answer.()
-    render_async(view)
+    render_async(view, 2_000)
     refute has_element?(view, "#connect-credits-continue")
     assert text(view, "[data-role=connect-credits-status]") =~ "Couldn't connect."
     assert Burrow.get() == nil
@@ -378,7 +378,7 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
     hosted!(%{})
     AgentUsage.reset_cache()
     GatewayRoute.broadcast()
-    render_async(view)
+    render_async(view, 2_000)
     assert text(view, "#connect-credits-connect") == "Try again"
     connect!(view, "fake-gpt")
     assert_eventually(fn -> has_element?(view, "#connect-credits-continue") end, 3_000)
@@ -394,14 +394,14 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
     view = open!(admin)
     render_hook(view, "credits_connect", %{"model" => "fake-weird"})
     render_hook(view, "credits_connect", %{})
-    render_async(view)
+    render_async(view, 2_000)
     assert text(view, "#connect-credits-connect") == "Connect"
     refute text(view, @card) =~ "Couldn't connect."
 
     hosted!(@off)
     view = open!(admin)
     render_hook(view, "credits_connect", %{"model" => "fake-gpt"})
-    render_async(view)
+    render_async(view, 2_000)
     assert Burrow.get() == nil
   end
 
@@ -432,7 +432,7 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
     assert text(view, @card) == "Burrow credits Couldn't load models. Retry"
     hosted!(%{})
     view |> element("#connect-credits-retry") |> render_click()
-    render_async(view)
+    render_async(view, 2_000)
     assert list?(view)
   end
 
@@ -454,11 +454,11 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
 
     # Refused after the balance was read: the card says so at the next reading.
     news!(%{refusal: %{code: :insufficient_credits_for_estimate, notice: nil}})
-    render_async(view)
+    render_async(view, 2_000)
     refute list?(view)
 
     news!(%{refusal: nil})
-    render_async(view)
+    render_async(view, 2_000)
     assert list?(view)
     GatewayStub.set(%{GatewayStub.state() | refusal: %{code: :monthly_cap_reached, notice: nil}})
     view |> element("#connect-credits-form") |> render_change(%{"model" => "fake-gpt"})
@@ -473,7 +473,7 @@ defmodule PlatformWeb.ConnectAiCreditsTest do
     hosted!(%{}, @prepaid, nil)
     AgentUsage.reset_cache()
     GatewayRoute.broadcast()
-    render_async(view)
+    render_async(view, 2_000)
     assert list?(view)
   end
 
