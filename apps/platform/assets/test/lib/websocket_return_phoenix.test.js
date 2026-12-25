@@ -1434,17 +1434,53 @@ describe("back from LongPoll to the websocket, with the real Phoenix Socket, Lon
       expectBackOnTheWebSocket()
     })
 
-    it("the pause after a failed test holds for it too", () => {
+    it("the pause after a failed test holds for it too: the try waits for the end of the pause and is made then", () => {
       leftOnLongPoll({memorized: true})
       FakeWebSocket.plan = () => "blocked"
       hide()
       show()
       run(1000) // the wake's test failed: a minute's pause
       expect(steps()).toEqual(["testing", "failed"])
+      const [, , failedAt] = results.at(-1)
       back.opened()
-      run(10_000)
+      run(failedAt + WS_RETURN_FIRST_PAUSE_MS - 1 - Date.now())
       expect(tests().length).toBe(1)
-      expect(results.at(-1).slice(0, 2)).toEqual(["skipped", {reason: "visible_page", why: "waiting"}])
+      run(1)
+      expect(tests().length).toBe(2)
+    })
+
+    it("the dying server answers one poll, the try 3 to 8 s later fails against the dead server; when the server is back and the poll opens again, the page returns at the end of that pause, without a wake", () => {
+      build({returnOptions: {visibleAfterMs: WS_RETURN_VISIBLE_AFTER_MS, random: () => 0}})
+      socket.connect()
+      run(100)
+      chan = socket.channel("room:1", {})
+      chan.join()
+      run(50)
+      // Going down: websockets refused, one more poll answered.
+      FakeWebSocket.plan = () => "blocked"
+      socket.conn.readyState = CLOSED
+      socket.conn.onclose({code: 1012})
+      run(100)
+      expect(onLongPoll()).toBe(true)
+      expect(socket.isConnected()).toBe(true)
+      server.down = true
+      server.breakPoll()
+      results.length = 0
+      run(5000)
+      expect(steps()).toEqual(["testing", "failed"]) // the first opening's try
+      const [, , failedAt] = results.at(-1)
+      run(30_000)
+      // Back: the poll opens again; websockets work.
+      server.down = false
+      FakeWebSocket.plan = () => "works"
+      run(10_000)
+      expect(onLongPoll()).toBe(true)
+      expect(socket.isConnected()).toBe(true)
+      expect(tests().length).toBe(1)
+      run(failedAt + WS_RETURN_FIRST_PAUSE_MS - Date.now())
+      expect(tests().length).toBe(2)
+      run(3000)
+      expectBackOnTheWebSocket()
     })
 
     it("a server restart where the poll gets through before the websocket: the page is on LongPoll for 3 to 8 s, then back, without a wake", () => {

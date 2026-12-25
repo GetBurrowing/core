@@ -52,6 +52,10 @@
 //     of work. So if the person has typed, clicked or tapped since the poll
 //     opened, the test waits until `idleMs` (60 seconds) have passed without
 //     any input. Input while the test runs: no switch, and the same wait.
+//   * A pause after a failed test holds for it too: the try is made when
+//     the pause ends. (Measured: the dying server of a restart answered one
+//     more poll, the try of THAT opening failed against the dead server, and
+//     its pause swallowed the try of the opening that counted.)
 //   * Everything else is as for a wake: the same gates, the same pauses
 //     after a failure, one switch. If the page is hidden when the time
 //     comes, or goes to the background before, the try is dropped: the next
@@ -238,6 +242,8 @@ export function createWebSocketReturn({
   function visibleTry(openedAt) {
     armed = null
     if (lastInputAt >= openedAt && now() - lastInputAt < idleMs) return arm(openedAt, lastInputAt + idleMs - now())
+    // A pause is running: the try waits for its end.
+    if (now() < notBefore) return arm(openedAt, notBefore - now())
     wake("visible_page", openedAt)
   }
 
