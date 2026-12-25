@@ -4,7 +4,8 @@
 # install and one canary hosted install, records each hour both ran the same
 # commit as refs/soak/<sha>/<hour> (failures as refs/soak-fail/...), and moves
 # core-stable / play-stable to a commit only after STABLE_SOAK_HOURS observed
-# hours with no failure. Because main moves often, stable advances only after
+# hours with no failure. An install whose /health counts resting background
+# workers stops the run, red, with its name. Because main moves often, stable advances only after
 # a stretch in which one commit stays on both installs: reliability over speed.
 #
 # Repository variables (Settings -> Variables), never tracked here:
@@ -12,6 +13,9 @@
 #   STABLE_CANARY_HEALTH_URL  the canary's /health (a hosted install on
 #                             CHANNEL=edge whose owner agrees, or a
 #                             vendor-owned hosted droplet)
+#                             Both must reach the install's FULL node: a web
+#                             node runs no background workers, so its
+#                             `workers_resting` is always 0.
 #   STABLE_SOAK_HOURS         observed hours required (default 24)
 #   STABLE_HOLD               "true" holds stable where it is
 # Until both URLs are set every run is red and nothing promotes.

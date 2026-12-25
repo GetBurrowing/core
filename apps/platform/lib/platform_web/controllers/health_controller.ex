@@ -89,11 +89,22 @@ defmodule PlatformWeb.HealthController do
   # is there but can't be read or decrypted: the install then uses no gateway,
   # and no answer of Burrow Cloud is written over that row. That word only, and
   # the key is absent otherwise. Status stays 200 and `status` stays "ok".
+  #
+  # Resting workers (task 01a2aa81): the body always carries `workers_resting`,
+  # how many background workers can't run right now or couldn't within the last 5
+  # minutes (`Platform.BackgroundWorkers.resting/1`). The number only: this answer
+  # is public, so no names. It counts THIS node: a web node runs no background
+  # workers and always says 0, so ask the full node. In the first two minutes after a
+  # start 0 says nothing yet. "unavailable" when the read fails, with one warning that
+  # names only the exception. Status stays 200 and `status` stays "ok" whatever it
+  # says, so that nothing restarts or rolls back a whole app for one worker; the
+  # promotion to stable (`deployment/release/promote_stable.py`) stops at it.
   def index(conn, params) do
     body = %{
       status: "ok",
       commit: Platform.BuildInfo.commit(),
-      meetings: meetings_public()
+      meetings: meetings_public(),
+      workers_resting: workers_resting()
     }
 
     body =
@@ -185,6 +196,22 @@ defmodule PlatformWeb.HealthController do
     e ->
       Logger.warning("health: module state read failed: #{inspect(e.__struct__)}")
       :unavailable
+  end
+
+  # The app-env override exists only so a test can inject a failing read.
+  defp workers_resting do
+    reader =
+      Application.get_env(
+        :platform,
+        :health_workers_resting_reader,
+        &Platform.BackgroundWorkers.resting/0
+      )
+
+    length(reader.())
+  rescue
+    e ->
+      Logger.warning("health: resting workers read failed: #{inspect(e.__struct__)}")
+      "unavailable"
   end
 
   defp key_matches?(conn),
