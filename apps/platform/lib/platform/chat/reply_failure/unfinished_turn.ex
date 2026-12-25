@@ -167,15 +167,17 @@ defmodule Platform.Chat.ReplyFailure.UnfinishedTurn do
   end
 
   # Since the last chat message that came right after :words, or everything if none
-  # did. Read from the end: the earlier turns can be many thousand messages.
+  # did. Read from the end: the earlier turns can be many thousand messages. An item
+  # is words, tools or a delivery, never two of them; its last event decides.
   defp this_turn(items, events) do
     items
     |> Enum.reverse()
     |> Enum.reduce_while([], fn item, turn ->
-      case {events.(item), turn} do
-        {[:words], [{:chat, _} | _]} -> {:halt, turn}
-        {found, turn} -> {:cont, found ++ turn}
-      end
+      found = events.(item)
+
+      if List.last(found) == :words and match?([{:chat, _} | _], turn),
+        do: {:halt, turn},
+        else: {:cont, found ++ turn}
     end)
   end
 

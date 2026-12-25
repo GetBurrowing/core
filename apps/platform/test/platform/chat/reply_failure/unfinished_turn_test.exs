@@ -337,6 +337,34 @@ defmodule Platform.Chat.ReplyFailure.UnfinishedTurnTest do
       end
     end
 
+    test "words end a turn in every shape an engine sends them in; beside a tool they don't" do
+      after_it = [
+        %{"role" => "user", "content" => tag({@b, "s1"})},
+        %{"role" => "assistant", "content" => [tool("burrow_reply"), tool("Read")]}
+      ]
+
+      begun = [
+        %{"role" => "user", "content" => tag({@a, "s1"})},
+        %{"role" => "assistant", "content" => [tool("burrow_reply")]},
+        %{"role" => "user", "content" => [%{"type" => "tool_result", "content" => "ok"}]}
+      ]
+
+      words = [text("text", "Done."), text("text", "Really.")]
+      over = fn last -> length(this_turns_messages(begun ++ [last] ++ after_it)) == 1 end
+
+      assert over.(%{"role" => "assistant", "content" => "Done."})
+      assert over.(%{"role" => "assistant", "content" => words})
+      assert over.(%{"role" => "assistant", "content" => []})
+      refute over.(%{"role" => "assistant", "content" => [tool("Read") | words]})
+      refute over.(%{"role" => "assistant", "content" => words ++ [tool("Read")]})
+    end
+
+    defp tool(name), do: %{"type" => "tool_use", "name" => name, "input" => %{"space_id" => "s2"}}
+
+    # The post is to nobody's space, so all messages of the turn are without one.
+    defp this_turns_messages(messages),
+      do: UnfinishedTurn.read(%{"messages" => messages}, @ids).owed
+
     test "a conversation in which no turn began is read as a whole" do
       # Shortened: it starts in the middle of a turn, or with the summary.
       assert_turn([{:calls, [read()]}, chat([{@a, "s1"}]), {:calls, [reply("s1"), read()]}], [@a])
@@ -378,8 +406,17 @@ defmodule Platform.Chat.ReplyFailure.UnfinishedTurnTest do
 
     defp with_noise(item, engine) do
       item = if engine == :claude and :rand.uniform(4) == 1, do: with_a_message(item), else: item
+      item = in_another_shape(item)
       if :rand.uniform(3) == 1, do: [item, Enum.random(@noise[engine])], else: [item]
     end
+
+    # Several words in one message of the agent, and words after its tools.
+    defp in_another_shape(%{"role" => "assistant", "content" => blocks} = item) do
+      blocks = if :rand.uniform(3) == 1, do: blocks ++ [text("text", "And more.")], else: blocks
+      %{item | "content" => blocks}
+    end
+
+    defp in_another_shape(item), do: item
 
     # A message that came during the turn stands in the entry with the tools' results.
     defp with_a_message(%{"role" => "user", "content" => [%{"type" => "tool_result"} | _] = results}),
