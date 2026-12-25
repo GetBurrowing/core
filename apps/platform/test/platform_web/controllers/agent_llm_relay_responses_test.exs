@@ -242,10 +242,26 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
       end
 
       told = ~s(event: response.failed\ndata: {"type":"response.failed"}\n\n)
-      gateway_answers(fn conn -> sse(conn, told) end)
+
+      # `Req.Test` parses what it is sent, and refuses to above 8 MB.
+      options = Application.get_env(:platform, :agent_llm_relay_req_options)
+      on_exit(fn -> Application.put_env(:platform, :agent_llm_relay_req_options, options) end)
+
+      Application.put_env(:platform, :agent_llm_relay_req_options,
+        adapter: fn request ->
+          send(self(), {:sent, byte_size(request.body)})
+
+          response =
+            Req.Response.new(status: 200, headers: [{"content-type", "text/event-stream"}])
+
+          {:cont, result} = request.into.({:data, told}, {request, response})
+          result
+        end
+      )
+
       conn = post_responses(build_conn(), key, thread.(33))
       assert {conn.status, conn.resp_body} == {200, told}
-      assert [_] = calls()
+      assert_received {:sent, bytes} when bytes > 33 * 1024 * 1024
 
       conn = post_responses(build_conn(), key, thread.(61))
       assert conn.status == 200
@@ -267,7 +283,7 @@ defmodule PlatformWeb.AgentLlmRelayResponsesTest do
                  do: {type, response}
                )
 
-      assert calls() == []
+      refute_received {:sent, _}
       assert AgentGuard.window_spend(agent.id) == 0
     end
 
