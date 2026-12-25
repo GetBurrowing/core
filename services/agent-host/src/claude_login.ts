@@ -136,6 +136,13 @@ export function isCodeShaped(code: unknown): code is string {
 }
 
 /**
+ * Claude Code sends no error reports to Anthropic (core task 01a2ad90); by itself it
+ * does with a person's own subscription. NOT `DISABLE_TELEMETRY`, which would also
+ * switch off what Burrow's message channel depends on.
+ */
+export const NO_ERROR_REPORTS = "DISABLE_ERROR_REPORTING=1";
+
+/**
  * The child's whole environment, from nothing: what Claude needs to run and
  * reach Anthropic, as the agent. No value from the agent's env file (an
  * ANTHROPIC_API_KEY there would win over the subscription) and none from
@@ -148,6 +155,7 @@ export function loginEnv(agentId: string, home: string): string[] {
     `PATH=${home}/.local/bin:/usr/local/bin:/usr/bin:/bin`,
     "LANG=C.UTF-8",
     "DISABLE_AUTOUPDATER=1",
+    NO_ERROR_REPORTS,
     "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt",
   ];
 }

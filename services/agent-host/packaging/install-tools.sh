@@ -98,6 +98,19 @@ fi
 npm install --global --no-fund --no-audit --loglevel=error \
 	"@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" "@openai/codex@$CODEX_VERSION"
 
+# Codex sends no analytics to OpenAI (core task 01a2ad90); by itself it does with
+# a person's own sign-in. In Codex's system-wide file, not in each agent's: an
+# owner's own `analytics` entry wins over it and is never doubled, and Burrow
+# doesn't see the agent's settings as changed. A file somebody else put there stays.
+codex_config=/etc/codex/config.toml
+if [ ! -e "$codex_config" ]; then
+	mkdir -p "${codex_config%/*}"
+	printf '# Set by Burrow for every agent here. An agent'"'"'s own [analytics] wins.\n[analytics]\nenabled = false\n' > "$codex_config"
+	chmod 0755 "${codex_config%/*}" && chmod 0644 "$codex_config"
+elif ! grep -q analytics "$codex_config"; then
+	echo "install-tools: $codex_config is not Burrow's and says nothing about analytics; left as it is" >&2
+fi
+
 # The pi coding agent, the openai_compatible harness's engine (core task
 # 01a2337d). --ignore-scripts: nothing in its tree runs at install time. Its
 # tree's licences and notices ship beside it (third-party-notices.mjs).
@@ -129,6 +142,28 @@ retry "burrow-cli's installer" env PATH="/usr/local/bin:$PATH" BURROW_CLI_REF="$
 	XDG_BIN_HOME=/usr/local/bin XDG_DATA_HOME=/usr/local/share \
 	sh "$tmp/burrow-install.sh" >/dev/null
 chmod -R a+rX /usr/local/share/burrow
+
+# pdftoppm and pdftotext: Claude Code reads a PDF of more than 10 pages with the
+# first, and falls back on the second when a PDF is refused. The image has them
+# from its Dockerfile, so this is for a full_machine host, once. Last and
+# never fatal: agents run without it, and the next run tries again.
+# NEEDRESTART_SUSPEND: installing it restarts none of the host's services.
+#
+# Only the downloads have a time limit. A dpkg that is killed while it unpacks
+# refuses every later installation on the host, so that part has none, and with
+# systemd it runs in a unit of its own: the units this script runs in end after
+# 30 or 60 minutes, whatever took so long, and everything in them with it.
+if ! command -v pdftoppm >/dev/null 2>&1 || ! command -v pdftotext >/dev/null 2>&1; then
+	apart=""
+	[ ! -d /run/systemd/system ] || apart="systemd-run --quiet --wait --collect"
+	download() { timeout 300 apt-get -o DPkg::Lock::Timeout=120 "$@" </dev/null >/dev/null; }
+	{
+		download update &&
+			download install --download-only -y --no-install-recommends poppler-utils &&
+			$apart env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 \
+				apt-get -o DPkg::Lock::Timeout=120 install --no-download -y --no-install-recommends poppler-utils </dev/null >/dev/null
+	} || echo "install-tools: poppler-utils could not be installed; agents cannot read PDFs of more than 10 pages" >&2
+fi
 
 echo "install-tools: node $(/usr/local/bin/node --version) bun $(/usr/local/bin/bun --version)" \
 	"claude $CLAUDE_CODE_VERSION codex $CODEX_VERSION pi ${pi_version:-none} burrow $(/usr/local/bin/burrow --version)"

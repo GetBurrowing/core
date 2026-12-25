@@ -67,6 +67,8 @@ import { SESSION, statusFile } from "./ids.ts";
 import { SANDBOXED_HARNESS } from "./ids.ts";
 import { livePiRunnerIo, runPiAgent } from "./pi_runner.ts";
 import { userInfo } from "node:os";
+import { NO_ERROR_REPORTS } from "./claude_login.ts";
+import { withEffort } from "./codex_models.ts";
 import { modelArgs, readSettingsFiles, type ModelInputs } from "./claude_model.ts";
 import { assertCodexTerminal, superviseTerminalHost, type CodexTerminal, type TerminalHostIo } from "./terminal_host.ts";
 import {
@@ -175,6 +177,7 @@ export async function runCodexAgent(
       const result = await ensureRelayLogin(agentId, login, opts, relay, writeConfig);
       if (result === "stopping") return 0;
       if (result === "failed") return 1;
+      runBridge = withEffort(runBridge, opts.codexHome);
     } else if (!(await ensureCodexLogin(agentId, login, opts))) return 0;
     login.writeStatus({ state: "ready" });
     const exitCode = await runBridge(CODEX_BRIDGE);
@@ -272,6 +275,11 @@ if (import.meta.main) {
     };
     process.exit(await runCodexAgent(io, login, agentId, opts, runBridge, codexTerminal, SESSION, relay));
   }
+  // Here, not in the env file: a new version of this host reaches a running server's
+  // agents by a plain restart of their units, and only a start from core writes that file.
+  // Through `env`: Bun hands its children the environment it was started with.
+  const { spawn } = io;
+  if (process.env.DISABLE_ERROR_REPORTING === undefined) io.spawn = (argv) => spawn(["env", NO_ERROR_REPORTS, ...argv]);
   const modelInputs = () => ({ env: process.env, files: readSettingsFiles(process.env.HOME ?? userInfo().homedir, process.cwd()) });
   process.exit(await runAgent({ ...io, modelInputs }, SESSION, terminal));
 }

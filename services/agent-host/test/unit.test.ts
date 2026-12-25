@@ -22,7 +22,7 @@ import {
 } from "../src/ids.ts";
 import { loginScreenStatus, observe, parseShow, parseStart, renderEnvFile } from "../src/agents.ts";
 import { PACKAGED_RUNNER, dropIn, templateUnit } from "../src/units.ts";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PhoenixChannel, agentHostUrl, backoffMs, type SocketLike } from "../src/phoenix.ts";
 import { writeRelayConfig } from "../src/codex_login.ts";
@@ -1419,5 +1419,90 @@ describe("a subscription login's expiry, read from the pane (task 01a27560)", ()
     expect(captures.length).toBeGreaterThan(0);
     expect(captures[0]).toEqual(captureArgv(A, 60));
     expect(seen.flat().some((a) => a === "send-keys")).toBe(false);
+  });
+});
+
+describe("pdftoppm and pdftotext, for PDFs (task 01a2ad90)", () => {
+  const read = (p: string) => readFileSync(resolve(import.meta.dir, "..", p), "utf8");
+
+  test("the image has them from its packages, and its build checks for each", () => {
+    const dockerfile = read("Dockerfile");
+    expect(dockerfile).toMatch(/apt-get install -y --no-install-recommends(?: \\\n| [a-z-]+| )+ poppler-utils /);
+    expect(dockerfile).toContain("\nRUN command -v pdftoppm && command -v pdftotext\n");
+  });
+
+  test("a full_machine host gets them from install-tools.sh: only when one is missing, only downloads can be cut off, and a failure stops nothing", () => {
+    const block = /^if ! command -v pdftoppm [\s\S]*?^fi$/m.exec(read("packaging/install-tools.sh"))![0];
+    expect(block).toContain("[ ! -d /run/systemd/system ]");
+    const run = (has: string[], failing: string, systemd = false) => {
+      const bin = mkdtempSync(join(tmpdir(), "poppler-"));
+      const stub = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      stub("timeout", 'LIMIT="$1s "; export LIMIT; shift; exec "$@"');
+      stub("systemd-run", 'APART="apart($*) "; export APART; while [ "${1#--}" != "$1" ]; do shift; done; exec "$@"');
+      stub("env", 'while [ "${1#*=}" != "$1" ]; do export "$1"; shift; done; exec "$@"');
+      stub("apt-get", `echo "$APART$LIMIT$DEBIAN_FRONTEND$NEEDRESTART_SUSPEND $*" >> ${bin}/calls\ncase "$*" in *" ${failing} "*|*" ${failing}") exit 100;; esac`);
+      for (const name of has) stub(name, "");
+      const here = block.replace("/run/systemd/system", systemd ? bin : join(bin, "none"));
+      const r = Bun.spawnSync(["/bin/sh", "-c", `set -eu\n${here}\necho after`], { env: { PATH: bin } });
+      const calls = existsSync(join(bin, "calls")) ? readFileSync(join(bin, "calls"), "utf8").trim().split("\n") : [];
+      return { code: r.exitCode, out: r.stdout.toString(), warned: r.stderr.toString().includes("poppler-utils could not be installed"), calls: calls.map((c) => c.replace(/apart\(.*?\) /, "apart ")) };
+    };
+    const lock = "-o DPkg::Lock::Timeout=120";
+    const unpack = `noninteractive1 ${lock} install --no-download -y --no-install-recommends poppler-utils`;
+    const downloads = [`300s  ${lock} update`, `300s  ${lock} install --download-only -y --no-install-recommends poppler-utils`];
+    const good = { code: 0, out: "after\n", warned: false };
+    expect(run(["pdftoppm", "pdftotext"], "-")).toEqual({ ...good, calls: [] });
+    for (const has of [[], ["pdftoppm"], ["pdftotext"]]) expect(run(has, "-")).toEqual({ ...good, calls: [...downloads, unpack] });
+    // On a host with systemd what unpacks is out of reach of this script's own unit.
+    expect(run([], "-", true)).toEqual({ ...good, calls: [...downloads, `apart ${unpack}`] });
+    // A download that fails or is cut off installs nothing.
+    expect(run([], "update")).toEqual({ ...good, warned: true, calls: downloads.slice(0, 1) });
+    expect(run([], "--download-only")).toEqual({ ...good, warned: true, calls: downloads });
+    expect(run([], "--no-download", true)).toEqual({ ...good, warned: true, calls: [...downloads, `apart ${unpack}`] });
+  });
+});
+
+describe("Codex sends no analytics (task 01a2ad90)", () => {
+  const script = readFileSync(resolve(import.meta.dir, "../packaging/install-tools.sh"), "utf8");
+  const block = /^codex_config=[\s\S]*?^fi$/m.exec(script)![0];
+  const run = (own?: string) => {
+    const path = join(mkdtempSync(join(tmpdir(), "codex-etc-")), "codex", "config.toml");
+    if (own !== undefined) {
+      mkdirSync(join(path, ".."));
+      writeFileSync(path, own);
+    }
+    const r = Bun.spawnSync(["/bin/sh", "-c", `umask 077; set -eu\n${block.replace("codex_config=/etc/codex/config.toml", `codex_config=${path}`)}`]);
+    return { code: r.exitCode, warned: r.stderr.toString().includes("left as it is"), text: readFileSync(path, "utf8"), mode: statSync(path).mode & 0o777, dir: statSync(join(path, "..")).mode & 0o777 };
+  };
+
+  test("its system-wide file says so, and every agent can read it", () => {
+    expect(block).toStartWith("codex_config=/etc/codex/config.toml\n");
+    const r = run();
+    expect(Bun.TOML.parse(r.text)).toEqual({ analytics: { enabled: false } });
+    expect(r).toMatchObject({ code: 0, warned: false, mode: 0o644, dir: 0o755 });
+  });
+
+  test("a file that is already there stays, ours at a second run or somebody else's", () => {
+    for (const [own, warned] of [["[analytics]\nenabled = true\n", false], ['model = "m"\n', true]] as const) {
+      expect(run(own)).toMatchObject({ code: 0, text: own, warned });
+    }
+  });
+});
+
+describe("Claude Code sends no error reports (task 01a2ad90)", () => {
+  // The real runner with a stand-in for `burrow`, which notes what it was started with.
+  const launchedWith = (env: Record<string, string>) => {
+    const bin = mkdtempSync(join(tmpdir(), "runner-env-"));
+    writeFileSync(join(bin, "burrow"), `#!/bin/sh\n[ "$1" != claude ] || echo "[\${DISABLE_ERROR_REPORTING-unset}] [\${DISABLE_TELEMETRY-unset}]" > ${bin}/seen\nexit 1\n`, { mode: 0o755 });
+    const r = Bun.spawnSync([process.execPath, "run", resolve(import.meta.dir, "../src/runner.ts")], { cwd: bin, env: { HOME: bin, PATH: `${bin}:/usr/bin:/bin`, BURROW_AGENT_ID: A, ...env } });
+    return { code: r.exitCode, seen: readFileSync(join(bin, "seen"), "utf8").trim() };
+  };
+
+  test("the runner says so at every start, with an env file from before too; metrics are not touched", () => {
+    expect(launchedWith({})).toEqual({ code: 1, seen: "[1] [unset]" });
+  });
+
+  test("a value the agent's environment already has stays", () => {
+    expect(launchedWith({ DISABLE_ERROR_REPORTING: "" }).seen).toBe("[] [unset]");
   });
 });

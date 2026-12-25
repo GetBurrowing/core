@@ -23,7 +23,7 @@ FROM ghcr.io/getburrowing/debian:bookworm-slim@sha256:7ff6ba31527b9e336162fa0617
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        systemd systemd-sysv dbus libpam-systemd sudo passwd procps cron \
-       tmux git curl ca-certificates xz-utils unzip less chromium bubblewrap \
+       tmux git curl ca-certificates xz-utils unzip less chromium bubblewrap poppler-utils \
     && rm -rf /var/lib/apt/lists/* \
     && systemctl mask getty.target console-getty.service systemd-firstboot.service \
        systemd-udevd.service systemd-udevd-control.socket systemd-udevd-kernel.socket
@@ -34,11 +34,19 @@ WORKDIR /opt/burrow/agent-host
 COPY versions.env ./versions.env
 COPY packaging/install-tools.sh packaging/third-party-notices.mjs ./packaging/
 RUN sh ./packaging/install-tools.sh ./versions.env
+# Claude Code reads a long PDF with pdftoppm, and falls back on pdftotext when a
+# PDF is refused (poppler-utils, core task 01a2ad90).
+RUN command -v pdftoppm && command -v pdftotext
 
 COPY package.json bun.lock tsconfig.json ./
 RUN bun install --frozen-lockfile --production
 COPY src ./src
 COPY packaging ./packaging
+# OpenAI's own description of the models on credits, for the pinned Codex, with
+# its licence and notice (src/codex_models.ts). Fetched by commit and checked;
+# the build fails if the result is not the one expected.
+RUN bun run src/codex_models.ts --build /opt/burrow/agent-host/codex-models \
+    && bun run packaging/check-codex-models.ts /opt/burrow/agent-host/codex-models/codex-models.json
 # Every agent's ~/.claude/CLAUDE.md carries suite-cli's own conventions
 # (src/conventions.ts); fail here if the pinned suite-cli no longer exports them.
 RUN bun run src/conventions.ts --check

@@ -40,6 +40,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { MODELS_FILE, modelsFileProblem, writeCreditsLines } from "./codex_models.ts";
 
 /** Status file shapes this module writes (the agent host reads them, agents.ts `observe`). */
 export type CodexStatus =
@@ -137,6 +138,8 @@ export interface CodexLoginOptions {
   codexBin: string;
   codexHome: string;
   env: Record<string, string>;
+  /** The description of Burrow's models, for an agent on credits. Default {@link MODELS_FILE}. */
+  modelsFile?: string;
 }
 
 /** `codex login status`: exit 0 is logged in (burrow-cli codex.ts `codexLoggedIn`, re-measured on 0.162.0). */
@@ -174,9 +177,11 @@ export async function startDeviceLogin(agentId: string, io: CodexLoginIo, opts: 
  * Until Codex is logged in: a device login, and another when one ends
  * without a login (the code expired), at most one start per
  * {@link RESTART_THROTTLE_MS}. True once `codex login status` exits 0; false
- * when the unit is stopping.
+ * when the unit is stopping. For an agent with its own login only.
  */
 export async function ensureCodexLogin(agentId: string, io: CodexLoginIo, opts: CodexLoginOptions): Promise<boolean> {
+  // An agent that left credits has Codex's own list of models and its web search again, before Codex runs.
+  writeCreditsLines(opts.codexHome, null, opts.modelsFile);
   let lastStart: number | null = null;
   for (;;) {
     if (io.stopping()) return false;
@@ -219,6 +224,10 @@ export function writeStatusFile(path: string, status: CodexStatus): void {
  *      replacing only those two top-level keys and rewriting them on every
  *      start, so an owner's edit cannot strand the agent;
  *   3. skips the device login.
+ *
+ * Before step 1 it points Codex at the description of Burrow's models, or takes
+ * that line out again when the file is no good, and switches Codex's web search
+ * off, which core's relay does not have (codex_models.ts).
  *
  * MEASURED on codex-cli 0.162.0 (throwaway node:22 container, fresh HOME and
  * CODEX_HOME, against a local fake Responses server, 2026-11-30; transcript
@@ -317,6 +326,11 @@ export async function ensureRelayLogin(
   writeConfig: (codexHome: string, relay: CodexRelay) => void = writeRelayConfig,
 ): Promise<RelayLoginResult> {
   if (io.stopping()) return "stopping";
+  // Before Codex runs at all: with a bad file even its login fails.
+  const file = opts.modelsFile ?? MODELS_FILE;
+  const problem = modelsFileProblem(relay.model, file);
+  if (problem !== null) io.log(`agent ${agentId}: Codex runs without Burrow's model list ${file}: ${problem}`);
+  writeCreditsLines(opts.codexHome, { list: problem === null ? file : null }, file);
   const exitCode = await io.feed([opts.codexBin, "login", "--with-api-key"], opts.env, `${relay.key}\n`);
   if (io.stopping()) return "stopping";
   if (exitCode !== 0 || !(await codexLoggedIn(io, opts))) {
