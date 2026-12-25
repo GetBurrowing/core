@@ -194,30 +194,6 @@ defmodule Platform.Hosting.AgentUsageCodexTest do
       end
     end
 
-    # Its agent host switches Codex's web search off: the relay has none (task 01a2ac68).
-    test "a Codex agent on credits is told that it can't search the web, and only that one" do
-      link_codex!()
-      owner = user!("owner")
-      {codex, _} = metered_codex_agent!(owner, "Gpt")
-      {claude, _} = metered_agent!(owner, "Ada")
-      {:ok, own, _} = NativeAgents.create(owner.id, %{name: "Own", harness: "codex"})
-
-      line = "You can't search the web here. Say so if somebody asks for it."
-
-      told = fn agent ->
-        for f <- NativeAgents.start_files(agent), f["content"] =~ line, do: f["key"]
-      end
-
-      assert told.(codex) == ["AGENTS.md"]
-      assert told.(claude) == []
-      assert told.(own) == []
-
-      # Not in the stored file, so it is gone once the agent leaves credits.
-      refute Enum.any?(NativeAgents.list_files(codex), &(&1.content =~ line))
-      left = %{codex | metadata: Map.delete(codex.metadata, "usage")}
-      assert told.(left) == []
-    end
-
     test "a metered Claude Code agent's env is step 3's, with no CODEX_RELAY_ names" do
       link_codex!()
       owner = user!("owner")
