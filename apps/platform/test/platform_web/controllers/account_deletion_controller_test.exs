@@ -94,6 +94,25 @@ defmodule PlatformWeb.AccountDeletionControllerTest do
                [["platform.auth.access_blocked"], ["platform.auth.callback"]]
     end
 
+    # A guest link of a meeting whose slug is "meetings" ends up behind the
+    # sign-in check, with its token in the path.
+    test "a refused request stores the route's pattern when the path holds a token" do
+      token = String.duplicate("Tok3n", 20)
+      {user, _admin} = member!()
+      {:ok, _} = Accounts.archive_user(user, reason: "test")
+
+      build_conn() |> get("/meetings/" <> token)
+      build_conn() |> signed_in(user) |> get("/meetings/" <> token)
+      build_conn() |> get("/meetings/weekly")
+
+      assert ["/meetings/:slug", "/meetings/:slug", "/meetings/weekly"] =
+               [event_type: "platform.auth.access_blocked"]
+               |> Platform.Audit.list()
+               |> Enum.map(& &1.resource_id)
+
+      assert holding(token) == []
+    end
+
     test "holds neither the email nor the address, and still holds the rows" do
       {_user, admin} = member!()
 
