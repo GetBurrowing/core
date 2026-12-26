@@ -127,13 +127,11 @@ defmodule PlatformWeb.Tasks.Selection do
   end
 
   def assign_selected_task(socket, %Task{} = task) do
-    # Beside the task, not on it: the status changes every second, and a changed
-    # `:selected_task` makes the panel read the task's dependencies again.
-    {socket, activity} = ExecutionActivity.open(socket, task)
+    # With its status on it from the start, the detail panel reads none itself.
+    {socket, task} = ExecutionActivity.open(socket, task)
 
     socket
     |> assign(:selected_task, task)
-    |> assign(:selected_activity, activity)
     |> assign(:selected_task_canvases, load_attached_canvases(task.id))
     |> assign(:merge_control, MergeControl.for_task(task))
     |> bump_detail_epoch()

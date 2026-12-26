@@ -143,7 +143,7 @@ defmodule PlatformWeb.ExecutionActivityTest do
     test "an open panel: nothing while its running task counts the seconds", c do
       progress!(c, DateTime.utc_now(), false)
 
-      # The panel looks a task's dependencies up when the task changes.
+      # The panel looks up the task's dependencies, too.
       dep = Repo.insert!(%Tasks.Task{project_id: c.project.id, title: "Contract"})
       deps = [%{"task_id" => dep.id, "type" => "blocked_by"}]
       Repo.update!(Ecto.Changeset.change(c.task, dependencies: deps))
@@ -157,6 +157,11 @@ defmodule PlatformWeb.ExecutionActivityTest do
       Process.sleep(3_200)
       refute view |> element("[data-role=execution-header]") |> render() == before
       assert reads.() == []
+
+      # Its title changed: the event brings the new one.
+      dep = Repo.update!(Ecto.Changeset.change(dep, title: "Contract, signed"))
+      Tasks.broadcast_board({:task_updated, dep})
+      assert has_element?(view, "#task-dependencies", "Contract, signed")
     end
 
     test "a board with nothing in progress keeps no timer", c do

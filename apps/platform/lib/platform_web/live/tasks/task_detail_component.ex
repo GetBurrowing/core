@@ -138,7 +138,7 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
     status =
       case assigns[:selected_task] do
         %{status: "in_progress"} = task ->
-          assigns[:selected_activity] ||
+          Map.get(task, :execution_activity) ||
             Platform.Orchestration.ExecutionStatus.for_task(task, socket.assigns[:access_scope])
 
         _ ->
@@ -151,10 +151,26 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
      |> assign_new(:execution_recheck_error, fn -> nil end)
      |> assign(:execution_recheck_pending, status && status[:request_state] == "verifying")
      |> assign_new(:mark_done_focus, fn -> nil end)
+     |> assign_dependency_rows()
      |> assign_mark_done_history()
      |> assign_can_promote()
      |> assign_can_attach_canvas()
      |> assign_phase_assignee_rows()}
+  end
+
+  # Read when the task is opened or reloaded (`:detail_epoch`), not at every
+  # render: a running task's status changes the task here every second.
+  defp assign_dependency_rows(socket) do
+    task = socket.assigns[:selected_task]
+    key = task && {task.id, task.dependencies, socket.assigns[:detail_epoch]}
+
+    if key == nil or socket.assigns[:dependency_rows_key] == key do
+      assign_new(socket, :dependency_rows, fn -> [] end)
+    else
+      socket
+      |> assign(:dependency_rows_key, key)
+      |> assign(:dependency_rows, dependency_summary(task))
+    end
   end
 
   # The Assignees rows (task 01a2350b stage 2), re-derived on every update
@@ -1892,9 +1908,9 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
           </div>
 
           <%!-- Dependencies — listed in author order, with a status icon per
-                 row. Hidden entirely when the task has no deps. Resolved via
-                 a single Repo.all per render (detail panel only). --%>
-          <% deps = dependency_summary(@selected_task) %>
+                 row. Hidden entirely when the task has no deps. Resolved
+                 once per reload of the task (`assign_dependency_rows/1`). --%>
+          <% deps = @dependency_rows %>
           <div :if={deps != []} id="task-dependencies" class="flex flex-col gap-2">
             <span class="text-xs font-semibold uppercase tracking-wider text-base-content">
               Dependencies

@@ -92,8 +92,8 @@ defmodule PlatformWeb.ExecutionActivity do
   end
 
   @doc """
-  The page opens `task`: read it unless it is held already. Returns its status,
-  `nil` when it isn't in progress or the page keeps no activity.
+  The page opens `task`: read it unless it is held already, and return it with
+  its status. For a page that keeps no activity, the task comes back as it is.
   """
   def open(socket, task) do
     case held(socket) do
@@ -101,10 +101,10 @@ defmodule PlatformWeb.ExecutionActivity do
         # Held exactly when it is in progress, and no event is waiting for it.
         held? = Map.has_key?(snapshot, task.id) == (task.status == "in_progress")
         socket = if held? and task.id not in stale, do: socket, else: add(socket, task)
-        {socket, statuses(socket)[task.id]}
+        {socket, Map.put(task, :execution_activity, statuses(socket)[task.id])}
 
       nil ->
-        {socket, nil}
+        {socket, task}
     end
   end
 
