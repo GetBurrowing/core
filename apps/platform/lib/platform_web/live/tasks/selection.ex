@@ -28,6 +28,7 @@ defmodule PlatformWeb.Tasks.Selection do
   alias Platform.Tasks.MergeControl
   alias Platform.Tasks.ReviewRequests
   alias Platform.Tasks.Task
+  alias PlatformWeb.ExecutionActivity
 
   import PlatformWeb.Tasks.ReviewLoaders, only: [load_review_canvases: 1]
 
@@ -126,6 +127,9 @@ defmodule PlatformWeb.Tasks.Selection do
   end
 
   def assign_selected_task(socket, %Task{} = task) do
+    # With its status on it from the start, the detail panel reads none itself.
+    {socket, task} = ExecutionActivity.open(socket, task)
+
     socket
     |> assign(:selected_task, task)
     |> assign(:selected_task_canvases, load_attached_canvases(task.id))
