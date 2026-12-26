@@ -40,7 +40,7 @@ defmodule PlatformWeb.AdminSignInUsersLive do
 
   alias Platform.Accounts
   alias Platform.SignInAdmin
-  alias Platform.SignInAdmin.{Config, Link}
+  alias Platform.SignInAdmin.{Config, IdentityDeletion, Link}
   alias Platform.Tenancy
   alias PlatformWeb.MeetingLive.CalendarWindow
   alias PlatformWeb.Plugs.RequireSignInAdmin.NotFoundError
@@ -74,6 +74,7 @@ defmodule PlatformWeb.AdminSignInUsersLive do
       |> assign(:link_expiries, %{})
       |> assign(:remove_target, nil)
       |> assign(:undo, nil)
+      |> assign(:identity_deletions_overdue, IdentityDeletion.overdue_count())
       |> assign_suite_rows()
       |> load_identities()
       |> assign_visible()

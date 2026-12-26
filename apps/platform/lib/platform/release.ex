@@ -26,6 +26,14 @@ defmodule Platform.Release do
       /app/bin/platform rpc 'Platform.Release.apply_mail_owner_mapping("/path/mapping.json", actor_email: "admin@example.com", apply: true)'
 
   Dry-run unless `apply: true`. See the function doc for the file shape.
+
+  ## Accounts deleted before the audit trail was cleared (task 01a2b09a)
+
+  `clear_deleted_accounts_audit/1`, on a RUNNING node. Only counts, unless
+  `apply: true`:
+
+      /app/bin/platform rpc 'Platform.Release.clear_deleted_accounts_audit()'
+      /app/bin/platform rpc 'Platform.Release.clear_deleted_accounts_audit(apply: true)'
   """
 
   require Logger
@@ -187,6 +195,38 @@ defmodule Platform.Release do
       end
 
     print_mapping_result(result, apply?)
+    result
+  end
+
+  @doc """
+  Remove the personal details of accounts that were deleted earlier from the
+  audit trail (`Platform.Audit.clear_personal_details/2`, one transaction and
+  one reading of the table per account). Prints and returns counts only.
+
+  Without `apply: true` it changes nothing. Such an account's addresses are
+  known only from its own sign-in rows, and its name not at all, so a name that
+  stands in a row's `metadata` stays.
+  """
+  @spec clear_deleted_accounts_audit(keyword()) :: map()
+  def clear_deleted_accounts_audit(opts \\ []) do
+    import Ecto.Query
+
+    load_app()
+    apply? = Keyword.get(opts, :apply, false) == true
+
+    ids =
+      Platform.Repo.all(
+        from(u in Platform.Accounts.User, where: not is_nil(u.deleted_at), select: u.id)
+      )
+
+    totals =
+      Enum.reduce(ids, %{address_rows: 0, detail_rows: 0, support_rows_kept: 0}, fn id, acc ->
+        {:ok, counts} = Platform.Audit.clear_personal_details(id, dry_run: not apply?)
+        Map.merge(acc, counts, fn _key, a, b -> a + b end)
+      end)
+
+    result = Map.merge(totals, %{accounts: length(ids), dry_run: not apply?})
+    IO.puts(inspect(result))
     result
   end
 
