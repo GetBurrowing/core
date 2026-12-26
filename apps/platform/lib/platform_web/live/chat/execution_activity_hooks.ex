@@ -12,11 +12,9 @@ defmodule PlatformWeb.ChatLive.ExecutionActivityHooks do
   alias PlatformWeb.ExecutionActivity
 
   def attach(socket) do
-    # `ShellLive`'s on_mount subscribed a page; an embedded chat has no shell.
-    # Twice on one pid would deliver every board event twice.
-    if connected?(socket) and socket.assigns[:embedded] == true,
-      do: Platform.Tasks.subscribe_board()
-
+    # Board topic: `ShellLive`'s on_mount subscribed this pid, and a second
+    # subscription would deliver every event twice. An embedded chat has no shell
+    # and no `@access_scope`, so it may read no task and shows no activity.
     socket
     |> assign(:chat_execution_activity, nil)
     |> ExecutionActivity.attach(__MODULE__)

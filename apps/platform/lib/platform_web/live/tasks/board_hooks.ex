@@ -85,6 +85,7 @@ defmodule PlatformWeb.Tasks.BoardHooks do
     # The External Feedback lane (task 01a11ec3 stage 4). Defaulted here, not
     # in the budgeted shell; `apply_url_filters/3` is its only other writer.
     |> assign(:origin_filter, :all)
+    |> assign(:selected_activity, nil)
     # Task 01a161fd stage 1: the multi-value URL filters, likewise defaulted
     # here and written only by `apply_url_filters/3`.
     |> assign(:status_filters, [])
@@ -147,9 +148,11 @@ defmodule PlatformWeb.Tasks.BoardHooks do
       :board_items,
       :stack_board_data,
       :my_tasks,
-      :my_needs_you,
-      :selected_task
+      :my_needs_you
     ]
+
+    selected = socket.assigns[:selected_task]
+    socket = assign(socket, :selected_activity, selected && statuses[selected.id])
 
     Enum.reduce(keys, socket, fn key, acc ->
       if Map.has_key?(acc.assigns, key),

@@ -138,7 +138,7 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
     status =
       case assigns[:selected_task] do
         %{status: "in_progress"} = task ->
-          Map.get(task, :execution_activity) ||
+          assigns[:selected_activity] ||
             Platform.Orchestration.ExecutionStatus.for_task(task, socket.assigns[:access_scope])
 
         _ ->

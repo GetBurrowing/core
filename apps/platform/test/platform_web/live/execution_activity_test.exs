@@ -140,6 +140,19 @@ defmodule PlatformWeb.ExecutionActivityTest do
       assert %{execution_tick: _, execution_reload: _} = timers(view)
     end
 
+    test "an open panel: nothing while its running task counts the seconds", c do
+      progress!(c, DateTime.utc_now(), false)
+      {:ok, view, _} = live(c.conn, "/tasks")
+      render_click(view, "select_task", %{"id" => c.task.id})
+      settle(view)
+      reads = count_reads(view.pid)
+      before = view |> element("[data-role=execution-header]") |> render()
+
+      Process.sleep(3_200)
+      refute view |> element("[data-role=execution-header]") |> render() == before
+      assert reads.() == []
+    end
+
     test "a board with nothing in progress keeps no timer", c do
       status!(c.task, "done")
       {:ok, view, _} = live(c.conn, "/tasks")
@@ -203,23 +216,15 @@ defmodule PlatformWeb.ExecutionActivityTest do
   end
 
   describe "a task's conversation" do
-    test "hears each event once, as a page and inside another page", c do
+    test "hears each event once", c do
       space = space!(c, c.task)
-      {:ok, page, _} = live(c.conn, "/chat/#{space.slug}")
-
-      {:ok, embedded, _} =
-        live_isolated(c.conn, PlatformWeb.ChatLive.Embedded,
-          session: %{"chat_space_slug" => space.slug, "current_user_id" => c.user.id}
-        )
-
-      for view <- [page, embedded] do
-        settle(view)
-        reads = count_reads(view.pid)
-        Tasks.broadcast_board({:runtime_event, %{task_id: c.task.id}})
-        Process.sleep(1_300)
-        render(view)
-        assert lease_reads(reads.()) == 1
-      end
+      {:ok, view, _} = live(c.conn, "/chat/#{space.slug}")
+      settle(view)
+      reads = count_reads(view.pid)
+      Tasks.broadcast_board({:runtime_event, %{task_id: c.task.id}})
+      Process.sleep(1_300)
+      render(view)
+      assert lease_reads(reads.()) == 1
     end
 
     test "follows its task's status, and a stage that starts", c do
