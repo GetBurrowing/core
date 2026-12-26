@@ -203,6 +203,25 @@ defmodule PlatformWeb.ExecutionActivityTest do
   end
 
   describe "a task's conversation" do
+    test "hears each event once, as a page and inside another page", c do
+      space = space!(c, c.task)
+      {:ok, page, _} = live(c.conn, "/chat/#{space.slug}")
+
+      {:ok, embedded, _} =
+        live_isolated(c.conn, PlatformWeb.ChatLive.Embedded,
+          session: %{"chat_space_slug" => space.slug, "current_user_id" => c.user.id}
+        )
+
+      for view <- [page, embedded] do
+        settle(view)
+        reads = count_reads(view.pid)
+        Tasks.broadcast_board({:runtime_event, %{task_id: c.task.id}})
+        Process.sleep(1_300)
+        render(view)
+        assert lease_reads(reads.()) == 1
+      end
+    end
+
     test "follows its task's status, and a stage that starts", c do
       status!(c.task, "planning")
       space = space!(c, c.task)

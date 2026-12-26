@@ -29,6 +29,9 @@ defmodule PlatformWeb.Tasks.BoardHooks do
       `{:epic_updated, _}`, `{:plan_updated, _}`,
       `{:stack_gate_opened, _, _}`, `{:review_request_pending, _}`,
       `{:review_request_resolved, _}`, `{:tasks_pref_settled}` (stage 2)
+    * The status of running work on those tasks. `PlatformWeb.ExecutionActivity`
+      decides when it is read (`{:runtime_event, _}`, `{:stage_transitioned, _}`,
+      its own timers); `tasks/1` and `show/2` below are this page's half.
 
   The component re-renders from the assigns the hook writes — no
   `send_update/2` mediation is needed for board data, because
