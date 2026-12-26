@@ -466,6 +466,49 @@ defmodule PlatformWeb.SettingsLiveTest do
     end
   end
 
+  describe "chat: suggest what I'll say next (task 01a2b499)" do
+    setup do
+      prev = Application.get_env(:platform, :chat_composer_suggest)
+
+      on_exit(fn ->
+        if prev,
+          do: Application.put_env(:platform, :chat_composer_suggest, prev),
+          else: Application.delete_env(:platform, :chat_composer_suggest)
+      end)
+
+      :ok
+    end
+
+    test "absent while no suggestion provider is configured" do
+      Application.delete_env(:platform, :chat_composer_suggest)
+      {:ok, view, _html} = live(authed(member!()), "/settings")
+
+      # Positive control: the Chat section itself renders.
+      assert has_element?(view, "[data-role=settings-float-new-messages]")
+      refute has_element?(view, "[data-role=settings-composer-suggestions]")
+    end
+
+    test "configured: on by default; a click stores false, reads back off, and survives a remount" do
+      Application.put_env(:platform, :chat_composer_suggest, %{provider: :anthropic})
+      member = member!()
+      {:ok, view, _html} = live(authed(member), "/settings")
+
+      assert has_element?(view, "[data-role=settings-composer-suggestions][aria-checked=true]")
+
+      view |> element("[data-role=settings-composer-suggestions]") |> render_click()
+
+      assert Accounts.get_user(member.id).preferences["chat_composer_suggestions"] == false
+      refute Accounts.composer_suggestions?(member.id)
+      assert has_element?(view, "[data-role=settings-composer-suggestions][aria-checked=false]")
+
+      {:ok, fresh, _} = live(authed(member), "/settings")
+      assert has_element?(fresh, "[data-role=settings-composer-suggestions][aria-checked=false]")
+
+      fresh |> element("[data-role=settings-composer-suggestions]") |> render_click()
+      assert Accounts.composer_suggestions?(member.id)
+    end
+  end
+
   describe "mask names" do
     test "aria-checked follows the stored state, and a click writes it and flips" do
       member = member!()
