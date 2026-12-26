@@ -320,6 +320,8 @@ defmodule Platform.Role do
     Platform.Experiments.Signals.MailSubscriber,
     Platform.Tenancy.ContainerPurger,
     Platform.Files.Purger,
+    # Asks the sign-in service again every 10 minutes (task 01a2b09a).
+    Platform.SignInAdmin.IdentityDeletion.Sweeper,
     Platform.Prototypes.Purger,
     Platform.Memory.Insights.Purger,
     Platform.Habits.Pruner,
