@@ -8546,14 +8546,16 @@ defmodule Platform.Meetings do
               # the metadata and DEFAULTS `action` to "execute", so an
               # unenriched map lands a useless `action: "execute"` row.
               # `failure_reason` rides into the JSONB metadata column and is
-              # the durable record once later stages clear the column.
+              # the durable record once later stages clear the column. The
+              # audit table is never emptied, so it gets the shape: what a
+              # provider answered can quote the meeting.
               %{
                 transcript_id: failed.id,
                 room_id: failed.room_id,
                 resource_type: "meeting_transcript",
                 resource_id: failed.id,
                 action: "failed",
-                failure_reason: failed.failure_reason
+                failure_reason: Platform.LogShape.of(reason)
               }
             )
 

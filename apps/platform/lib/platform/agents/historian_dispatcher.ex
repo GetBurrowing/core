@@ -38,6 +38,7 @@ defmodule Platform.Agents.HistorianDispatcher do
   alias Platform.Chat.AgentResponder
   alias Platform.Federation
   alias Platform.Federation.RuntimePresence
+  alias Platform.LogShape
   alias Platform.Orchestration.PromptTemplates
   alias Platform.Repo
   alias Platform.Roles
@@ -774,13 +775,13 @@ defmodule Platform.Agents.HistorianDispatcher do
       {:error, reason} = err ->
         Logger.error(
           "[HistorianDispatcher] windowed dispatch setup failed for #{event_type}: " <>
-            inspect(reason)
+            LogShape.of(reason)
         )
 
         emit_telemetry(
           :error,
           %{},
-          %{stage: "setup", reason: inspect(reason), event_type: event_type},
+          %{stage: "setup", reason: LogShape.of(reason), event_type: event_type},
           workspace_id
         )
 
@@ -941,7 +942,7 @@ defmodule Platform.Agents.HistorianDispatcher do
           {:error, reason} ->
             Logger.error(
               "[HistorianDispatcher] failed to advance cursor for #{corpus_string} " <>
-                "at cursor_at=#{inspect(cursor_at)}: #{inspect(reason)}"
+                "at cursor_at=#{inspect(cursor_at)}: #{LogShape.of(reason)}"
             )
 
             emit_telemetry(
@@ -949,7 +950,7 @@ defmodule Platform.Agents.HistorianDispatcher do
               %{},
               %{
                 stage: "cursor_advance",
-                reason: inspect(reason),
+                reason: LogShape.of(reason),
                 corpus: corpus_string,
                 window_end: DateTime.to_iso8601(cursor_at)
               },
@@ -965,7 +966,7 @@ defmodule Platform.Agents.HistorianDispatcher do
           %{},
           %{
             stage: "post_instruction",
-            reason: inspect(reason),
+            reason: LogShape.of(reason),
             corpus: corpus_string,
             event_type: event_type
           },

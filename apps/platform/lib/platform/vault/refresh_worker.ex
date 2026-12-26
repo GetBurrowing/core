@@ -52,6 +52,7 @@ defmodule Platform.Vault.RefreshWorker do
 
   require Logger
 
+  alias Platform.LogShape
   alias Platform.Vault
   alias Platform.Vault.OAuth
 
@@ -124,7 +125,7 @@ defmodule Platform.Vault.RefreshWorker do
 
         {:error, reason} ->
           Logger.warning(
-            "Platform.Vault.RefreshWorker: failed to refresh slug=#{cred.slug} reason=#{inspect(reason)}"
+            "Platform.Vault.RefreshWorker: failed to refresh slug=#{cred.slug} reason=#{LogShape.of(reason)}"
           )
 
           count

@@ -38,6 +38,23 @@ defmodule Platform.LogShape do
     end
   end
 
+  # Which fields were refused and by which rule, never what was in them.
+  defp shape(%Ecto.Changeset{errors: errors}, _depth) do
+    "changeset(" <>
+      Enum.map_join(errors, " ", fn {field, {_message, opts}} ->
+        rule = opts[:validation] || opts[:constraint]
+        "#{field}=#{if is_atom(rule) and rule != nil, do: rule, else: "invalid"}"
+      end) <> ")"
+  end
+
+  defp shape(%Postgrex.Error{postgres: %{code: code}}, _depth) when is_atom(code),
+    do: "Postgrex.Error(#{inspect(code)})"
+
+  # An HTTP client's error with the answer in it: the status.
+  defp shape(%module{__exception__: true, response: %{status: status}}, _depth)
+       when is_integer(status),
+       do: "#{inspect(module)}(#{status})"
+
   # `:timeout`, `:econnrefused` and the like say what went wrong.
   defp shape(%module{__exception__: true, reason: reason}, _depth)
        when is_atom(reason) and not is_nil(reason),

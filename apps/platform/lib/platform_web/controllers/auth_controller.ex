@@ -3,6 +3,7 @@ defmodule PlatformWeb.AuthController do
 
   alias Platform.Accounts.ExternalAdmission
   alias Platform.Access.IdpGroupRoles
+  alias Platform.LogShape
   alias Platform.Mobile
   alias Platform.OIDC
   alias Platform.SignIn.DurableLink
@@ -727,7 +728,7 @@ defmodule PlatformWeb.AuthController do
       %{
         action: "failure",
         ip_address: format_ip(conn.remote_ip),
-        reason: inspect(reason)
+        reason: LogShape.of(reason)
       }
     )
   end

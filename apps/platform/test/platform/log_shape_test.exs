@@ -31,6 +31,20 @@ defmodule Platform.LogShapeTest do
     assert LogShape.of(error) == "Jason.DecodeError"
   end
 
+  test "a refused changeset: fields and rules, a database error: its code" do
+    changeset =
+      {%{}, %{title: :string, size: :integer}}
+      |> Ecto.Changeset.cast(%{title: @sentence, size: @sentence}, [:title, :size])
+      |> Ecto.Changeset.validate_length(:title, max: 3)
+      |> Ecto.Changeset.add_error(:base, @sentence)
+
+    assert LogShape.of(changeset) == "changeset(base=invalid title=length size=cast)"
+    assert LogShape.of({:error, changeset}) =~ "title=length"
+
+    assert LogShape.of(%Postgrex.Error{postgres: %{code: :undefined_table, detail: @sentence}}) ==
+             "Postgrex.Error(:undefined_table)"
+  end
+
   test "a key that is no name is only counted" do
     assert LogShape.of(%{@sentence => 1, 7 => 2, "ok" => 3}) == "map(ok=integer +2 keys)"
     many = Map.new(1..25, &{"key#{&1}", &1})
