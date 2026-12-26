@@ -396,7 +396,7 @@ defmodule Platform.Meetings.Summarizer do
     end
   rescue
     e ->
-      Logger.error("[Summarizer] Unexpected error for transcript #{id}: #{Exception.message(e)}")
+      Logger.error("[Summarizer] Unexpected error for transcript #{id}: #{LogShape.of(e)}")
       safe_fail_transcript(id, {:unexpected, Exception.message(e)}, input_hash)
       {:error, {:unexpected, e}}
   end

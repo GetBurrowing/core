@@ -72,6 +72,7 @@ defmodule Platform.Memory.MaintenanceSubagent do
   require Logger
 
   alias Platform.Audit
+  alias Platform.LogShape
   alias Platform.Org.Wiki
 
   @default_actor_slug "historian.dreaming"
@@ -222,7 +223,7 @@ defmodule Platform.Memory.MaintenanceSubagent do
       other ->
         Logger.warning(
           "[memory.maintenance] runner returned unexpected shape op=#{op} " <>
-            "source_id=#{item.source_id} result=#{inspect(other)}"
+            "source_id=#{item.source_id} result=#{LogShape.of(other)}"
         )
 
         record_audit_failure(op, item, {:runner_bad_shape, other}, opts)
@@ -274,7 +275,7 @@ defmodule Platform.Memory.MaintenanceSubagent do
   defp record_audit_failure(op, item, reason, opts) do
     attrs =
       build_audit_attrs(op, item, opts, "error", %{
-        "reason" => inspect(reason)
+        "reason" => LogShape.of(reason)
       })
 
     case Audit.record(attrs) do

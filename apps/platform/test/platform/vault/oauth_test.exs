@@ -270,6 +270,46 @@ defmodule Platform.Vault.OAuthTest do
       :telemetry.detach(ref)
     end
 
+    # What the provider answers, and a stored credential that can't be read, can
+    # hold a key. The audit table is never emptied, and the worker logs the reason.
+    test "a failed refresh leaves its kind in the audit table and the log, nothing of the key" do
+      secret = "not-a-real-key-7f3a"
+      # The application runs one; a second can't start.
+      worker = Process.whereis(Platform.Vault.RefreshWorker)
+      Ecto.Adapters.SQL.Sandbox.allow(Platform.Repo, self(), worker)
+      Req.Test.allow(:platform_oauth_test, self(), worker)
+
+      sweep = fn ->
+        # Older than the threshold, so the sweep picks it up.
+        Platform.Repo.query!(
+          "UPDATE vault_credentials SET rotated_at = NULL, inserted_at = now() - interval '2 days', updated_at = now() - interval '2 days'"
+        )
+
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, 0} = Platform.Vault.RefreshWorker.refresh_now()
+        end)
+      end
+
+      Req.Test.stub(:platform_oauth_test, fn conn ->
+        conn |> Plug.Conn.put_status(400) |> Req.Test.json(%{"error" => "bad #{secret}"})
+      end)
+
+      refused = sweep.()
+      refute refused =~ secret
+      assert refused =~ "slug=anthropic-oauth reason={:http_error, 400, map(error="
+
+      {:ok, _} = Vault.rotate("anthropic-oauth", "{" <> secret, accessor: {:system, nil})
+      unreadable = sweep.()
+      refute unreadable =~ secret
+      assert unreadable =~ "slug=anthropic-oauth reason=Jason.DecodeError"
+
+      rows = Platform.Audit.list(event_type: "vault.oauth.refresh_failed")
+      assert length(rows) == 2
+      stored = inspect(Enum.map(rows, & &1.metadata), printable_limit: :infinity)
+      refute stored =~ secret
+      assert stored =~ "{:http_error, 400, "
+    end
+
     test "returns error for unknown slug" do
       assert {:error, :not_found} = OAuth.refresh("missing-oauth")
     end

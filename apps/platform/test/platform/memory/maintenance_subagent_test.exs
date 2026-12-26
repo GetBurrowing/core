@@ -219,6 +219,37 @@ defmodule Platform.Memory.MaintenanceSubagentTest do
       assert error_row.metadata["reason"] =~ "simulated_failure"
     end
 
+    test "a failed run is stored and logged without the text it failed on" do
+      sentence = "Granny's pie recipe is under the blue stone"
+
+      runner = fn _op, item, _opts ->
+        if item.source_path == "org/page/odd.md",
+          do: {:surprise, sentence},
+          else: {:error, {:upsert_failed, sentence}}
+      end
+
+      items = [fake_item(), fake_item(%{source_path: "org/page/odd.md"})]
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          MaintenanceSubagent.spawn_link_repair(items, runner: runner)
+        end)
+
+      refute log =~ sentence
+      assert log =~ "result={:surprise, string(43 bytes)}"
+
+      reasons =
+        [event_type: "platform.memory.maintenance.link_repair", limit: 10]
+        |> Audit.list()
+        |> Enum.map(& &1.metadata["reason"])
+        |> Enum.sort()
+
+      assert reasons == [
+               "{:runner_bad_shape, {:surprise, string(43 bytes)}}",
+               "{:upsert_failed, string(43 bytes)}"
+             ]
+    end
+
     test "runner that raises is caught + returned as {:error, {:runner_raised, msg}}" do
       original = fake_item()
       items = [original]

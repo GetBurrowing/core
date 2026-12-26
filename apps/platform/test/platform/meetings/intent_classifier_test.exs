@@ -63,6 +63,13 @@ defmodule Platform.Meetings.IntentClassifierTest do
     end
   end
 
+  # What the audit table keeps for good, as one text.
+  defp stored(event_type) do
+    import Ecto.Query, only: [where: 2]
+    [_ | _] = rows = Platform.Audit.Event |> where(event_type: ^event_type) |> Repo.all()
+    inspect(Enum.map(rows, & &1.metadata), printable_limit: :infinity)
+  end
+
   # ── Helpers ────────────────────────────────────────────────────────────────
 
   defp start_classifier!(opts \\ []) do
@@ -1904,7 +1911,52 @@ defmodule Platform.Meetings.IntentClassifierTest do
         refute log =~ sentence
         assert log =~ "[IntentClassifier] classifier response parse failed "
         assert log =~ "answer=string(#{byte_size(answer)} bytes)"
+        refute stored("meetings.intent_classifier.parse_error") =~ sentence
+
+        assert stored("meetings.intent_classifier.parse_error") =~
+                 "string(#{byte_size(answer)} bytes)"
       end
+    end
+
+    # An error of the database or the queue quotes what it was about, and an exit
+    # out of a call the whole message, what was said in the meeting among it.
+    test "the log holds the kind of a failed lookup or queue write, not its message" do
+      {pid, _name} = start_classifier!()
+      said = "we need to schedule a follow-up on the billing bug"
+
+      plant_stub_fun(pid, fn _c, messages, _o ->
+        {:ok,
+         %{
+           content:
+             Jason.encode!(%{
+               "intent" => "action_items",
+               "target_role" => "meeting_scribe",
+               "confidence" => 0.9,
+               "evidence_quote" => echo_quote(messages)
+             })
+         }}
+      end)
+
+      lines = fn meeting_id ->
+        log =
+          capture_log([level: :info], fn ->
+            _ = broadcast_chunk("room-parse-error", %{meeting_id: meeting_id})
+            _ = :sys.get_state(pid)
+          end)
+
+        for line <- String.split(log, "\n"), line =~ "[IntentClassifier]", do: line
+      end
+
+      exited = lines.("no-uuid-at-all")
+      refute Enum.any?(exited, &(&1 =~ said))
+
+      assert Enum.any?(
+               exited,
+               &(&1 =~ "per-meeting enqueue exited meeting_id=no-uuid-at-all reason={")
+             )
+
+      raised = lines.(4711)
+      assert Enum.any?(raised, &(&1 =~ ~r/classifying without them error=FunctionClauseError$/))
     end
 
     test "the log holds no words of a failed model call, only its status" do
@@ -1924,6 +1976,8 @@ defmodule Platform.Meetings.IntentClassifierTest do
       refute log =~ sentence
       assert log =~ "[IntentClassifier] LLM call failed "
       assert log =~ "reason={:http_error, 400, map(error=string(43 bytes))}"
+      refute stored("meetings.intent_classifier.model_error") =~ sentence
+      assert stored("meetings.intent_classifier.model_error") =~ "{:http_error, 400, "
     end
   end
 

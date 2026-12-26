@@ -126,6 +126,34 @@ defmodule PlatformWeb.AuthControllerTest do
     assert response(conn, 401) =~ "Invalid OIDC state"
   end
 
+  # The audit table is never emptied; the provider's answer can hold a token.
+  test "a failed sign-in is stored by its kind, without the provider's answer", %{conn: conn} do
+    answer = "not-a-real-token-7f3a"
+
+    Application.put_env(
+      :platform,
+      :oidc_mock_response,
+      {:error,
+       %Assent.InvalidResponseError{
+         response: %Assent.HTTPAdapter.HTTPResponse{status: 400, headers: [], body: answer}
+       }}
+    )
+
+    conn
+    |> init_test_session(oidc_session_params: %{state: "expected-state", nonce: "n"})
+    |> get(~p"/auth/oidc/callback?code=test-code&state=expected-state")
+    |> response(401)
+
+    assert [row] =
+             Repo.all(
+               from(e in Platform.Audit.Event,
+                 where: e.event_type == "platform.auth.callback" and e.action == "failure"
+               )
+             )
+
+    assert row.metadata["reason"] == "Assent.InvalidResponseError(400)"
+  end
+
   describe "archived user (Stage 5)" do
     test "GET /auth/oidc/callback rejects an archived user with 403 and no session", %{
       conn: conn

@@ -90,6 +90,7 @@ defmodule Platform.Meetings.SummarizerTest do
   # across processes.
   use Platform.DataCase, async: false
 
+  require Ecto.Query
   import ExUnit.CaptureLog
 
   alias Platform.Meetings
@@ -1287,6 +1288,33 @@ defmodule Platform.Meetings.SummarizerTest do
       assert log =~ "[Summarizer] LLM call failed for transcript #{transcript.id}: "
       assert log =~ "{:http_error, 400, map(error=string(43 bytes))}"
       assert log =~ "[Meetings] Transcript #{transcript.id} marked failed reason={:llm_failed, "
+
+      # The audit table is never emptied: it keeps the status, not the words.
+      assert [row] =
+               Platform.Repo.all(
+                 Ecto.Query.where(Platform.Audit.Event,
+                   event_type: "platform.meetings.transcription_failed",
+                   resource_id: ^transcript.id
+                 )
+               )
+
+      assert row.metadata["failure_reason"] =~ "{:llm_failed, {:http_error, 400, "
+      refute row.metadata["failure_reason"] =~ sentence
+    end
+
+    test "an unexpected error is logged by its kind, not its message" do
+      sentence = "Granny's pie recipe is under the blue stone"
+
+      # Text that is no text: the error quotes it.
+      segments = [%{"speaker_name" => "Sam", "text" => %{"said" => sentence}, "start_time" => 0}]
+      transcript = create_transcript!(%{segments: segments})
+
+      log = capture_log(fn -> assert {:error, _} = Summarizer.run_summary(transcript) end)
+
+      refute log =~ sentence
+
+      assert log =~
+               "[Summarizer] Unexpected error for transcript #{transcript.id}: Protocol.UndefinedError"
     end
 
     test "INVARIANT: a transcript holding segments never ends failed with a NULL summary AND a NULL reason" do
