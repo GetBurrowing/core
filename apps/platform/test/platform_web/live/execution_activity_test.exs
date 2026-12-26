@@ -93,6 +93,7 @@ defmodule PlatformWeb.ExecutionActivityTest do
 
     # An event reads the lease again. From there on the clock alone moves it:
     # its last progress turns two minutes old, and nothing says so.
+    settle(view)
     progress!(c, DateTime.add(DateTime.utc_now(), -117))
     eventually(fn -> has_element?(view, "[data-role=execution-header][data-state=running]") end)
     assert has_element?(view, ".execution-pulse")
