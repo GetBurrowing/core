@@ -154,11 +154,12 @@ if argv[:2] == ["exec", "core-platform"]:
         out("", 1)
     out(json.dumps({"status": "ok", "commit": cur.get("health_commit", cur.get("revision"))}))
 if argv[0] == "exec" and "caddy" in argv[1:3]:
-    # The proxy. "caddy": "down" (no container), "stale" (reads another file);
+    # The proxy. "caddy": "down" (no container), "stopped" (there, not running),
+    # "stale" (reads another file);
     # "validate_fails", "reload_fails": rc 1. It logs what it was given to load.
     mode = world.get("caddy")
     host = root + "/opt/burrow/Caddyfile"
-    if mode == "down":
+    if mode in ("down", "stopped"):
         out("Error response from daemon: container is not running\n", 1)
     if argv[1:] == ["caddy", "cat", "/etc/caddy/Caddyfile"]:
         with open(host, newline="") as h:
@@ -174,6 +175,27 @@ if argv[0] == "exec" and "caddy" in argv[1:3]:
         if world.get("caddy_kills_updater"):
             os.kill(os.getppid(), 9)
         out("", 1 if world.get("reload_fails") else 0)
+    if argv[1:] == ["caddy", "sh", "-c", "nc -z 127.0.0.1 2019 || nc -z 127.0.0.1 80"]:
+        dead = world.get("caddy_dead")  # "capped": only with the new log driver
+        if dead == "capped":
+            dead = world.get("caddy_log", {}).get("Type") == "local"
+        out("", 1 if dead else 0)
+if argv[0] == "inspect" and argv[-1] == "caddy":
+    if world.get("caddy") == "down":
+        out("", 1)
+    out(json.dumps([world.get("caddy_created", "2001-01-01T00:00:00.123456789Z"),
+                    world.get("caddy_log", {"Type": "json-file", "Config": {}})]) + "\n")
+if argv[:2] == ["compose", "up"] and argv[-1] == "caddy":
+    with open(os.path.join(os.getcwd(), "compose.override.yaml")) as h:
+        capped = '  caddy:\n    logging:\n      driver: "local"\n' in h.read()
+    if world.get("caddy_up_fails") == "always" or (capped and world.get("caddy_up_fails")):
+        out("", 1)
+    world["caddy_created"] = "2099-01-01T00:00:00Z"
+    world["caddy_log"] = {"Type": "local" if capped else "json-file", "Config": {}}
+    save()
+    if world.get("up_kills_updater"):
+        os.kill(os.getppid(), 9)
+    out("")
 if argv[:3] == ["exec", "core-postgres", "psql"]:
     answers = world.setdefault("psql", [])
     answer = answers.pop(0) if len(answers) > 1 else (answers[0] if answers else [0, "0"])
@@ -579,6 +601,7 @@ class UpdaterCase(unittest.TestCase):
             argv, env=env, capture_output=True, text=True, timeout=timeout, check=False
         )
         self.assertEqual(proc.returncode, -9 if killed else rc, proc.stderr)
+        self.stderr = proc.stderr
         return self.status()
 
     def status(self):
@@ -2436,6 +2459,29 @@ class ProxyLogTest(UpdaterCase):
         self.assert_unchanged()
         self.assertEqual(self.log_of(self.run_updater(now=NIGHT)), "updated")
 
+    def test_an_edit_after_a_run_cut_short_is_kept(self):
+        self.world["caddy_kills_updater"] = True
+        self.save_world()
+        for mine in (self.new + "# mine\n", "mine.example.test {\n}\n", self.new[:40] + "# mine\n"):
+            with self.subTest(mine=mine[-20:]):
+                self.write(self.p(CADDYFILE), self.old)
+                self.run_killed(NIGHT)
+                self.assertEqual(self.state("Caddyfile.before"), self.old.strip())
+                self.write(self.p(CADDYFILE), mine)
+                self.assertEqual(self.log_of(self.run_updater(now=DAY)), "interrupted")
+                self.assertEqual(self.read(self.p(CADDYFILE)), mine)
+                self.assertIsNone(self.state("Caddyfile.before"))
+
+    def test_every_half_written_state_is_put_back(self):
+        old, new = self.old.encode(), self.new.encode()
+        for cut in (0, 1, 60, len(old), len(new) - 1, len(new)):
+            for half in (new[:cut], new[:cut] + old[cut:]):  # cut off, or written over
+                self.write(self.p(f"{upd.STATE}/Caddyfile.before"), self.old)
+                with open(self.p(CADDYFILE), "wb") as handle:
+                    handle.write(half)
+                self.assertEqual(self.log_of(self.run_updater(now=DAY)), "waiting", (cut, half))
+                self.assert_unchanged()
+
     def run_killed(self, now):
         try:
             self.run_updater(now=now, killed=True)
@@ -2451,10 +2497,207 @@ class ProxyLogTest(UpdaterCase):
         self.assertNotIn("distinct-owner-value", json.dumps(status))
 
 
+class ProxyReplaceTest(UpdaterCase):
+    """Once, and never in the run that added the settings: a new proxy container
+    with a bounded log, right before core is replaced."""
+
+    def setUp(self):
+        super().setUp()
+        self.today = upd.with_proxy_log(GLOBAL + SITE)[0]
+        self.write(self.p(CADDYFILE), self.today)
+        self.write(self.p("/opt/burrow/compose.yaml"), "services:\n  caddy:\n    image: x\n")
+        self.registry.tags = {"core-stable": D_NEW}
+
+    def ups(self):
+        return [c["argv"] for c in self.compose_ups()]
+
+    def of_proxy(self):
+        return [a for a in self.ups() if a[-1] == "caddy"]
+
+    def result(self, status):
+        return status["proxy_log"]["result"]
+
+    def back_to_old(self, **world):
+        self.world = dict(self.load_world(), running="id-old", **world)
+        self.save_world()
+        self.registry.tags = {"core-stable": D_NEW}
+
+    def capped(self):
+        return '  caddy:\n    logging:\n      driver: "local"\n' in self.read(self.p(upd.OVERRIDE))
+
+    def test_once_right_before_core_and_never_again(self):
+        status = self.run_updater(now=DAY)
+        self.assertEqual((status["last_result"], self.result(status)), ("ok", "replaced"))
+        up = ["compose", "up", "-d", "--no-deps", "--pull", "never"]
+        self.assertEqual(self.ups()[0], [*up, "--force-recreate", "-t", "3", "caddy"])
+        self.assertEqual(self.ups()[1][-1], "core-platform")
+        self.assertTrue(self.capped())
+        for _ in range(2):  # later updates, also after the owner edited the file
+            self.back_to_old()
+            self.write(self.p(CADDYFILE), self.today + "# mine\n")
+            os.utime(self.p(CADDYFILE), (5_000_000_000, 5_000_000_000))
+            status = self.run_updater(now=DAY + 3600)
+            self.assertEqual((status["last_result"], self.result(status)), ("ok", "current"))
+        self.assertEqual(len(self.of_proxy()), 1)
+        self.assertTrue(self.capped())  # so a plain `compose up` keeps it as it is
+
+    def test_not_in_the_run_that_adds_the_settings(self):
+        self.write(self.p(CADDYFILE), GLOBAL + SITE)
+        status = self.run_updater(now=DAY)
+        self.assertEqual((status["last_result"], self.result(status)), ("ok", "updated"))
+        self.assertEqual(self.of_proxy(), [])
+        self.assertFalse(self.capped())
+        self.back_to_old()
+        self.assertEqual(self.result(self.run_updater(now=DAY + 3600)), "replaced")
+
+    def test_only_with_an_update_never_at_night_or_in_a_meeting(self):
+        self.registry.tags = {"core-stable": D_OLD}
+        for _ in range(2):
+            self.assertEqual(self.result(self.run_updater(now=NIGHT)), "current")
+        self.back_to_old(psql=[[0, "1"]])
+        self.assertEqual(self.run_updater(now=NIGHT)["last_result"], "deferred_meeting_live")
+        self.assertEqual(self.of_proxy(), [])
+
+    def test_an_install_rendered_with_all_this_is_left_alone_for_good(self):
+        capped = {"Type": "local", "Config": {}}
+        self.back_to_old(caddy_created="2098-01-01T00:00:00Z", caddy_log=capped)
+        self.assertEqual(self.result(self.run_updater(now=DAY)), "current")
+        # The owner edits the file later: still nothing.
+        self.back_to_old(caddy_created="2001-01-01T00:00:00Z")
+        self.assertEqual(self.result(self.run_updater(now=DAY + 3600)), "current")
+        self.assertEqual(self.of_proxy(), [])
+        self.assertFalse(self.capped())
+
+    def test_what_counts_as_needed(self):
+        early, late = "2001-01-01T00:00:00Z", "2098-01-01T00:00:00Z"
+        size = {"Type": "json-file", "Config": {"max-size": "10m"}}
+        for created, log, want in (
+            (late, {"Type": "json-file", "Config": {}}, "replaced"),  # no bound
+            (late, {"Type": "json-file", "Config": None}, "replaced"),
+            (late, size, "current"),
+            (late, {"Type": "journald", "Config": {}}, "current"),
+            (early, size, "replaced"),  # older than the settings
+        ):
+            with self.subTest(created=created, log=log):
+                self.write(self.p(f"{upd.STATE}/meta.json"), "{}")
+                self.back_to_old(caddy_created=created, caddy_log=log)
+                self.assertEqual(self.result(self.run_updater(now=DAY)), want)
+
+    def test_a_stopped_proxy_is_left_alone(self):
+        self.back_to_old(caddy="down")
+        status = self.run_updater(now=DAY)
+        self.assertEqual((status["last_result"], self.result(status)), ("ok", "not_running"))
+        self.assertEqual(self.of_proxy(), [])
+
+    def test_a_file_the_proxy_refuses_is_not_restarted_into(self):
+        self.back_to_old(validate_fails=True)
+        status = self.run_updater(now=DAY)
+        self.assertEqual((status["last_result"], self.result(status)), ("ok", "invalid"))
+        self.assertEqual(self.of_proxy(), [])
+        self.assertFalse(self.capped())
+        self.back_to_old(validate_fails=False)
+        self.assertEqual(self.result(self.run_updater(now=DAY + 3600)), "replaced")
+
+    def test_a_replacement_that_fails_goes_back_and_core_still_updates(self):
+        for fails in ({"caddy_up_fails": True}, {"caddy_dead": "capped"}):
+            with self.subTest(fails):
+                self.write(self.p(f"{upd.STATE}/meta.json"), "{}")
+                self.back_to_old(caddy_created="2001-01-01T00:00:00Z", **fails)
+                before = len(self.of_proxy())
+                status = self.run_updater(now=DAY, extra_env={"BURROW_UPDATE_PROXY_WAIT_S": "0"})
+                self.assertEqual(
+                    (status["last_result"], self.result(status)), ("ok", "replace_failed")
+                )
+                self.assertEqual(len(self.of_proxy()) - before, 2)
+                self.assertNotIn("--force-recreate", self.of_proxy()[-1])
+                self.assertFalse(self.capped())
+                # Not at every update from now on.
+                self.back_to_old()
+                again = self.run_updater(now=DAY + 3600)
+                self.assertEqual(self.result(again), "replace_failed")
+                self.assertEqual(len(self.of_proxy()) - before, 2)
+                self.back_to_old(caddy_up_fails=False)
+
+    def test_killed_right_after_the_replacement_does_not_do_it_again(self):
+        self.back_to_old(up_kills_updater=True)
+        try:
+            self.run_updater(now=DAY, killed=True)
+        except TypeError:  # no status was written
+            pass
+        self.assertTrue(self.capped())
+        self.back_to_old(up_kills_updater=False)
+        status = self.run_updater(now=DAY + 3600)
+        self.assertEqual((status["last_result"], self.result(status)), ("ok", "current"))
+        # Asked once whether it is up (compose changes nothing then), never replaced again.
+        self.assertEqual(["--force-recreate" in a for a in self.of_proxy()], [True, False])
+        self.back_to_old()
+        self.run_updater(now=DAY + 7200)
+        self.assertEqual(len(self.of_proxy()), 2)
+        self.assertTrue(self.capped())
+
+    def test_when_the_way_back_fails_too_every_run_tries_until_it_is_up(self):
+        nowait = {"BURROW_UPDATE_PROXY_WAIT_S": "0"}
+        for fails in ({"caddy_up_fails": "always"}, {"caddy_dead": True}):
+            with self.subTest(fails):
+                self.write(self.p(f"{upd.STATE}/meta.json"), "{}")
+                self.back_to_old(caddy_created="2001-01-01T00:00:00Z", **fails)
+                start = len(self.of_proxy())
+                status = self.run_updater(now=DAY, extra_env=nowait)
+                self.assertEqual((status["last_result"], self.result(status)), ("ok", "proxy_down"))
+                self.assertIn("the proxy is down", self.stderr)
+                self.assertEqual(len(self.of_proxy()) - start, 2)
+                # No update of core, by day, in a meeting, started by a request, and
+                # with a settings file the updater would leave alone: still one try.
+                self.world = dict(self.load_world(), psql=[[0, "1"]])
+                self.save_world()
+                self.registry.tags = {"core-stable": D_NEW}
+                self.write(self.p(CADDYFILE), "{\n\tlog\n}\n" + SITE)
+                for n, mode in enumerate(("timer", "path", "timer"), start=3):
+                    status = self.run_updater(mode=mode, now=DAY + n * 60, extra_env=nowait)
+                    self.assertEqual(self.result(status), "proxy_down")
+                    self.assertIn("the proxy is down", self.stderr)
+                    self.assertEqual(len(self.of_proxy()) - start, n)
+                self.assertNotIn("--force-recreate", self.of_proxy()[-1])
+                self.world = dict(self.load_world(), caddy_up_fails=False, caddy_dead=False)
+                self.save_world()
+                self.write(self.p(CADDYFILE), self.today)
+                status = self.run_updater(mode="path", now=DAY + 600)
+                self.assertEqual(self.result(status), "replace_failed")
+                self.assertNotIn("the proxy is down", self.stderr)
+                self.assertEqual(len(self.of_proxy()) - start, 6)
+                # Up again: from now on it is the owner's to stop.
+                self.back_to_old(caddy="stopped", psql=[[0, "0"]])
+                status = self.run_updater(now=NIGHT)
+                self.assertEqual(
+                    (status["last_result"], self.result(status)), ("ok", "replace_failed")
+                )
+                self.assertEqual(len(self.of_proxy()) - start, 6)
+                self.back_to_old(caddy=None)
+
+    def test_a_proxy_its_owner_stopped_stays_stopped(self):
+        for meta in ({}, {"proxy_replace": "done", "proxy_cap": True}, {"proxy_replace": "failed"}):
+            with self.subTest(meta):
+                self.write(self.p(f"{upd.STATE}/meta.json"), json.dumps(meta))
+                self.back_to_old(caddy="stopped")
+                self.assertEqual(self.run_updater(now=DAY)["last_result"], "ok")
+                self.run_updater(now=NIGHT)
+                self.run_updater(mode="path", now=NIGHT)
+                self.assertEqual(self.of_proxy(), [])
+
+    def test_no_proxy_service_no_line_for_it(self):
+        self.run_updater(now=DAY)
+        self.assertTrue(self.capped())
+        # An override for a service that is gone would stop every compose command.
+        self.write(self.p("/opt/burrow/compose.yaml"), "services:\n  other:\n    image: x\n")
+        self.back_to_old()
+        self.assertEqual(self.run_updater(now=DAY + 3600)["last_result"], "ok")
+        self.assertFalse(self.capped())
+
+
 # (UPDATER_VERSION, sha256 of burrow_update.py). An edit to the updater
 # without a version bump fails test_updater_version_is_bumped_with_every_change:
 # bump UPDATER_VERSION, then put the new pair here.
-UPDATER_PIN = (5, "aba8f0c18b4caa07ddb016360a0997879558fcab5dad3cdf94647ad8e7f1ee78")
+UPDATER_PIN = (6, "aed83da5032247a038491a43aa7df73c7c2d24eb191f92be0697ba5a8251c68d")
 
 
 class SelfUpdateTest(UpdaterCase):

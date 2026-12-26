@@ -261,8 +261,8 @@ every log line forever and a busy container can fill the disk.
 
 An install created before this change does not get it by itself:
 
-- The host updater only switches core versions. Cloud-init installed it once and it never updates
-  itself or writes Docker's settings.
+- The host updater does not write Docker's settings. It only gives the proxy's container (`caddy`)
+  the limit, once, with an update of core. Every other container stays as it is.
 - Nothing re-renders `compose.yaml` or the user data on a running server.
 - Docker applies a log driver only to containers created after it restarts. Existing containers
   keep the unlimited log until they are recreated.

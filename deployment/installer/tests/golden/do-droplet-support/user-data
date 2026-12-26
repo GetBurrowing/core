@@ -404,7 +404,7 @@ write_files:
       retry_max_delay=900
       # sha256 mode dest url
       files=(
-        'aba8f0c18b4caa07ddb016360a0997879558fcab5dad3cdf94647ad8e7f1ee78 0755 /opt/burrow/bin/burrow-update https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/updater/burrow_update.py'
+        'aed83da5032247a038491a43aa7df73c7c2d24eb191f92be0697ba5a8251c68d 0755 /opt/burrow/bin/burrow-update https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/updater/burrow_update.py'
         '6ac45006226cbfa476dabfb6607a96198bdcad8776b86161c9e53bc4d6a05c0f 0755 /opt/burrow/bin/burrow-migrate https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/migrate/suite-to-burrow.sh'
         'c9a222ea6e3a2248bb633ece10fed2120b3e0d4ca27b07ad5ecdf0ca11002d96 0755 /opt/burrow/bin/burrow-support-shell https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/support/burrow-support-shell'
         '577be095fcb2cd94501c05cc7f1d0d422147002bb2a081e3eff51b0286719f61 0755 /opt/burrow/bin/burrow-support-principals https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/support/burrow-support-principals'

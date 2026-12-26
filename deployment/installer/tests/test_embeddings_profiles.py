@@ -31,6 +31,8 @@ DO_AUTH = os.path.join(HERE, "render_fixtures", "do-droplet-registry-auth.json")
 sys.path.insert(0, INSTALLER)
 sys.path.insert(0, HERE)
 
+from test_container_logs import write_files_entries
+
 from burrow_install import registry
 from burrow_install.manifest import SIZE_TIERS, load
 from burrow_install.render import build
@@ -285,6 +287,8 @@ class EmbeddingsRenderTest(unittest.TestCase):
             with self.subTest(tier=tier):
                 model = registry.EMBEDDINGS_MODELS[row_for(tier)["model"]]
                 user_data = render(DO_DROPLET, tier, DO_AUTH)["user-data"][0]
+                # Decoded: this render inlines the full updater and ships the script gz+b64.
+                user_data = "\n".join(e["content"] for e in write_files_entries(user_data))
                 self.assertIn(f"url={model['url']}\n", user_data)
                 self.assertIn(f"sha={model['sha256']}\n", user_data)
                 self.assertIn(f"dest=/opt/burrow/models/{model['file']}\n", user_data)

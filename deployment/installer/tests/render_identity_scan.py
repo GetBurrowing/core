@@ -1,6 +1,14 @@
 """Rendered text for identity guards, excluding generated credential values."""
 
+import base64
+import gzip
+import re
+
 from burrow_install.secrets import redact
+
+# A write_files entry cloud-init unpacks. Its base64 can spell any short word by
+# chance ("Sbs" did once), so the text inside is searched instead.
+PACKED = re.compile(r'(?m)^    encoding: "gz\+b64"\n    content: "([A-Za-z0-9+/=]+)"$')
 
 
 def identity_scan_text(rendered):
@@ -15,7 +23,14 @@ def identity_scan_files(rendered):
     password holds '7881' in about 0.2% of renders), so an absence check over
     a file that carries secrets must search this, not the raw text.
     """
-    return {rel: redact(text, rendered.generated) for rel, (text, _mode) in rendered.files.items()}
+    return {
+        rel: redact(PACKED.sub(_unpacked, text), rendered.generated)
+        for rel, (text, _mode) in rendered.files.items()
+    }
+
+
+def _unpacked(match):
+    return "    content: |\n" + gzip.decompress(base64.b64decode(match[1])).decode("utf-8")
 
 
 def planted_like(sample, index):
