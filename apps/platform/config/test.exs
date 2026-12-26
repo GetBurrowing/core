@@ -276,6 +276,9 @@ config :platform, :start_deploy_merge_reconciler, false
 # inside the DataCase sandbox instead of racing a global daily ticker.
 config :platform, :start_file_purger, false
 
+# IdentityDeletion.Sweeper (task 01a2b09a): tests call `retry_pending/0`.
+config :platform, :start_identity_deletion_sweeper, false
+
 # PrototypePurger (task 01a1316b-4e46 stage 1): tests call `sweep/1` directly
 # inside the DataCase sandbox instead of racing a global daily ticker.
 config :platform, :start_prototype_purger, false
@@ -448,10 +451,11 @@ config :platform, :fcm_req_options, plug: {Req.Test, Platform.Push.FCM}
 config :platform, :fcm_retry_backoff_ms, [0, 0, 0]
 
 # Push relay (task 01a1261e stage 2): every install-side relay request goes to
-# the `Req.Test` stub named `Platform.Push.Relay`, and its transport-error
-# retry schedule does not sleep.
+# the `Req.Test` stub named `Platform.Push.Relay`, from the caller's process, and
+# nothing is tried again unless a test sets a schedule.
 config :platform, :push_relay_req_options, plug: {Req.Test, Platform.Push.Relay}
-config :platform, :push_relay_retry_backoff_ms, [0, 0, 0]
+config :platform, :push_relay_in_caller, true
+config :platform, :push_relay_retry_schedule_ms, []
 
 # Sign-in users page (task 01a113ea stage 1). Same reasoning as :mail_enabled
 # above: without the injected key `SignInAdmin.Config.enabled?/0` reads

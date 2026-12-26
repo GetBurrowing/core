@@ -256,8 +256,90 @@ defmodule PlatformWeb.PushRelayControllerTest do
 
       assert relay(conn, cred, %{"notifications" => [android_item()]}) |> json_response(200)
 
-      assert relay(build_conn(), other_cred, %{"notifications" => [android_item()]})
+      other = %{"install_host" => "suite-a.localhost"}
+
+      assert relay(build_conn(), other_cred, %{"notifications" => [android_item(other)]})
              |> json_response(200)
+
+      # The first has used its own up, and only that.
+      assert relay(build_conn(), cred, %{"notifications" => List.duplicate(android_item(), 2)})
+             |> json_response(429)
+    end
+
+    test "an install's own number counts instead of the relay's", %{install: install} = ctx do
+      Application.put_env(:platform, :push_relay_server, enabled: true, rate_per_minute: 1)
+      two = %{"notifications" => [android_item(), android_item()]}
+      assert relay(ctx.conn, ctx.credential, two) |> json_response(429)
+
+      {:ok, _} = Platform.Push.RelayRegistration.set_rate(install, 2)
+      assert relay(build_conn(), ctx.credential, two) |> json_response(200)
+    end
+
+    test "four requests of one install at once, and a fifth is a 429; another install is served",
+         %{conn: conn, credential: cred} do
+      {:ok, _other, other_cred} = RelayServer.create_install("A", "suite-a.localhost")
+      test = self()
+
+      Req.Test.stub(Platform.Push.APNs, fn conn ->
+        send(test, {:sending, self()})
+
+        receive do
+          :go -> :ok
+        end
+
+        Req.Test.json(conn, %{})
+      end)
+
+      busy =
+        for _ <- 1..4 do
+          Task.async(fn ->
+            relay(build_conn(), cred, %{"notifications" => [ios_item()]}).status
+          end)
+        end
+
+      senders =
+        for _ <- 1..4 do
+          assert_receive {:sending, pid}, 5_000
+          pid
+        end
+
+      assert relay(conn, cred, %{"notifications" => [ios_item()]}) |> json_response(429) ==
+               %{"error" => "too_many_at_once"}
+
+      other = android_item(%{"install_host" => "suite-a.localhost"})
+      assert relay(build_conn(), other_cred, %{"notifications" => [other]}) |> json_response(200)
+
+      Enum.each(senders, &send(&1, :go))
+      assert Task.await_many(busy) == [200, 200, 200, 200]
+      # The places are free again.
+      assert relay(build_conn(), cred, %{"notifications" => []}) |> json_response(200)
+    end
+  end
+
+  describe "the address an install may name (task 01a2b0fc)" do
+    test "another one is a 409 for the whole batch, and nothing is sent",
+         %{conn: conn, credential: cred} do
+      batch = [ios_item(), android_item(%{"install_host" => "someone-else.example"})]
+
+      {body, log} =
+        with_log(fn ->
+          relay(conn, cred, %{"notifications" => batch}) |> response(409)
+        end)
+
+      assert Jason.decode!(body) == %{"error" => "host_mismatch"}
+      refute_contains(body <> log, [@host, "someone-else.example"], "answer and log")
+      refute_received {:apns, _}
+      refute_received {:fcm_send, _}
+    end
+
+    test "the same address written differently is the same address", %{credential: cred} do
+      for host <- ["Suite-B.LOCALHOST", @host <> ":443", @host <> "."] do
+        batch = %{"notifications" => [ios_item(%{"install_host" => host})]}
+        assert relay(build_conn(), cred, batch) |> json_response(200), host
+      end
+
+      batch = %{"notifications" => [ios_item(%{"install_host" => @host <> ":8443"})]}
+      assert relay(build_conn(), cred, batch) |> json_response(409)
     end
   end
 

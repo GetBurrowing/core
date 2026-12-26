@@ -137,7 +137,8 @@ defmodule PlatformWeb.SettingsLive do
   alias PlatformWeb.Components.NotificationState
   alias PlatformWeb.MeetingLive.CalendarWindow
   alias PlatformWeb.ModuleGate
-  alias PlatformWeb.SettingsLive.{AdminEntry, FeedbackSend, MeetingRing, Navigation, Support}
+  alias PlatformWeb.SettingsLive.{AdminEntry, DeleteAccountSheet, FeedbackSend}
+  alias PlatformWeb.SettingsLive.{MeetingRing, Navigation, Support}
 
   @usage_row %{
     role: "settings-usage",
@@ -1168,95 +1169,15 @@ defmodule PlatformWeb.SettingsLive do
         user_id={@viewer_user_id}
       />
 
-      <.sheet
-        id="settings-delete-account-sheet"
+      <DeleteAccountSheet.sheet
         open={@sheet == :delete_account}
-        placement={:bottom}
-        on_close="close_settings_sheet"
-        swipe_dismiss
-        handle_close
-      >
-        <:title>Delete your {@app_name} account?</:title>
-        <p
-          class={sheet_title_class()}
-          aria-hidden="true"
-          data-role="settings-delete-account-title"
-        >
-          Delete your {@app_name} account?
-        </p>
-        <div class="flex flex-col gap-3 px-[18px] pb-2 text-[15px] text-base-content">
-          <ul class="flex list-disc flex-col gap-1 pl-5" data-role="settings-delete-account-removed">
-            <li>Your name, email address and photo are removed.</li>
-            <li>You're signed out everywhere, and push notifications to your devices stop.</li>
-            <li>
-              Messages you sent stay in their spaces, shown as from "{Accounts.deleted_name()}".
-            </li>
-          </ul>
-          <p class="font-semibold" data-role="settings-delete-account-irreversible">
-            This can't be undone.
-          </p>
-          <p
-            :if={@delete_sole_admin?}
-            data-role="settings-delete-account-sole-admin"
-            role="alert"
-            class="flex items-start gap-2 text-[13px] text-base-content"
-          >
-            <span class="hero-exclamation-circle size-4 mt-0.5 shrink-0" aria-hidden="true"></span>
-            <span>
-              You're the only admin of this {@app_name}. Make someone else an admin before you delete your account.
-            </span>
-          </p>
-          <p
-            :if={@delete_failed?}
-            data-role="settings-delete-account-failed"
-            role="alert"
-            class="flex items-start gap-2 text-[13px] text-base-content"
-          >
-            <span class="hero-exclamation-circle size-4 mt-0.5 shrink-0" aria-hidden="true"></span>
-            <span>Couldn't delete your account. Nothing was changed. Try again later.</span>
-          </p>
-          <.form
-            for={%{}}
-            id="settings-delete-account-form"
-            action={~p"/account/delete"}
-            method="post"
-            phx-change="delete_account_typed"
-            class="flex flex-col gap-2"
-          >
-            <label for="settings-delete-account-confirm" class="text-[13px] font-semibold">
-              Type DELETE to confirm
-            </label>
-            <input
-              id="settings-delete-account-confirm"
-              type="text"
-              name="confirm"
-              value={@delete_confirm}
-              autocomplete="off"
-              autocapitalize="characters"
-              spellcheck="false"
-              disabled={@delete_sole_admin?}
-              data-role="settings-delete-account-input"
-              class="input w-full rounded-[var(--radius-field)] bg-base-100 text-[15px] text-base-content focus-visible-ring"
-            />
-            <button
-              type="submit"
-              data-role="settings-delete-account-confirm"
-              disabled={@delete_sole_admin? or not delete_confirmed?(@delete_confirm)}
-              class="btn btn-error min-h-[52px] w-full rounded-[var(--radius-field)] text-[15px] font-semibold"
-            >
-              Delete account
-            </button>
-          </.form>
-        </div>
-        <button
-          type="button"
-          phx-click="close_settings_sheet"
-          data-role="settings-delete-account-cancel"
-          class={[sheet_row_class(), "min-h-[52px]"]}
-        >
-          Cancel
-        </button>
-      </.sheet>
+        app_name={@app_name}
+        typed={@delete_confirm}
+        sole_admin?={@delete_sole_admin?}
+        failed?={@delete_failed?}
+        title_class={sheet_title_class()}
+        row_class={sheet_row_class()}
+      />
     </div>
     """
   end
@@ -1420,8 +1341,6 @@ defmodule PlatformWeb.SettingsLive do
     |> assign(:delete_sole_admin?, sole_admin?)
     |> assign(:delete_failed?, false)
   end
-
-  defp delete_confirmed?(typed), do: typed == PlatformWeb.AccountDeletionController.confirm_word()
 
   defp row_class do
     "flex w-full min-h-[52px] items-center justify-between gap-3 px-[18px] py-3.5 " <>

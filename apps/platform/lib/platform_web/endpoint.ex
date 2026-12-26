@@ -12,6 +12,8 @@ defmodule PlatformWeb.Endpoint do
     http_only: true
   ]
 
+  @longest_logged_segment 64
+
   socket("/runtime/ws", PlatformWeb.RuntimeSocket,
     websocket: [timeout: 120_000, check_origin: false],
     longpoll: false
@@ -83,14 +85,18 @@ defmodule PlatformWeb.Endpoint do
   plug(Plug.RequestId)
   plug(PlatformWeb.Plugs.RewriteRemoteIp)
   # `log:` keeps Phoenix's per-request "GET /path" line, at its default
-  # :info, for every path except the single-use vault fetch: that line prints
-  # the RAW request path, and `:filter_parameters` only filters the params
-  # map, so the ticket token would otherwise reach the log while it is still
-  # redeemable (task 01a131c5).
+  # :info, for every path except those that belong to one person: that line
+  # prints the RAW request path, and `:filter_parameters` only filters the
+  # params map (task 01a131c5 for the vault fetch, 01a2b092 for the others).
+  # `test/platform_web/request_log_test.exs` walks the router: a new route
+  # with such a segment needs a clause in `request_log_level/1`.
   plug(Plug.Telemetry,
     event_prefix: [:phoenix, :endpoint],
     log: {__MODULE__, :request_log_level, []}
   )
+
+  # The route's pattern for the requests that line leaves out.
+  plug(PlatformWeb.Plugs.RoutePatternLog)
 
   # `RawBodyPaths` delegates to `Plug.Parsers` for everything except the
   # routes that stream their own request body (the presigned attachment
@@ -122,5 +128,20 @@ defmodule PlatformWeb.Endpoint do
   # but links emailed earlier still point here, and the 404 they now get would
   # otherwise print the raw token in the request line. Keep this clause.
   def request_log_level(%Plug.Conn{path_info: ["install-status" | _]}), do: false
-  def request_log_level(_conn), do: :info
+  # Task 01a2b092: addresses that belong to one person.
+  def request_log_level(%Plug.Conn{path_info: ["files", "signed" | _]}), do: false
+
+  def request_log_level(%Plug.Conn{path_info: ["chat", "attachments", "upload" | _]}),
+    do: false
+
+  def request_log_level(%Plug.Conn{path_info: ["book" | _]}), do: false
+  def request_log_level(%Plug.Conn{path_info: ["g" | _]}), do: false
+  def request_log_level(%Plug.Conn{path_info: ["proto", _id, _version, "g" | _]}), do: false
+
+  # A guest's meeting address is `/<slug>/<signed token>`: no fixed word to match,
+  # so the length decides, on every host. An id is 36 characters, a signed token
+  # is longer than this in every form we make.
+  def request_log_level(%Plug.Conn{path_info: segments}) do
+    if Enum.any?(segments, &(byte_size(&1) > @longest_logged_segment)), do: false, else: :info
+  end
 end

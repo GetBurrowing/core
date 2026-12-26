@@ -214,6 +214,8 @@ defmodule Platform.Application do
          # lifecycle owner (NonceCache shape); must exist before the
          # Endpoint takes a relay POST. Idle on installs not in relay mode.
          Platform.Push.RelayRateLimit,
+         # Notifications the push relay could not take just now (task 01a2b0fc).
+         Platform.Push.RelayRetry,
          Platform.Calendar.BookingRateLimit,
          # Per-runtime single-flight gate for RuntimeChannel joins (task
          # 01a2522c). Pure ETS owner; must exist before the Endpoint accepts
@@ -426,6 +428,7 @@ defmodule Platform.Application do
     |> maybe_add_module_app_watch(flag)
     |> maybe_add_container_purger(flag)
     |> maybe_add_file_purger(flag)
+    |> maybe_add_identity_deletion_sweeper(flag)
     |> maybe_add_prototype_purger(flag)
     |> maybe_add_insight_purger(flag)
     |> maybe_add_habits_pruner(flag)
@@ -860,6 +863,18 @@ defmodule Platform.Application do
     if flag.(:platform, :start_file_purger, true) do
       idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
       List.insert_at(children, idx, Platform.Files.Purger)
+    else
+      children
+    end
+  end
+
+  # IdentityDeletion.Sweeper (task 01a2b09a): repeats the deletion of a
+  # deleted account's sign-in identity until pocket-id confirms it. Needs
+  # Repo. Disabled in config/test.exs: tests call `retry_pending/0`.
+  defp maybe_add_identity_deletion_sweeper(children, flag) do
+    if flag.(:platform, :start_identity_deletion_sweeper, true) do
+      idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
+      List.insert_at(children, idx, Platform.SignInAdmin.IdentityDeletion.Sweeper)
     else
       children
     end

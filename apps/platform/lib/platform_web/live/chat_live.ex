@@ -3285,7 +3285,7 @@ defmodule PlatformWeb.ChatLive do
 
     if socket.assigns[:embedded] or is_nil(space) or
          Platform.Access.can?(socket.assigns[:access_scope], "chat.read", space) do
-      socket
+      PlatformWeb.ChatLive.ExecutionActivityHooks.access_changed(socket)
     else
       socket
       |> unsubscribe_space(space.id, :chat_active)

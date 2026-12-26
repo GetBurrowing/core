@@ -914,7 +914,6 @@ defmodule PlatformWeb.SettingsLiveTest do
       assert has_element?(view, "#settings-delete-account-sheet[data-open=true]")
 
       removed = view |> element("[data-role=settings-delete-account-removed]") |> render()
-      assert removed =~ "name, email address and photo are removed"
       assert removed =~ "signed out everywhere"
 
       assert has_element?(
@@ -924,6 +923,19 @@ defmodule PlatformWeb.SettingsLiveTest do
              )
 
       refute has_element?(view, "[data-role=settings-delete-account-sole-admin]")
+    end
+
+    test "the sheet says what is removed, what stays, and that copies can stay elsewhere" do
+      _admin = root!()
+      {:ok, view, _html} = live(authed(member!()), "/settings?sheet=delete_account")
+
+      for sentence <- [
+            "Your name, email address and photo are removed from your account.",
+            ~s(Messages you sent stay, shown as from "Deleted user". This includes direct messages.),
+            "Copies of your name, email or photo can stay in other places, such as reactions, meeting invites and emails."
+          ] do
+        assert has_element?(view, "[data-role=settings-delete-account-removed] li", sentence)
+      end
     end
 
     test "confirm stays disabled until DELETE is typed" do
