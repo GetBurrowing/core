@@ -97,8 +97,9 @@ defmodule PlatformWeb.ExecutionActivity do
   def open(socket, task) do
     case held(socket) do
       %{snapshot: snapshot, stale: stale} ->
-        fresh? = Map.has_key?(snapshot, task.id) and not MapSet.member?(stale, task.id)
-        socket = if fresh?, do: socket, else: add(socket, task)
+        # Held exactly when it is in progress, and no event is waiting for it.
+        held? = Map.has_key?(snapshot, task.id) == (task.status == "in_progress")
+        socket = if held? and task.id not in stale, do: socket, else: add(socket, task)
         {socket, Map.put(task, :execution_activity, statuses(socket)[task.id])}
 
       nil ->
