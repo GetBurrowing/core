@@ -50,6 +50,9 @@ defmodule Platform.Application do
     # Task 01a2ad34 stage 1: one info line per successful connect of the LiveView
     # socket (`page_connect transport=... client=...`), for counting by transport.
     Platform.Telemetry.PageConnectLog.attach()
+    # Task 01a2ab9f stage 1: one info line per mount of the chat page (the
+    # first HTML and the connected mount), with database time and query count.
+    PlatformWeb.MountTiming.attach()
 
     # ADR 0055: refuse to boot when a build-time module reuses a name core
     # (or another module) already owns, rather than letting one silently
