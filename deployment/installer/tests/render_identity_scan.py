@@ -7,7 +7,7 @@ import re
 from burrow_install.secrets import redact
 
 # A write_files entry cloud-init unpacks. Its base64 can spell any short word by
-# chance ("Sbs" did once), so the text inside is searched instead.
+# chance, so the text inside is searched instead.
 PACKED = re.compile(r'(?m)^    encoding: "gz\+b64"\n    content: "([A-Za-z0-9+/=]+)"$')
 
 
