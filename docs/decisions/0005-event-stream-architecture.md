@@ -167,7 +167,10 @@ Each step is additive. No emitting code changes. No schema changes.
 - Every domain emits Telemetry events following the `[:platform, domain, action]`
   convention. This is the only contract.
 - The `audit_events` table is append-only. No migration will ever add UPDATE or
-  DELETE operations against it.
+  DELETE operations against it. One exception (2026-12): when a person deletes
+  their account, `Platform.Audit.clear_personal_details/2` removes their email
+  address, name, IP address and session id from existing rows. Rows are never
+  deleted; id, time, action and the opaque actor id stay.
 - Replay and state derivation use `Stream` pipelines and `Enum.reduce/3`. Code
   review should flag any `Repo.all` call against audit data.
 - The linked list invariant applies project-wide: never accumulate unbounded

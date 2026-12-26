@@ -504,6 +504,8 @@ defmodule Platform.SignInAdmin do
   @doc """
   Delete the bundled pocket-id identity of a user who deleted their own
   account (`Platform.Accounts.delete_own_account/2`, task 01a1934d stage 2).
+  pocket-id deletes the person's own audit entries with their user. Call it
+  through `Platform.SignInAdmin.IdentityDeletion`, which repeats a failure.
   `sub` is the user's `oidc_sub` from BEFORE the scrub. Same
   not-found-tolerant delete as `remove/2`.
 

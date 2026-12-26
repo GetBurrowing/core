@@ -267,6 +267,26 @@ defmodule PlatformWeb.AdminSignInUsersLiveTest do
 
   # -- gate -----------------------------------------------------------------
 
+  describe "deleted accounts pocket-id still has (task 01a2b09a)" do
+    test "are shown once one has been open for over an hour", %{conn: conn, admin: admin} do
+      person = suite_user!("leftover")
+      Req.Test.stub(PocketId, &Plug.Conn.send_resp(&1, 500, "{}"))
+      capture_log(fn -> assert {:ok, _} = Accounts.delete_own_account(person) end)
+
+      conn = init_test_session(conn, current_user_id: admin.id)
+      notice = ~s([data-role="identity-deletions-overdue"])
+
+      {:ok, view, _html} = live(conn, @path)
+      refute has_element?(view, notice)
+
+      from(e in Platform.Audit.Event, where: e.resource_id == ^person.id)
+      |> Repo.update_all(set: [inserted_at: DateTime.add(DateTime.utc_now(), -2, :hour)])
+
+      {:ok, view, _html} = live(conn, @path)
+      assert has_element?(view, notice, "Deleted accounts still in the sign-in service: 1.")
+    end
+  end
+
   describe "gate off" do
     setup %{admin: admin} do
       member = suite_user!("member")

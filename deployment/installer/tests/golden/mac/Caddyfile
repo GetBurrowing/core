@@ -2,6 +2,19 @@
 # Target mac, access mode cloudflare-tunnel: that edge terminates
 # TLS and dials http://caddy:80; Caddy routes by Host. No certificate is issued here.
 {
+	# Error lines leave out the request's details.
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp ^(/[a-z-]*)?.* $1
+				request>remote_ip delete
+				request>client_ip delete
+				request>headers delete
+				error regexp \S+->\S+ ""
+			}
+		}
+	}
 	auto_https off
 	servers {
 		# Keep the edge's X-Forwarded-Proto (https) and client address.
