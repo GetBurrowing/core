@@ -901,6 +901,15 @@ defmodule Platform.AccountsTest do
           "app_install_id" => "install-del"
         })
 
+      # The new store app on the same phone is an install of its own.
+      {:ok, _} =
+        Mobile.register_device(session, %{
+          "platform" => "android",
+          "token" => "fcmNew:APA91b" <> String.duplicate("New_T0ken-", 12),
+          "package_name" => "ing.getburrow.app",
+          "app_install_id" => "install-new"
+        })
+
       {:ok, _} =
         Mobile.register_voip_device(session, %{
           "token" => String.duplicate("401b", 16),
