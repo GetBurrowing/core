@@ -703,7 +703,9 @@ defmodule PlatformWeb.AuthController do
         action: "logout",
         actor_id: user_id,
         actor_type: if(user_id, do: "user", else: "anonymous"),
-        ip_address: format_ip(conn.remote_ip)
+        # Nobody signed in: the last step of deleting an account lands here,
+        # right after that person's address was removed from the audit trail.
+        ip_address: user_id && format_ip(conn.remote_ip)
       }
     )
 

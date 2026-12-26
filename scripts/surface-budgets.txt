@@ -86,5 +86,10 @@ SUM:plugins_loader 679
 # resource_for/2 clause, each with its comment. Those are the context's own
 # kind tables; sending, dedupe and dismissal live in
 # Platform.AgentHost.SignInNotices.
-apps/platform/lib/platform/inbox.ex 1705
-SUM:inbox 1705
+# Raised 2026-12-26, 1705 -> 1721 (task 01a2b0b2, the meeting sweep): the two
+# briefing upserts each decide whether to broadcast, which the shared row write
+# did for both, and that write reports :unchanged. All three are the context's
+# own row writes; what is due and what a briefing holds live in
+# Platform.Meetings.Completion and Platform.Meetings.MeetingBriefings.
+apps/platform/lib/platform/inbox.ex 1721
+SUM:inbox 1721
