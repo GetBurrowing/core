@@ -202,6 +202,22 @@ describe("SuggestionController (fine pointer)", () => {
     expect(field.text).toBe("my own words")
   })
 
+  it("a field that serializes empty but is not :empty gets no Enter-send until it is cleared", () => {
+    const { field, hydrate, ctl } = setup()
+    let empty = false
+    field.matches = (sel) => sel === ":empty" && empty
+    field.firstChild = null
+
+    // Not painted, nothing to clear: invisible, so Enter is ComposeInput's.
+    ctl.set("Hidden?", "m3")
+    expect(ctl.visible()).toBe(false)
+    press(field, key("Enter"))
+    expect(hydrate).not.toHaveBeenCalled()
+
+    empty = true
+    expect(ctl.visible()).toBe(true)
+  })
+
   it("Enter with no suggestion is left entirely to ComposeInput", () => {
     const { field, hydrate } = setup()
     const after = vi.fn()

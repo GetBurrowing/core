@@ -119,9 +119,17 @@ export class SuggestionController {
     return (this.serialize(this.field) || "") === "";
   }
 
+  // What the CSS paints from: `:empty`. A field that serializes to "" but
+  // still holds a stray <br> or empty text node is not `:empty`, so no ghost
+  // shows there, and Enter must not send a suggestion nobody can see.
+  painted() {
+    const f = this.field;
+    return typeof f.matches !== "function" || f.matches(":empty");
+  }
+
   // Ghost text is on screen: a suggestion, an empty field, a fine pointer.
   visible() {
-    return !this.coarse && !!this.text && this.fieldEmpty();
+    return !this.coarse && !!this.text && this.fieldEmpty() && this.painted();
   }
 
   onKeydown(e) {
@@ -179,6 +187,11 @@ export class SuggestionController {
   render() {
     const ghost = !this.coarse && this.text;
     if (ghost) {
+      // Clear a semantically empty field's leftovers (ComposeInput's `_emit`
+      // does the same) so `:empty` applies and the ghost can show.
+      if (!this.painted() && this.fieldEmpty() && this.field.firstChild) {
+        while (this.field.firstChild) this.field.removeChild(this.field.firstChild);
+      }
       if (this.field.getAttribute("data-suggestion") !== this.text) {
         this.field.setAttribute("data-suggestion", this.text);
       }
