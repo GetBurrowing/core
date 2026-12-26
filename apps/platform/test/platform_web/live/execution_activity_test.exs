@@ -332,6 +332,12 @@ defmodule PlatformWeb.ExecutionActivityTest do
       render(view)
       assert timers(view) == %{}
       assert reads.() == []
+
+      # Back on the task, a late one starts no second loop beside the new timer.
+      render_patch(view, "/chat/#{task_space.slug}")
+      held = timers(view).execution_reload
+      send(view.pid, {:timeout, old.execution_reload, :execution_reload})
+      assert timers(view).execution_reload == held
     end
   end
 
