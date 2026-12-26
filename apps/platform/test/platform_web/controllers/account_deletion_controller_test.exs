@@ -52,6 +52,8 @@ defmodule PlatformWeb.AccountDeletionControllerTest do
         {:ok, %{user: claims, userinfo: claims, id_token: claims, token: %{"id_token" => "t"}}}
       )
 
+      build_conn() |> from_address() |> get(~p"/auth/login")
+
       from_address(build_conn())
       |> init_test_session(oidc_session_params: %{state: "s", nonce: "n"})
       |> get(~p"/auth/oidc/callback?code=c&state=s")
@@ -64,6 +66,32 @@ defmodule PlatformWeb.AccountDeletionControllerTest do
         "SELECT event_type FROM audit_events e WHERE strpos(lower(row_to_json(e)::text), lower($1)) > 0",
         [value]
       ).rows
+    end
+
+    test "a sign-in's start and a request without a session store no address; a refusal does" do
+      build_conn() |> from_address() |> get(~p"/auth/login")
+      build_conn() |> from_address() |> get(~p"/settings")
+
+      assert [%{action: "redirect"}] = Platform.Audit.list(event_type: "platform.auth.login")
+
+      assert [%{metadata: %{"reason" => "no_session"}}] =
+               Platform.Audit.list(event_type: "platform.auth.access_blocked")
+
+      assert holding("203.0.113.7") == []
+
+      refused =
+        build_conn()
+        |> from_address()
+        |> init_test_session(oidc_session_params: %{state: "s", nonce: "n"})
+        |> get(~p"/auth/oidc/callback?code=c&state=forged")
+
+      assert refused.status == 401
+      {user, _admin} = member!()
+      {:ok, _} = Accounts.archive_user(user, reason: "test")
+      build_conn() |> from_address() |> signed_in(user) |> get(~p"/settings")
+
+      assert Enum.sort(holding("203.0.113.7")) ==
+               [["platform.auth.access_blocked"], ["platform.auth.callback"]]
     end
 
     test "holds neither the email nor the address, and still holds the rows" do
