@@ -20,6 +20,7 @@ defmodule PlatformWeb.RuntimeChannel do
   alias Platform.Federation.ToolAuthorization
   alias Platform.Federation.ToolCall
   alias Platform.Federation.ToolSurface
+  alias Platform.LogShape
   alias Platform.Meetings
   alias Platform.Meetings.IntentQueue
 
@@ -648,7 +649,7 @@ defmodule PlatformWeb.RuntimeChannel do
     require Logger
 
     Logger.warning(
-      "[RuntimeChannel] tool_call #{tool} received non-map args (#{inspect(args)}), " <>
+      "[RuntimeChannel] tool_call #{tool} received non-map args (#{LogShape.of(args)}), " <>
         "expected a map with tool parameters"
     )
 
@@ -1004,7 +1005,7 @@ defmodule PlatformWeb.RuntimeChannel do
 
       {:error, error} ->
         Logger.warning(
-          "[RuntimeChannel] tool_result error: tool=#{tool} call_id=#{call_id} runtime=#{runtime_id} elapsed=#{elapsed}ms error=#{inspect(error)}"
+          "[RuntimeChannel] tool_result error: tool=#{tool} call_id=#{call_id} runtime=#{runtime_id} elapsed=#{elapsed}ms error=#{LogShape.of(error)}"
         )
 
         push(socket, "tool_result", %{call_id: call_id, status: "error", error: error})

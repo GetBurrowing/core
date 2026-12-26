@@ -54,6 +54,7 @@ defmodule Platform.Chat.Canvas.ToolHandlers do
   alias Platform.Chat.Canvas.Versions
   alias Platform.Chat.CanvasDocument
   alias Platform.Chat.PubSub, as: ChatPubSub
+  alias Platform.LogShape
 
   @patch_denial "Access denied: canvas_patch requires participation in the canvas's space. " <>
                   "Being able to read a canvas (via a task it is attached to, or via your org) " <>
@@ -106,9 +107,8 @@ defmodule Platform.Chat.Canvas.ToolHandlers do
         Logger.warning(
           "[Canvas.ToolHandlers] canvas_create rejected: document unusable. " <>
             "agent=#{inspect(agent_id)} space=#{inspect(space_id)} " <>
-            "arg_keys=#{inspect(Map.keys(args))} " <>
-            "raw_type=#{describe(raw_document)} decoded_type=#{describe(document)} " <>
-            "raw_preview=#{raw_document |> inspect() |> String.slice(0, 300)}"
+            "args=#{LogShape.of(args)} " <>
+            "raw_type=#{describe(raw_document)} decoded_type=#{describe(document)}"
         )
 
         {:error,

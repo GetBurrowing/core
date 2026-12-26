@@ -29,6 +29,17 @@ defmodule Platform.Meetings.SummarizerTest.InputFencePlug do
   end
 end
 
+defmodule Platform.Meetings.SummarizerTest.RefusingPlug do
+  @behaviour Plug
+  def init(opts), do: opts
+
+  def call(conn, opts) do
+    conn
+    |> Plug.Conn.put_resp_content_type("application/json")
+    |> Plug.Conn.send_resp(400, Jason.encode!(%{"error" => Keyword.fetch!(opts, :says)}))
+  end
+end
+
 defmodule Platform.Meetings.SummarizerTest.SlowOllamaPlug do
   @moduledoc """
   A real HTTP endpoint speaking the Ollama OpenAI-compatible chat shape that
@@ -1240,6 +1251,42 @@ defmodule Platform.Meetings.SummarizerTest do
       assert failed.status == "failed"
       assert failed.failure_reason =~ "llm_failed"
       assert failed.failure_reason =~ "no_summary_provider_configured"
+    end
+
+    test "a refused model call logs the status, not the provider's words" do
+      sentence = "Granny's pie recipe is under the blue stone"
+      previous = Application.get_env(:platform, :meetings_summary)
+      on_exit(fn -> Application.put_env(:platform, :meetings_summary, previous) end)
+
+      listener =
+        start_supervised!(
+          {Bandit,
+           plug: {Platform.Meetings.SummarizerTest.RefusingPlug, says: sentence},
+           ip: {127, 0, 0, 1},
+           port: 0,
+           startup_log: false}
+        )
+
+      {:ok, {_address, port}} = ThousandIsland.listener_info(listener)
+
+      Application.put_env(:platform, :meetings_summary, %{
+        provider: :ollama,
+        model: "test",
+        base_url: "http://127.0.0.1:#{port}"
+      })
+
+      transcript = create_transcript!(%{segments: sample_segments()})
+
+      log =
+        capture_log(fn ->
+          assert {:error, {:llm_failed, {:http_error, 400, %{"error" => ^sentence}}}} =
+                   Summarizer.run_summary(transcript)
+        end)
+
+      refute log =~ sentence
+      assert log =~ "[Summarizer] LLM call failed for transcript #{transcript.id}: "
+      assert log =~ "{:http_error, 400, map(error=string(43 bytes))}"
+      assert log =~ "[Meetings] Transcript #{transcript.id} marked failed reason={:llm_failed, "
     end
 
     test "INVARIANT: a transcript holding segments never ends failed with a NULL summary AND a NULL reason" do
