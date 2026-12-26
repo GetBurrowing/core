@@ -1005,7 +1005,7 @@ defmodule PlatformWeb.RuntimeChannel do
 
       {:error, error} ->
         Logger.warning(
-          "[RuntimeChannel] tool_result error: tool=#{tool} call_id=#{call_id} runtime=#{runtime_id} elapsed=#{elapsed}ms error=#{inspect(error)}"
+          "[RuntimeChannel] tool_result error: tool=#{tool} call_id=#{call_id} runtime=#{runtime_id} elapsed=#{elapsed}ms error=#{LogShape.of(error)}"
         )
 
         push(socket, "tool_result", %{call_id: call_id, status: "error", error: error})
