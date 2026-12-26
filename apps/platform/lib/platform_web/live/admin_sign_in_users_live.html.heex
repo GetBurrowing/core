@@ -71,6 +71,22 @@
         </button>
       </div>
 
+      <div
+        :if={@identity_deletions_overdue > 0}
+        role="alert"
+        class="alert alert-warning"
+        data-role="identity-deletions-overdue"
+      >
+        <span class="hero-exclamation-triangle size-5" aria-hidden="true"></span>
+        <div class="flex-1 text-sm">
+          <strong>
+            Deleted accounts still in the sign-in service: {@identity_deletions_overdue}.
+          </strong>
+          Burrow keeps trying to remove them and their sign-in history.
+          Check that the sign-in service is running and accepts Burrow's key.
+        </div>
+      </div>
+
       <form phx-change="search" phx-submit="search" data-role="search-form" role="search">
         <label for="sign-in-users-search" class="sr-only">Search name or email</label>
         <input

@@ -1186,10 +1186,13 @@ defmodule PlatformWeb.SettingsLive do
         </p>
         <div class="flex flex-col gap-3 px-[18px] pb-2 text-[15px] text-base-content">
           <ul class="flex list-disc flex-col gap-1 pl-5" data-role="settings-delete-account-removed">
-            <li>Your name, email address and photo are removed.</li>
+            <li>Your name, email address and photo are removed from your account.</li>
             <li>You're signed out everywhere, and push notifications to your devices stop.</li>
             <li>
-              Messages you sent stay in their spaces, shown as from "{Accounts.deleted_name()}".
+              Messages you sent stay, shown as from "{Accounts.deleted_name()}". This includes direct messages.
+            </li>
+            <li>
+              Copies of your name, email or photo can stay in other places, such as reactions, meeting invites and emails.
             </li>
           </ul>
           <p class="font-semibold" data-role="settings-delete-account-irreversible">
