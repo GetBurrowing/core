@@ -723,6 +723,16 @@ COMPRESSED_FILES = (
 )
 
 
+# Also compressed in a full_machine render that inlines the full updater, the
+# plan with the least room. cloud-init itself decodes gz+b64: no tool needed.
+FULL_UPDATER_COMPRESSED_FILES = (
+    "compose.yaml",
+    "Caddyfile",
+    "bin/burrow-fetch-model",
+    "/etc/systemd/system/burrow-stack.service",
+)
+
+
 # A support render compresses any other entry whose rendered gz+b64 form is
 # smaller than its rendered literal block: the literal indents each non-empty
 # line by 6 spaces and adds "|\n"; gz+b64 adds the `    encoding: "gz+b64"`
@@ -1056,7 +1066,8 @@ def user_data(plan, install_files, registry_auth, agent_host_env=None):
     # A full_machine render with the full updater inline (no stub, no fetch:
     # no published core commit) left a meetings droplet a few hundred bytes
     # under DigitalOcean's 64 KiB cap, too little for the agent-host setup
-    # timer (core task 01a27d6c), so it ships compose.yaml gz+b64. No golden
+    # timer (core task 01a27d6c), so it ships compose.yaml gz+b64, and since the
+    # updater's version 6 (01a2b095) three files more. No golden
     # renders this way; test_droplet.py's 64 KiB check does.
     full_updater_inline = not fetch and not getattr(plan, "updater_stub", None)
     write_files = []
@@ -1070,7 +1081,11 @@ def user_data(plan, install_files, registry_auth, agent_host_env=None):
         if (
             rel in COMPRESSED_FILES
             or (rel in support.COMPRESSED_FILES and rel in support_files)
-            or (full_updater_inline and plan.agents == "full_machine" and rel == "compose.yaml")
+            or (
+                full_updater_inline
+                and plan.agents == "full_machine"
+                and rel in FULL_UPDATER_COMPRESSED_FILES
+            )
             or (
                 support_files
                 and mode != SECRET_MODE

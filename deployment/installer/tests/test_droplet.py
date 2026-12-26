@@ -52,6 +52,7 @@ sys.path.insert(0, HERE)
 from identity_terms import identity_hits
 from render_identity_scan import identity_scan_files, planted_like
 from setup_fakes import FakePocketId, _Server, write_secret_file
+from test_container_logs import write_files_entries
 
 from burrow_install import registry, templates
 from burrow_install.__main__ import main
@@ -69,6 +70,8 @@ VAPID_PRE = "ExecStartPre=/opt/burrow/bin/burrow-vapid"
 DO_USER_DATA_MAX = 65536
 # 512 B under the cap: room for per-install values longer than a fixture's.
 DO_USER_DATA_GUARD = 65024
+# What the plan that inlines the full updater keeps free under the guard.
+FULL_UPDATER_ROOM = 256
 # A fixture core commit (not a real one) for renders that pin host files.
 HOST_FILES_REF = "0123456789abcdef0123456789abcdef01234567"
 
@@ -149,7 +152,7 @@ class DropletRenderTest(unittest.TestCase):
     def test_fixture_and_render_carry_no_install_identity(self):
         with open(DO_DROPLET, encoding="utf-8") as handle:
             self.assertEqual(identity_hits(handle.read()), [])
-        for rel, text in self.rendered.redacted().items():
+        for rel, text in identity_scan_files(self.rendered).items():
             with self.subTest(file=rel):
                 self.assertEqual(identity_hits(text), [])
 
@@ -447,6 +450,29 @@ class DropletMeetingsRenderTest(unittest.TestCase):
         # The full updater rides inline here (no published commit): the guard,
         # not the raw cap, so an overrun fails in CI (core task 01a27d6c).
         self.assertLessEqual(size, DO_USER_DATA_GUARD)
+        free = DO_USER_DATA_GUARD - size
+        self.assertGreaterEqual(
+            free,
+            FULL_UPDATER_ROOM,
+            f"{free} bytes free in the plan that inlines the full updater. Every line added "
+            "to updater/burrow_update.py counts here. Make room before you add more.",
+        )
+
+    def test_full_updater_inline_compresses_four_files_that_unpack_the_same(self):
+        entries = {e["path"]: e for e in write_files_entries(self.files["user-data"])}
+        for rel in ("compose.yaml", "Caddyfile", "bin/burrow-fetch-model"):
+            with self.subTest(rel):
+                entry = entries["/opt/burrow/" + rel]
+                # cloud-init's own encoding: it decodes, no tool of the image does.
+                self.assertEqual(entry.get("encoding"), "gz+b64")
+                if rel in self.files:
+                    self.assertEqual(entry["content"], self.files[rel])
+        unit = entries["/etc/systemd/system/burrow-stack.service"]
+        self.assertEqual(unit.get("encoding"), "gz+b64")
+        self.assertIn("ExecStart=", unit["content"])
+        script = entries["/opt/burrow/bin/burrow-fetch-model"]
+        self.assertTrue(script["content"].startswith("#!/bin/sh\n"))
+        self.assertIn("0755", script["permissions"])
 
     def test_full_updater_inline_ships_compose_compressed_and_secrets_plain(self):
         # No published commit: the full updater is inline, and this full_machine
@@ -519,7 +545,7 @@ class DropletMeetingsRenderTest(unittest.TestCase):
     def test_fixture_and_render_carry_no_install_identity(self):
         with open(DO_MEETINGS, encoding="utf-8") as handle:
             self.assertEqual(identity_hits(handle.read()), [])
-        for rel, text in self.rendered.redacted().items():
+        for rel, text in identity_scan_files(self.rendered).items():
             with self.subTest(file=rel):
                 self.assertEqual(identity_hits(text), [])
 
@@ -1494,6 +1520,7 @@ class ModelDownloadTest(unittest.TestCase):
 
     def test_00_positive_control_the_operator_default_fetches_nothing(self):
         baseline = build(valid(load(AGENTS_FULL))).files["user-data"][0]
+        baseline = "\n".join(_write_files(baseline).values())
         self.assertIn("ExecStartPre=/usr/bin/test -s /opt/burrow/models/", baseline)
         self.assertNotIn("burrow-model.service", baseline)
         self.assertNotIn("huggingface.co", baseline)

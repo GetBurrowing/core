@@ -946,7 +946,7 @@ write_files:
       import urllib.parse
 
       SOURCE_URL = "https://raw.githubusercontent.com/getburrowing/core/0123456789abcdef0123456789abcdef01234567/deployment/installer/updater/burrow_update.py"
-      SHA256 = "aba8f0c18b4caa07ddb016360a0997879558fcab5dad3cdf94647ad8e7f1ee78"
+      SHA256 = "aed83da5032247a038491a43aa7df73c7c2d24eb191f92be0697ba5a8251c68d"
 
       SELF = "/opt/burrow/bin/burrow-update"
       # The status core reads (outbox); the full updater keeps its own copy in state/.
