@@ -13,6 +13,8 @@ defmodule Platform.Chat.ContextSummaryTest do
 
   use Platform.DataCase, async: false
 
+  import ExUnit.CaptureLog
+
   alias Platform.Accounts.User
   alias Platform.Chat
   alias Platform.Chat.ContextSummary
@@ -389,6 +391,44 @@ defmodule Platform.Chat.ContextSummaryTest do
 
       Stub.reply!(Stub.text(@reply))
       assert {:ok, _} = ContextSummary.summarize(agent_msg, ctx.viewer)
+    end
+  end
+
+  describe "the log holds no model answer" do
+    setup do
+      Stub.install!(Stub.text(@reply))
+    end
+
+    test "an answer of an unexpected shape", ctx do
+      sentence = sentinel("ANSWER")
+      post!(ctx.space.id, ctx.viewer.id, "earlier")
+      Stub.reply!(fn _, _, _ -> {:ok, %{content: nil, output: [%{"text" => sentence}]}} end)
+      agent_msg = post!(ctx.space.id, ctx.agent_p.id, "the answer")
+
+      log =
+        capture_log(fn ->
+          assert {:error, _} = ContextSummary.summarize(agent_msg, ctx.viewer)
+        end)
+
+      refute log =~ sentence
+
+      assert log =~
+               "[ContextSummary] Unexpected LLM response shape: map(content=nil output=list(1))"
+    end
+
+    test "a provider that raises with the answer in its message", ctx do
+      sentence = sentinel("RAISED")
+      post!(ctx.space.id, ctx.viewer.id, "earlier")
+      Stub.reply!(fn _, _, _ -> raise ArgumentError, "bad answer: #{sentence}" end)
+      agent_msg = post!(ctx.space.id, ctx.agent_p.id, "the answer")
+
+      log =
+        capture_log(fn ->
+          assert {:error, _} = ContextSummary.summarize(agent_msg, ctx.viewer)
+        end)
+
+      refute log =~ sentence
+      assert log =~ "[ContextSummary] provider raised: ArgumentError"
     end
   end
 
