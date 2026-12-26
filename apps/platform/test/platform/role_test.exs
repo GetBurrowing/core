@@ -155,6 +155,7 @@ defmodule Platform.RoleTest do
                Platform.Canvas.ScriptEngine.Slots,
                Platform.CodeMode.Store,
                Platform.Push.RelayRateLimit,
+               Platform.Push.RelayRetry,
                Platform.Calendar.BookingRateLimit,
                Platform.Federation.JoinGate,
                Platform.SignIn.EmailSetupRateLimit,
