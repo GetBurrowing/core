@@ -669,7 +669,18 @@
   space={@active_space}
   space_name={
     @active_space &&
-      space_header_name(@active_space, @space_participants, @user_id, space_mask(assigns))
+      space_header_name(
+        @active_space,
+        @space_participants,
+        @user_id,
+        # Named one by one: with the whole of `assigns` the name, a query for a
+        # task's space, was read again at every render.
+        space_mask(%{
+          sidebar_sections: assigns[:sidebar_sections],
+          mask_names?: assigns[:mask_names?],
+          revealed_section_ids: assigns[:revealed_section_ids]
+        })
+      )
   }
   current_user_id={@user_id}
   viewer={assigns[:current_user_record]}

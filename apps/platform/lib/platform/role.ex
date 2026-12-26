@@ -211,6 +211,9 @@ defmodule Platform.Role do
     Platform.Canvas.ScriptEngine.Slots,
     Platform.CodeMode.Store,
     Platform.Push.RelayRateLimit,
+    # A timer is set only by a push from this node and sends only that push again
+    # (task 01a2b0fc).
+    Platform.Push.RelayRetry,
     Platform.Calendar.BookingRateLimit,
     # Runtime-channel join gate (task 01a2522c): read by RuntimeChannel.join/3,
     # so it serves requests.
