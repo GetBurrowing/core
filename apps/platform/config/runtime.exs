@@ -1077,7 +1077,9 @@ end
 # `POST /api/push-relay/v1/notifications` from registered installs and forwards
 # sealed items to APNs/FCM with its own credentials. Unset (every normal
 # install), every relay route is a 404. PUSH_RELAY_RATE_PER_MINUTE overrides
-# the per-install item budget (default 1,200/min). The INSTALL side
+# the per-install item budget (default 1,200/min). PUSH_RELAY_REGISTRAR_SHA256 is
+# the SHA-256 (64 hex characters) of the secret Burrow Cloud registers hosted
+# servers with; unset, those routes are a 404 (task 01a2b0fc). The INSTALL side
 # (PUSH_RELAY_URL / PUSH_RELAY_CREDENTIAL) is resolved at call time by
 # `Platform.Push.Relay.relay_config/0`, like the APNs credentials.
 if System.get_env("PUSH_RELAY_SERVER") in ["true", "1"] do
@@ -1089,7 +1091,8 @@ if System.get_env("PUSH_RELAY_SERVER") in ["true", "1"] do
 
   config :platform, :push_relay_server,
     enabled: true,
-    rate_per_minute: relay_rate
+    rate_per_minute: relay_rate,
+    registrar_sha256: System.get_env("PUSH_RELAY_REGISTRAR_SHA256")
 end
 
 # ── Feedback broker server mode (task 01a1a6a5 stage 3) ──────────────────────

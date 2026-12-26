@@ -2304,6 +2304,9 @@ defmodule Platform.RepoLookupBoundaryTest do
     # binary computed here on a `:binary` column: no cast, so no CastError is
     # reachable whatever the bearer holds.
     "platform/push/relay_server.ex" => 2,
+    # Task 01a2b0fc: `get/1` pins `i.server_id == ^server_id`, a string column, and only
+    # after the id from the path matched the allowed characters: no cast that can raise.
+    "platform/push/relay_registration.ex" => 1,
     # Task 01a1316b-4e46 stage 1 (ADR 0057). Triaged by hand: both pin a
     # prototype id taken off a loaded `%Prototype{}` (the controller, the
     # tools and the purger only call `get_live_version/2` after
