@@ -16,6 +16,7 @@ defmodule Platform.Meetings.Summarizer do
 
   require Logger
 
+  alias Platform.LogShape
   alias Platform.Meetings
   alias Platform.Meetings.Config
   alias Platform.Meetings.SummaryPrompt
@@ -389,7 +390,7 @@ defmodule Platform.Meetings.Summarizer do
         end
 
       {:error, reason} ->
-        Logger.error("[Summarizer] LLM call failed for transcript #{id}: #{inspect(reason)}")
+        Logger.error("[Summarizer] LLM call failed for transcript #{id}: #{LogShape.of(reason)}")
         safe_fail_transcript(id, {:llm_failed, reason}, input_hash)
         {:error, {:llm_failed, reason}}
     end
@@ -627,7 +628,7 @@ defmodule Platform.Meetings.Summarizer do
         {:ok, text}
 
       {:ok, other} ->
-        Logger.warning("[Summarizer] Unexpected LLM response shape: #{inspect(other)}")
+        Logger.warning("[Summarizer] Unexpected LLM response shape: #{LogShape.of(other)}")
         extract_text_from_response(other)
 
       {:error, reason} ->

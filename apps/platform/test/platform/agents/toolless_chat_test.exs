@@ -201,4 +201,48 @@ defmodule Platform.Agents.ToollessChatTest do
       assert_received {:ollama_auth, []}
     end
   end
+
+  describe "the log holds neither the model's answer nor the provider's words" do
+    @sentence "Granny's pie recipe is under the blue stone"
+
+    defmodule SaysProvider do
+      @moduledoc false
+      def chat(_c, _m, _o), do: Process.get(:toolless_chat_says).()
+    end
+
+    defp log_of(says) do
+      Process.put(:toolless_chat_says, says)
+      capture_log(fn -> assert ToollessChat.call(SaysProvider, @agent, [], []) == :error end)
+    end
+
+    test "an answer of an unexpected shape" do
+      log = log_of(fn -> {:ok, %{choices: [%{text: @sentence}], model: "m"}} end)
+
+      refute log =~ @sentence
+
+      assert log =~
+               "provider returned unexpected shape  shape=map(choices=list(1) model=string(1 bytes))"
+    end
+
+    test "an error with a body: the status stays" do
+      log = log_of(fn -> {:error, {:http_error, 400, %{"error" => @sentence}}} end)
+
+      refute log =~ @sentence
+      assert log =~ "reason={:http_error, 400, map(error=string(43 bytes))}"
+    end
+
+    test "an exception: its kind stays" do
+      log = log_of(fn -> Map.fetch!(%{@sentence => 1}, "x") end)
+
+      refute log =~ @sentence
+      assert log =~ "— KeyError"
+    end
+
+    test "a throw" do
+      log = log_of(fn -> throw({:unfinished, @sentence}) end)
+
+      refute log =~ @sentence
+      assert log =~ "kind=:throw reason={:unfinished, string(43 bytes)}"
+    end
+  end
 end
