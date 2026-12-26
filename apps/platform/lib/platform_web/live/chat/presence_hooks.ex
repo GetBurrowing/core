@@ -872,11 +872,10 @@ defmodule PlatformWeb.ChatLive.PresenceHooks do
     ChatPresence.native_agent_presence(space_id)
   end
 
-  # One timer per page: entering a space replaces the one before it. Its message
-  # carries its reference (`:erlang.start_timer/3`), so a late one is told apart.
+  # One timer per page: `leave_space/2`, which every change of space goes
+  # through, cancels it. Its message carries its reference
+  # (`:erlang.start_timer/3`), so a late one is told apart.
   defp schedule_refresh(socket) do
-    socket = cancel_refresh(socket)
-
     ref =
       if connected?(socket) && socket.assigns[:active_space],
         do: :erlang.start_timer(@agent_presence_refresh_ms, self(), :refresh_agent_presence)

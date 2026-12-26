@@ -164,6 +164,23 @@ defmodule PlatformWeb.ExecutionActivityTest do
       assert has_element?(view, "#task-dependencies", "Contract, signed")
     end
 
+    test "an open task the filters leave off the board keeps its clock", c do
+      progress!(c, DateTime.utc_now(), false)
+      {:ok, other} = Tasks.create_project(%{name: "Other #{System.unique_integer([:positive])}"})
+      {:ok, view, _} = live(c.conn, "/tasks?project=#{other.id}")
+      render_click(view, "select_task", %{"id" => c.task.id})
+      refute has_element?(view, "[data-role=tasks-board] [data-role=execution-status]")
+
+      # The board loads again, the panel does not.
+      Tasks.broadcast_board({:task_created, c.task})
+      settle(view)
+      reads = count_reads(view.pid)
+      before = view |> element("[data-role=execution-header]") |> render()
+      Process.sleep(2_200)
+      refute view |> element("[data-role=execution-header]") |> render() == before
+      assert reads.() == []
+    end
+
     test "a board with nothing in progress keeps no timer", c do
       status!(c.task, "done")
       {:ok, view, _} = live(c.conn, "/tasks")
