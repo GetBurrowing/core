@@ -35,7 +35,10 @@ defmodule Platform.Meetings.MeetingBriefings do
   ## Delivery
 
   Completion callbacks and the 30-second completion sweeper recompute readiness
-  from the durable captured snapshot. Delivery waits for every owned summary,
+  from the durable captured snapshot. The sweeper skips a briefing that is filed and
+  with every attendee (`undelivered/0`), so whoever changes what one shows calls
+  `deliver/2`, `refresh_for_transcript/1`, `refresh_for_candidate/1` or
+  `refresh_for_task/1`. Delivery waits for every owned summary,
   the committed full filing ledger, and any synthesis prerequisite registered
   for that snapshot. The fallback deadline is `ended_at + 20 minutes`.
   Inbox uniqueness arbitrates each attendee's first push; later merges do not
@@ -113,7 +116,8 @@ defmodule Platform.Meetings.MeetingBriefings do
   @withdrawn_reasons [:retracted, :duplicate, :vetoed]
 
   @type build_result ::
-          {:ok, MeetingBriefing.t(), %{new_keys: [String.t()], new_attendees: [binary()]}}
+          {:ok, MeetingBriefing.t(),
+           %{new_keys: [String.t()], new_attendees: [binary()], changed?: boolean()}}
           | {:error, :not_concluded}
 
   @doc "The reserved `items` key holding rebuilt-each-run content."
@@ -132,9 +136,9 @@ defmodule Platform.Meetings.MeetingBriefings do
   @doc """
   Build, or merge into, the briefing for `meeting`.
 
-  Returns `{:ok, briefing, %{new_keys: keys, new_attendees: ids}}`, where
-  `new_keys` are item keys this run added and `new_attendees` are user ids
-  this run added. A meeting whose status is not `"ended"` returns
+  Returns `{:ok, briefing, %{new_keys: keys, new_attendees: ids, changed?: bool}}`,
+  where `new_keys` are item keys this run added, `new_attendees` are user ids
+  this run added, and `changed?` is whether the row was written at all. A meeting whose status is not `"ended"` returns
   `{:error, :not_concluded}` and writes nothing.
 
   The meeting is re-read, so a stale struct cannot build a briefing for a
@@ -180,12 +184,10 @@ defmodule Platform.Meetings.MeetingBriefings do
           }
           |> Map.merge(summary_attrs(meeting))
 
-        briefing =
-          existing
-          |> MeetingBriefing.changeset(attrs)
-          |> Repo.update!()
+        changeset = MeetingBriefing.changeset(existing, attrs)
+        delta = %{new_keys: new_keys, new_attendees: new_attendees}
 
-        {briefing, %{new_keys: new_keys, new_attendees: new_attendees}}
+        {Repo.update!(changeset), Map.put(delta, :changed?, changeset.changes != %{})}
       end)
 
     {briefing, delta} = result
@@ -428,13 +430,13 @@ defmodule Platform.Meetings.MeetingBriefings do
   Build the briefing for `meeting` and deliver it to every attendee's Inbox.
 
   Returns `{:ok, %{created: n, updated: m}}`, counting attendees whose row
-  was created and updated by this call, or `{:error, :not_concluded}` for a
+  was created by this call and those who had one, or `{:error, :not_concluded}` for a
   meeting that is not ended (nothing written, nobody pushed).
 
   Push is sent through `:notifications_module` (default
   `Platform.Notifications`), the same indirection `Platform.Inbox` uses, and
-  only for a `:created` row. Each Inbox write broadcasts
-  `{:inbox_changed, user_id}` on that user's topic.
+  only for a `:created` row. After the commit `{:inbox_changed, user_id}` goes to
+  everyone whose row or briefing changed, and to nobody else.
   """
   @spec deliver(Meeting.t(), keyword()) ::
           {:ok, %{created: non_neg_integer(), updated: non_neg_integer()}}
@@ -486,7 +488,7 @@ defmodule Platform.Meetings.MeetingBriefings do
                   end
                 end)
 
-              {:delivered, meeting, outcomes}
+              {:delivered, meeting, delta.changed?, outcomes}
             else
               {:ok, :pending}
             end
@@ -494,7 +496,15 @@ defmodule Platform.Meetings.MeetingBriefings do
       end)
 
     case outcome do
-      {:delivered, meeting, outcomes} ->
+      {:delivered, meeting, changed?, outcomes} ->
+        for {user_id, status, _count} <- outcomes, changed? or status in [:created, :updated] do
+          Phoenix.PubSub.broadcast(
+            Platform.PubSub,
+            Inbox.topic(user_id),
+            {:inbox_changed, user_id}
+          )
+        end
+
         Enum.each(outcomes, fn
           {user_id, :created, count} -> push(user_id, meeting, count)
           _ -> :ok
@@ -503,7 +513,7 @@ defmodule Platform.Meetings.MeetingBriefings do
         {:ok,
          %{
            created: Enum.count(outcomes, &(elem(&1, 1) == :created)),
-           updated: Enum.count(outcomes, &(elem(&1, 1) == :updated))
+           updated: Enum.count(outcomes, &(elem(&1, 1) in [:updated, :unchanged]))
          }}
 
       other ->
@@ -527,6 +537,106 @@ defmodule Platform.Meetings.MeetingBriefings do
   end
 
   def refresh_for_transcript(_), do: :ok
+
+  @doc """
+  A candidate changed: its canvas, its open question or its action item may be in
+  the briefing, or just have left it. Does nothing before the meeting has ended and
+  its briefing was built, which reads them all. One indexed query else.
+  """
+  @spec refresh_for_candidate(MeetingCandidate.t()) :: :ok
+  def refresh_for_candidate(%MeetingCandidate{meeting_id: id}) when is_binary(id),
+    do: refresh_built(from(m in Meeting, where: m.id == ^id))
+
+  def refresh_for_candidate(_candidate), do: :ok
+
+  @doc """
+  A task a meeting filed was deleted: its action item is unfiled again. Only
+  meetings with such an item are built again.
+  """
+  @spec refresh_for_task(Platform.Tasks.Task.t()) :: :ok
+  def refresh_for_task(%Platform.Tasks.Task{metadata: %{} = metadata} = task) do
+    if metadata["meeting_id"] || metadata["source_canvas_id"] do
+      # `Meetings.meeting_task_scope/0`, for a task that is deleted.
+      refresh_built(
+        from(m in Meeting,
+          where:
+            fragment("?::text = ?", m.id, ^metadata["meeting_id"]) or
+              (m.started_at <= ^task.inserted_at and
+                 m.chat_space_id in subquery(
+                   from(cv in Canvas,
+                     where: fragment("?::text = ?", cv.id, ^metadata["source_canvas_id"]),
+                     select: cv.space_id
+                   )
+                 )),
+          where:
+            exists(
+              from(c in MeetingCandidate,
+                where: c.meeting_id == parent_as(:meeting).id,
+                where: c.classified_intent == "action_items" and c.disposition == :accepted,
+                select: 1
+              )
+            )
+        )
+      )
+    else
+      :ok
+    end
+  end
+
+  def refresh_for_task(_task), do: :ok
+
+  # Rescued: what changed is written, and must not be reported as failed.
+  defp refresh_built(query) do
+    unless Repo.in_transaction?() do
+      from(m in query,
+        as: :meeting,
+        join: b in MeetingBriefing,
+        on: b.meeting_id == m.id,
+        where: m.status == "ended"
+      )
+      |> Meeting.only_meetings()
+      |> Repo.all()
+      |> Enum.each(&deliver/1)
+    end
+
+    :ok
+  rescue
+    error ->
+      Logger.warning("[meeting_briefings] refresh failed: " <> Exception.message(error))
+      :ok
+  end
+
+  @doc """
+  As a condition on `[meeting, run, briefing]`: this briefing is not with everybody
+  it is for. It has no row, was never built (`add_finding/2` can make the row
+  first), or an attendee has no Inbox row, dismissed ones included. An attendee
+  whose account is gone doesn't count.
+  """
+  @spec undelivered() :: Ecto.Query.dynamic_expr()
+  def undelivered do
+    dynamic(
+      [_m, _r, b],
+      is_nil(b.id) or not fragment("jsonb_exists(?, ?)", b.items, ^@content_key) or
+        fragment(
+          """
+          EXISTS (
+            SELECT 1
+            FROM unnest(?) AS attendee(id)
+            JOIN users AS u ON u.id = attendee.id
+            WHERE NOT EXISTS (
+              SELECT 1
+              FROM inbox_items AS i
+              WHERE i.user_id = attendee.id
+                AND i.source_type = 'meeting_briefing'
+                AND i.source_id = ?
+            )
+          )\
+          """,
+          b.attendee_user_ids,
+          b.id
+        )
+    )
+  end
 
   @doc """
   Whether the Inbox row for briefing `briefing_id` may be cleared
@@ -1095,6 +1205,10 @@ defmodule Platform.Meetings.MeetingBriefings do
 
       {:ok, briefing} ->
         broadcast_changed(briefing)
+        # The task is gone, so its action item is unfiled again.
+        if verb == :revert,
+          do: refresh_built(from(m in Meeting, where: m.id == ^briefing.meeting_id))
+
         {:ok, briefing}
 
       {:error, {:already_resolved, row}} ->
