@@ -160,6 +160,18 @@ defmodule PlatformWeb.ExecutionActivityTest do
       assert timers(view) == %{}
     end
 
+    test "a running task's conversation: nothing while it counts the seconds", c do
+      progress!(c, DateTime.utc_now(), false)
+      {:ok, view, _} = live(c.conn, "/chat/#{space!(c, c.task).slug}")
+      settle(view)
+      reads = count_reads(view.pid)
+      before = view |> element("#chat-execution-activity") |> render()
+
+      Process.sleep(3_200)
+      refute view |> element("#chat-execution-activity") |> render() == before
+      assert reads.() == []
+    end
+
     test "a finished task's conversation: nothing, until the reload", c do
       status!(c.task, "done")
       space = space!(c, c.task)
@@ -400,7 +412,9 @@ defmodule PlatformWeb.ExecutionActivityTest do
       id,
       [:platform, :repo, :query],
       fn _event, _measured, meta, _config ->
-        if self() == pid, do: send(test, {ref, meta.query})
+        # Not the rollup link's credential, which its own cache reads every 30 s.
+        if self() == pid and not String.contains?(meta.query, "vault_credentials"),
+          do: send(test, {ref, meta.query})
       end,
       nil
     )
