@@ -342,7 +342,7 @@ defmodule PlatformWeb.ExecutionActivityTest do
   end
 
   defp status!(task, status),
-    do: Tasks.Task |> Repo.get!(task.id) |> Ecto.Changeset.change(status: status) |> Repo.update!()
+    do: Repo.update!(Ecto.Changeset.change(Repo.get!(Tasks.Task, task.id), status: status))
 
   # The lease goes active with its last progress at `at`, and says so.
   defp progress!(c, at, tell? \\ true) do

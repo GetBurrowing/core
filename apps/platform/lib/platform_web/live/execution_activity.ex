@@ -66,7 +66,8 @@ defmodule PlatformWeb.ExecutionActivity do
     if task_id, do: reload(socket), else: held.page.show(socket, %{})
   end
 
-  def following(socket), do: held(socket).follow
+  @doc "The task followed. `nil` before `attach/2` too: a mount assigns no space first."
+  def following(socket), do: with(%{follow: id} <- held(socket), do: id)
 
   @doc "Read everything the page shows, now."
   def reload(socket) do
