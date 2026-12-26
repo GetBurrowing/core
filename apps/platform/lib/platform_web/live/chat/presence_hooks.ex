@@ -39,7 +39,7 @@ defmodule PlatformWeb.ChatLive.PresenceHooks do
       made elsewhere and a viewer whose own role changed gains or loses the
       admin controls without reopening it
     * `%Phoenix.Socket.Broadcast{event: "presence_diff"}`
-    * `:refresh_agent_presence`
+    * `{:timeout, ref, :refresh_agent_presence}`, one timer per page
     * `{:agent_typing, %{space_id: id, typing: bool, participant_id: id}}`
       — the `space_id` was added for BACKLOG #9: because `ChatLive.mount/3` subscribes to
       every space the user is in (for unread-count updates), typing
@@ -65,7 +65,7 @@ defmodule PlatformWeb.ChatLive.PresenceHooks do
   """
 
   import Phoenix.Component, only: [assign: 3, update: 3]
-  import Phoenix.LiveView, only: [attach_hook: 4, connected?: 1]
+  import Phoenix.LiveView, only: [attach_hook: 4, connected?: 1, put_private: 3]
 
   alias Ecto.Adapters.SQL.Sandbox
   alias Platform.Accounts
@@ -108,6 +108,7 @@ defmodule PlatformWeb.ChatLive.PresenceHooks do
     # it; this one does, because the Members sheet re-reads presence on each
     # diff (task 01a1557a-8f80 stage 3).
     |> assign(:presence_diff_downstream?, true)
+    |> put_private(:agent_presence_timer, nil)
     |> attach_hook(:presence_info, :handle_info, &handle_info/2)
   end
 
@@ -131,6 +132,8 @@ defmodule PlatformWeb.ChatLive.PresenceHooks do
   def leave_space(socket, nil), do: socket
 
   def leave_space(socket, prev_space_id) do
+    socket = cancel_refresh(socket)
+
     # Call site 4 of 4: navigate-away. A dead tracker must not take the
     # LiveView down on the way out of a space either.
     if connected?(socket) do
@@ -382,9 +385,10 @@ defmodule PlatformWeb.ChatLive.PresenceHooks do
     end
   end
 
-  defp handle_info(:refresh_agent_presence, socket) do
+  defp handle_info({:timeout, ref, :refresh_agent_presence}, socket) do
     case socket.assigns[:active_space] do
-      %{id: space_id} ->
+      # A timer other than the one held was cancelled after its message left.
+      %{id: space_id} when ref == socket.private.agent_presence_timer ->
         agent_presence = ChatPresence.native_agent_presence(space_id)
 
         {:halt,
@@ -868,12 +872,21 @@ defmodule PlatformWeb.ChatLive.PresenceHooks do
     ChatPresence.native_agent_presence(space_id)
   end
 
+  # One timer per page: entering a space replaces the one before it. Its message
+  # carries its reference (`:erlang.start_timer/3`), so a late one is told apart.
   defp schedule_refresh(socket) do
-    if connected?(socket) && socket.assigns[:active_space] do
-      Process.send_after(self(), :refresh_agent_presence, @agent_presence_refresh_ms)
-    end
+    socket = cancel_refresh(socket)
 
-    socket
+    ref =
+      if connected?(socket) && socket.assigns[:active_space],
+        do: :erlang.start_timer(@agent_presence_refresh_ms, self(), :refresh_agent_presence)
+
+    put_private(socket, :agent_presence_timer, ref)
+  end
+
+  defp cancel_refresh(socket) do
+    if ref = socket.private[:agent_presence_timer], do: :erlang.cancel_timer(ref)
+    put_private(socket, :agent_presence_timer, nil)
   end
 
   def default_agent_presence do
