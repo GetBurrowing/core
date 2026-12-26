@@ -330,7 +330,13 @@ defmodule Platform.Inbox do
 
     new_items? = Map.get(attrs, :new_items?, true)
 
-    upsert_source_row(briefing.user_id, "briefing", briefing.id, fields, new_items?)
+    # Always broadcast: the open briefing re-reads on it, and its items can change
+    # while the row reads the same.
+    with {:ok, item, outcome} <-
+           upsert_source_row(briefing.user_id, "briefing", briefing.id, fields, new_items?) do
+      broadcast_changed(item.user_id)
+      {:ok, item, if(outcome == :created, do: :created, else: :updated)}
+    end
   end
 
   @doc """
@@ -341,16 +347,20 @@ defmodule Platform.Inbox do
   attendee gets their own Inbox row keyed by
   `(user_id, "meeting_briefing", briefing.id)`. Same contract as
   `upsert_briefing_item/2`: `{:ok, item, :created}` on the first write,
-  `{:ok, item, :updated}` after, never a second row, and the row is re-listed
+  `{:ok, item, :updated}` after, or `{:ok, item, :unchanged}` when there was
+  nothing to write; never a second row, and the row is re-listed
   as unread only when `attrs[:new_items?]` is true (default `false` here —
   a refresh that added nothing must not resurface a row the person has
   already read).
+
+  Broadcasts only when the row changed, and not inside a caller's transaction:
+  that caller (`MeetingBriefings.deliver/2`) broadcasts after its commit.
 
   `attrs`: `:title`, `:body`, `:url` (required; built by
   `Platform.Meetings.MeetingBriefings`) and `:new_items?`.
   """
   @spec upsert_meeting_briefing_item(Platform.Meetings.MeetingBriefing.t(), binary(), map()) ::
-          {:ok, Item.t(), :created | :updated} | {:error, term()}
+          {:ok, Item.t(), :created | :updated | :unchanged} | {:error, term()}
   def upsert_meeting_briefing_item(
         %Platform.Meetings.MeetingBriefing{} = briefing,
         user_id,
@@ -361,13 +371,17 @@ defmodule Platform.Inbox do
     fields = Map.take(attrs, [:title, :body, :url])
     new_items? = Map.get(attrs, :new_items?, false)
 
-    upsert_source_row(user_id, "meeting_briefing", briefing.id, fields, new_items?)
+    with {:ok, item, outcome} <-
+           upsert_source_row(user_id, "meeting_briefing", briefing.id, fields, new_items?) do
+      if outcome != :unchanged and not Repo.in_transaction?(), do: broadcast_changed(user_id)
+      {:ok, item, outcome}
+    end
   end
 
   # The one find-or-emit / update-or-relist body behind both briefing kinds.
   # `kind` doubles as the `source_type`. Serialised per (kind, source, user) by
   # a transaction-scoped advisory lock, so two concurrent deliveries cannot
-  # both insert. Broadcasts `{:inbox_changed, user_id}` after the commit.
+  # both insert. The callers broadcast.
   defp upsert_source_row(user_id, kind, source_id, fields, new_items?) do
     result =
       Repo.transaction(fn ->
@@ -396,7 +410,10 @@ defmodule Platform.Inbox do
                 do: Map.merge(fields, %{read_at: nil, dismissed_at: nil}),
                 else: fields
 
-            case item |> Ecto.Changeset.change(changes) |> Repo.update() do
+            changeset = Ecto.Changeset.change(item, changes)
+
+            case Repo.update(changeset) do
+              {:ok, same} when changeset.changes == %{} -> {same, :unchanged}
               {:ok, updated} -> {updated, :updated}
               {:error, reason} -> Repo.rollback(reason)
             end
@@ -405,7 +422,6 @@ defmodule Platform.Inbox do
 
     case result do
       {:ok, {item, outcome}} ->
-        broadcast_changed(item.user_id)
         {:ok, item, outcome}
 
       {:error, reason} ->
