@@ -38,7 +38,10 @@ defmodule Platform.Meetings.MeetingBriefings do
   from the durable captured snapshot. The sweeper skips a briefing that is filed and
   with every attendee (`undelivered/0`), so whoever changes what one shows calls
   `deliver/2`, `refresh_for_transcript/1`, `refresh_for_candidate/1` or
-  `refresh_for_task/1`. Delivery waits for every owned summary,
+  `refresh_for_task/1`. One place doesn't: the operator's clean-up
+  `Triage.junk_live_tasks/1` takes the tasks out of the briefings itself and doesn't
+  build them again, so an action item whose task it deletes is not listed as
+  unfiled. Delivery waits for every owned summary,
   the committed full filing ledger, and any synthesis prerequisite registered
   for that snapshot. The fallback deadline is `ended_at + 20 minutes`.
   Inbox uniqueness arbitrates each attendee's first push; later merges do not
