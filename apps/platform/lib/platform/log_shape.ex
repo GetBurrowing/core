@@ -13,6 +13,13 @@ defmodule Platform.LogShape do
   never raises.
   """
 
+  # The fixed answers of a sign-in provider (RFC 6749, OpenID Connect): they say
+  # whether a person has to sign in again or a setting is wrong.
+  @sign_in_codes ~w(invalid_request invalid_client invalid_grant unauthorized_client
+                    unsupported_grant_type invalid_scope access_denied server_error
+                    temporarily_unavailable login_required consent_required
+                    interaction_required)
+
   @max_keys 20
   @max_depth 3
 
@@ -72,7 +79,10 @@ defmodule Platform.LogShape do
       named
       |> Enum.sort_by(&elem(&1, 0))
       |> Enum.take(@max_keys)
-      |> Enum.map(fn {name, value} -> "#{name}=#{shape(value, 1)}" end)
+      |> Enum.map(fn
+        {"error", code} when code in @sign_in_codes -> "error=#{code}"
+        {name, value} -> "#{name}=#{shape(value, 1)}"
+      end)
 
     left_out = length(unnamed) + max(length(named) - @max_keys, 0)
     more = if left_out > 0, do: ["+#{left_out} keys"], else: []
