@@ -70,6 +70,16 @@ defmodule PlatformWeb.SettingsLive do
   every open chat session re-reads it. Same read-back as Email: the switch
   shows what is STORED, and a failed write reverts it and says so.
 
+  ## Chat: Suggest what I'll say next (task 01a2b499)
+
+  One `role="switch"` row, rendered only when the install has a suggestion
+  provider configured (`Platform.Chat.ComposerSuggest.enabled?/0`); with none
+  the feature is off for everyone and a switch would do nothing. Its state is
+  `Accounts.composer_suggestions?/1` (default on), read by
+  `PlatformWeb.ChatLive.ComposerSuggestionHooks` on every refresh.
+  `set_composer_suggestions` writes it through
+  `Accounts.put_composer_suggestions/2`, with the same read-back.
+
   ## Gating
 
   The page itself is ungated (`PlatformWeb.ModuleGate`'s `@ungated` says
@@ -240,6 +250,12 @@ defmodule PlatformWeb.SettingsLive do
      |> assign(
        :float_new_messages?,
        Accounts.float_new_messages?(socket.assigns[:current_user_record])
+     )
+     |> assign(:suggest_error, nil)
+     |> assign(:composer_suggest_available?, Platform.Chat.ComposerSuggest.enabled?())
+     |> assign(
+       :composer_suggestions?,
+       Accounts.composer_suggestions?(socket.assigns[:current_user_record])
      )
      |> assign(
        :email_notifications?,
@@ -455,6 +471,24 @@ defmodule PlatformWeb.SettingsLive do
        |> assign(:float_error, nil)}
     else
       _ -> {:noreply, assign(socket, :float_error, "Couldn't save. Your setting hasn't changed.")}
+    end
+  end
+
+  # Chat: suggest what I'll say next (task 01a2b499). Same read-back: the
+  # switch shows what is STORED.
+  def handle_event("set_composer_suggestions", params, socket) do
+    enabled? = params["enabled"] in ["true", true]
+
+    with %Accounts.User{id: user_id} <- socket.assigns[:current_user_record],
+         {:ok, user} <- Accounts.put_composer_suggestions(user_id, enabled?) do
+      {:noreply,
+       socket
+       |> assign(:current_user_record, user)
+       |> assign(:composer_suggestions?, Accounts.composer_suggestions?(user))
+       |> assign(:suggest_error, nil)}
+    else
+      _ ->
+        {:noreply, assign(socket, :suggest_error, "Couldn't save. Your setting hasn't changed.")}
     end
   end
 
@@ -683,6 +717,33 @@ defmodule PlatformWeb.SettingsLive do
           class="px-[18px] pb-2 text-xs text-subtle"
         >
           {@float_error}
+        </p>
+        <button
+          :if={@composer_suggest_available?}
+          type="button"
+          role="switch"
+          aria-checked={to_string(@composer_suggestions?)}
+          phx-click="set_composer_suggestions"
+          phx-value-enabled={to_string(!@composer_suggestions?)}
+          data-role="settings-composer-suggestions"
+          class={row_class()}
+        >
+          <span class="min-w-0">
+            <span class="block">Suggest what I'll say next</span>
+            <span class="block text-xs text-subtle">
+              Tab to use it, Enter to send it as is.
+            </span>
+          </span>
+          <span class={track_class(@composer_suggestions?)} aria-hidden="true">
+            <span class={knob_class(@composer_suggestions?)}></span>
+          </span>
+        </button>
+        <p
+          :if={@suggest_error}
+          data-role="settings-composer-suggestions-error"
+          class="px-[18px] pb-2 text-xs text-subtle"
+        >
+          {@suggest_error}
         </p>
 
         <p class={section_label_class()}>Account</p>

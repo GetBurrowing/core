@@ -1,0 +1,56 @@
+defmodule Platform.Chat.ComposerSuggest.Config do
+  @moduledoc """
+  Install-level settings for the composer's next-message suggestion
+  (`Platform.Chat.ComposerSuggest`, task 01a2b499).
+
+  Read from `config :platform, :chat_composer_suggest` through
+  `Platform.Chat.ContextSummary.Config.read/2`, so it has the same shape as
+  the chat context summary and meeting intent settings (`provider`, `model`,
+  `base_url`, `api_key_env`) but is a SEPARATE app-env key: turning on
+  context summaries must never start sending channel text to a provider for
+  suggestions, and vice versa.
+
+  The default provider is `:none`. With nothing configured the feature is
+  off: no provider call, no suggestion, no error and no copy in the UI.
+  `config/runtime.exs` sets the key from `COMPOSER_SUGGEST_PROVIDER` and its
+  siblings.
+
+  ## Model
+
+  The suggestion is one short line on every new message in a channel, so it
+  wants a small, fast model. When `model` is nil and the provider is
+  `:anthropic`, `model/1` answers `#{inspect("claude-haiku-5-5")}`; every
+  other provider falls back to its adapter's own default.
+  """
+
+  alias Platform.Chat.ContextSummary.Config, as: SharedConfig
+
+  @default_anthropic_model "claude-haiku-5-5"
+
+  @defaults %{
+    provider: :none,
+    model: nil,
+    base_url: nil,
+    api_key_env: nil,
+    max_tokens: 80,
+    temperature: 0.3,
+    max_messages: 20
+  }
+
+  @doc "The resolved config as a map with atom keys."
+  @spec config() :: map()
+  def config, do: SharedConfig.read(:chat_composer_suggest, @defaults)
+
+  @doc "True when a provider other than `:none` is configured."
+  @spec enabled?() :: boolean()
+  def enabled?, do: config().provider != :none
+
+  @doc """
+  The model to request: the configured one, else the small default for
+  Anthropic, else nil (the adapter's own default).
+  """
+  @spec model(map()) :: String.t() | nil
+  def model(%{model: model}) when is_binary(model) and model != "", do: model
+  def model(%{provider: :anthropic}), do: @default_anthropic_model
+  def model(_cfg), do: nil
+end
