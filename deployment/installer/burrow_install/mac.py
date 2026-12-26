@@ -77,6 +77,7 @@ def caddyfile(plan):
         f"# Target mac, access mode {plan.manifest['access']['mode']}: that edge terminates",
         "# TLS and dials http://caddy:80; Caddy routes by Host. No certificate is issued here.",
         "{",
+        *templates.proxy_log(),
         "\tauto_https off",
         "\tservers {",
         "\t\t# Keep the edge's X-Forwarded-Proto (https) and client address.",

@@ -227,8 +227,13 @@ def own_env_file(svc):
 # ---------------------------------------------------------------------------
 
 
+def proxy_log():
+    """The proxy's log settings: one text, which the updater also adds to older installs."""
+    return updater_module().PROXY_LOG.rstrip("\n").split("\n")
+
+
 def caddyfile(plan):
-    lines = [f"# {HEADER.format(name=plan.name)}", "{"]
+    lines = [f"# {HEADER.format(name=plan.name)}", "{", *proxy_log()]
     if plan.tls == "acme":
         lines.append(f"\temail {plan.acme_email}")
     else:

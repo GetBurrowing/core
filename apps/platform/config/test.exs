@@ -276,6 +276,9 @@ config :platform, :start_deploy_merge_reconciler, false
 # inside the DataCase sandbox instead of racing a global daily ticker.
 config :platform, :start_file_purger, false
 
+# IdentityDeletion.Sweeper (task 01a2b09a): tests call `retry_pending/0`.
+config :platform, :start_identity_deletion_sweeper, false
+
 # PrototypePurger (task 01a1316b-4e46 stage 1): tests call `sweep/1` directly
 # inside the DataCase sandbox instead of racing a global daily ticker.
 config :platform, :start_prototype_purger, false

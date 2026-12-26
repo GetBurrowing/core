@@ -428,6 +428,7 @@ defmodule Platform.Application do
     |> maybe_add_module_app_watch(flag)
     |> maybe_add_container_purger(flag)
     |> maybe_add_file_purger(flag)
+    |> maybe_add_identity_deletion_sweeper(flag)
     |> maybe_add_prototype_purger(flag)
     |> maybe_add_insight_purger(flag)
     |> maybe_add_habits_pruner(flag)
@@ -862,6 +863,18 @@ defmodule Platform.Application do
     if flag.(:platform, :start_file_purger, true) do
       idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
       List.insert_at(children, idx, Platform.Files.Purger)
+    else
+      children
+    end
+  end
+
+  # IdentityDeletion.Sweeper (task 01a2b09a): repeats the deletion of a
+  # deleted account's sign-in identity until pocket-id confirms it. Needs
+  # Repo. Disabled in config/test.exs: tests call `retry_pending/0`.
+  defp maybe_add_identity_deletion_sweeper(children, flag) do
+    if flag.(:platform, :start_identity_deletion_sweeper, true) do
+      idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
+      List.insert_at(children, idx, Platform.SignInAdmin.IdentityDeletion.Sweeper)
     else
       children
     end

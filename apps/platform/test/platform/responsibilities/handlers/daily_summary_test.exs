@@ -111,4 +111,20 @@ defmodule Platform.Responsibilities.Handlers.DailySummaryTest do
       assert Map.has_key?(ctx, :org_identity)
     end
   end
+
+  test "a rejected answer leaves its shape in the log, not its text" do
+    sentence = "Granny's pie recipe is under the blue stone"
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, :invalid_output_shape} =
+                 DailySummary.handle_output(responsibility(), %{"notes" => sentence}, %{
+                   kind: :cron
+                 })
+      end)
+
+    refute log =~ sentence
+    assert log =~ "[memory.daily_summary] handler rejected output"
+    assert log =~ "got map(notes=string(43 bytes))"
+  end
 end

@@ -1480,6 +1480,7 @@ defmodule Platform.Tasks do
           RuntimeSupervision.abandon_current_lease_for_task(deleted.id, "execution")
 
           broadcast_board({:task_deleted, deleted})
+          Platform.Meetings.MeetingBriefings.refresh_for_task(deleted)
           {:ok, deleted}
 
         error ->

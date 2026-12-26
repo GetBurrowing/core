@@ -73,6 +73,7 @@ defmodule Platform.Meetings.Candidates do
   alias Platform.Meetings.IntentCorrections
   alias Platform.Meetings.IntentRouting
   alias Platform.Meetings.Meeting
+  alias Platform.Meetings.MeetingBriefings
   alias Platform.Meetings.MeetingCandidate
   alias Platform.Meetings.MeetingCandidateEvent
   alias Platform.Meetings.ThreadResolver
@@ -735,6 +736,7 @@ defmodule Platform.Meetings.Candidates do
     case Process.get(@deferred_candidate_events_key) do
       nil ->
         CandidateEvents.record(candidate, kind, detail)
+        MeetingBriefings.refresh_for_candidate(candidate)
 
       queued ->
         Process.put(@deferred_candidate_events_key, [{candidate, kind, detail} | queued])
@@ -794,6 +796,12 @@ defmodule Platform.Meetings.Candidates do
     |> Enum.reverse()
     |> Enum.each(fn {candidate, kind, detail} ->
       CandidateEvents.record(candidate, kind, detail)
+    end)
+
+    queued
+    |> Enum.uniq_by(fn {candidate, _kind, _detail} -> candidate.meeting_id end)
+    |> Enum.each(fn {candidate, _kind, _detail} ->
+      MeetingBriefings.refresh_for_candidate(candidate)
     end)
   end
 

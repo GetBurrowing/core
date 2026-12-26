@@ -218,6 +218,7 @@ defmodule Platform.RoleTest do
                Platform.ModuleAppWatch,
                Platform.Tenancy.ContainerPurger,
                Platform.Files.Purger,
+               Platform.SignInAdmin.IdentityDeletion.Sweeper,
                Platform.Prototypes.Purger,
                Platform.Memory.Insights.Purger,
                Platform.Habits.Pruner,

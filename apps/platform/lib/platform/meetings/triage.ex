@@ -408,6 +408,7 @@ defmodule Platform.Meetings.Triage do
               record_junk_audit(canvas, ids, actor_id, actor_type)
               append_junk_note(canvas, count, now)
               broadcast_batch_deleted(canvas.id, ids, count, now)
+              refresh_briefings_without(ids)
               {:ok, count}
 
             other ->
@@ -415,6 +416,13 @@ defmodule Platform.Meetings.Triage do
           end
       end
     end
+  end
+
+  # Tasks of one canvas belong to the same meetings: the newest speaks for all.
+  defp refresh_briefings_without(ids) do
+    Repo.all(from(t in Task, where: t.id in ^ids, order_by: [desc: t.inserted_at]))
+    |> Enum.uniq_by(&{&1.metadata["meeting_id"], &1.metadata["source_canvas_id"]})
+    |> Enum.each(&Platform.Meetings.MeetingBriefings.refresh_for_task/1)
   end
 
   @doc """
