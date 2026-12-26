@@ -205,7 +205,7 @@ defmodule Platform.Meetings.Completion do
   rescue
     error ->
       require Logger
-      Logger.warning("Meeting #{meeting_id} retry failed: #{Exception.message(error)}")
+      Logger.warning("Meeting #{meeting_id} retry failed: #{Platform.LogShape.of(error)}")
       :ok
   end
 

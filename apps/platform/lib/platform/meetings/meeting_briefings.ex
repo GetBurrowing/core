@@ -602,7 +602,7 @@ defmodule Platform.Meetings.MeetingBriefings do
     :ok
   rescue
     error ->
-      Logger.warning("[meeting_briefings] refresh failed: " <> Exception.message(error))
+      Logger.warning("[meeting_briefings] refresh failed: " <> Platform.LogShape.of(error))
       :ok
   end
 

@@ -14,11 +14,14 @@ defmodule Platform.Meetings.CompletionSweepTest do
       goes red;
     * broadcast when nothing changed, or only when the row did -> "open pages"
       goes red;
+    * let one meeting's error end the sweep, or write its text to the log -> "a
+      meeting that raises" goes red;
     * drop a call of `refresh_for_candidate/1` or `refresh_for_task/1` -> "a
       change after the delivery" goes red.
   """
   use Platform.DataCase, async: false
 
+  import ExUnit.CaptureLog
   import Platform.TenancyFixtures
 
   alias Platform.Accounts.User
@@ -166,6 +169,26 @@ defmodule Platform.Meetings.CompletionSweepTest do
     meeting
   end
 
+  defp parked!(meeting) do
+    transcript = transcript!(meeting)
+    run = run!(meeting, [])
+    {:ok, snapshot, _} = Completion.snapshot(meeting)
+
+    run
+    |> Ecto.Changeset.change(
+      status: "scribe_failed",
+      snapshot: snapshot,
+      snapshot_hash: Completion.snapshot_hash(run, snapshot),
+      transcript_id: transcript.id,
+      dispatch_attempts: 5,
+      dispatched_agent_id: Ecto.UUID.generate(),
+      parked_at: DateTime.utc_now(),
+      parked_notified_at: DateTime.utc_now(),
+      parked_reason: "no answer"
+    )
+    |> Repo.update!()
+  end
+
   # Ended, filed, and with every attendee.
   defp finished!(project, ago, users) do
     meeting = project |> ended!(ago, users) |> filed!()
@@ -276,6 +299,22 @@ defmodule Platform.Meetings.CompletionSweepTest do
     end
   end
 
+  test "a meeting that raises costs the others nothing, and the log only its shape", ctx do
+    raises = ended!(ctx.project, 7200, [])
+    said = "What somebody said in the meeting"
+
+    # A ledger that can't be read: `task_ids` is a list.
+    parked!(raises)
+    |> Ecto.Changeset.change(item_results: %{"one" => %{"task_ids" => said}})
+    |> Repo.update!()
+
+    next = ended!(ctx.project, 3600, [])
+    log = capture_log(fn -> Completion.sweep() end)
+    assert log =~ "Meeting #{raises.id} retry failed: "
+    refute log =~ said
+    assert briefing(next), "the later meeting had no turn"
+  end
+
   test "a synthesis nobody started is started, one that is running is left alone", ctx do
     meeting = finished!(ctx.project, 3600, [user!()])
     run = Repo.get_by!(CompletionRun, meeting_id: meeting.id)
@@ -293,23 +332,7 @@ defmodule Platform.Meetings.CompletionSweepTest do
   test "a parked run of an old meeting wakes up when its role changes hands: at the hourly pass",
        ctx do
     old = ended!(ctx.project, 60 * @day, [])
-    transcript = transcript!(old)
-    run = run!(old, [])
-    {:ok, snapshot, _} = Completion.snapshot(old)
-
-    run
-    |> Ecto.Changeset.change(
-      status: "scribe_failed",
-      snapshot: snapshot,
-      snapshot_hash: Completion.snapshot_hash(run, snapshot),
-      transcript_id: transcript.id,
-      dispatch_attempts: 5,
-      dispatched_agent_id: Ecto.UUID.generate(),
-      parked_at: DateTime.utc_now(),
-      parked_notified_at: DateTime.utc_now(),
-      parked_reason: "no answer"
-    )
-    |> Repo.update!()
+    run = parked!(old)
 
     holder =
       Repo.insert!(%Agent{
