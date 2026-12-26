@@ -76,6 +76,7 @@ defmodule Platform.Chat.ContextSummary do
   alias Platform.Experiments.Subject
   alias Platform.Experiments.Surfaces
   alias Platform.Experiments.Surfaces.ChatContextSummary, as: Surface
+  alias Platform.LogShape
   alias Platform.Security.ExternalContent
 
   @surface_key "chat.context_summary"
@@ -353,7 +354,7 @@ defmodule Platform.Chat.ContextSummary do
         {:ok, text}
 
       {:ok, other} ->
-        Logger.warning("[ContextSummary] Unexpected LLM response shape: #{inspect(other)}")
+        Logger.warning("[ContextSummary] Unexpected LLM response shape: #{LogShape.of(other)}")
         extract_text_from_response(other)
 
       {:error, reason} ->
@@ -361,7 +362,7 @@ defmodule Platform.Chat.ContextSummary do
     end
   rescue
     exception ->
-      Logger.warning("[ContextSummary] provider raised: #{Exception.message(exception)}")
+      Logger.warning("[ContextSummary] provider raised: #{LogShape.of(exception)}")
       {:error, :provider_failed}
   end
 

@@ -47,6 +47,19 @@ defmodule Platform.Memory.Insights.ParserTest do
     refute Map.has_key?(briefing.action, "project_id")
   end
 
+  test "a skipped block leaves no text of the entry in the log" do
+    sentence = "Granny's pie recipe is under the blue stone"
+
+    for attrs <- [~s(action="#{sentence}" confidence="high"), ~s(target="#{sentence}")] do
+      log = capture_log(fn -> assert Parser.parse(block(attrs, sentence)) == [] end)
+
+      refute log =~ sentence
+      refute log =~ "pie recipe"
+      assert log =~ "[memory.insights] skipped malformed synthesis-insight block: "
+      assert log =~ "body=string(43 bytes)"
+    end
+  end
+
   test "a page_edit lifts its hunks, in order, into the action map" do
     body = """
     The rate limit doubled.
