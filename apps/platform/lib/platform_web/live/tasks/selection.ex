@@ -128,7 +128,7 @@ defmodule PlatformWeb.Tasks.Selection do
 
   def assign_selected_task(socket, %Task{} = task) do
     # Beside the task, not on it: the status changes every second, and a changed
-    # `:selected_task` makes the panel read its project and dependencies again.
+    # `:selected_task` makes the panel read the task's dependencies again.
     {socket, activity} = ExecutionActivity.open(socket, task)
 
     socket

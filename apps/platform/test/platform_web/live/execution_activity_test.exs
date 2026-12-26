@@ -142,6 +142,12 @@ defmodule PlatformWeb.ExecutionActivityTest do
 
     test "an open panel: nothing while its running task counts the seconds", c do
       progress!(c, DateTime.utc_now(), false)
+
+      # The panel looks a task's dependencies up when the task changes.
+      dep = Repo.insert!(%Tasks.Task{project_id: c.project.id, title: "Contract"})
+      deps = [%{"task_id" => dep.id, "type" => "blocked_by"}]
+      Repo.update!(Ecto.Changeset.change(c.task, dependencies: deps))
+
       {:ok, view, _} = live(c.conn, "/tasks")
       render_click(view, "select_task", %{"id" => c.task.id})
       settle(view)
