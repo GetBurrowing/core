@@ -183,8 +183,10 @@ defmodule PlatformWeb.Plugs.RequireAuth do
         actor_id: actor_id,
         actor_type: if(actor_id, do: "user", else: "anonymous"),
         resource_type: "route",
-        resource_id: conn.request_path,
-        ip_address: format_ip(conn.remote_ip),
+        resource_id: PlatformWeb.Plugs.RoutePatternLog.storable_path(conn),
+        # Without a session the row names nobody, so its address could never be
+        # removed when that person deletes their account.
+        ip_address: actor_id && format_ip(conn.remote_ip),
         reason: to_string(reason)
       }
     )
