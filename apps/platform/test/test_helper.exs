@@ -28,6 +28,10 @@
 # from the folder named by the `PLUGIN_DIR` env var; it has nothing to run
 # without one, so it is opt-in (`--include plugin_dir`), not a registry entry.
 ExUnit.start(
+  # The default of 100 ms is the time a whole tool call with its database work gets
+  # on a busy machine; it is only waited out when a message is really missing.
+  # `refute_receive` keeps its own default.
+  assert_receive_timeout: 1_000,
   exclude:
     Platform.TestQuarantine.excluded_tags() ++
       Platform.PendingFix.excluded_tags() ++
