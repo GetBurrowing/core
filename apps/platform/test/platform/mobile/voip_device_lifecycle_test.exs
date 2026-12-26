@@ -22,6 +22,12 @@ defmodule Platform.Mobile.VoipDeviceLifecycleTest do
   @voip_token String.duplicate("b0b0", 16)
   @fcm_token "fcmLifecycle01:APA91b" <> String.duplicate("Lif3_T0k-", 12)
 
+  # One install per Android store app: the current one and the one before it.
+  @android_packages %{
+    "install-1" => "ing.getburrow.app",
+    "install-2" => "com.koboai.burrow"
+  }
+
   defp signed_in(user, install_id) do
     {verifier, challenge} = pkce()
     {:ok, code} = Mobile.issue_exchange_code(user, challenge)
@@ -52,7 +58,7 @@ defmodule Platform.Mobile.VoipDeviceLifecycleTest do
       Mobile.register_device(session, %{
         "platform" => "android",
         "token" => @fcm_token <> suffix,
-        "package_name" => "com.koboai.burrow",
+        "package_name" => Map.fetch!(@android_packages, install_id),
         "app_install_id" => install_id
       })
 
