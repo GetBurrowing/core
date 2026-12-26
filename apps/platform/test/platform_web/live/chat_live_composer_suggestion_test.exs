@@ -32,7 +32,12 @@ defmodule PlatformWeb.ChatLiveComposerSuggestionTest do
   setup :verify_on_exit!
 
   setup %{conn: conn} do
-    keys = [:chat_composer_suggest_provider, :chat_composer_suggest, :composer_suggest_debounce_ms]
+    keys = [
+      :chat_composer_suggest_provider,
+      :chat_composer_suggest,
+      :composer_suggest_debounce_ms
+    ]
+
     prev = Map.new(keys, &{&1, Application.get_env(:platform, &1)})
 
     Application.put_env(:platform, :chat_composer_suggest_provider, @mock)
@@ -84,7 +89,8 @@ defmodule PlatformWeb.ChatLiveComposerSuggestionTest do
      other: other}
   end
 
-  defp configure!, do: Application.put_env(:platform, :chat_composer_suggest, %{provider: :anthropic})
+  defp configure!,
+    do: Application.put_env(:platform, :chat_composer_suggest, %{provider: :anthropic})
 
   defp post!(space, participant, content) do
     {:ok, msg} =

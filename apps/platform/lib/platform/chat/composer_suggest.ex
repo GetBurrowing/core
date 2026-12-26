@@ -247,7 +247,8 @@ defmodule Platform.Chat.ComposerSuggest do
   defp samples_section(%{own_samples: []}), do: nil
 
   defp samples_section(%{own_samples: samples, name: name}),
-    do: "Recent messages #{name} wrote, for tone:\n" <> Enum.map_join(samples, "\n", &("- " <> &1))
+    do:
+      "Recent messages #{name} wrote, for tone:\n" <> Enum.map_join(samples, "\n", &("- " <> &1))
 
   defp answer_section(%{to_answer: nil}), do: nil
 

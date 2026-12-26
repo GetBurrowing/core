@@ -70,7 +70,12 @@ defmodule Platform.Chat.ComposerSuggestTest do
 
   defp configure!(extra \\ %{}) do
     Application.put_env(:platform, :chat_composer_suggest_provider, @mock)
-    Application.put_env(:platform, :chat_composer_suggest, Map.merge(%{provider: :anthropic}, extra))
+
+    Application.put_env(
+      :platform,
+      :chat_composer_suggest,
+      Map.merge(%{provider: :anthropic}, extra)
+    )
   end
 
   defp participant!(space_id, user_id, name, extra \\ %{}) do
@@ -142,7 +147,9 @@ defmodule Platform.Chat.ComposerSuggestTest do
          ctx do
       configure!()
       post!(ctx.space.id, ctx.viewer.id, "I'll look at the build tonight.")
-      last = post!(ctx.space.id, ctx.other.id, "@[#{ctx.user.name}] can you take the release notes?")
+
+      last =
+        post!(ctx.space.id, ctx.other.id, "@[#{ctx.user.name}] can you take the release notes?")
 
       expect(@mock, :chat, fn _creds, messages, opts ->
         assert opts[:model] == "claude-haiku-5-5"
@@ -248,7 +255,10 @@ defmodule Platform.Chat.ComposerSuggestTest do
 
     test "a participant row from another space is refused before any read", ctx do
       configure!()
-      {:ok, elsewhere} = Chat.create_space(%{name: "x", slug: "x-#{ctx.space.id}", kind: "channel"})
+
+      {:ok, elsewhere} =
+        Chat.create_space(%{name: "x", slug: "x-#{ctx.space.id}", kind: "channel"})
+
       foreign = participant!(elsewhere.id, ctx.user.id, ctx.user.name)
 
       assert ComposerSuggest.suggest(ctx.space, foreign, ctx.user) == {:error, :not_a_participant}
@@ -324,7 +334,9 @@ defmodule Platform.Chat.ComposerSuggestTest do
         |> Ecto.Changeset.change(history_visible_from: cut)
         |> Repo.update!()
 
-      unbounded = ComposerSuggest.history(ctx.space, ctx.viewer, ctx.user.id, nil, Config.config())
+      unbounded =
+        ComposerSuggest.history(ctx.space, ctx.viewer, ctx.user.id, nil, Config.config())
+
       assert Enum.any?(unbounded, &(&1.content == "EARLY-SENTINEL"))
 
       history = ComposerSuggest.history(ctx.space, bounded, ctx.user.id, nil, Config.config())
