@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # credits-refusal-lines-e2e.sh: who reads a line when a credits agent's model
-# call is refused (task 01a29c15) or fails (task 01a29c1b). Manual check, never in
-# CI. No real provider and no money: the gateway is a stub and every credential is
-# fake.
+# call is refused (task 01a29c15) or fails (task 01a29c1b), or its answers are cut
+# off (tasks 01a29e0c, 01a29e24 and 01a2ad97-697c). Manual check, never in CI. No real provider and
+# no money: the gateway is a stub and every credential is fake.
 #
 #   scripts/credits-refusal-lines-e2e.sh [--case N]... [--ref REF]
-#       [--elixir-image IMAGE] [--mix-cache DIR] [--out DIR]
+#       [--only NAMES] [--elixir-image IMAGE] [--mix-cache DIR] [--out DIR]
 #       [--subnet A.B.C] [--calm PERCENT]
 #
-#   --case N              1 to 9, 14 and 15, repeatable; default 1 to 7
+#   --case N              1 to 16, repeatable; default 1 to 7, 10 and 12
+#   --only NAMES          cases 8, 9, 11, 13 and 16: only the agents of these names, such as
+#                         Ada,Cleo; to repeat one, never as the result of a case
 #   --ref REF             test core at this commit instead of HEAD, with this
 #                         checkout's copy of the rig (for the control on main)
 #   --elixir-image IMAGE  Elixir 1.20 / OTP 28 with git, CA certificates and a C
@@ -73,6 +75,37 @@
 #   9. REAL Codex, and streams that break partway. About 4 min:
 #        scripts/credits-refusal-lines-e2e.sh --case 9
 #
+#  10. Answers that were CUT OFF at the output limit (task 01a29e0c): four in a
+#      row, in thinking or in text; three and then a good one; after a reply; half a
+#      file write; two people on one turn; a message in the middle; the agent's own
+#      work; a refusal by the guard after one; the Codex route. Settings of case 6:
+#        scripts/credits-refusal-lines-e2e.sh --case 10
+#      The control on the commit before that task ends in RESULT: FAIL: after four
+#      cut answers no line comes, only the watchdog's at its limit:
+#        scripts/credits-refusal-lines-e2e.sh --case 10 --ref c006e6d94
+#  11. REAL Claude Code and cut-off answers, at core's real limits. First a second
+#      person who writes in the middle of the turn, twice; then four cut answers,
+#      three and a good one, a reply first, a reply and a tool first, five file writes
+#      and a good answer, eight (core ends that turn after the sixth, case 13), and a
+#      compaction. Prints the longest pause after a cut answer. About 20 min:
+#        scripts/credits-refusal-lines-e2e.sh --case 11
+#  12. Turns that core ENDS ITSELF (task 01a29e24): after 6 cut answers in a row, or
+#      20 for one message. File writes, whole tool calls, a good answer after five,
+#      two people, a message in the middle, the agent's own work, the messages after the
+#      end, a restart of the limit, where it meets the silence rule of case 10, broken
+#      streams and the Codex route, with NATIVE_REPLY_WATCHDOG_S=2 and
+#      NATIVE_REPLY_BUSY_MAX_S=40. Then, in a second start with 300: cut and good calls
+#      in turn, and a long job that is never ended. About 5 min:
+#        scripts/credits-refusal-lines-e2e.sh --case 12
+#      The control on the commit before that task ends in RESULT: FAIL: core ends no
+#      turn, and only the watchdog posts, at its limit:
+#        scripts/credits-refusal-lines-e2e.sh --case 12 --ref dc9a9b2df
+#  13. REAL Claude Code and turns that core ends, at core's real limits: file writes
+#      and the two messages after them; a second person in the middle; a compaction in
+#      the row, with a good and with a cut summary, one that begins the next turn, and
+#      one that keeps only the second person's tag; a sub-agent; both rules meeting; the 20 for one message. Prints every request and
+#      how each turn ended. About 25 min:
+#        scripts/credits-refusal-lines-e2e.sh --case 13
 #  14. REAL Claude Code, then real Codex, refused in the middle of a turn (task
 #      01a29e21): after "I'll read it" and a tool; the same, but the third try
 #      succeeds; after the whole answer; and two people, one with an answer. After
@@ -82,10 +115,21 @@
 #      one sentence, and the next message is answered. Core's
 #      own 413 and 400 are not in it: they tell nobody until the change after #538:
 #        scripts/credits-refusal-lines-e2e.sh --case 15
+#  16. REAL Codex and answers that are cut at the output limit (task 01a2ad97-697c): in
+#      the thinking, in a text, in a tool call, each with the message after it; a whole
+#      tool call and then half of one, counted by what the tools wrote; a whole one in
+#      every answer, until core ends the turn; and another reason than the limit. About
+#      15 min:
+#        scripts/credits-refusal-lines-e2e.sh --case 16
+#      The control on the commit before that task ends in RESULT: FAIL: six calls for
+#      each, and the whole tool call runs six times:
+#        scripts/credits-refusal-lines-e2e.sh --case 16 --ref 3fd48bdf5
 #
-# RUN 8, 9, 14 AND 15 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF in
-# services/agent-host/versions.env changes. When core's line comes rests on how
-# Claude Code retries and on it obeying `x-should-retry: false`.
+# RUN 8, 9, 11 AND 13 TO 16 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF
+# in services/agent-host/versions.env changes, and 12 with the latter two, as Codex
+# ends a turn of cut answers itself. When core's line comes rests on how
+# Claude Code retries, on it obeying `x-should-retry: false`, and on it asking again
+# at once after a cut-off answer.
 #
 # READING THE OUTPUT. The first line names the commit under test. Each space is
 # printed as its messages, with the id, and under each message the lines it got,
@@ -98,7 +142,7 @@
 # gateway (a stub on 127.0.0.1 that counts calls and answers what the case says)
 # and the engines (a stand-in that renders the channel tag from the broadcast the
 # way burrow-cli's bridge does and calls the relay on the Claude or Codex route).
-# In cases 8, 9, 14 and 15 the engines are real too: the agent host's own image, with the
+# In cases 8, 9, 11 and 13 to 16 the engines are real too: the agent host's own image, with the
 # pinned burrow-cli, Claude Code and Codex, started by core. There the providers'
 # names lead to 127.0.0.1, where a small stand-in tells Claude Code that channels
 # are switched on (scripts/agent_guard_outage_e2e/anthropic_flags.ts).
@@ -110,7 +154,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
-REF="HEAD" MIX_CACHE="" OUT="" REAL="" SUBNET="" CALM=""
+REF="HEAD" MIX_CACHE="" OUT="" REAL="" COMPACT="" ONLY="" AGENTS="" SUBNET="" CALM=""
 ELIXIR_IMAGE="docker.io/library/elixir:1.20.4-otp-28"
 PG_IMAGE="docker.io/pgvector/pgvector:pg16"
 CASES=()
@@ -119,6 +163,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --case) CASES+=("$2"); shift 2 ;;
     --ref) REF="$2"; shift 2 ;;
+    --only) ONLY="$2"; shift 2 ;;
     --elixir-image) ELIXIR_IMAGE="$2"; shift 2 ;;
     --mix-cache) MIX_CACHE="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
@@ -128,18 +173,20 @@ while [ $# -gt 0 ]; do
     *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
-[ ${#CASES[@]} -gt 0 ] || CASES=(1 2 3 4 5 6 7)
+[ ${#CASES[@]} -gt 0 ] || CASES=(1 2 3 4 5 6 7 10 12)
 PASSES=()
 for c in "${CASES[@]}"; do
   case "$c" in
     3) PASSES+=(3 3-short-window) ;;
-    1|2|4|5|6|7) PASSES+=("$c") ;;
-    8|9) PASSES+=("$c"); REAL=1 ;;
+    12) PASSES+=(12 12-long) ;;
+    1|2|4|5|6|7|10) PASSES+=("$c") ;;
+    8|9|16) PASSES+=("$c"); REAL=1 ;;
+    11|13) PASSES+=("$c"); REAL=1 COMPACT=1 ;;
     14) PASSES+=(14 14-codex); REAL=1 ;;
     15) PASSES+=(15 15-codex); REAL=1 ;;
     14-codex) PASSES+=("$c"); REAL=1 ;;
     15-codex) PASSES+=("$c"); REAL=1 ;;
-    *) echo "--case is 1 to 9, 14 or 15" >&2; exit 2 ;;
+    *) echo "--case is 1 to 16" >&2; exit 2 ;;
   esac
 done
 command -v podman >/dev/null || { echo "podman is required" >&2; exit 2; }
@@ -154,6 +201,8 @@ say() { echo "$(date -u +%H:%M:%S) $*"; }
 cleanup() {
   rc=$?
   set +e
+  # Also when the run is interrupted: it may still wait for core to say something.
+  [ -z "$AGENTS" ] || kill "$AGENTS" 2>/dev/null
   [ -z "$REAL" ] || podman exec "$ID-ah" journalctl --no-pager -o short-iso -u 'burrow-agent*' >"$OUT/agent-host.log" 2>/dev/null
   podman rm -f -t 5 "$ID-ah" "$ID-core" "$ID-pg" >/dev/null 2>&1
   podman network rm -f "$ID" >/dev/null 2>&1
@@ -168,7 +217,7 @@ trap 'exit 130' INT TERM HUP
 
 say "core under test: $SHA ($REF)"
 say "the rig itself:  $(git -C "$ROOT" rev-parse HEAD)$([ -z "$(git -C "$ROOT" status --porcelain -- scripts)" ] || echo ' plus uncommitted changes')"
-say "cases: ${CASES[*]}; compiling core first"
+say "cases: ${CASES[*]}${ONLY:+, only $ONLY}; compiling core first"
 git -C "$ROOT" archive "$SHA" | tar -x -C "$WORK/core"
 cp "$ROOT"/scripts/credits_refusal_lines_e2e/{rig,real_engines}.exs "$WORK/rig/"
 if [ -n "$MIX_CACHE" ]; then cp -a "$MIX_CACHE/mix/." "$WORK/mix/"; cp -a "$MIX_CACHE/hex/." "$WORK/hex/"; fi
@@ -208,6 +257,13 @@ start_agents() {
     -e "AGENT_HOST_TOKEN=$TOKEN" -e BURROW_CORE_URL=http://core-platform:4000 "localhost/$ID-ah" >/dev/null
   podman cp "$ROOT/scripts/agent_guard_outage_e2e/anthropic_flags.ts" "$ID-ah:/opt/burrow/anthropic_flags.ts"
   podman exec -d "$ID-ah" bun run /opt/burrow/anthropic_flags.ts >/dev/null
+  [ -n "$COMPACT" ] || return 0
+  # For agents started once a case asks for it: Claude Code compacts at a tenth of
+  # its context.
+  # With a file of managed settings it wants channels allowed there as well.
+  until grep -q '^E2E .* needs an early compaction' "$OUT/core.log" 2>/dev/null; do sleep 1; done
+  podman exec "$ID-ah" sh -c 'mkdir -p /etc/claude-code &&
+    echo "{\"channelsEnabled\":true,\"env\":{\"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE\":\"10\"}}" >/etc/claude-code/managed-settings.json'
 }
 
 podman network create "${NET[@]}" "$ID" >/dev/null
@@ -221,7 +277,8 @@ set +e
 podman run --name "$ID-core" --network "$ID" "${CORE_AT[@]}" "${NAMES[@]}" "${CORE_ENV[@]}" \
   -v "$WORK/core:/app:z" -v "$WORK/rig:/rig:z" -v "$WORK/mix:/root/.mix:z" -v "$WORK/hex:/root/.hex:z" \
   -w /app/apps/platform -e MIX_HOME=/root/.mix -e HEX_HOME=/root/.hex -e MIX_ENV=dev -e LANG=C.UTF-8 \
-  -e PGHOST=pg -e PGUSER=postgres -e PGPASSWORD=postgres -e PLATFORM_DEV_DATABASE=core -e PORT=4000 -e "CALM=$CALM" \
+  -e PGHOST=pg -e PGUSER=postgres -e PGPASSWORD=postgres -e PLATFORM_DEV_DATABASE=core -e PORT=4000 \
+  -e "E2E_ONLY=$ONLY" -e "CALM=$CALM" \
   -e "VAULT_MASTER_KEY=$VAULT_KEY" "$ELIXIR_IMAGE" bash -c '
     set -euo pipefail
     mix local.hex --force --if-missing >/dev/null; mix local.rebar --force --if-missing >/dev/null
@@ -241,7 +298,9 @@ podman run --name "$ID-core" --network "$ID" "${CORE_AT[@]}" "${NAMES[@]}" "${CO
       case "$pass" in
         3-short-window) settings=(REPLY_FAILURE_NOTICE_DEDUPE_S=4) ;;
         4) settings=(NATIVE_REPLY_WATCHDOG_S=5 NATIVE_REPLY_BUSY_MAX_S=15) ;;
-        6|7) settings=(NATIVE_REPLY_WATCHDOG_S=2 NATIVE_REPLY_BUSY_MAX_S=25) ;;
+        6|7|10) settings=(NATIVE_REPLY_WATCHDOG_S=2 NATIVE_REPLY_BUSY_MAX_S=25) ;;
+        12) settings=(NATIVE_REPLY_WATCHDOG_S=2 NATIVE_REPLY_BUSY_MAX_S=40) ;;
+        12-long) settings=(NATIVE_REPLY_WATCHDOG_S=2 NATIVE_REPLY_BUSY_MAX_S=300) ;;
       esac
       env E2E_PASS="$pass" "${settings[@]}" mix run --no-start /rig/rig.exs || failed="$failed $pass"
       echo "E2E processors after case $pass: some avg60=$(pressure)"
@@ -249,15 +308,14 @@ podman run --name "$ID-core" --network "$ID" "${CORE_AT[@]}" "${NAMES[@]}" "${CO
     [ -z "$failed" ] || { echo "E2E failed:$failed"; exit 1; }
     echo "E2E every pass ok"' rig "${PASSES[@]}" 2>&1 | tee "$OUT/core.log" | sed -u -n 's/^E2E \{0,1\}//p'
 rc=${PIPESTATUS[0]}
-[ -z "$REAL" ] || kill "$AGENTS" 2>/dev/null
 # Stands in every provider's text the stub sends (Rig.Cloud).
 if grep -q 'PROVIDER-TEXT-7f3a' "$OUT/core.log"; then say "FAIL a provider's own text is in core's log"; rc=1; fi
 set -e
 
 if [ "$rc" = 0 ] && grep -q '^E2E every pass ok' "$OUT/core.log"; then
-  say "RESULT: PASS (core $SHA, cases ${CASES[*]})"
+  say "RESULT: PASS (core $SHA, cases ${CASES[*]}${ONLY:+, only $ONLY})"
 else
   grep -q '^E2E Case .* done:' "$OUT/core.log" || tail -40 "$OUT/core.log"
-  say "RESULT: FAIL (core $SHA, cases ${CASES[*]})"
+  say "RESULT: FAIL (core $SHA, cases ${CASES[*]}${ONLY:+, only $ONLY})"
   exit 1
 fi

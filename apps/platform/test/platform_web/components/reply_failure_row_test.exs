@@ -206,6 +206,31 @@ defmodule PlatformWeb.Components.ReplyFailureRowTest do
     end
   end
 
+  # Task 01a29e0c. Mutant: draw it as any other cause -> red.
+  test "an answer that was cut off: the stored line, no action, no hand-off", %{
+    owner: owner,
+    agent: agent
+  } do
+    line = "Ada ran out of room before finishing an answer. Try asking for one part at a time."
+    cut = agent |> notice("unknown") |> put_in([:metadata, "cause"], "answer_cut_off")
+
+    # {stored text, what is read}: the record of then, also after a rename.
+    for {content, read} <- [
+          {line, line},
+          {String.replace(line, "Ada", "Bea"), String.replace(line, "Ada", "Bea")},
+          {nil, line},
+          {"", line}
+        ],
+        viewer <- [owner, user!("bystander", "member"), nil] do
+      doc = cut |> Map.put(:content, content) |> row_html(viewer) |> LazyHTML.from_fragment()
+
+      assert [paragraph] = doc |> LazyHTML.query("p") |> Enum.to_list()
+      assert LazyHTML.text(paragraph) == read
+      assert doc |> LazyHTML.query("a, button") |> Enum.empty?()
+      assert doc |> LazyHTML.query(~s([data-role="reply-failure-handoff"])) |> Enum.empty?()
+    end
+  end
+
   test "the row is the canvas's system row: dimmed avatar, error icon, error tint", %{
     owner: owner,
     agent: agent
