@@ -245,7 +245,9 @@ defmodule Platform.AI.InstallModels do
   defp assignee_status(_feature, status), do: status
 
   defp model_or_default(_key, "off", _model), do: nil
-  defp model_or_default(key, provider, model), do: present(model) || Features.default_model(key, provider)
+
+  defp model_or_default(key, provider, model),
+    do: present(model) || Features.default_model(key, provider)
 
   # ── Verify ─────────────────────────────────────────────────────────
 
@@ -373,7 +375,8 @@ defmodule Platform.AI.InstallModels do
 
   # The feature's own adapter seam (its tests' replacement module) wins,
   # exactly as it does on the feature's real path.
-  defp adapter_for(%{adapter_seam: seam}, provider_atom) when is_atom(seam) and not is_nil(seam) do
+  defp adapter_for(%{adapter_seam: seam}, provider_atom)
+       when is_atom(seam) and not is_nil(seam) do
     case Application.get_env(:platform, seam) do
       module when is_atom(module) and not is_nil(module) -> module
       _ -> builtin_adapter(provider_atom)
@@ -391,8 +394,9 @@ defmodule Platform.AI.InstallModels do
   defp classify({:rate_limited, _retry, _body}), do: {:status, 429}
   defp classify({tag, 404, _body}) when tag in [:api_error, :http_error], do: :not_found
 
-  defp classify({tag, status, _body}) when tag in [:api_error, :http_error] and status in [401, 403],
-    do: :unauthorized
+  defp classify({tag, status, _body})
+       when tag in [:api_error, :http_error] and status in [401, 403],
+       do: :unauthorized
 
   defp classify({tag, status, _body})
        when tag in [:api_error, :http_error] and is_integer(status) and status > 0,
@@ -432,7 +436,15 @@ defmodule Platform.AI.InstallModels do
   def reason_text(:unknown_feature), do: "That feature isn't on this page."
 
   def reason_text(reason)
-      when reason in [:refused, :timeout, :unresolved, :unreachable, :unauthorized, :not_found, :not_openai],
+      when reason in [
+             :refused,
+             :timeout,
+             :unresolved,
+             :unreachable,
+             :unauthorized,
+             :not_found,
+             :not_openai
+           ],
       do: EndpointCheck.reason_text(reason)
 
   def reason_text({:status, status} = reason) when is_integer(status),
@@ -658,8 +670,7 @@ defmodule Platform.AI.InstallModels do
   defp normalize(_f, _attrs), do: {:error, :provider_not_allowed}
 
   defp normalize_provider("off", _attrs) do
-    {:ok,
-     %{provider: "off", model: nil, base_url: nil, credential_id: nil, credential_slug: nil}}
+    {:ok, %{provider: "off", model: nil, base_url: nil, credential_id: nil, credential_slug: nil}}
   end
 
   defp normalize_provider(provider, attrs) when provider in ["anthropic", "openai"] do
@@ -760,7 +771,8 @@ defmodule Platform.AI.InstallModels do
   end
 
   defp confirm_destination(feature, norm, confirmed) do
-    expected = Destination.recipient(feature, %{"provider" => norm.provider, "base_url" => norm.base_url})
+    expected =
+      Destination.recipient(feature, %{"provider" => norm.provider, "base_url" => norm.base_url})
 
     if is_binary(expected) and is_binary(confirmed) and confirmed == expected,
       do: :ok,

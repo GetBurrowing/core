@@ -15,7 +15,11 @@ defmodule Platform.AI.InstallModels.Destination do
   @openai "OpenAI (api.openai.com)"
   @unknown_operator "Burrow can't tell who runs this server. It is only private if you or your organisation run it."
 
-  @attr_atoms %{"provider" => :provider, "base_url" => :base_url, "credential_id" => :credential_id}
+  @attr_atoms %{
+    "provider" => :provider,
+    "base_url" => :base_url,
+    "credential_id" => :credential_id
+  }
 
   @doc """
   Who receives the data: `"Anthropic (api.anthropic.com)"`,
