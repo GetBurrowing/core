@@ -17,7 +17,10 @@ defmodule Platform.Meetings.IntentModel do
       (task 01a1e670); this is the path that already worked, unchanged.
     * `{:hosted, %{provider: p, module: mod, credentials: creds, model: m, base_url: b}}`
       when the assignee path is not usable and an install-level provider is
-      configured under `config :platform, :meetings_intent_model`.
+      configured under `config :platform, :meetings_intent_model`, or saved
+      on /admin/models. For a saved choice `creds` is
+      `{:install_model, cfg}`: the key is read only at call time, through
+      `call_credentials/1`.
     * `{:error, :not_configured}` otherwise. No provider call is made.
 
   "Blank" means `nil`, `""` or whitespace only.
@@ -52,7 +55,7 @@ defmodule Platform.Meetings.IntentModel do
              %{
                provider: :anthropic | :openai | :ollama,
                module: module(),
-               credentials: map(),
+               credentials: map() | {:install_model, map()},
                model: String.t() | nil,
                base_url: String.t() | nil
              }}
