@@ -139,6 +139,13 @@ defmodule Platform.AI.InstallModels.Features do
       reason: "These run on the assigned agent's own credentials, not an install-level model."
     },
     %{
+      key: "operator_eval_tools",
+      where:
+        "lib/mix/tasks/platform.intent_eval.prelabel.ex, meetings/intent_eval/harness.ex, meetings/open_question_pilot/runner.ex",
+      reason:
+        "Offline evaluation tools a server operator runs by hand against a named agent's own endpoint; no feature of the running install uses them."
+    },
+    %{
       key: "speech_to_text",
       where: "config/runtime.exs MEETINGS_STT_*",
       reason: "Speech-to-text is not a chat model; it has its own settings."

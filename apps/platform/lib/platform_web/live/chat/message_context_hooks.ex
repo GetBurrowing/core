@@ -297,9 +297,15 @@ defmodule PlatformWeb.ChatLive.MessageContextHooks do
     %{state | summary: :loading, token: token}
   end
 
-  defp normalise_result({:ok, %{text: _} = result}), do: {:ok, result}
-  defp normalise_result({:error, reason}), do: {:error, reason}
-  defp normalise_result(_other), do: {:error, :unexpected}
+  # Only an atom reason reaches the socket: a provider error tuple carries
+  # the response body, which can echo the key, and LiveView telemetry
+  # carries the socket (task 01a2b8da stage 4). The template shows a fixed
+  # sentence for every reason but :not_configured and :no_history.
+  @doc false
+  def normalise_result({:ok, %{text: _} = result}), do: {:ok, result}
+  def normalise_result({:error, reason}) when is_atom(reason), do: {:error, reason}
+  def normalise_result({:error, _reason}), do: {:error, :provider_error}
+  def normalise_result(_other), do: {:error, :unexpected}
 
   defp summary_timeout_ms do
     Application.get_env(:platform, :message_context_summary_timeout_ms, @summary_timeout_ms)

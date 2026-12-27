@@ -278,6 +278,31 @@ defmodule Platform.AI.ModelResolver do
     end
   end
 
+  @doc """
+  A provider error reason with the provider's response body dropped, for
+  anything that STORES or SHOWS a reason (a DB column, an audit row, a
+  socket assign). An error body can echo what was sent, the key included
+  (task 01a2b8da stage 4). The adapters still return the full shape to
+  their callers; this is what a caller keeps.
+
+    * an atom stays as it is;
+    * `{tag, status, body}` from an adapter becomes `{tag, status}`;
+    * `{tag, inner}` keeps its tag and reduces `inner` the same way;
+    * anything else becomes `:other`.
+  """
+  @spec safe_reason(term()) :: atom() | tuple()
+  def safe_reason(reason) when is_atom(reason), do: reason
+
+  def safe_reason({tag, status, _body}) when is_atom(tag) and is_integer(status),
+    do: {tag, status}
+
+  def safe_reason({:rate_limited, retry_after, _body}),
+    do: {:rate_limited, safe_reason(retry_after)}
+
+  def safe_reason({tag, inner}) when is_atom(tag), do: {tag, safe_reason(inner)}
+  def safe_reason(status) when is_integer(status), do: status
+  def safe_reason(_reason), do: :other
+
   @doc "The adapter atom for a provider string."
   @spec provider_atom(String.t()) :: :anthropic | :openai | :ollama | nil
   def provider_atom("anthropic"), do: :anthropic
