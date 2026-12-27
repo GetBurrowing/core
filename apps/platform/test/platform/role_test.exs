@@ -165,6 +165,7 @@ defmodule Platform.RoleTest do
                Platform.Chat.ContextPlane,
                Platform.Chat.RecentElsewhere.Index,
                Platform.Chat.ContextSummaryCache,
+               Platform.Chat.ComposerSuggest.Throttle,
                Platform.Chat.ReplyFailure.Dedupe,
                Platform.Chat.ReplyFailure.FailedCalls,
                Platform.Chat.ReplyFailure.Watchdog,

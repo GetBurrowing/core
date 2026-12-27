@@ -792,6 +792,10 @@ defmodule PlatformWeb.ChatLive do
 
     socket =
       socket
+      # First: `MessagesHooks` halts every `{:new_message, _}` and the send
+      # path halts `send_message`; the suggestion must see both (task
+      # 01a2b499). It never halts either.
+      |> PlatformWeb.ChatLive.ComposerSuggestionHooks.attach()
       |> PlatformWeb.ChatLive.ExecutionActivityHooks.attach()
       # Ahead of MessagesHooks: both look at "send_message" before the send
       # (the tray guard, then large files; task 01a1557a-9de3).
@@ -940,6 +944,7 @@ defmodule PlatformWeb.ChatLive do
         |> CanvasHooks.load_for_space(space.id)
         |> AgentsSheetHooks.resolve_for_space(space.id, participants)
         |> PlatformWeb.ChatLive.AgentStartHooks.resolve_for_space(space, participants)
+        |> PlatformWeb.ChatLive.ComposerSuggestionHooks.enter_space(space)
         |> clear_unread(space.id)
     end
   end
@@ -1160,6 +1165,7 @@ defmodule PlatformWeb.ChatLive do
          :agent_start,
          &PlatformWeb.ChatLive.AgentStartHooks.resolve_for_space(&1, space, participants)
        )
+       |> PlatformWeb.ChatLive.ComposerSuggestionHooks.enter_space(space)
        |> assign(:channels, channels)
        |> assign(:archived_channels, archived_channels)
        |> assign(:restricted_channel_ids, restricted_channel_ids)
