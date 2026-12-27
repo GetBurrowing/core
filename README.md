@@ -263,6 +263,6 @@ Business Source License 1.1 — see [LICENSE](LICENSE).
 - **Free:** reading, modifying and running Burrow Core for development, testing and evaluation; and running it in production for your own personal, family or household use, or inside a non-profit organization or educational institution.
 - **Needs a commercial agreement:** any other production use, including a business running it for its own team or offering it to others.
 - **Later:** each version becomes available under the Apache License 2.0 four years after it was first published.
-- **Earlier versions:** everything published here before 31 December 2026 was released under the Apache License 2.0 ([LICENSE-APACHE-2.0](LICENSE-APACHE-2.0)) and stays available under it.
+- **Earlier versions:** every version published here without the Business Source License file was released under the Apache License 2.0 ([LICENSE-APACHE-2.0](LICENSE-APACHE-2.0)) and stays available under it.
 
 Third-party components keep their own licenses; see the notices shipped with them.

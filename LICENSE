@@ -4,8 +4,8 @@ Parameters
 
 Licensor:             Kobo, LLC
 
-Licensed Work:        Burrow Core, every version published in this repository
-                      on or after 31 December 2026.
+Licensed Work:        Burrow Core: every version of the contents of this
+                      repository that contains this License file.
                       The Licensed Work is (c) 2026 Kobo, LLC.
 
 Additional Use Grant: You may make production use of the Licensed Work
@@ -26,9 +26,9 @@ For any other production use, including use by or on behalf of a business,
 you need a commercial agreement with the Licensor. See https://getburrow.ing
 for how to reach us.
 
-Versions of Burrow Core published in this repository before 31 December 2026
-were released under the Apache License, Version 2.0 (see LICENSE-APACHE-2.0)
-and remain available under that license.
+Versions of Burrow Core published in this repository without this License
+file were released under the Apache License, Version 2.0 (see
+LICENSE-APACHE-2.0) and remain available under that license.
 
 Notice
 
