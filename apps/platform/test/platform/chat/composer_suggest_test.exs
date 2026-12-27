@@ -12,6 +12,7 @@ defmodule Platform.Chat.ComposerSuggestTest do
 
   use Platform.DataCase, async: false
 
+  import ExUnit.CaptureLog
   import Mox
 
   alias Platform.Accounts
@@ -19,6 +20,7 @@ defmodule Platform.Chat.ComposerSuggestTest do
   alias Platform.Chat
   alias Platform.Chat.ComposerSuggest
   alias Platform.Chat.ComposerSuggest.Config
+  alias Platform.Chat.ComposerSuggest.Throttle
   alias Platform.Chat.ContextSummaryCache
   alias Platform.Tasks
 
@@ -27,6 +29,7 @@ defmodule Platform.Chat.ComposerSuggestTest do
   )
 
   @mock Platform.Chat.ComposerSuggestProviderMock
+  @key_env "COMPOSER_SUGGEST_TEST_KEY"
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -35,8 +38,10 @@ defmodule Platform.Chat.ComposerSuggestTest do
     prev_provider = Application.get_env(:platform, :chat_composer_suggest_provider)
     prev_config = Application.get_env(:platform, :chat_composer_suggest)
     ContextSummaryCache.clear()
+    System.put_env(@key_env, "test-key-not-real")
 
     on_exit(fn ->
+      System.delete_env(@key_env)
       restore(:chat_composer_suggest_provider, prev_provider)
       restore(:chat_composer_suggest, prev_config)
       ContextSummaryCache.clear()
@@ -74,7 +79,7 @@ defmodule Platform.Chat.ComposerSuggestTest do
     Application.put_env(
       :platform,
       :chat_composer_suggest,
-      Map.merge(%{provider: :anthropic}, extra)
+      Map.merge(%{provider: :anthropic, api_key_env: @key_env}, extra)
     )
   end
 
@@ -139,6 +144,44 @@ defmodule Platform.Chat.ComposerSuggestTest do
     test "configured: enabled?/0 is true (positive control for the two above)" do
       configure!()
       assert ComposerSuggest.enabled?()
+    end
+
+    test "anthropic or openai without a key is off: no Vault fallback, no provider call", ctx do
+      post!(ctx.space.id, ctx.other.id, "Can you take the release notes?")
+
+      for provider <- [:anthropic, :openai] do
+        # The env var is named but unset, then not named at all, then blank.
+        configure!(%{provider: provider, api_key_env: "COMPOSER_SUGGEST_UNSET_#{provider}"})
+        refute ComposerSuggest.enabled?()
+
+        assert ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user) ==
+                 {:error, :not_configured}
+
+        configure!(%{provider: provider, api_key_env: nil})
+        refute ComposerSuggest.enabled?()
+
+        System.put_env("COMPOSER_SUGGEST_BLANK_KEY", "  ")
+        configure!(%{provider: provider, api_key_env: "COMPOSER_SUGGEST_BLANK_KEY"})
+        refute ComposerSuggest.enabled?()
+        System.delete_env("COMPOSER_SUGGEST_BLANK_KEY")
+      end
+    end
+
+    test "ollama needs no key" do
+      configure!(%{provider: :ollama, api_key_env: nil})
+      assert ComposerSuggest.enabled?()
+    end
+
+    test "the key is sent as api_key, and nothing names a Vault credential", ctx do
+      configure!()
+      post!(ctx.space.id, ctx.other.id, "Ready?")
+
+      expect(@mock, :chat, fn creds, _m, _o ->
+        assert creds == %{api_key: "test-key-not-real"}
+        {:ok, %{content: "Ready."}}
+      end)
+
+      assert {:ok, _} = ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user)
     end
   end
 
@@ -263,6 +306,133 @@ defmodule Platform.Chat.ComposerSuggestTest do
 
       assert ComposerSuggest.suggest(ctx.space, foreign, ctx.user) == {:error, :not_a_participant}
       assert ComposerSuggest.suggest(ctx.space, nil, ctx.user) == {:error, :not_a_participant}
+    end
+  end
+
+  describe "direct conversations" do
+    test "a DM with another human: no read, no provider call", ctx do
+      configure!()
+
+      {:ok, dm} =
+        Chat.create_space(%{slug: "dm-#{ctx.space.id}", kind: "dm", is_direct: true})
+
+      me = participant!(dm.id, ctx.user.id, ctx.user.name)
+      them = participant!(dm.id, Ecto.UUID.generate(), "Another Person")
+      post!(dm.id, them.id, "Private: can you call me?")
+
+      refute ComposerSuggest.allowed_space?(dm, ctx.user.id)
+      # verify_on_exit!: the mock has no expectation, so a call would fail.
+      assert ComposerSuggest.suggest(dm, me, ctx.user) == {:error, :direct_conversation}
+    end
+
+    test "a group DM with another human: no provider call", ctx do
+      configure!()
+      {:ok, group} = Chat.create_space(%{slug: "grp-#{ctx.space.id}", kind: "group"})
+      me = participant!(group.id, ctx.user.id, ctx.user.name)
+      them = participant!(group.id, Ecto.UUID.generate(), "Another Person")
+      post!(group.id, them.id, "Group question?")
+
+      assert ComposerSuggest.suggest(group, me, ctx.user) == {:error, :direct_conversation}
+    end
+
+    test "a DM between the person and an agent only stays allowed", ctx do
+      configure!()
+
+      {:ok, dm} =
+        Chat.create_space(%{slug: "dma-#{ctx.space.id}", kind: "dm", is_direct: true})
+
+      me = participant!(dm.id, ctx.user.id, ctx.user.name)
+
+      agent =
+        Repo.insert!(%Platform.Agents.Agent{
+          name: "Helper",
+          slug: "helper-#{System.unique_integer([:positive])}",
+          status: "active"
+        })
+
+      {:ok, bot} =
+        Chat.add_participant(dm.id, %{
+          participant_type: "agent",
+          participant_id: agent.id,
+          display_name: "Helper",
+          joined_at: DateTime.utc_now()
+        })
+
+      post!(dm.id, bot.id, "Want me to draft the summary?")
+
+      assert ComposerSuggest.allowed_space?(dm, ctx.user.id)
+      expect(@mock, :chat, fn _c, _m, _o -> {:ok, %{content: "Yes please."}} end)
+      assert {:ok, %{text: "Yes please."}} = ComposerSuggest.suggest(dm, me, ctx.user)
+    end
+
+    test "a channel is allowed whoever is in it (positive control)", ctx do
+      assert ComposerSuggest.allowed_space?(ctx.space, ctx.user.id)
+    end
+  end
+
+  describe "provider error logging" do
+    test "logs the error kind and status only, never the prompt or the response body", ctx do
+      configure!()
+      post!(ctx.space.id, ctx.other.id, "PROMPT-SENTINEL can you look?")
+
+      expect(@mock, :chat, fn _c, _m, _o ->
+        {:error, {:auth_error, 401, %{"error" => "BODY-SENTINEL invalid key"}}}
+      end)
+
+      log =
+        capture_log([metadata: [:composer_suggest_error, :http_status]], fn ->
+          assert {:error, _} = ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user)
+        end)
+
+      assert log =~ "[ComposerSuggest] provider call failed kind=auth_error status=401"
+      assert log =~ "composer_suggest_error=auth_error"
+      assert log =~ "http_status=401"
+      refute log =~ "BODY-SENTINEL"
+      refute log =~ "PROMPT-SENTINEL"
+      refute log =~ "test-key-not-real"
+    end
+
+    test "error_kind/1 keeps tags and statuses only" do
+      assert ComposerSuggest.error_kind(:timeout) == {"timeout", nil}
+      assert ComposerSuggest.error_kind({:rate_limited, "5", "body"}) == {"rate_limited", 429}
+      assert ComposerSuggest.error_kind({:api_error, 500, "body"}) == {"api_error", 500}
+
+      assert ComposerSuggest.error_kind({:request_failed, %Req.TransportError{reason: :timeout}}) ==
+               {"request_failed:timeout", nil}
+
+      assert ComposerSuggest.error_kind("free text") == {"unknown", nil}
+    end
+  end
+
+  describe "the per-user throttle" do
+    setup do
+      Throttle.clear()
+      on_exit(&Throttle.clear/0)
+      :ok
+    end
+
+    test "one claim per user per window, per user, and the window reopens", ctx do
+      window = Throttle.window_ms()
+      assert window == 30_000
+
+      assert Throttle.claim(ctx.user.id, 1_000) == :ok
+      assert {:error, {:throttled, retry}} = Throttle.claim(ctx.user.id, 1_000 + 10_000)
+      assert retry == 20_000
+
+      # Another user is not held by this one's claim.
+      assert Throttle.claim(Ecto.UUID.generate(), 1_000 + 10_000) == :ok
+
+      assert Throttle.claim(ctx.user.id, 1_000 + window) == :ok
+      assert {:error, {:throttled, _}} = Throttle.claim(ctx.user.id, 1_000 + window + 1)
+    end
+
+    test "concurrent claims in one window: exactly one wins", ctx do
+      results =
+        1..20
+        |> Task.async_stream(fn _ -> Throttle.claim(ctx.user.id, 5_000) end, timeout: :infinity)
+        |> Enum.map(fn {:ok, r} -> r end)
+
+      assert Enum.count(results, &(&1 == :ok)) == 1
     end
   end
 

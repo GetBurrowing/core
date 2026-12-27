@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest"
-import { keyAction, SuggestionController } from "../../js/lib/compose_suggestion.js"
+import { ENTER_SENDS_SUGGESTION, keyAction, SuggestionController } from "../../js/lib/compose_suggestion.js"
+import * as island from "../../js/compose_suggestion_island.js"
 
 /**
  * The composer's next-message suggestion (task 01a2b499). vitest runs in
@@ -67,7 +68,7 @@ function fakeDoc() {
   }
 }
 
-function setup({ coarse = false } = {}) {
+function setup({ coarse = false, enterSends } = {}) {
   const field = fakeEl()
   const host = fakeEl()
   const hydrate = vi.fn((el, text) => {
@@ -77,6 +78,7 @@ function setup({ coarse = false } = {}) {
     serialize: (el) => el.text,
     hydrate,
     coarse,
+    enterSends,
     doc: fakeDoc(),
     placeCaretAtEnd: () => {},
   }).attach()
@@ -124,10 +126,18 @@ describe("keyAction", () => {
     expect(keyAction(key("Tab", { metaKey: true }), visible)).toBe("none")
   })
 
-  it("Enter sends; Shift+Enter dismisses (a line break, never a send)", () => {
-    expect(keyAction(key("Enter"), visible)).toBe("send")
-    expect(keyAction(key("Enter", { metaKey: true }), visible)).toBe("send")
-    expect(keyAction(key("Enter", { shiftKey: true }), visible)).toBe("dismiss")
+  it("the Enter switch is off: Enter never acts on a suggestion", () => {
+    expect(ENTER_SENDS_SUGGESTION).toBe(false)
+    expect(keyAction(key("Enter"), visible)).toBe("none")
+    expect(keyAction(key("Enter", { metaKey: true }), visible)).toBe("none")
+    expect(keyAction(key("Enter", { shiftKey: true }), visible)).toBe("none")
+  })
+
+  it("with the switch flipped on: Enter sends; Shift+Enter dismisses (a line break)", () => {
+    const on = { visible: true, enterSends: true }
+    expect(keyAction(key("Enter"), on)).toBe("send")
+    expect(keyAction(key("Enter", { metaKey: true }), on)).toBe("send")
+    expect(keyAction(key("Enter", { shiftKey: true }), on)).toBe("dismiss")
   })
 
   it("any other key, Escape and IME composition dismiss; bare modifiers do nothing", () => {
@@ -175,8 +185,30 @@ describe("SuggestionController (fine pointer)", () => {
     expect(field.hasAttribute("data-suggestion")).toBe(false)
   })
 
-  it("Enter on the empty field fills it and lets the event run on to ComposeInput's send", () => {
-    const { field, ctl } = setup()
+  it("Enter on the empty box with a suggestion showing sends nothing and inserts nothing", () => {
+    const { field, hydrate, ctl } = setup()
+    ctl.set("Noon works.", "m2")
+    let sentText = null
+    // ComposeInput's Enter: sends what is in the field, nothing when empty.
+    const composeInputEnter = (e) => {
+      if (e.key === "Enter" && field.text !== "") sentText = field.text
+    }
+
+    const e = press(field, key("Enter"), composeInputEnter)
+
+    expect(sentText).toBe(null)
+    expect(hydrate).not.toHaveBeenCalled()
+    expect(field.text).toBe("")
+    expect(field.dispatched).toEqual([])
+    expect(e.defaultPrevented).toBe(false)
+    // The suggestion is still on offer: Tab still takes it.
+    expect(field.getAttribute("data-suggestion")).toBe("Noon works.")
+    press(field, key("Tab"))
+    expect(field.text).toBe("Noon works.")
+  })
+
+  it("switch flipped on: Enter on the empty field fills it and lets ComposeInput send it", () => {
+    const { field, ctl } = setup({ enterSends: true })
     ctl.set("Noon works.", "m2")
     let sentText = null
     const composeInputEnter = (e) => {
@@ -203,7 +235,7 @@ describe("SuggestionController (fine pointer)", () => {
   })
 
   it("a field that serializes empty but is not :empty gets no Enter-send until it is cleared", () => {
-    const { field, hydrate, ctl } = setup()
+    const { field, hydrate, ctl } = setup({ enterSends: true })
     let empty = false
     field.matches = (sel) => sel === ":empty" && empty
     field.firstChild = null
@@ -305,5 +337,12 @@ describe("SuggestionController (touch)", () => {
     field.text = "h"
     field.dispatchEvent({ type: "input" })
     expect(host.children.length).toBe(0)
+  })
+})
+
+describe("the island", () => {
+  it("exports the controller and publishes it on window for the loader", () => {
+    expect(island.SuggestionController).toBe(SuggestionController)
+    expect(island.ENTER_SENDS_SUGGESTION).toBe(false)
   })
 })

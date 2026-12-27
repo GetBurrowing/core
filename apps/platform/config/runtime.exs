@@ -303,7 +303,8 @@ end
 # COMPOSER_SUGGEST_BASE_URL  base URL, read by the ollama provider only.
 # COMPOSER_SUGGEST_API_KEY   the provider API key. Only its NAME is stored in
 #                     config (`api_key_env`); the value is read at call time.
-#                     Unset falls back to the platform Vault credential.
+#                     Required for anthropic and openai: unset or blank leaves
+#                     suggestions off (no Vault fallback). Ollama needs none.
 # See Platform.Chat.ComposerSuggest.Config.
 case meetings_intent_env.("COMPOSER_SUGGEST_PROVIDER") do
   nil ->

@@ -488,8 +488,26 @@ defmodule PlatformWeb.SettingsLiveTest do
       refute has_element?(view, "[data-role=settings-composer-suggestions]")
     end
 
+    test "anthropic with no key is the same as not configured: absent" do
+      Application.put_env(:platform, :chat_composer_suggest, %{
+        provider: :anthropic,
+        api_key_env: "COMPOSER_SUGGEST_SETTINGS_UNSET"
+      })
+
+      {:ok, view, _html} = live(authed(member!()), "/settings")
+      assert has_element?(view, "[data-role=settings-float-new-messages]")
+      refute has_element?(view, "[data-role=settings-composer-suggestions]")
+    end
+
     test "configured: on by default; a click stores false, reads back off, and survives a remount" do
-      Application.put_env(:platform, :chat_composer_suggest, %{provider: :anthropic})
+      System.put_env("COMPOSER_SUGGEST_SETTINGS_KEY", "test-key-not-real")
+      on_exit(fn -> System.delete_env("COMPOSER_SUGGEST_SETTINGS_KEY") end)
+
+      Application.put_env(:platform, :chat_composer_suggest, %{
+        provider: :anthropic,
+        api_key_env: "COMPOSER_SUGGEST_SETTINGS_KEY"
+      })
+
       member = member!()
       {:ok, view, _html} = live(authed(member), "/settings")
 

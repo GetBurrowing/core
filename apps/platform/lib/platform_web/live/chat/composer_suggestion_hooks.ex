@@ -8,34 +8,41 @@ defmodule PlatformWeb.ChatLive.ComposerSuggestionHooks do
 
     * `:composer_suggestion` — nil, or `%{text, key, space_id}`. The
       composer renders it into `#compose-suggestion`'s data attributes; the
-      `ComposeSuggestion` JS hook paints it as ghost text (fine pointer) or a
-      chip (touch). `key` is the id of the message it follows, so the client
-      can tell a fresh suggestion from one the person already dismissed.
+      `ComposeSuggestion` JS hook paints it. `key` is the id of the message it
+      follows, so the client can tell a fresh suggestion from one the person
+      dismissed.
     * `:composer_suggestion_token` — the pending refresh's token. A timer or
       an async answer carrying any other token is stale and dropped.
+    * `:composer_suggest_wanted?` — something happened that a new suggestion
+      should answer (entering a space, a message from someone else) and no
+      request has been made for it yet.
+    * `:composer_page_visible?` / `:composer_box_empty?` — reported by the
+      JS hook (`composer_suggest_state`): `document.visibilityState` and
+      whether the composer holds any text. Both default to false, so nothing
+      is asked for until a hook has said the page is on screen with an empty
+      box.
 
-  ## When it refreshes
+  ## The gates, in order, all before any message is read
 
-    * On entering a space (`enter_space/2`), after a short delay.
-    * On `{:new_message, msg}` for the active space's top level from someone
-      else: the shown suggestion is cleared at once (it answered the previous
-      message) and a refresh is scheduled, debounced, so a burst of messages
-      costs one call.
-    * On the viewer's own `send_message`: cleared, and nothing scheduled.
-      The next message from someone else asks again.
+    1. Wanted: entered a space, or a top-level message arrived from someone
+       else. The viewer's own message (or `send_message`) clears it.
+    2. Eligible: connected, a provider and key configured
+       (`ComposerSuggest.enabled?/0`), a participant row, an unarchived
+       space.
+    3. On screen: the page is visible AND the box is empty. A hidden tab or a
+       half-written message just keeps the want; the next state report that
+       opens the gate schedules the request.
+    4. Debounce (`:composer_suggest_debounce_ms`, default 1500ms; a third of
+       it on entering a space), so a burst of messages costs one request.
+    5. The per-user throttle (`ComposerSuggest.Throttle`): at most one
+       request per user per 30 seconds across all their tabs. A throttled
+       request is retried when the window ends, re-checking every gate.
 
-  Nothing is scheduled on a disconnected mount, without a participant row,
-  on an archived space, or when no provider is configured
-  (`ComposerSuggest.enabled?/0`): the feature is then silently off and the
-  composer renders exactly as before. The per-user switch
-  (`Accounts.composer_suggestions?/1`) is read inside the async task, so a
-  change made in Settings applies on the next refresh without a remount.
-
-  The provider call runs in `start_async/3`, never in this process, so a slow
-  model cannot hold up typing or any other event.
-
-  Debounce: app env `:composer_suggest_debounce_ms` (default 1500ms; the
-  enter-space delay is a third of it). Tests set it low.
+  Only a request that passes all five starts the async task, which reads the
+  per-user switch (`Accounts.composer_suggestions?/1`) and then calls
+  `ComposerSuggest.suggest/4`. So a message in a busy channel does not make
+  every open page re-read the history: hidden tabs, tabs with text in the box
+  and tabs inside the throttle window read nothing.
   """
 
   import Phoenix.Component, only: [assign: 3]
@@ -43,6 +50,7 @@ defmodule PlatformWeb.ChatLive.ComposerSuggestionHooks do
 
   alias Platform.Accounts
   alias Platform.Chat.ComposerSuggest
+  alias Platform.Chat.ComposerSuggest.Throttle
 
   @async :composer_suggestion
   @default_debounce_ms 1_500
@@ -53,6 +61,9 @@ defmodule PlatformWeb.ChatLive.ComposerSuggestionHooks do
     socket
     |> assign(:composer_suggestion, nil)
     |> assign(:composer_suggestion_token, nil)
+    |> assign(:composer_suggest_wanted?, false)
+    |> assign(:composer_page_visible?, false)
+    |> assign(:composer_box_empty?, false)
     |> attach_hook(:composer_suggestion_info, :handle_info, &handle_info/2)
     |> attach_hook(:composer_suggestion_events, :handle_event, &handle_event/3)
     |> attach_hook(:composer_suggestion_async, :handle_async, &handle_async/3)
@@ -60,13 +71,13 @@ defmodule PlatformWeb.ChatLive.ComposerSuggestionHooks do
 
   @doc """
   Called when the active space changes: drop the previous space's suggestion
-  and schedule one for this space.
+  and want one for this space.
   """
   @spec enter_space(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
   def enter_space(socket, _space) do
     socket
     |> assign(:composer_suggestion, nil)
-    |> schedule(div(debounce_ms(), 3))
+    |> want(div(debounce_ms(), 3))
   end
 
   # ── Handlers ────────────────────────────────────────────────────────
@@ -76,8 +87,8 @@ defmodule PlatformWeb.ChatLive.ComposerSuggestionHooks do
       socket = assign(socket, :composer_suggestion, nil)
 
       if own_message?(msg, socket),
-        do: {:cont, assign(socket, :composer_suggestion_token, nil)},
-        else: {:cont, schedule(socket, debounce_ms())}
+        do: {:cont, unwant(socket)},
+        else: {:cont, want(socket, debounce_ms())}
     else
       {:cont, socket}
     end
@@ -91,11 +102,23 @@ defmodule PlatformWeb.ChatLive.ComposerSuggestionHooks do
 
   defp handle_info(_msg, socket), do: {:cont, socket}
 
+  defp handle_event("composer_suggest_state", params, socket) do
+    socket =
+      socket
+      |> assign(:composer_page_visible?, params["visible"] in [true, "true"])
+      |> assign(:composer_box_empty?, params["empty"] in [true, "true"])
+
+    socket =
+      if socket.assigns.composer_suggest_wanted? and
+           is_nil(socket.assigns.composer_suggestion_token),
+         do: maybe_schedule(socket, div(debounce_ms(), 3)),
+         else: socket
+
+    {:halt, socket}
+  end
+
   defp handle_event("send_message", _params, socket) do
-    {:cont,
-     socket
-     |> assign(:composer_suggestion, nil)
-     |> assign(:composer_suggestion_token, nil)}
+    {:cont, socket |> assign(:composer_suggestion, nil) |> unwant()}
   end
 
   defp handle_event(_event, _params, socket), do: {:cont, socket}
@@ -110,17 +133,32 @@ defmodule PlatformWeb.ChatLive.ComposerSuggestionHooks do
         _ -> socket
       end
 
-    {:halt, socket}
+    {:halt, assign(socket, :composer_suggestion_token, nil)}
   end
 
-  defp handle_async(@async, {:exit, _reason}, socket), do: {:halt, socket}
+  defp handle_async(@async, {:exit, _reason}, socket),
+    do: {:halt, assign(socket, :composer_suggestion_token, nil)}
 
   defp handle_async(_name, _result, socket), do: {:cont, socket}
 
-  # ── Scheduling ──────────────────────────────────────────────────────
+  # ── Gates ───────────────────────────────────────────────────────────
 
-  defp schedule(socket, delay) do
-    if eligible?(socket) do
+  defp want(socket, delay) do
+    socket
+    |> assign(:composer_suggest_wanted?, true)
+    |> maybe_schedule(delay)
+  end
+
+  defp unwant(socket) do
+    socket
+    |> assign(:composer_suggest_wanted?, false)
+    |> assign(:composer_suggestion_token, nil)
+  end
+
+  # Gates 2 and 3, then the debounce timer. Without them the want is kept
+  # and any pending timer is dropped.
+  defp maybe_schedule(socket, delay) do
+    if eligible?(socket) and on_screen?(socket) do
       token = make_ref()
       Process.send_after(self(), {:composer_suggestion_refresh, token}, delay)
       assign(socket, :composer_suggestion_token, token)
@@ -128,6 +166,11 @@ defmodule PlatformWeb.ChatLive.ComposerSuggestionHooks do
       assign(socket, :composer_suggestion_token, nil)
     end
   end
+
+  defp on_screen?(socket),
+    do:
+      socket.assigns[:composer_page_visible?] == true and
+        socket.assigns[:composer_box_empty?] == true
 
   defp eligible?(socket) do
     space = socket.assigns[:active_space]
@@ -138,24 +181,40 @@ defmodule PlatformWeb.ChatLive.ComposerSuggestionHooks do
       is_map(socket.assigns[:current_user_record])
   end
 
+  # The timer fired: re-check every gate, then the throttle, then ask.
   defp run(socket, token) do
-    if eligible?(socket) do
-      space = socket.assigns.active_space
-      participant = socket.assigns.current_participant
-      user = socket.assigns.current_user_record
-      scope = socket.assigns[:external_scope]
+    user = socket.assigns[:current_user_record]
 
-      start_async(socket, @async, fn ->
-        result =
-          if Accounts.composer_suggestions?(user.id),
-            do: ComposerSuggest.suggest(space, participant, user, scope: scope),
-            else: {:error, :opted_out}
+    if socket.assigns.composer_suggest_wanted? and eligible?(socket) and on_screen?(socket) do
+      case Throttle.claim(user.id) do
+        :ok ->
+          socket
+          |> assign(:composer_suggest_wanted?, false)
+          |> start(token)
 
-        {token, space.id, result}
-      end)
+        {:error, {:throttled, retry_in}} ->
+          Process.send_after(self(), {:composer_suggestion_refresh, token}, retry_in)
+          socket
+      end
     else
-      socket
+      assign(socket, :composer_suggestion_token, nil)
     end
+  end
+
+  defp start(socket, token) do
+    space = socket.assigns.active_space
+    participant = socket.assigns.current_participant
+    user = socket.assigns.current_user_record
+    scope = socket.assigns[:external_scope]
+
+    start_async(socket, @async, fn ->
+      result =
+        if Accounts.composer_suggestions?(user.id),
+          do: ComposerSuggest.suggest(space, participant, user, scope: scope),
+          else: {:error, :opted_out}
+
+      {token, space.id, result}
+    end)
   end
 
   defp own_message?(msg, socket) do

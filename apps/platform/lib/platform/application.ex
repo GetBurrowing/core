@@ -245,6 +245,10 @@ defmodule Platform.Application do
          # owns the :chat_context_summary_cache ETS table. No Repo, no
          # PubSub: a lifecycle owner only, lost on restart by design.
          Platform.Chat.ContextSummaryCache,
+         # Composer suggestion per-user throttle (task 01a2b499) — owns the
+         # :chat_composer_suggest_throttle ETS table. Lifecycle owner only;
+         # lost on restart by design.
+         Platform.Chat.ComposerSuggest.Throttle,
          # Reply-failure notice dedupe (task 01a10322 stage 1) — owns the
          # :chat_reply_failure_notices table. ETS lifecycle owner only
          # (NonceCache shape); lost on restart by design.

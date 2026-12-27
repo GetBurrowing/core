@@ -73,7 +73,7 @@ defmodule PlatformWeb.SettingsLive do
   ## Chat: Suggest what I'll say next (task 01a2b499)
 
   One `role="switch"` row, rendered only when the install has a suggestion
-  provider configured (`Platform.Chat.ComposerSuggest.enabled?/0`); with none
+  provider and its key configured (`Platform.Chat.ComposerSuggest.enabled?/0`); with none
   the feature is off for everyone and a switch would do nothing. Its state is
   `Accounts.composer_suggestions?/1` (default on), read by
   `PlatformWeb.ChatLive.ComposerSuggestionHooks` on every refresh.

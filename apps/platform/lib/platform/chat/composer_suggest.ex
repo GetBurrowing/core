@@ -4,6 +4,13 @@ defmodule Platform.Chat.ComposerSuggest do
   person is most likely to send next in a space, shown as ghost text in the
   empty composer (Tab takes it, Enter sends it) or as a chip on touch.
 
+  ## Where it runs
+
+  Channels and other shared spaces, and direct conversations between the
+  person and agents only. A DM or group DM with another HUMAN in it is
+  refused (`allowed_space?/2`) before its messages are read or anything is
+  sent, so conversations between people never reach a provider.
+
   ## What it reads
 
   Weighted toward the channel, and only what the viewer can already read:
@@ -40,8 +47,10 @@ defmodule Platform.Chat.ComposerSuggest do
   no tool definitions reach the provider.
 
   The provider and model are `Platform.Chat.ComposerSuggest.Config`. When the
-  provider is `:none` (the default) `suggest/4` answers
-  `{:error, :not_configured}` before reading anything.
+  provider is `:none` (the default), or is `:anthropic`/`:openai` with no key
+  in the env var named by `api_key_env`, `suggest/4` answers
+  `{:error, :not_configured}` before reading anything. There is no fallback
+  to the platform Vault credential.
 
   Test seam: app env `:chat_composer_suggest_provider` (a module with
   `chat/3`). No config file sets it.
@@ -104,8 +113,9 @@ defmodule Platform.Chat.ComposerSuggest do
 
   Returns `{:ok, %{text, key}}` (`key` names the message the suggestion
   follows, so the client can tell a new suggestion from one it dismissed) or
-  `{:error, :not_configured | :not_a_participant | :no_history | :own_turn |
-  :no_suggestion | term}`.
+  `{:error, :not_configured | :direct_conversation | :not_a_participant |
+  :no_history | :own_turn | :no_suggestion | term}`. Both of the first two
+  are answered before any message is read.
   """
   @spec suggest(Space.t(), Participant.t() | nil, map(), keyword()) ::
           {:ok, suggestion()} | {:error, term()}
@@ -114,6 +124,7 @@ defmodule Platform.Chat.ComposerSuggest do
   def suggest(%Space{} = space, %Participant{} = participant, %{id: user_id} = user, opts)
       when is_binary(user_id) do
     with :ok <- check_configured(),
+         :ok <- check_space(space, user_id),
          :ok <- check_participant(space, participant, user_id) do
       cfg = Config.config()
       history = history(space, participant, user_id, Keyword.get(opts, :scope), cfg)
@@ -141,9 +152,36 @@ defmodule Platform.Chat.ComposerSuggest do
 
   def suggest(_space, _participant, _user, _opts), do: {:error, :not_a_participant}
 
-  @doc "True when an install-level provider is configured."
+  @doc "True when an install-level provider (and its key) is configured."
   @spec enabled?() :: boolean()
   def enabled?, do: Config.enabled?()
+
+  @doc """
+  True for a direct conversation: a DM (`kind: "dm"`, `is_direct`) or a group
+  DM (`kind: "group"`; a group promoted to a channel becomes `"channel"`).
+  """
+  @spec direct_conversation?(map()) :: boolean()
+  def direct_conversation?(%{is_direct: true}), do: true
+  def direct_conversation?(%{kind: kind}) when kind in ~w(dm group), do: true
+  def direct_conversation?(_space), do: false
+
+  @doc """
+  True when a suggestion may be made in `space` for `user_id`: any space that
+  is not a direct conversation, and a direct conversation (DM or group DM)
+  only when no OTHER human is in it, i.e. the person and agents only. A
+  conversation with another person is private between people and never
+  reaches a provider. One participants query, for direct conversations only.
+  """
+  @spec allowed_space?(map(), binary()) :: boolean()
+  def allowed_space?(%{id: space_id} = space, user_id) do
+    if direct_conversation?(space) do
+      space_id
+      |> Chat.list_participants(participant_type: "user")
+      |> Enum.all?(&(&1.participant_id == user_id))
+    else
+      true
+    end
+  end
 
   # ── Context ─────────────────────────────────────────────────────────
 
@@ -180,7 +218,6 @@ defmodule Platform.Chat.ComposerSuggest do
       name: name,
       space_name: space.name,
       space_topic: first_present([space.topic, space.description]),
-      direct?: space.is_direct == true,
       space_task: space_task,
       open_tasks: open_tasks(user_id, space_task),
       history: Enum.map(history, &line(&1, participant, user_id)),
@@ -217,8 +254,6 @@ defmodule Platform.Chat.ComposerSuggest do
   @doc "The system prompt sent with every call."
   @spec system_prompt() :: String.t()
   def system_prompt, do: String.trim(@system_prompt)
-
-  defp channel_line(%{direct?: true}), do: "This is a direct message conversation."
 
   defp channel_line(%{space_name: name, space_topic: topic}) do
     base = "Channel: ##{name}"
@@ -414,6 +449,10 @@ defmodule Platform.Chat.ComposerSuggest do
       else: text
   end
 
+  defp check_space(space, user_id) do
+    if allowed_space?(space, user_id), do: :ok, else: {:error, :direct_conversation}
+  end
+
   defp check_configured do
     if Config.enabled?(), do: :ok, else: {:error, :not_configured}
   end
@@ -446,13 +485,58 @@ defmodule Platform.Chat.ComposerSuggest do
         {:error, :unrecognized_response}
 
       {:error, reason} ->
+        log_provider_error(reason)
         {:error, reason}
     end
   rescue
     exception ->
-      Logger.warning("[ComposerSuggest] provider raised: #{LogShape.of(exception)}")
+      Logger.warning("[ComposerSuggest] provider raised: #{LogShape.of(exception)}",
+        composer_suggest_error: "raised:" <> inspect(exception.__struct__)
+      )
+
       {:error, :provider_failed}
   end
+
+  # The error KIND only, never the prompt, the response body or the key: a
+  # provider error tuple can carry the response body (`{:api_error, status,
+  # body}`), so nothing from inside it is logged except its tag and status.
+  defp log_provider_error(reason) do
+    {kind, status} = error_kind(reason)
+
+    Logger.warning(
+      "[ComposerSuggest] provider call failed kind=#{kind}" <>
+        if(status, do: " status=#{status}", else: ""),
+      composer_suggest_error: kind,
+      http_status: status
+    )
+  end
+
+  @doc """
+  `{kind, http_status | nil}` for a provider error: the tag and status only.
+  Public for tests.
+  """
+  @spec error_kind(term()) :: {String.t(), integer() | nil}
+  def error_kind(reason) when is_atom(reason), do: {Atom.to_string(reason), nil}
+  def error_kind({:rate_limited, _retry, _body}), do: {"rate_limited", 429}
+
+  def error_kind({tag, status, _body}) when is_atom(tag) and is_integer(status),
+    do: {Atom.to_string(tag), status}
+
+  def error_kind({:request_failed, inner}) do
+    {kind, status} = error_kind(inner)
+    {"request_failed:" <> kind, status}
+  end
+
+  def error_kind(%{__exception__: true, reason: reason}) when is_atom(reason),
+    do: {Atom.to_string(reason), nil}
+
+  def error_kind(%{__struct__: module}), do: {inspect(module), nil}
+  def error_kind(%{status: status}) when is_integer(status), do: {"http_error", status}
+
+  def error_kind(tuple) when is_tuple(tuple) and is_atom(elem(tuple, 0)),
+    do: {Atom.to_string(elem(tuple, 0)), nil}
+
+  def error_kind(_reason), do: {"unknown", nil}
 
   defp provider_adapter(provider) do
     case Application.get_env(:platform, :chat_composer_suggest_provider) do
@@ -465,28 +549,13 @@ defmodule Platform.Chat.ComposerSuggest do
   defp builtin_adapter(:openai), do: OpenAI
   defp builtin_adapter(:ollama), do: Ollama
 
-  defp llm_credentials(%{provider: provider, api_key_env: env})
-       when provider in [:anthropic, :openai] do
-    case api_key_from_env(env) do
-      nil -> %{credential_slug: Atom.to_string(provider)}
-      key -> %{api_key: key}
-    end
-  end
-
-  defp llm_credentials(%{api_key_env: env}) do
-    case api_key_from_env(env) do
+  # The key from `COMPOSER_SUGGEST_API_KEY` (by name) or nothing. No Vault
+  # fallback: `Config.enabled?/1` already refused an anthropic/openai config
+  # without a key, so only ollama can reach here keyless.
+  defp llm_credentials(cfg) do
+    case Config.api_key(cfg) do
       nil -> %{}
       key -> %{api_key: key}
     end
   end
-
-  defp api_key_from_env(name) when is_binary(name) do
-    case System.get_env(name) do
-      nil -> nil
-      "" -> nil
-      key -> key
-    end
-  end
-
-  defp api_key_from_env(_), do: nil
 end

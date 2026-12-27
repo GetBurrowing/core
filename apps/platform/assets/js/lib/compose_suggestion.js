@@ -1,18 +1,27 @@
 // The composer's next-message suggestion (task 01a2b499): the decisions and
 // the DOM wiring, kept free of LiveView and of mention_field.js so vitest
-// (plain node, no jsdom) can drive it with fake elements.
+// (plain node, no jsdom) can drive it with fake elements. Bundled into the
+// `compose_suggestion` island (js/compose_suggestion_island.js), NOT app.js;
+// js/hooks/compose_suggestion.js loads it when a suggestion first arrives.
 //
 // Fine pointer: the suggestion is ghost text in the EMPTY, focused field,
 // painted by CSS from `data-suggestion` (`.compose-field[data-suggestion]`
 // in app.css), so it never touches what the person types.
 //   Tab              puts the suggestion in the field to edit.
-//   Enter            on the empty field sends the suggestion as is: the field
-//                    is filled and the same keydown goes on to ComposeInput,
-//                    whose own Enter handler sends it.
+//   Enter            sends only what is IN the field. With the field empty
+//                    and a suggestion showing it sends nothing and inserts
+//                    nothing (ENTER_SENDS_SUGGESTION below is false).
 //   anything else    (a character, Backspace, an arrow, Escape), a paste or
 //                    any input dismisses it until the next suggestion.
 // Touch (coarse pointer, no Tab): a chip in the host element instead; a tap
 // puts the suggestion in the field.
+
+// THE ENTER SWITCH. false (the reviewed safety behaviour): Enter on an empty
+// box never sends the suggestion; Tab or the chip must put it in the box
+// first, and Enter then sends what the person can see in it. true: Enter on
+// the empty box fills it with the suggestion and lets ComposeInput send it.
+// Both sides are covered in test/hooks/compose_suggestion.test.js.
+export const ENTER_SENDS_SUGGESTION = false;
 
 const MODIFIER_KEYS = new Set([
   "Shift",
@@ -29,7 +38,7 @@ const MODIFIER_KEYS = new Set([
 // What a keydown does while a suggestion may be showing. `visible` is true
 // only when there is a suggestion, the field is empty and the device paints
 // ghost text (fine pointer). Returns "accept" | "send" | "dismiss" | "none".
-export function keyAction(e, { visible }) {
+export function keyAction(e, { visible, enterSends = ENTER_SENDS_SUGGESTION }) {
   if (!visible) return "none";
   if (e.isComposing) return "dismiss";
   if (MODIFIER_KEYS.has(e.key)) return "none";
@@ -38,8 +47,13 @@ export function keyAction(e, { visible }) {
     return !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey ? "accept" : "none";
   }
 
-  // Shift+Enter is a line break in this composer, never a send.
-  if (e.key === "Enter") return e.shiftKey || e.altKey ? "dismiss" : "send";
+  if (e.key === "Enter") {
+    // Off (the default): Enter is left entirely to ComposeInput, which sends
+    // nothing from an empty box; the suggestion stays as it was.
+    if (!enterSends) return "none";
+    // Shift+Enter is a line break in this composer, never a send.
+    return e.shiftKey || e.altKey ? "dismiss" : "send";
+  }
 
   return "dismiss";
 }
@@ -71,6 +85,7 @@ export class SuggestionController {
     this.serialize = opts.serialize;
     this.hydrate = opts.hydrate;
     this.coarse = !!opts.coarse;
+    this.enterSends = opts.enterSends === undefined ? ENTER_SENDS_SUGGESTION : !!opts.enterSends;
     this.doc = opts.doc || (typeof document !== "undefined" ? document : null);
     this.placeCaretAtEnd = opts.placeCaretAtEnd || defaultPlaceCaretAtEnd;
     this.text = null;
@@ -133,7 +148,7 @@ export class SuggestionController {
   }
 
   onKeydown(e) {
-    switch (keyAction(e, { visible: this.visible() })) {
+    switch (keyAction(e, { visible: this.visible(), enterSends: this.enterSends })) {
       case "accept":
         e.preventDefault();
         if (e.stopImmediatePropagation) e.stopImmediatePropagation();

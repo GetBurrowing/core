@@ -236,15 +236,7 @@ const ASSETS = resolve(HERE, "..");
 // leave about 3 KB. Ticket 01a2ae93-d8e8-7000-bcd0-33b7bf9c96c1 trims the
 // bundle; the ceiling is to be lowered again there. 1189 KB still catches
 // the ~8.2 MB leak.
-//
-// Raised from 1189 KB to 1192 KB by task 01a2b499 (the composer suggests the
-// next message): measured in CI, the with-Play bundle was 1,219,506 bytes on
-// head 91115559 (run 52027268600), 1,970 over 1189 KB. First-party hook code
-// (hooks/compose_suggestion.js and lib/compose_suggestion.js), no new
-// dependency and no island in the bundle. Two 1 KB steps cover the overage;
-// one more leaves room for main's next merge. 1192 KB still catches the
-// ~8.2 MB leak.
-const MAX_BYTES = 1192 * 1024;
+const MAX_BYTES = 1189 * 1024;
 
 // The profile also sets `env: %{"NODE_PATH" => [.../deps, build_path]}`, and
 // that half was missing here until this commit. js/app.js has exactly three
