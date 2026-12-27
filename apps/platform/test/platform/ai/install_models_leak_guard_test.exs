@@ -1114,6 +1114,65 @@ defmodule Platform.AI.InstallModelsLeakGuardTest do
     end
   end
 
+  # ══ Blank model: the Test and the real call name the same model ══════
+  #
+  # Review, stage 5: Meeting summaries saved as Anthropic with Model left
+  # blank passed its Test on the adapter's default model, then sent
+  # `"model": null` on the real call (apply_override put an explicit nil in
+  # the opts and `Keyword.get(opts, :model, default)` returned it). Every
+  # feature, every vendor provider it offers, every consumer of its row.
+
+  describe "a blank Model" do
+    for feature <- Features.keys() do
+      test "#{feature}: the real call sends the model its Test used, never null", %{
+        admin: admin,
+        secret: secret
+      } do
+        feature = unquote(feature)
+        vendor_mode(:ok)
+
+        vendors =
+          Enum.filter(Features.get(feature).providers, &(&1 in ["anthropic", "openai"]))
+
+        assert vendors != []
+
+        for provider <- vendors do
+          clear_rows!()
+          _ = drain_stub_calls()
+
+          assert {:ok, %{token: _}} =
+                   InstallModels.verify(admin, feature, %{
+                     "provider" => provider,
+                     "model" => "",
+                     "credential_id" => secret.id
+                   })
+
+          assert [{_stub, %{model: tested}}] = drain_stub_calls()
+
+          assert is_binary(tested) and tested != "",
+                 "#{feature}/#{provider} Test sent #{inspect(tested)}"
+
+          choose!(feature, %{provider: provider, model: nil, credential_id: secret.id})
+
+          _ = run_feature(feature)
+
+          extra =
+            if feature == "meetings_summary",
+              do: [run_synthesis(), run_tenants_summary()],
+              else: []
+
+          calls = drain_stub_calls()
+          assert length(calls) >= 1 + length(extra), "#{feature}/#{provider}: #{inspect(calls)}"
+
+          for {_stub, %{model: sent}} <- calls do
+            assert sent == tested,
+                   "#{feature}/#{provider}: Test used #{inspect(tested)}, real call sent #{inspect(sent)}"
+          end
+        end
+      end
+    end
+  end
+
   # ══ Guard 3: no fallback ═════════════════════════════════════════════
 
   describe "guard 3: no silent fallback to an env key, the platform slug or another feature's key" do
