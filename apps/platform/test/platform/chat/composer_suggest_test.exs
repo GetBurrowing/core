@@ -404,6 +404,162 @@ defmodule Platform.Chat.ComposerSuggestTest do
     end
   end
 
+  describe "Claude 5 models (Haiku 5.5 400 fix)" do
+    test "anthropic calls pass think: false and max_tokens 256; temperature left to the adapter",
+         ctx do
+      configure!()
+      post!(ctx.space.id, ctx.other.id, "Ready to ship?")
+
+      expect(@mock, :chat, fn _c, _m, opts ->
+        assert opts[:think] == false
+        assert opts[:max_tokens] == 256
+        {:ok, %{content: "Yes."}}
+      end)
+
+      assert {:ok, %{text: "Yes."}} = ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user)
+    end
+
+    test "openai calls carry no think option", ctx do
+      configure!(%{provider: :openai})
+      post!(ctx.space.id, ctx.other.id, "Ready to ship?")
+
+      expect(@mock, :chat, fn _c, _m, opts ->
+        refute Keyword.has_key?(opts, :think)
+        assert opts[:temperature] == 0.3
+        {:ok, %{content: "Yes."}}
+      end)
+
+      assert {:ok, _} = ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user)
+    end
+
+    test "max_tokens spent before any text is a clean :no_suggestion, not cached", ctx do
+      configure!()
+      post!(ctx.space.id, ctx.other.id, "Ready to ship?")
+
+      expect(@mock, :chat, 2, fn _c, _m, _o ->
+        {:ok, %{content: "", stop_reason: "max_tokens"}}
+      end)
+
+      capture_log(fn ->
+        assert {:error, :no_suggestion} =
+                 ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user)
+
+        assert {:error, :no_suggestion} =
+                 ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user)
+      end)
+    end
+  end
+
+  # Through the REAL Anthropic adapter (no provider mock), with the HTTP
+  # layer stubbed by Req.Test: what goes on the wire and what is logged.
+  describe "through the real Anthropic adapter" do
+    @canary "sk-ant-api03-CANARYKEY0123456789abcdefCANARY"
+
+    setup do
+      configure!()
+      Application.delete_env(:platform, :chat_composer_suggest_provider)
+      System.put_env(@key_env, @canary)
+      prev_client = Application.get_env(:platform, :anthropic_req_client)
+
+      on_exit(fn -> restore(:anthropic_req_client, prev_client) end)
+      :ok
+    end
+
+    defp stub_anthropic!(name, fun) do
+      Req.Test.stub(name, fun)
+      Application.put_env(:platform, :anthropic_req_client, Req.new(plug: {Req.Test, name}))
+    end
+
+    test "claude-haiku-5-5 body: no sampling params, thinking disabled, max_tokens 256; text read by type",
+         ctx do
+      post!(ctx.space.id, ctx.other.id, "Ready to ship?")
+
+      stub_anthropic!(:composer_body_test, fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+        send(self(), {:body, Jason.decode!(raw)})
+
+        Req.Test.json(conn, %{
+          "stop_reason" => "end_turn",
+          "content" => [
+            %{"type" => "thinking", "thinking" => "hmm", "signature" => "s"},
+            %{"type" => "text", "text" => "Shipping now."}
+          ]
+        })
+      end)
+
+      assert {:ok, %{text: "Shipping now."}} =
+               ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user)
+
+      assert_receive {:body, body}
+      assert body["model"] == "claude-haiku-5-5"
+      refute Map.has_key?(body, "temperature")
+      refute Map.has_key?(body, "top_p")
+      refute Map.has_key?(body, "top_k")
+      assert body["thinking"] == %{"type" => "disabled"}
+      assert body["max_tokens"] == 256
+    end
+
+    test "claude-haiku-4-5 body: temperature still sent, no thinking key", ctx do
+      configure!(%{model: "claude-haiku-4-5"})
+      Application.delete_env(:platform, :chat_composer_suggest_provider)
+      post!(ctx.space.id, ctx.other.id, "Ready to ship?")
+
+      stub_anthropic!(:composer_body_test_45, fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+        send(self(), {:body, Jason.decode!(raw)})
+        Req.Test.json(conn, %{"content" => [%{"type" => "text", "text" => "Yes."}]})
+      end)
+
+      assert {:ok, _} = ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user)
+      assert_receive {:body, body}
+      assert body["temperature"] == 0.3
+      refute Map.has_key?(body, "thinking")
+    end
+
+    test "a 400 logs status and error type only: no key, no prompt, no message text", ctx do
+      post!(ctx.space.id, ctx.other.id, "PROMPT-SENTINEL ready to ship?")
+
+      stub_anthropic!(:composer_error_test, fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+
+        # Positive control: the canary and the prompt really were in the
+        # request, so their absence from the log below means something.
+        send(self(), {:request, raw, Plug.Conn.get_req_header(conn, "x-api-key")})
+
+        conn
+        |> Plug.Conn.put_status(400)
+        |> Req.Test.json(%{
+          "type" => "error",
+          "error" => %{
+            "type" => "invalid_request_error",
+            "message" => "MESSAGE-SENTINEL temperature rejected; key #{@canary}"
+          }
+        })
+      end)
+
+      log =
+        capture_log(
+          [metadata: [:composer_suggest_error, :http_status, :provider_error_type]],
+          fn ->
+            assert {:error, {:api_error, 400, _}} =
+                     ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user)
+          end
+        )
+
+      assert_receive {:request, raw, [@canary]}
+      assert raw =~ "PROMPT-SENTINEL"
+
+      assert log =~
+               "[ComposerSuggest] provider call failed kind=api_error status=400 type=invalid_request_error"
+
+      assert log =~ "provider_error_type=invalid_request_error"
+      refute log =~ @canary
+      refute log =~ "CANARYKEY"
+      refute log =~ "PROMPT-SENTINEL"
+      refute log =~ "MESSAGE-SENTINEL"
+    end
+  end
+
   describe "the per-user throttle" do
     setup do
       Throttle.clear()

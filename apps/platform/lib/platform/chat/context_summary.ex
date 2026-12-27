@@ -358,12 +358,30 @@ defmodule Platform.Chat.ContextSummary do
         extract_text_from_response(other)
 
       {:error, reason} ->
+        log_provider_error(provider, reason)
         {:error, reason}
     end
   rescue
     exception ->
       Logger.warning("[ContextSummary] provider raised: #{LogShape.of(exception)}")
       {:error, :provider_failed}
+  end
+
+  # The error kind, status and (Anthropic) error type only, never the
+  # prompt, the response body, its message text or the key. See
+  # `Platform.Chat.ComposerSuggest.error_kind/1` and `Anthropic.error_type/1`.
+  defp log_provider_error(provider, reason) do
+    {kind, status} = Platform.Chat.ComposerSuggest.error_kind(reason)
+    type = if provider == :anthropic, do: Anthropic.error_type(reason)
+
+    Logger.warning(
+      "[ContextSummary] provider call failed kind=#{kind}" <>
+        if(status, do: " status=#{status}", else: "") <>
+        if(type, do: " type=#{type}", else: ""),
+      context_summary_error: kind,
+      http_status: status,
+      provider_error_type: type
+    )
   end
 
   defp provider_adapter(provider) do
