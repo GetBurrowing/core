@@ -514,6 +514,16 @@ defmodule Platform.AI.InstallModels do
   def reason_text(:provider_not_allowed), do: "That provider isn't available for this feature."
   def reason_text(:unknown_feature), do: "That feature isn't on this page."
 
+  def reason_text(:choice_changed),
+    do: "The setting changed while the request was starting. Nothing was sent; try again."
+
+  def reason_text(:not_configured),
+    do: "This feature has no usable key. Choose a key from Vault and test again."
+
+  def reason_text(:arm_provider_conflict),
+    do:
+      "An experiment or promoted default names a different provider, so this feature made no call."
+
   def reason_text(:empty_reply),
     do: "The endpoint answered the test request with no text. Check the model ID."
 

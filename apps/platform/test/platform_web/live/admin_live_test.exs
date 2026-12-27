@@ -42,6 +42,9 @@ defmodule PlatformWeb.AdminLiveTest do
     {"experiments", "/control/experiments"},
     # Task 01a285eb stage 1: who on this install may add agents.
     {"agents-settings", "/admin/agents-settings"},
+    # Task 01a2b8da stage 3: provider and model per install AI feature,
+    # install admin only.
+    {"models", "/admin/models"},
     {"link-unfurls", "/admin/link-unfurls"},
     # Task 01a23366 stage 4: the read-only cross-organisation agent report,
     # root admin only.
@@ -98,6 +101,8 @@ defmodule PlatformWeb.AdminLiveTest do
       access_scope: scope,
       sign_in_admin?: sign_in?,
       root_admin?: false,
+      # Task 01a2b8da stage 3: the Models card is for install admins only.
+      install_admin?: false,
       connect_ai?: false,
       meetings_line: "Meetings: all working",
       agent_usage: nil,

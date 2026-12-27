@@ -28,6 +28,12 @@ defmodule PlatformWeb.AdminLive do
      # Task 01a23366 stage 4: the cross-organisation agent report is for the
      # install's root admin only, so only they see its card.
      |> assign(:root_admin?, Platform.Tenancy.root_admin?(socket.assigns[:current_user_record]))
+     # Task 01a2b8da stage 3: /admin/models re-checks install admin on
+     # mount, so only an install admin sees its card.
+     |> assign(
+       :install_admin?,
+       Platform.Access.authorize_install(socket.assigns[:current_user_record]) == :ok
+     )
      # Task 01a223a2 stage 4: the one Meetings status row.
      |> assign(:meetings_line, meetings_line())
      # Task 01a241aa stage 3 (ADR 0065): one notice when runtime plugins
