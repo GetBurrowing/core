@@ -699,6 +699,76 @@ defmodule Platform.AI.FeatureRoutingTest do
     assert entry.server_default.source == :environment
   end
 
+  # ── A control snapshot never pins a saved page choice (Moore, stage 3) ─
+
+  describe "a control snapshotted while a page choice is saved" do
+    @env_url "http://env-endpoint.test:7000/v1"
+
+    defp env_ollama_ctx! do
+      put_app_env(:chat_context_summary, %{
+        provider: :ollama,
+        base_url: @env_url,
+        model: "env-model"
+      })
+    end
+
+    defp anthropic_row!(feature) do
+      secret = shared_secret!(fresh_key())
+      choose!(feature, %{provider: "anthropic", model: "claude-row", credential_id: secret.id})
+      secret
+    end
+
+    defp snapshot_and_promote!(surface) do
+      {:ok, payload} = Platform.Experiments.Surfaces.get(surface).control_payload(surface, [])
+      promote!(surface, payload)
+      payload
+    end
+
+    test "save Anthropic, snapshot, Use server default: the call goes to the env default, none to Anthropic",
+         %{admin: admin} do
+      env_ollama_ctx!()
+      anthropic_row!("chat_context_summary")
+
+      payload = snapshot_and_promote!("chat.context_summary")
+      refute Map.has_key?(payload, "provider")
+      refute Map.has_key?(payload, "model")
+
+      assert {:ok, _} = InstallModels.clear(admin, "chat_context_summary")
+
+      assert {:ok, _} = run_feature("chat_context_summary")
+      assert_received {:called, @ollama, req}
+      assert req.host == "env-endpoint.test"
+      assert req.body["model"] == "env-model"
+      refute_received {:called, @anthropic, _}
+    end
+
+    test "save Anthropic, snapshot, then a new choice: the new choice runs, no conflict" do
+      env_ollama_ctx!()
+      anthropic_row!("chat_context_summary")
+      snapshot_and_promote!("chat.context_summary")
+
+      Repo.delete_all(Platform.AI.InstallModels.Setting)
+      key = fresh_key()
+      compat_row!("chat_context_summary", key)
+
+      assert {:ok, _} = run_feature("chat_context_summary")
+      assert_received {:called, @ollama, req}
+      assert req.host == @row_host
+      assert req.body["model"] == "row-model"
+      refute_received {:called, @anthropic, _}
+    end
+
+    test "with no saved choice the control still snapshots the env provider and model" do
+      env_ollama_ctx!()
+
+      assert {:ok, %{"provider" => "ollama", "model" => "env-model"}} =
+               Platform.Experiments.Surfaces.ChatContextSummary.control_payload(
+                 "chat.context_summary",
+                 []
+               )
+    end
+  end
+
   # ── Backfill disclosure ──────────────────────────────────────────────
 
   describe "mix platform.backfill_file_cards names the recipient first" do
@@ -726,6 +796,18 @@ defmodule Platform.AI.FeatureRoutingTest do
       assert expected =~ "the server at row-endpoint.test:8080"
       assert_received {:mix_shell, :info, [^expected]}
       refute_any_call()
+    end
+
+    test "dry run, no provider anywhere: exactly 'No file will be sent.'" do
+      run_backfill(["--dry-run"])
+      assert_received {:mix_shell, :info, ["No file will be sent."]}
+      refute_any_call()
+    end
+
+    test "dry run, saved Off row: exactly 'No file will be sent.'" do
+      raw_row!("file_cards", %{provider: "off"})
+      run_backfill(["--dry-run"])
+      assert_received {:mix_shell, :info, ["No file will be sent."]}
     end
 
     test "dry run, env default: the env destination" do

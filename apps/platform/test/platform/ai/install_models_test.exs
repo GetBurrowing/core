@@ -673,4 +673,105 @@ defmodule Platform.AI.InstallModelsTest do
       assert Enum.any?(Features.excluded(), &(&1.key == "stack_dependency_inference"))
     end
   end
+
+  # Moore, stage 3: a saved choice a live experiment payload contradicts is
+  # stopped (`:arm_provider_conflict`), so the page must never call it Active.
+  describe "list/1 :arm_conflict" do
+    defp promote_default!(surface, payload, seq) do
+      %Platform.Experiments.SurfaceDefault{}
+      |> Platform.Experiments.SurfaceDefault.changeset(%{
+        surface_key: surface,
+        surface_target: surface,
+        seq: seq,
+        kind: if(payload, do: "promote", else: "revert"),
+        payload: payload
+      })
+      |> Repo.insert!()
+    end
+
+    defp entry_for(admin, key) do
+      {:ok, entries} = InstallModels.list(admin)
+      Enum.find(entries, &(&1.key == key))
+    end
+
+    defp compat_choice!(feature) do
+      secret = shared_secret!("sk-test-#{unique()}")
+
+      raw_row!(feature, %{
+        provider: "openai_compatible",
+        model: "row-model",
+        base_url: "http://127.0.0.1:9999/v1",
+        credential_id: secret.id
+      })
+
+      :ok = Shared.grant_system(admin!(), secret.id, Features.principal(feature))
+      ModelResolver.Cache.bust()
+    end
+
+    for {feature, surface} <- [
+          {"chat_context_summary", "chat.context_summary"},
+          {"meetings_summary", "meetings.brief_synthesis"}
+        ] do
+      test "#{feature}: a promoted default naming another provider reads :arm_conflict" do
+        admin = admin!()
+        compat_choice!(unquote(feature))
+        assert entry_for(admin, unquote(feature)).status == :active
+        assert entry_for(admin, unquote(feature)).conflict_effect == nil
+
+        promote_default!(unquote(surface), %{"provider" => "anthropic"}, 1)
+        entry = entry_for(admin, unquote(feature))
+        assert entry.status == :arm_conflict
+
+        assert entry.conflict_effect =~ "makes no calls" or
+                 entry.conflict_effect =~ "make no calls"
+
+        # Reverting the default (payload nil) clears it.
+        promote_default!(unquote(surface), nil, 2)
+        assert entry_for(admin, unquote(feature)).status == :active
+      end
+
+      test "#{feature}: a same-provider or provider-less default stays :active" do
+        admin = admin!()
+        compat_choice!(unquote(feature))
+        promote_default!(unquote(surface), %{"provider" => "ollama"}, 1)
+        assert entry_for(admin, unquote(feature)).status == :active
+
+        promote_default!(unquote(surface), %{"max_tokens" => 200}, 2)
+        assert entry_for(admin, unquote(feature)).status == :active
+      end
+    end
+
+    test "a running experiment's variant naming another provider reads :arm_conflict" do
+      admin = admin!()
+      compat_choice!("chat_context_summary")
+
+      experiment =
+        Repo.insert!(%Platform.Experiments.Experiment{
+          slug: "ctx-#{unique()}",
+          name: "ctx arm",
+          primary_metric: "m",
+          status: "running",
+          surface_key: "chat.context_summary",
+          surface_target: "chat.context_summary"
+        })
+
+      Repo.insert!(%Platform.Experiments.Variant{
+        experiment_id: experiment.id,
+        slug: "arm-b",
+        weight: 1,
+        payload: %{"provider" => "openai"}
+      })
+
+      assert entry_for(admin, "chat_context_summary").status == :arm_conflict
+
+      Repo.update!(Ecto.Changeset.change(experiment, status: "concluded"))
+      assert entry_for(admin, "chat_context_summary").status == :active
+    end
+
+    test "with no saved choice a conflicting default is not a conflict (the arm just runs)" do
+      admin = admin!()
+      promote_default!("chat.context_summary", %{"provider" => "anthropic"}, 1)
+      refute entry_for(admin, "chat_context_summary").status == :arm_conflict
+    end
+  end
 end

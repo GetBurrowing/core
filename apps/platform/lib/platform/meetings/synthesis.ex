@@ -394,7 +394,18 @@ defmodule Platform.Meetings.Synthesis do
   end
 
   defp call_provider(cfg, payload, system, meeting_id, sources) do
-    provider = Platform.Chat.ContextSummary.Config.parse_provider(payload["provider"])
+    # A payload that names no provider (a control snapshotted while a page
+    # choice was saved, task 01a2b8da stage 3) follows the CURRENT setting:
+    # its provider, model, base_url and key.
+    {provider, model} =
+      case payload["provider"] do
+        named when is_binary(named) ->
+          {Platform.Chat.ContextSummary.Config.parse_provider(named), payload["model"]}
+
+        _ ->
+          {cfg.provider, payload["model"] || cfg.model}
+      end
+
     same? = provider == cfg.provider
     env = if same?, do: cfg.api_key_env
 
@@ -404,7 +415,7 @@ defmodule Platform.Meetings.Synthesis do
     opts =
       ([
          system: Enum.join([system, payload["system_prompt"] || ""], "\n"),
-         model: payload["model"]
+         model: model
        ] ++
          Platform.AI.InstallModels.Features.request_opts("meetings_summary", cfg) ++
          [base_url: if(same?, do: cfg.base_url)])

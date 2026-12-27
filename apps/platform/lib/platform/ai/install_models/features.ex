@@ -22,6 +22,12 @@ defmodule Platform.AI.InstallModels.Features do
       applies to a saved row;
     * `scope_note` - optional; a sentence `Destination.disclosure/2` adds
       to say which data a switch-on reaches (file cards: new uploads only);
+    * `experiment_surface` - optional; the experiment surface (key and
+      target) whose payloads may name a provider. A saved choice wins over
+      such a payload, and one naming a DIFFERENT provider stops the call
+      (`:arm_provider_conflict`), so `list/1` reports `:arm_conflict`;
+    * `conflict_effect` - with `experiment_surface`, the sentence the page
+      shows for that conflict;
     * `adapter_seam` - the app-env key a feature's tests already use to
       replace its provider adapter, honoured by the Test button so it goes
       through the same adapter the feature does.
@@ -75,7 +81,10 @@ defmodule Platform.AI.InstallModels.Features do
       default_models: %{},
       env: {:app_env, :chat_context_summary},
       vault_fallback?: true,
-      adapter_seam: nil
+      adapter_seam: nil,
+      experiment_surface: "chat.context_summary",
+      conflict_effect:
+        "Message context summaries make no calls while an experiment or promoted default names a different provider. Stop the experiment or revert the default."
     },
     %{
       key: "meetings_summary",
@@ -86,7 +95,12 @@ defmodule Platform.AI.InstallModels.Features do
       default_models: %{},
       env: {:meetings_config, :summary},
       vault_fallback?: true,
-      adapter_seam: nil
+      adapter_seam: nil,
+      # Only the meeting brief synthesis pass reads this surface; the
+      # summarizer itself takes no experiment payload.
+      experiment_surface: "meetings.brief_synthesis",
+      conflict_effect:
+        "Meeting brief synthesis makes no calls while an experiment or promoted default names a different provider. Meeting summaries still run. Stop the experiment or revert the default."
     },
     %{
       key: "file_cards",

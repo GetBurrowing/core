@@ -116,7 +116,10 @@ defmodule Platform.Experiments.SurfacesTest do
       end
 
       assert {:error, [_]} = S.validate_payload(%{"provider" => "none"})
-      assert {:error, [_]} = S.validate_payload(%{})
+      # Provider is optional since task 01a2b8da stage 3: a control
+      # snapshotted while a choice is saved on /admin/models names none and
+      # follows the current setting at call time. A named one is still checked.
+      assert {:ok, %{}} = S.validate_payload(%{})
 
       assert {:error, ["system_prompt must be at most 4000 chars"]} =
                S.validate_payload(%{

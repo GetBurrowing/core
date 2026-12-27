@@ -191,6 +191,8 @@ defmodule Platform.Files.CardBackfill do
     %{acc | errors: acc.errors ++ [{id, reason}]}
   end
 
+  @no_file_sent "No file will be sent."
+
   @doc """
   Who receives the files, in the /admin/models page's own words
   (`Platform.AI.InstallModels.Destination.disclosure/2` for `file_cards`),
@@ -207,12 +209,19 @@ defmodule Platform.Files.CardBackfill do
         :anthropic -> %{"provider" => "anthropic"}
         :openai -> %{"provider" => "openai"}
         :ollama -> %{"provider" => "openai_compatible", "base_url" => ollama_base_url(cfg)}
-        _ -> %{"provider" => "off"}
+        _ -> nil
       end
 
-    Platform.AI.InstallModels.Destination.disclosure("file_cards", attrs) ||
-      "File catalog cards: no provider is configured, so no file will be sent."
+    # With no provider the backfill sends nothing; "File catalog cards will
+    # stop" (the page's Off effect) misreads as the backfill stopping the
+    # feature (Moore, stage 3).
+    (attrs && Platform.AI.InstallModels.Destination.disclosure("file_cards", attrs)) ||
+      @no_file_sent
   end
+
+  @doc "The line printed when no provider is set: #{inspect(@no_file_sent)}"
+  @spec no_file_sent() :: String.t()
+  def no_file_sent, do: @no_file_sent
 
   # The Ollama adapter's own fallback when the config names no base_url.
   defp ollama_base_url(cfg), do: cfg.base_url || System.get_env("OLLAMA_BASE_URL")

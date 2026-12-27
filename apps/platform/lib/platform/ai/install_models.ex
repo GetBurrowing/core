@@ -101,7 +101,14 @@ defmodule Platform.AI.InstallModels do
       the platform Vault's shared provider key because its own env key is
       unset), or `:none`.
     * `status` - `:active | :off | :needs_key | :no_assignee |
-      :hosted_unavailable`.
+      :arm_conflict | :hosted_unavailable`. `:arm_conflict`: a saved
+      choice that a running experiment's variant or a promoted default
+      contradicts by naming a different provider, so the feature (or, for
+      meeting summaries, its synthesis pass) makes no call
+      (`:arm_provider_conflict`) until that payload is gone. Never
+      reported as `:active`.
+    * `conflict_effect` - the feature's sentence for `:arm_conflict`, else
+      nil.
 
   Never a key value and never vault metadata.
   """
@@ -130,7 +137,8 @@ defmodule Platform.AI.InstallModels do
         label: feature.label,
         data_sent: feature.data_sent,
         providers: feature.providers,
-        server_default: server_default(feature, row, view)
+        server_default: server_default(feature, row, view),
+        conflict_effect: if(view.status == :arm_conflict, do: Map.get(feature, :conflict_effect))
       },
       view
     )
@@ -153,6 +161,8 @@ defmodule Platform.AI.InstallModels do
         true -> :active
       end
 
+    status = arm_status(feature, row.provider, status)
+
     %{
       provider: row.provider,
       model: model_or_default(feature.key, row.provider, row.model),
@@ -165,6 +175,23 @@ defmodule Platform.AI.InstallModels do
       verified_at: row.verified_at
     }
   end
+
+  # A saved choice wins over an experiment payload, and a payload naming a
+  # DIFFERENT provider stops the call (`:arm_provider_conflict`, stage 2),
+  # so such a feature is never reported `:active` (Moore, stage 3). Only a
+  # saved row can conflict: with no row the arm's provider is simply used.
+  defp arm_status(%{experiment_surface: surface}, provider, :active) when is_binary(surface) do
+    row_atom = ModelResolver.provider_atom(provider)
+
+    conflict? =
+      surface
+      |> Platform.Experiments.Surfaces.named_providers(surface)
+      |> Enum.any?(&(SharedConfig.parse_provider(&1) != row_atom))
+
+    if conflict?, do: :arm_conflict, else: :active
+  end
+
+  defp arm_status(_feature, _provider, status), do: status
 
   # The server default, exactly as the feature reads it with no row.
   defp env_view(feature) do
