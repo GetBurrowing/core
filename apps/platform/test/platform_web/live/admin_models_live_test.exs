@@ -621,6 +621,61 @@ defmodule PlatformWeb.AdminModelsLiveTest do
       view |> element(~s([data-role="confirm-clear"])) |> render_click()
       assert row_count() == 0
     end
+
+    # Moore, stage 3 audit: with nothing saved, a promoted default naming
+    # another provider is FOLLOWED, so the row and the "Use server default"
+    # confirm must name that recipient too, not only the server default.
+    test "a promoted default naming Anthropic over a local server default is named on the row and in the clear confirm",
+         %{conn: conn, admin: admin} do
+      Application.put_env(:platform, :chat_context_summary, %{
+        provider: :ollama,
+        base_url: "http://127.0.0.1:11434/v1",
+        model: "env-model"
+      })
+
+      %Platform.Experiments.SurfaceDefault{}
+      |> Platform.Experiments.SurfaceDefault.changeset(%{
+        surface_key: "chat.context_summary",
+        surface_target: "chat.context_summary",
+        seq: 1,
+        kind: "promote",
+        payload: %{"provider" => "anthropic", "model" => "claude-arm"}
+      })
+      |> Repo.insert!()
+
+      notice = "An experiment also sends some of this to Anthropic (api.anthropic.com)."
+      row = ~s([data-role="model-row-chat_context_summary"])
+
+      # Nothing saved: the row names the arm's recipient.
+      view = open(conn, admin)
+      assert has_element?(view, row <> ~s( [data-role="model-row-experiment"]), notice)
+      assert has_element?(view, row <> ~s( [data-role="model-row-status"]), "Active")
+
+      # A saved Off row: the row is Off (no call, no notice), and the
+      # "Use server default" confirm names the arm's recipient beside the
+      # local server it switches back to.
+      {:ok, _} = InstallModels.put(admin, "chat_context_summary", %{"provider" => "off"}, "off")
+      view = open(conn, admin)
+      refute has_element?(view, row <> ~s( [data-role="model-row-experiment"]))
+
+      edit(view, "chat_context_summary")
+      view |> element(~s([data-role="model-use-default"])) |> render_click()
+
+      assert has_element?(
+               view,
+               ~s([data-role="server-default-destination"]),
+               "the server at 127.0.0.1:11434"
+             )
+
+      assert has_element?(view, ~s([data-role="server-default-experiment"]), notice)
+
+      # A same-provider default names nobody new.
+      Repo.delete_all(Platform.Experiments.SurfaceDefault)
+      view = open(conn, admin)
+      edit(view, "chat_context_summary")
+      view |> element(~s([data-role="model-use-default"])) |> render_click()
+      refute has_element?(view, ~s([data-role="server-default-experiment"]))
+    end
   end
 
   describe "copy rulings (Moore, 27 Dec)" do

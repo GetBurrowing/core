@@ -1043,17 +1043,11 @@ defmodule Platform.AI.InstallModelsLeakGuardTest do
 
       refute Enum.any?(calls, fn {_n, i} -> i.host == @trap_host end)
 
-      # Adapters return their error body to the CALLER (accepted, stage 2);
-      # what a caller keeps or shows must not carry it: the summarizer's
-      # return (and stored reason), and the context summary as the chat
-      # page assigns it.
-      for {"meetings_summary", :compat, result} <- results,
-          do: refute_leaks("the summarizer's return", result, needles)
-
-      for {"meetings_summary", p, result} <- results,
-          p in ["anthropic"],
-          do: refute_leaks("the summarizer's return", result, needles)
-
+      # Adapters, and the summarizer after them, return the error body to
+      # the CALLER (accepted, stage 2; an env-path summarizer test pins
+      # that shape). What is kept or shown must not carry it: the stored
+      # transcript reason is checked by the table scan below, and the
+      # context summary as the chat page assigns it here.
       for {"chat_context_summary", _p, result} <- results do
         shown = PlatformWeb.ChatLive.MessageContextHooks.normalise_result(result)
         refute_leaks("the context summary the chat page assigns", shown, needles)

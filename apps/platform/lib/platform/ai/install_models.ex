@@ -109,6 +109,14 @@ defmodule Platform.AI.InstallModels do
       reported as `:active`.
     * `conflict_effect` - the feature's sentence for `:arm_conflict`, else
       nil.
+    * `experiment_notices` - with NO saved choice, a running experiment's
+      variant or a promoted default that names a provider other than the
+      server default's is followed, so part of the data goes there too
+      (Moore, stage 3 audit). One sentence per such recipient, e.g. "An
+      experiment also sends some of this to Anthropic (api.anthropic.com).";
+      `[]` otherwise, and always `[]` for a saved choice (that case is
+      `:arm_conflict` and makes no call). `server_default` carries the same
+      list for the "Use server default" confirm.
 
   Never a key value and never vault metadata.
   """
@@ -131,17 +139,65 @@ defmodule Platform.AI.InstallModels do
 
     view = if hosted, do: %{view | status: :hosted_unavailable}, else: view
 
+    server_default =
+      feature
+      |> server_default(row, view)
+      |> then(&Map.put(&1, :experiment_notices, experiment_notices(feature, &1, hosted)))
+
     Map.merge(
       %{
         key: feature.key,
         label: feature.label,
         data_sent: feature.data_sent,
         providers: feature.providers,
-        server_default: server_default(feature, row, view),
-        conflict_effect: if(view.status == :arm_conflict, do: Map.get(feature, :conflict_effect))
+        server_default: server_default,
+        conflict_effect: if(view.status == :arm_conflict, do: Map.get(feature, :conflict_effect)),
+        experiment_notices: if(row, do: [], else: server_default.experiment_notices)
       },
       view
     )
+  end
+
+  # With no saved choice an arm or promoted default naming ANOTHER provider
+  # is followed (context_summary.ex env_effective_config/2, synthesis.ex
+  # call_provider/5): that provider's default endpoint, so an
+  # OpenAI-compatible arm goes to OLLAMA_BASE_URL. Only when the server
+  # default itself runs: with it off the feature makes no call at all.
+  defp experiment_notices(_feature, _default, true = _hosted), do: []
+
+  defp experiment_notices(%{experiment_surface: surface} = feature, default, _hosted)
+       when is_binary(surface) do
+    case default do
+      %{provider: provider} when provider in ["anthropic", "openai", "openai_compatible"] ->
+        effective = ModelResolver.provider_atom(provider)
+
+        surface
+        |> Platform.Experiments.Surfaces.named_providers(surface)
+        |> Enum.map(&SharedConfig.parse_provider/1)
+        |> Enum.reject(&(&1 in [effective, :none]))
+        |> Enum.uniq()
+        |> Enum.map(
+          &("An experiment also sends some of this to " <> arm_recipient(feature, &1) <> ".")
+        )
+
+      _ ->
+        []
+    end
+  end
+
+  defp experiment_notices(_feature, _default, _hosted), do: []
+
+  defp arm_recipient(feature, :anthropic),
+    do: Destination.recipient(feature.key, %{"provider" => "anthropic"})
+
+  defp arm_recipient(feature, :openai),
+    do: Destination.recipient(feature.key, %{"provider" => "openai"})
+
+  defp arm_recipient(feature, :ollama) do
+    Destination.recipient(feature.key, %{
+      "provider" => "openai_compatible",
+      "base_url" => System.get_env("OLLAMA_BASE_URL")
+    }) || "the server named by OLLAMA_BASE_URL"
   end
 
   # What the feature runs on with NO saved row (the "Use server default"

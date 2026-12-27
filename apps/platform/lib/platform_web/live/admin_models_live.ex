@@ -8,10 +8,13 @@ defmodule PlatformWeb.AdminModelsLive do
   ## Authorization, three times
 
   The route is in the `:admin` live_session and `PlatformWeb.ModuleGate`
-  lists this view as `{:admin, nil}`. That admits a module admin who is NOT
-  an install admin, so `mount/3` re-checks
-  `Platform.Access.authorize_install/1` and redirects anyone else. Every
-  write goes through `InstallModels`, which checks again on the actor.
+  lists this view as `{:admin, nil}`. The `:admin` rail permission is
+  `install.admin` (`Platform.Access.Registry`), which only a root admin
+  holds today, so the gate already admits install admins only. `mount/3`
+  still re-checks `Platform.Access.authorize_install/1` and redirects
+  anyone else, as defence in depth should a role ever carry the rail
+  permission without the install-wide right. Every write goes through
+  `InstallModels`, which checks again on the actor.
 
   ## Keys are never on this page
 
@@ -506,6 +509,13 @@ defmodule PlatformWeb.AdminModelsLive do
               >
                 {row.conflict_effect}
               </p>
+              <p
+                :for={notice <- row.experiment_notices}
+                class="text-xs text-base-content md:basis-full"
+                data-role="model-row-experiment"
+              >
+                {notice}
+              </p>
             </li>
           </ul>
 
@@ -646,6 +656,13 @@ defmodule PlatformWeb.AdminModelsLive do
               Data destination
             </p>
             <p data-role="server-default-destination">{server_default_text(@entry)}</p>
+            <p
+              :for={notice <- @entry.server_default[:experiment_notices] || []}
+              class="mt-1"
+              data-role="server-default-experiment"
+            >
+              {notice}
+            </p>
           </div>
           <div class="flex flex-col-reverse gap-2 md:flex-row md:justify-end">
             <button type="button" class="btn focus-visible-ring" phx-click="back">Cancel</button>

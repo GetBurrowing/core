@@ -393,18 +393,14 @@ defmodule Platform.Meetings.Synthesis do
     end
   end
 
+  # With no saved choice the payload always names a provider: execute/3
+  # builds a fresh control from the env config (which names the env
+  # provider) and arm/3 merges any variant or promoted default onto it.
+  # A provider-less payload (a control snapshotted while a page choice was
+  # saved, stage 3) is therefore only ever seen merged onto that control.
   defp call_provider(cfg, payload, system, meeting_id, sources) do
-    # A payload that names no provider (a control snapshotted while a page
-    # choice was saved, task 01a2b8da stage 3) follows the CURRENT setting:
-    # its provider, model, base_url and key.
-    {provider, model} =
-      case payload["provider"] do
-        named when is_binary(named) ->
-          {Platform.Chat.ContextSummary.Config.parse_provider(named), payload["model"]}
-
-        _ ->
-          {cfg.provider, payload["model"] || cfg.model}
-      end
+    provider = Platform.Chat.ContextSummary.Config.parse_provider(payload["provider"])
+    model = payload["model"]
 
     same? = provider == cfg.provider
     env = if same?, do: cfg.api_key_env

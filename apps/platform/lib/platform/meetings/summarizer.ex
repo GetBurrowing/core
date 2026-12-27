@@ -386,12 +386,11 @@ defmodule Platform.Meetings.Summarizer do
 
       {:error, reason} ->
         Logger.error("[Summarizer] LLM call failed for transcript #{id}: #{LogShape.of(reason)}")
-        # The reason is stored (failure_reason column, the
-        # transcription_failed telemetry and its audit row): never the
-        # provider's response body, which can echo the key (task 01a2b8da
-        # stage 4).
-        reason = ModelResolver.safe_reason(reason)
-        safe_fail_transcript(id, {:llm_failed, reason}, input_hash)
+        # The STORED reason (failure_reason column, the
+        # transcription_failed telemetry and its audit row) never carries
+        # the provider's response body, which can echo the key (task
+        # 01a2b8da stage 4). The caller still gets the full shape.
+        safe_fail_transcript(id, {:llm_failed, ModelResolver.safe_reason(reason)}, input_hash)
         {:error, {:llm_failed, reason}}
     end
   rescue
