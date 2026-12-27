@@ -87,7 +87,12 @@ defmodule Platform.AI.InstallModels do
   @doc """
   One entry per feature in `Features.all/0`:
   `%{key, label, data_sent, providers, provider, model, base_url, source,
-  status, credential_id, credential_slug, credential_name, verified_at}`.
+  status, credential_id, credential_slug, credential_name, verified_at,
+  server_default}`.
+
+    * `server_default` - `%{provider, model, base_url, source, status}` of
+      the env path alone, what "Use server default" would switch to. Read
+      from the env-only readers, so a saved row never reports itself here.
 
     * `provider` - `"off" | "anthropic" | "openai" | "openai_compatible"`,
       or nil when nothing is configured anywhere.
@@ -124,11 +129,21 @@ defmodule Platform.AI.InstallModels do
         key: feature.key,
         label: feature.label,
         data_sent: feature.data_sent,
-        providers: feature.providers
+        providers: feature.providers,
+        server_default: server_default(feature, row, view)
       },
       view
     )
   end
+
+  # What the feature runs on with NO saved row (the "Use server default"
+  # confirm names it), read from the env-only readers so a saved row never
+  # shows up as its own server default (stage 2).
+  defp server_default(_feature, nil, view),
+    do: Map.take(view, [:provider, :model, :base_url, :source, :status])
+
+  defp server_default(feature, _row, _view),
+    do: feature |> env_view() |> Map.take([:provider, :model, :base_url, :source, :status])
 
   defp row_view(feature, row) do
     status =

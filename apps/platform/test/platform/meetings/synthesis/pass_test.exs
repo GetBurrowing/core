@@ -357,4 +357,59 @@ defmodule Platform.Meetings.Synthesis.PassTest do
     assert [] =
              Parser.parse(String.replace(text, "meetings=\"#{a}\"", "meetings=\"#{a},#{b}\""), [s])
   end
+
+  # Task 01a2b8da stage 2: a choice saved on /admin/models wins over the
+  # arm. A promoted default naming another provider makes no call.
+  describe "a saved meeting-summaries choice" do
+    defp compat_row! do
+      secret = Platform.InstallModelsFixtures.shared_secret!("sk-synth-row-not-real")
+
+      Platform.InstallModelsFixtures.raw_row!("meetings_summary", %{
+        provider: "openai_compatible",
+        model: "row-model",
+        base_url: "http://row-endpoint.test:8080/v1",
+        credential_id: secret.id
+      })
+
+      :ok =
+        Platform.Vault.Shared.grant_system(
+          Platform.VaultFixtures.admin!(),
+          secret.id,
+          "install_models.meetings_summary"
+        )
+    end
+
+    defp promote_synthesis!(payload) do
+      %Platform.Experiments.SurfaceDefault{}
+      |> Platform.Experiments.SurfaceDefault.changeset(%{
+        surface_key: "meetings.brief_synthesis",
+        surface_target: "meetings.brief_synthesis",
+        seq: 1,
+        kind: "promote",
+        payload: payload
+      })
+      |> Repo.insert!()
+    end
+
+    test "a promoted default naming anthropic gives :arm_provider_conflict and no call", %{
+      a: {a, r}
+    } do
+      compat_row!()
+      promote_synthesis!(%{"provider" => "anthropic", "model" => "claude-x"})
+
+      assert {:error, _} = Synthesis.run(a.id, r.id, r.snapshot_hash)
+      refute_received {:provider, _, _}
+    end
+
+    test "positive control: with no conflicting default the call carries the row", %{
+      a: {a, r}
+    } do
+      compat_row!()
+
+      assert {:ok, _} = Synthesis.run(a.id, r.id, r.snapshot_hash)
+      assert_received {:provider, _content, opts}
+      assert opts[:model] == "row-model"
+      assert opts[:base_url] == "http://row-endpoint.test:8080/v1"
+    end
+  end
 end
