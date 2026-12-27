@@ -42,8 +42,9 @@ defmodule Platform.AI.InstallModels.Destination do
 
   @doc """
   The data-destination sentence shown beside the save decision:
-  `"<Data sent> will be sent to <recipient>."`, plus a sentence for an
-  OpenAI-compatible server saying Burrow can't tell who runs it. For Off it
+  `"<Data sent> will be sent to <recipient>."`, then the feature's
+  `scope_note` if it has one (file cards: new uploads only), then for an
+  OpenAI-compatible server a sentence saying Burrow can't tell who runs it. For Off it
   is `off_effect/1`.
   """
   @spec disclosure(String.t(), map()) :: String.t() | nil
@@ -55,10 +56,10 @@ defmodule Platform.AI.InstallModels.Destination do
           off_effect(feature)
 
         "openai_compatible" ->
-          "#{capitalize(f.data_sent)} will be sent to #{recipient}. " <> @unknown_operator
+          sentence(f, recipient) <> " " <> @unknown_operator
 
         _ ->
-          "#{capitalize(f.data_sent)} will be sent to #{recipient}."
+          sentence(f, recipient)
       end
     else
       _ -> nil
@@ -83,6 +84,15 @@ defmodule Platform.AI.InstallModels.Destination do
       "Test sends #{what} to #{recipient} now, before you confirm. It sends none of #{f.data_sent}."
     else
       _ -> nil
+    end
+  end
+
+  defp sentence(f, recipient) do
+    base = "#{capitalize(f.data_sent)} will be sent to #{recipient}."
+
+    case Map.get(f, :scope_note) do
+      note when is_binary(note) -> base <> " " <> note
+      _ -> base
     end
   end
 

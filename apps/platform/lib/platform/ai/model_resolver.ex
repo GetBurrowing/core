@@ -168,7 +168,7 @@ defmodule Platform.AI.ModelResolver do
 
   defp load_grant?(feature, credential_id) do
     with {:ok, grantee_id} <- Map.fetch(Vault.system_principals(), Features.principal(feature)),
-         {:ok, cid} <- Ecto.UUID.cast(credential_id) do
+         {:ok, cid} <- Platform.UUID.cast(credential_id) do
       from(g in AccessGrant,
         join: c in Credential,
         on: c.id == g.credential_id,

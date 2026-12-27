@@ -275,6 +275,10 @@ defmodule Platform.Regression.PubSubTopicInventoryAuditTest do
     {"audit:<id>", :global},
     {"audit:all", :global},
     {"changelog:feed", :global},
+    # Task 01a2b8da: Platform.AI.ModelResolver.Cache's bust. The only payload
+    # is the bare atom `:bust`; a non-member learns only that some install
+    # model setting changed somewhere, never which feature or what value.
+    {"install_models:cache", :global},
     # Subscribed by Chat.AdHocFreezeListener. NO publisher anywhere in lib.
     {"chat:agent_runtime", :global},
     {"chat:sidebar:defaults", :global},

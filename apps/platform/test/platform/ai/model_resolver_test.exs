@@ -29,7 +29,7 @@ defmodule Platform.AI.ModelResolverTest do
   end
 
   defp put_anthropic!(admin, feature, secret) do
-    attrs = %{"provider" => "anthropic", "credential_id" => secret.id}
+    attrs = verified!(admin, feature, %{"provider" => "anthropic", "credential_id" => secret.id})
     {:ok, _} = InstallModels.put(admin, feature, attrs, Destination.recipient(feature, attrs))
   end
 

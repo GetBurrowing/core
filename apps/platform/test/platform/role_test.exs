@@ -181,6 +181,7 @@ defmodule Platform.RoleTest do
                Platform.Meetings.VoiceSeatCache,
                Platform.Meetings.AgentActivity.Store,
                Platform.Meetings.Readiness.Cache,
+               Platform.AI.ModelResolver.Cache,
                Platform.Meetings.ServiceState,
                Platform.Meetings.TranscriberRedispatcher,
                Platform.Hosting.CloudLink,

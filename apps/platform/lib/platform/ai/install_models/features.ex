@@ -20,6 +20,8 @@ defmodule Platform.AI.InstallModels.Features do
       Vault slug (`"anthropic"` / `"openai"`) when its env key is unset.
       This is the server default's own behaviour, kept unchanged; it never
       applies to a saved row;
+    * `scope_note` - optional; a sentence `Destination.disclosure/2` adds
+      to say which data a switch-on reaches (file cards: new uploads only);
     * `adapter_seam` - the app-env key a feature's tests already use to
       replace its provider adapter, honoured by the Test button so it goes
       through the same adapter the feature does.
@@ -90,6 +92,15 @@ defmodule Platform.AI.InstallModels.Features do
       key: "file_cards",
       label: "File catalog cards",
       data_sent: "the contents of uploaded files",
+      # Switching on catalogs only files whose ingest finishes afterwards:
+      # Platform.Files.CatalogEmitter attaches to
+      # [:platform, :files, :ingested, :stop] (catalog_emitter.ex:86, :145)
+      # and catalogs that one file (:257). Files already ingested are
+      # reached only by the operator-run `mix platform.backfill_file_cards
+      # --write` (backfill_file_cards.ex:14, :22; card_backfill.ex:36, :100,
+      # dry run by default). Nothing starts that backfill automatically.
+      scope_note:
+        "New uploads only: files already uploaded are sent only if a server operator runs the file-card backfill.",
       providers: ~w(off anthropic openai openai_compatible),
       default_models: %{},
       env: {:app_env_map, :file_cards},

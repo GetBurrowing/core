@@ -96,6 +96,49 @@ defmodule Platform.InstallModelsFixtures do
   end
 
   @doc """
+  Route the Anthropic and OpenAI adapters to `Req.Test` stubs that answer a
+  valid reply, so `verify/3` passes for a vendor choice.
+  """
+  def stub_vendors_ok do
+    put_app_env(
+      :anthropic_req_client,
+      Req.new(plug: {Req.Test, Platform.InstallModelsFixtures.AnthropicStub}, retry: false)
+    )
+
+    put_app_env(
+      :openai_req_client,
+      Req.new(plug: {Req.Test, Platform.InstallModelsFixtures.OpenAIStub}, retry: false)
+    )
+
+    Req.Test.stub(Platform.InstallModelsFixtures.AnthropicStub, fn conn ->
+      Req.Test.json(conn, %{
+        "model" => "claude-test",
+        "content" => [%{"type" => "text", "text" => "ok"}],
+        "stop_reason" => "end_turn",
+        "usage" => %{"input_tokens" => 1, "output_tokens" => 1}
+      })
+    end)
+
+    Req.Test.stub(Platform.InstallModelsFixtures.OpenAIStub, fn conn ->
+      Req.Test.json(conn, %{
+        "model" => "gpt-test",
+        "choices" => [%{"message" => %{"content" => "ok"}, "finish_reason" => "stop"}]
+      })
+    end)
+  end
+
+  @doc """
+  `attrs` plus a `"verify_token"` from a passing `verify/3` (vendor stubs
+  answer ok). Raises if the test call fails.
+  """
+  def verified!(admin, feature, attrs) do
+    if attrs["provider"] in ["anthropic", "openai"], do: stub_vendors_ok()
+
+    {:ok, %{token: token}} = Platform.AI.InstallModels.verify(admin, feature, attrs)
+    Map.put(attrs, "verify_token", token)
+  end
+
+  @doc """
   Route `Platform.Agents.Providers.Ollama` to a `Req.Test` stub named
   `name`; `fun` is the plug function.
   """

@@ -7,7 +7,7 @@ defmodule Platform.Repo.Migrations.CreateInstallModelSettings do
 
   `credential_id` points at a `/admin/vault` shared secret; the row never
   holds key material. `verified_fingerprint` is a sha256 of
-  `base_url|model|credential_id` only.
+  `provider|base_url|model|credential_id` only.
   """
   use Ecto.Migration
 

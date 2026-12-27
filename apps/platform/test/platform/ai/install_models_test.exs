@@ -43,7 +43,9 @@ defmodule Platform.AI.InstallModelsTest do
 
   defp confirm(feature, attrs), do: Destination.recipient(feature, attrs)
 
+  # Verify (vendor/endpoint stubs answer ok), then put with the token.
   defp put!(admin, feature, attrs) do
+    attrs = verified!(admin, feature, attrs)
     {:ok, entry} = InstallModels.put(admin, feature, attrs, confirm(feature, attrs))
     entry
   end
@@ -161,6 +163,19 @@ defmodule Platform.AI.InstallModelsTest do
       assert system_grants("install_models.composer_suggest") == []
     end
 
+    test "file cards say switching on reaches new uploads only" do
+      secret = shared_secret!("sk-test-#{unique()}")
+
+      assert Destination.disclosure("file_cards", anthropic(secret)) ==
+               "The contents of uploaded files will be sent to Anthropic (api.anthropic.com). " <>
+                 "New uploads only: files already uploaded are sent only if a server operator runs the file-card backfill."
+
+      assert Destination.disclosure("file_cards", compat(secret)) =~
+               "New uploads only: files already uploaded are sent only if a server operator runs the file-card backfill. Burrow can't tell who runs this server."
+
+      refute Destination.disclosure("composer_suggest", anthropic(secret)) =~ "New uploads only"
+    end
+
     test "recipient, disclosure and the test sentence name the destination and claim nothing" do
       secret = shared_secret!("sk-test-#{unique()}")
 
@@ -203,6 +218,49 @@ defmodule Platform.AI.InstallModelsTest do
   end
 
   describe "put" do
+    test "anthropic and openai save only with a passed verify for the same choice" do
+      admin = admin!()
+      secret = shared_secret!("sk-test-#{unique()}")
+
+      for {feature, attrs} <- [
+            {"composer_suggest", anthropic(secret)},
+            {"design_evaluator", %{"provider" => "openai", "credential_id" => secret.id}}
+          ] do
+        # No token at all.
+        assert {:error, :verify_required} =
+                 InstallModels.put(admin, feature, attrs, confirm(feature, attrs))
+
+        # A token for a different model of the same provider.
+        other = verified!(admin, feature, Map.put(attrs, "model", "other-model"))
+        stale = Map.put(attrs, "verify_token", other["verify_token"])
+
+        assert {:error, :verify_required} =
+                 InstallModels.put(admin, feature, stale, confirm(feature, stale))
+      end
+
+      # A token for openai_compatible does not save an anthropic choice with
+      # the same key and model (the provider is in the fingerprint).
+      ok_stub(self())
+      compat_token = verified!(admin, "composer_suggest", Map.put(compat(secret), "model", "m1"))
+
+      swapped =
+        anthropic(secret)
+        |> Map.put("model", "m1")
+        |> Map.put("verify_token", compat_token["verify_token"])
+
+      assert {:error, :verify_required} =
+               InstallModels.put(
+                 admin,
+                 "composer_suggest",
+                 swapped,
+                 confirm("composer_suggest", swapped)
+               )
+
+      assert row_count() == 0
+      assert model_audit_events() == []
+      assert system_grants("install_models.composer_suggest") == []
+    end
+
     test "saves the row, grants the feature's principal, audits old and new without a key" do
       admin = admin!()
       key = canary()

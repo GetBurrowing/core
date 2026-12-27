@@ -17,9 +17,13 @@ defmodule Platform.AI.InstallModels do
     * **The admin confirms the destination.** `put/4` takes the recipient
       string the admin confirmed and refuses unless it equals
       `Destination.recipient/2` for exactly the attrs being saved.
-    * **An unknown server is tested first.** An `openai_compatible` row
-      saves only with a token from `verify/3` for the same
-      `base_url|model|credential_id`, issued at most 15 minutes ago.
+    * **Every provider is tested first.** Any row other than Off saves
+      only with a token from `verify/3` for the same
+      `provider|base_url|model|credential_id`, issued at most 15 minutes
+      ago. That covers an unknown OpenAI-compatible server AND a vendor
+      model that refuses the feature's own request options (newer Claude
+      models reject the `temperature` most features send), which would
+      otherwise break the feature silently.
     * **One vault principal per feature.** Saving grants
       `"install_models.<feature>"` `use` on the chosen `/admin/vault` secret
       and revokes it from the previous one, in the same transaction as the
@@ -260,7 +264,7 @@ defmodule Platform.AI.InstallModels do
   failed.
 
   `{:ok, %{token, latency_ms, at}}`, where `token` lets `put/4` save these
-  exact `base_url|model|credential_id` for 15 minutes, or
+  exact `provider|base_url|model|credential_id` for 15 minutes, or
   `{:error, reason}`: a validation or authorization error, `:key_unreadable`,
   or an `EndpointCheck` reason atom. Never a key, never a response body.
   """
@@ -422,7 +426,7 @@ defmodule Platform.AI.InstallModels do
     do: "Burrow couldn't read that key from Vault for this feature. Choose the key again."
 
   def reason_text(:verify_required),
-    do: "Test the endpoint with these settings before saving."
+    do: "Test these settings before saving."
 
   def reason_text(:destination_not_confirmed),
     do: "Confirm where the data will be sent before saving."
@@ -456,8 +460,8 @@ defmodule Platform.AI.InstallModels do
 
   @doc """
   Save `feature`'s provider. `attrs` (string keys): `"provider"`,
-  `"model"`, `"base_url"`, `"credential_id"`, and for
-  `"openai_compatible"` the `"verify_token"` from `verify/3`.
+  `"model"`, `"base_url"`, `"credential_id"`, and for every provider but
+  `"off"` the `"verify_token"` from `verify/3`.
   `confirmed_destination` must equal `Destination.recipient(feature,
   attrs)` (`"off"` for Off).
 
@@ -757,7 +761,7 @@ defmodule Platform.AI.InstallModels do
 
   # id and slug only: no value is loaded.
   defp shared_credential(id) do
-    case Ecto.UUID.cast(id) do
+    case Platform.UUID.cast(id) do
       {:ok, uuid} ->
         from(c in Credential,
           where: c.id == ^uuid and c.scope_type == "shared",
@@ -779,7 +783,9 @@ defmodule Platform.AI.InstallModels do
       else: {:error, :destination_not_confirmed}
   end
 
-  defp check_verified(feature, %{provider: "openai_compatible"} = norm, attrs) do
+  defp check_verified(_feature, %{provider: "off"}, _attrs), do: {:ok, nil}
+
+  defp check_verified(feature, norm, attrs) do
     with token when is_binary(token) <- str(attrs, "verify_token"),
          {:ok, %{"f" => ^feature, "fp" => fp}} <-
            Phoenix.Token.verify(PlatformWeb.Endpoint, @verify_salt, token,
@@ -792,14 +798,17 @@ defmodule Platform.AI.InstallModels do
     end
   end
 
-  defp check_verified(_feature, _norm, _attrs), do: {:ok, nil}
-
   @doc false
-  # sha256 of base_url|model|credential_id. No key material.
+  # sha256 of provider|base_url|model|credential_id. No key material.
   @spec fingerprint(map()) :: String.t()
-  def fingerprint(%{base_url: base_url, model: model, credential_id: credential_id}) do
+  def fingerprint(%{
+        provider: provider,
+        base_url: base_url,
+        model: model,
+        credential_id: credential_id
+      }) do
     :sha256
-    |> :crypto.hash("#{base_url}|#{model}|#{credential_id}")
+    |> :crypto.hash("#{provider}|#{base_url}|#{model}|#{credential_id}")
     |> Base.encode16(case: :lower)
   end
 
