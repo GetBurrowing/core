@@ -13,7 +13,8 @@ defmodule Platform.AI.InstallModels.Features do
     * `providers` - the provider strings the page may offer (`"off"` is
       always one of them);
     * `default_models` - the model used when an admin leaves Model blank,
-      per provider (no entry means the adapter's own default);
+      per provider (no entry means the adapter's own API-key default,
+      resolved by `default_model/2` so it is never nil for a vendor);
     * `env` - where the server default (the env/YAML value) is read from,
       used by `Platform.AI.InstallModels.list/1` when no row is saved;
     * `vault_fallback?` - whether the env path falls back to the platform
@@ -223,9 +224,23 @@ defmodule Platform.AI.InstallModels.Features do
   def default_model(key, provider) do
     case get(key) do
       nil -> nil
-      feature -> Map.get(feature.default_models, to_string(provider))
+      feature -> Map.get(feature.default_models, to_string(provider)) || provider_default(provider)
     end
   end
+
+  # The adapter's own default (its API-key one: a saved choice reads a
+  # shared vault key) when the feature names none. Resolving it HERE, the
+  # one place both `ModelResolver.override/1` and the Test button read, is
+  # what keeps a blank Model from reaching a real call as an explicit
+  # `"model": null` while the Test ran on the adapter's default (task
+  # 01a2b8da stage 5). An OpenAI-compatible choice always names its model.
+  defp provider_default(provider) when provider in ["anthropic", :anthropic],
+    do: Platform.Agents.Providers.Anthropic.default_model(:api_key)
+
+  defp provider_default(provider) when provider in ["openai", :openai],
+    do: Platform.Agents.Providers.OpenAI.default_model(:api_key)
+
+  defp provider_default(_provider), do: nil
 
   @doc """
   The feature's env-only config, the server default with NO saved row laid

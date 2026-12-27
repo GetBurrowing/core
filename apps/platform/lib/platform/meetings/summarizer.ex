@@ -358,8 +358,11 @@ defmodule Platform.Meetings.Summarizer do
     cfg = Config.summary()
 
     opts =
-      ([system: SummaryPrompt.system_prompt(), model: cfg.model] ++
+      ([system: SummaryPrompt.system_prompt()] ++
          Features.request_opts("meetings_summary", cfg))
+      # A nil model is left out so the adapter's default applies; an
+      # explicit nil would go out as "model": null (task 01a2b8da stage 5).
+      |> maybe_put(:model, cfg.model)
       |> maybe_put(:base_url, cfg.base_url)
 
     case call_llm(cfg, messages, opts) do

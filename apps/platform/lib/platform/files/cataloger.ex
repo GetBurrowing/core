@@ -454,10 +454,11 @@ defmodule Platform.Files.Cataloger do
     opts =
       [
         system: CardPrompt.system_prompt(),
-        model: cfg.model,
         max_tokens: cfg.max_tokens,
         temperature: cfg.temperature
       ]
+      # Never an explicit nil model (task 01a2b8da stage 5).
+      |> maybe_put(:model, cfg.model)
       |> maybe_put(:base_url, cfg.base_url)
 
     call_llm(cfg, messages, opts)

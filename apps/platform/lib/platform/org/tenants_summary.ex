@@ -241,8 +241,10 @@ defmodule Platform.Org.TenantsSummary do
         ]
 
         opts =
-          ([system: @system_prompt, model: cfg.model] ++
+          ([system: @system_prompt] ++
              Features.request_opts("meetings_summary", cfg))
+          # Never an explicit nil model (task 01a2b8da stage 5).
+          |> maybe_put(:model, cfg.model)
           |> maybe_put(:base_url, cfg.base_url)
 
         call_provider(cfg, messages, opts)

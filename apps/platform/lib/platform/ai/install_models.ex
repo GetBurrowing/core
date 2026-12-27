@@ -118,13 +118,17 @@ defmodule Platform.AI.InstallModels do
       `:arm_conflict` and makes no call). `server_default` carries the same
       list for the "Use server default" confirm.
 
-  Never a key value and never vault metadata.
+  Never a key value and never vault metadata. Read past the resolver cache
+  (`ModelResolver.Cache.bypass/1`), so a revoked key or grant shows at once.
   """
   @spec list(term()) :: {:ok, [map()]} | {:error, :unauthorized}
   def list(actor) do
     with :ok <- Access.authorize_install(actor) do
       hosted = hosted?()
-      {:ok, Enum.map(Features.all(), &entry(&1, hosted))}
+      # The page's status read skips the resolver cache (task 01a2b8da
+      # stage 5): it is not a hot path, and a cached row or grant check
+      # could call a key revoked a moment ago "Active".
+      {:ok, Cache.bypass(fn -> Enum.map(Features.all(), &entry(&1, hosted)) end)}
     end
   end
 

@@ -230,8 +230,16 @@ defmodule Platform.Agents.Providers.OpenAI do
     ]
   end
 
-  defp default_model(:oauth), do: "gpt-5.4"
-  defp default_model(:api_key), do: "gpt-5.4"
+  @doc """
+  The model this adapter uses when a call passes no `:model`, for
+  `auth_mode`. `Platform.AI.InstallModels.Features.default_model/2` reads the
+  `:api_key` one so a saved /admin/models choice with Model left blank names
+  the same model on the Test call and on the feature's real call, never an
+  explicit nil (task 01a2b8da stage 5).
+  """
+  @spec default_model(:oauth | :api_key) :: String.t()
+  def default_model(:oauth), do: "gpt-5.4"
+  def default_model(:api_key), do: "gpt-5.4"
 
   defp models_for_auth_mode(auth_mode) do
     auth_mode = Atom.to_string(auth_mode)

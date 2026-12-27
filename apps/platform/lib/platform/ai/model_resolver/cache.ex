@@ -19,7 +19,14 @@ defmodule Platform.AI.ModelResolver.Cache do
   Busting: `bust/0` deletes every entry on THIS node synchronously, then
   broadcasts on `#{"install_models:cache"}` so every other clustered node
   (web and worker are separate BEAMs) drops its entries too. A node that
-  misses the broadcast serves at most one TTL of a stale row. The key
+  misses the broadcast serves at most one TTL of a stale row.
+
+  Besides the `Platform.AI.InstallModels` writes, `Platform.Vault.Shared`
+  busts after it deletes or rotates a shared secret or adds or removes a
+  system grant (its `:on_change` callbacks in `config/config.exs`, task
+  01a2b8da stage 5), so a key revoked on /admin/vault stops reading as
+  usable at once rather than after one TTL. `bypass/1` lets a status read
+  skip the cache altogether. The key
   itself is never cached: `ModelResolver.credentials/1` reads it from the
   Vault on every provider call.
   """
@@ -29,6 +36,7 @@ defmodule Platform.AI.ModelResolver.Cache do
   @table :install_model_resolver_cache
   @topic "install_models:cache"
   @default_ttl_ms 5_000
+  @bypass_key {__MODULE__, :bypass}
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -47,7 +55,9 @@ defmodule Platform.AI.ModelResolver.Cache do
   """
   @spec fetch(term(), (-> term())) :: term()
   def fetch(key, fun) when is_function(fun, 0) do
-    case ttl_ms() do
+    ttl = if Process.get(@bypass_key), do: 0, else: ttl_ms()
+
+    case ttl do
       0 ->
         fun.()
 
@@ -69,6 +79,24 @@ defmodule Platform.AI.ModelResolver.Cache do
     end
   end
 
+  @doc """
+  Run `fun` with every `fetch/2` in THIS process going to the database,
+  neither reading nor storing an entry. For status reads that must never be
+  stale and are not hot, such as `Platform.AI.InstallModels.list/1` behind
+  /admin/models (task 01a2b8da stage 5): a key deleted or a grant revoked by
+  a path that does not bust the cache still shows at once.
+  """
+  @spec bypass((-> result)) :: result when result: term()
+  def bypass(fun) when is_function(fun, 0) do
+    previous = Process.put(@bypass_key, true)
+
+    try do
+      fun.()
+    after
+      if previous, do: Process.put(@bypass_key, previous), else: Process.delete(@bypass_key)
+    end
+  end
+
   @doc "Drop every entry on this node now, and tell every other node to."
   @spec bust() :: :ok
   def bust do
@@ -80,6 +108,14 @@ defmodule Platform.AI.ModelResolver.Cache do
 
     :ok
   end
+
+  @doc """
+  `Platform.Vault.Shared`'s change callback (`config :platform,
+  Platform.Vault.Shared, on_change:`): a shared secret was deleted or
+  rotated, or a system grant on one was added or removed. Same as `bust/0`.
+  """
+  @spec shared_secret_changed() :: :ok
+  def shared_secret_changed, do: bust()
 
   @doc "Drop every entry on this node only."
   @spec clear_local() :: :ok

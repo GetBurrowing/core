@@ -33,6 +33,14 @@ config :platform, Platform.Mail.Inbound,
 # `Platform.Mail.Ownership` gates mail-bound spaces on mailbox ownership.
 config :platform, Platform.Access, restriction_providers: [Platform.Mail.Ownership]
 
+# Shared-secret change listeners (task 01a2b8da stage 5): modules whose
+# `shared_secret_changed/0` `Platform.Vault.Shared` calls after it deletes or
+# rotates a shared secret or adds or removes a system grant, so Vault never
+# names them. `Platform.AI.ModelResolver.Cache` drops its cached settings
+# rows and grant checks on every node, so /admin/models and the features'
+# `enabled?` gates see a revoked key at once instead of after one TTL.
+config :platform, Platform.Vault.Shared, on_change: [Platform.AI.ModelResolver.Cache]
+
 # Core daily-briefing section providers (task 01a1ea5b stage 5): modules whose
 # `briefing_sections/0` joins the extensions' sections, so the briefing never
 # names them. The called-out email section

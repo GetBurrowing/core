@@ -130,7 +130,7 @@ defmodule PlatformWeb.AdminModelsLive do
     {:noreply,
      socket
      |> assign(:params, params)
-     |> assign(:errors, live_errors(params))
+     |> assign(:errors, live_errors(params, socket.assigns.params, socket.assigns.errors))
      |> assign(:save_error, nil)
      # Any edit to provider, model, endpoint or key voids the last Test.
      |> then(&if(changed?, do: assign(&1, :test, nil), else: &1))}
@@ -336,19 +336,33 @@ defmodule PlatformWeb.AdminModelsLive do
     end
   end
 
-  # Errors shown while typing: the endpoint's query/fragment rule and
-  # required fields. The server validates everything again.
-  defp live_errors(%{"provider" => "openai_compatible"} = p) do
+  # Errors shown while typing: the endpoint's query/fragment rule and the
+  # required Endpoint. The server validates everything again. An Endpoint
+  # left empty from the start is not flagged; one the admin CLEARS is, and
+  # the message stays until it is filled in again (review, stage 5: a
+  # cleared Endpoint used to show only a disabled Save).
+  defp live_errors(%{"provider" => "openai_compatible"} = p, prev, prev_errors) do
     url = String.trim(p["base_url"] || "")
+    was = String.trim(prev["base_url"] || "")
 
     cond do
-      url == "" -> %{}
-      String.contains?(url, ["?", "#"]) -> %{base_url: query_message()}
-      true -> %{}
+      url == "" and (was != "" or prev_errors[:base_url] == endpoint_required_message()) ->
+        %{base_url: endpoint_required_message()}
+
+      url == "" ->
+        %{}
+
+      String.contains?(url, ["?", "#"]) ->
+        %{base_url: query_message()}
+
+      true ->
+        %{}
     end
   end
 
-  defp live_errors(_params), do: %{}
+  defp live_errors(_params, _prev, _prev_errors), do: %{}
+
+  defp endpoint_required_message, do: "Endpoint is required. Enter its base URL."
 
   defp query_message,
     do: "Remove the ? or # part. The endpoint address can't carry a query string or fragment."
@@ -451,6 +465,11 @@ defmodule PlatformWeb.AdminModelsLive do
             <h1 class="text-xl font-semibold text-base-content" data-role="models-heading">Models</h1>
             <p class="mt-1 text-sm text-subtle" data-role="models-subtitle">
               Choose the provider and model used by each feature.
+            </p>
+            <%!-- Moore, stage 5: the page is not the whole picture. One
+                 general line, naming no module. --%>
+            <p class="mt-1 text-sm text-subtle" data-role="models-scope-note">
+              Agents and installed modules can use their own AI provider; those aren't listed here.
             </p>
           </header>
 
@@ -576,7 +595,11 @@ defmodule PlatformWeb.AdminModelsLive do
       phx-key="escape"
       data-role="model-edit"
     >
-      <div
+      <%!-- focus_wrap (LiveView's built-in, no app JS) keeps Tab inside the
+           aria-modal dialog (review, stage 5). --%>
+      <.focus_wrap
+        id="model-edit-panel"
+        phx-mounted={Phoenix.LiveView.JS.focus_first()}
         class="flex max-h-[92dvh] w-full flex-col rounded-t-box border border-edge bg-base-100 md:max-w-lg md:rounded-box"
         role="dialog"
         aria-modal="true"
@@ -849,7 +872,7 @@ defmodule PlatformWeb.AdminModelsLive do
             </button>
           </div>
         </form>
-      </div>
+      </.focus_wrap>
     </div>
     """
   end

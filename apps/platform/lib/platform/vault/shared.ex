@@ -31,6 +31,12 @@ defmodule Platform.Vault.Shared do
   only and never touches a system grant. The value is not copied anywhere:
   the reader fetches the one shared row.
 
+  ## Change listeners
+
+  `rotate/3`, `revoke/2`, `grant_system/3` and `revoke_system_grant/3` call
+  each module under `config :platform, Platform.Vault.Shared, on_change:`
+  (`shared_secret_changed/0`) once their write has committed.
+
   ## Write-only
 
   No function here returns or logs a value. `list/1` selects explicit columns
@@ -122,7 +128,10 @@ defmodule Platform.Vault.Shared do
     with_root_admin(actor, fn ->
       if is_binary(value) and value != "" do
         case Vault.rotate(slug, value, scope: @scope, accessor: accessor(actor)) do
-          {:ok, cred} -> {:ok, summary(cred)}
+          {:ok, cred} ->
+            notify_changed()
+            {:ok, summary(cred)}
+
           {:error, %Ecto.Changeset{} = cs} -> {:error, changeset_reason(cs)}
           {:error, reason} -> {:error, reason}
         end
@@ -140,7 +149,10 @@ defmodule Platform.Vault.Shared do
       case Vault.delete(slug, scope: @scope, accessor: accessor(actor)) do
         # Vault.delete/2 returns the deleted struct, which still holds the
         # decrypted value in memory. Never hand it on.
-        {:ok, _deleted} -> {:ok, %{slug: slug}}
+        {:ok, _deleted} ->
+          notify_changed()
+          {:ok, %{slug: slug}}
+
         {:error, reason} -> {:error, reason}
       end
     end)
@@ -245,12 +257,35 @@ defmodule Platform.Vault.Shared do
            {:ok, id} <- cast_uuid(credential_id),
            %Credential{} = cred <- shared_credential(id) do
         case Repo.transaction(fn -> fun.(cred, grantee_id) end) do
-          {:ok, :ok} -> :ok
+          {:ok, :ok} ->
+            notify_changed()
+            :ok
+
           {:error, reason} -> {:error, reason}
         end
       else
         {:error, :unknown_system_principal} = error -> error
         _ -> {:error, :not_found}
+      end
+    end)
+  end
+
+  # After the write has committed, tell every `on_change` listener
+  # (`config :platform, Platform.Vault.Shared, on_change:`) that a shared
+  # secret or a system grant on one changed. Listed in config so Vault never
+  # names its readers; today that is `Platform.AI.ModelResolver.Cache`,
+  # whose cached grant checks would otherwise call a revoked key usable for
+  # up to one TTL (task 01a2b8da stage 5). A listener that raises does not
+  # undo or fail the committed write.
+  defp notify_changed do
+    :platform
+    |> Application.get_env(__MODULE__, [])
+    |> Keyword.get(:on_change, [])
+    |> Enum.each(fn listener ->
+      try do
+        listener.shared_secret_changed()
+      rescue
+        _ -> :ok
       end
     end)
   end
