@@ -158,12 +158,16 @@
             </div>
 
             <%!-- `--color-neutral`, deliberately not primary: read-only is a
-               fact about this page, not a feature of it. --%>
+               fact about this page, not a feature of it. A canvas holding a
+               `vote` node the viewer may answer says so instead (task
+               01a2b8c9): the document is still read-only, but the page is
+               not. --%>
             <span
               class="badge badge-outline order-2 ml-auto shrink-0 border-neutral/40 text-neutral sm:order-3 sm:ml-0"
               data-role="canvas-read-only-pill"
+              data-responses-open={to_string(@responses_open?)}
             >
-              Read only
+              {if @responses_open?, do: "Voting and feedback enabled", else: "Read only"}
             </span>
 
             <PlatformWeb.Files.ItemActions.canvas_star

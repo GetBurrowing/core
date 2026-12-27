@@ -156,6 +156,7 @@ defmodule PlatformWeb.CanvasLive do
          |> assign(:page_title, canvas.title || "Canvas")
          |> assign(:canvas_url, canvas_url(canvas.id))
          |> assign(:revision, CanvasDocument.revision(canvas.document))
+         |> assign(:responses_open?, responses_open?(canvas, viewer))
          |> assign_provenance(canvas, space)
          |> assign_close_path(space, level)
          |> PlatformWeb.Canvases.VersionHistory.refresh()
@@ -171,6 +172,7 @@ defmodule PlatformWeb.CanvasLive do
          |> assign(:page_title, "Canvas")
          |> assign(:canvas_url, nil)
          |> assign(:revision, nil)
+         |> assign(:responses_open?, false)
          |> assign(:org_name, nil)
          |> assign(:space_name, nil)
          |> assign(:author_name, nil)
@@ -219,6 +221,14 @@ defmodule PlatformWeb.CanvasLive do
     socket
     |> PlatformWeb.Files.CanvasEngagement.refresh()
     |> PlatformWeb.Canvases.VersionHistory.refresh()
+  end
+
+  # The pill says "Voting and feedback enabled" only when this viewer can
+  # actually respond to a `vote` node here (task 01a2b8c9); the document
+  # itself stays read-only either way.
+  defp responses_open?(canvas, viewer) do
+    Platform.Chat.Canvas.Kinds.Vote.in_document?(canvas.document) and
+      Platform.Chat.CanvasResponses.can_respond?(viewer, canvas.id)
   end
 
   # ── Denial context (stage 4) ──────────────────────────────────────────────

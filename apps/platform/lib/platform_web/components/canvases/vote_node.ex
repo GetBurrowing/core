@@ -64,6 +64,16 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
 
   defp register(_id, _canvas_id), do: :ok
 
+  @vote_error "Couldn't save your vote. Try again."
+  @feedback_failed "Couldn't send your feedback. Your text is kept; try again."
+  @visibility "Everyone who can open this canvas sees your name and feedback, and agents can read it."
+
+  @doc "The line shown when a vote was not saved."
+  def vote_error_text, do: @vote_error
+
+  @doc "The visibility line at the feedback box."
+  def visibility_text, do: @visibility
+
   @impl true
   def mount(socket) do
     {:ok,
@@ -71,6 +81,7 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
        load_key: nil,
        summary: empty_summary(),
        can_respond?: false,
+       vote_error: nil,
        feedback_error: nil
      )}
   end
@@ -127,13 +138,16 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
 
   defp blank_form(id), do: to_form(%{"body" => ""}, as: :feedback, id: "#{id}-feedback")
 
+  # A refused vote keeps the previous choice: the summary is not reloaded, so
+  # the selected option and the tallies stay as the server last confirmed
+  # them, and the Saved line is replaced by the error line.
   @impl true
   def handle_event("vote", %{"choice" => choice}, socket) do
     %{actor: actor, canvas_id: canvas_id, node: node} = socket.assigns
 
     case CanvasResponses.cast_vote(actor, canvas_id, node["id"], choice) do
-      {:ok, _response} -> {:noreply, load(socket)}
-      {:error, _reason} -> {:noreply, socket}
+      {:ok, _response} -> {:noreply, socket |> assign(:vote_error, nil) |> load()}
+      {:error, _reason} -> {:noreply, assign(socket, :vote_error, @vote_error)}
     end
   end
 
@@ -145,25 +159,31 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
         {:noreply, socket |> assign(feedback_form: blank_form(id), feedback_error: nil) |> load()}
 
       {:error, reason} ->
+        # The typed text is handed back so a failed send never loses it.
         {:noreply,
          assign(socket,
            feedback_form: to_form(%{"body" => body}, as: :feedback, id: "#{id}-feedback"),
-           feedback_error: feedback_error(reason)
+           feedback_error: feedback_error(reason, body)
          )}
     end
   end
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
 
-  defp feedback_error(%Ecto.Changeset{} = changeset) do
-    if Keyword.has_key?(changeset.errors, :body) and
-         String.length(to_string(Ecto.Changeset.get_change(changeset, :body) || "")) > 0,
-       do: "Feedback can be at most #{CanvasResponse.max_body()} characters.",
-       else: "Write something before sending."
+  defp feedback_error(%Ecto.Changeset{} = changeset, body) do
+    cond do
+      not Keyword.has_key?(changeset.errors, :body) ->
+        @feedback_failed
+
+      String.trim(to_string(body)) == "" ->
+        "Write something before sending."
+
+      true ->
+        "Feedback can be at most #{CanvasResponse.max_body()} characters. Your text is kept."
+    end
   end
 
-  defp feedback_error(:feedback_closed), do: "Feedback is closed on this proposal."
-  defp feedback_error(_), do: "You can't leave feedback here."
+  defp feedback_error(_reason, _body), do: @feedback_failed
 
   @impl true
   def render(assigns) do
@@ -192,6 +212,7 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
       |> assign(:choices, choices)
       |> assign(:feedback_open?, CanvasResponses.feedback_open?(props))
       |> assign(:viewer_id, user_id(assigns.actor))
+      |> assign(:help, props["feedback_help"] || "What works, or what would you change?")
 
     ~H"""
     <section
@@ -205,7 +226,7 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
       data-can-respond={to_string(@can_respond?)}
     >
       <header :if={@props["title"] || @props["description"]} class="space-y-1">
-        <h3 :if={@props["title"]} class="text-sm font-semibold text-base-content">
+        <h3 :if={@props["title"]} id={"#{@id}-title"} class="text-sm font-semibold text-base-content">
           {@props["title"]}
         </h3>
         <%!-- pre-line on an inner span: the formatter puts the text on its
@@ -215,20 +236,34 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
         </p>
       </header>
 
-      <div class="flex flex-col gap-2" role="group" aria-label={@props["title"] || "Vote"}>
+      <%!-- A radio group of buttons: each is its own tab stop (Tab moves
+           between options; there is no arrow-key roving), and Enter or Space
+           casts the vote. The click pushes with `loading` on the whole node,
+           so the node carries `phx-click-loading` until the server answers
+           and the Saved line hides while the request is pending. --%>
+      <div
+        class="flex flex-col gap-2"
+        role="radiogroup"
+        aria-labelledby={@props["title"] && "#{@id}-title"}
+        aria-label={!@props["title"] && "Vote"}
+        aria-disabled={to_string(not @can_respond?)}
+        data-role="canvas-vote-choices"
+      >
         <button
           :for={choice <- @choices}
           type="button"
-          phx-click="vote"
-          phx-value-choice={choice.value}
-          phx-target={@myself}
+          role="radio"
+          phx-click={
+            JS.push("vote", value: %{choice: choice.value}, target: @myself, loading: "##{@id}")
+          }
           disabled={not @can_respond?}
-          aria-pressed={to_string(choice.selected?)}
+          aria-checked={to_string(choice.selected?)}
           data-role="canvas-vote-choice"
           data-choice={choice.value}
           data-selected={to_string(choice.selected?)}
           class={[
             "relative flex min-h-11 w-full items-center gap-3 overflow-hidden rounded-field border px-3 py-2 text-left text-sm transition",
+            "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
             choice.selected? && "border-primary text-base-content",
             !choice.selected? && "border-edge text-base-content",
             @can_respond? && "cursor-pointer hover:bg-base-200",
@@ -261,25 +296,42 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
             data-choice={choice.value}
             data-count={choice.count}
           >
-            {choice.count}
+            {choice.count}<span class="sr-only"> {if choice.count == 1, do: "vote", else: "votes"}</span>
           </span>
         </button>
       </div>
 
-      <p class="text-xs text-neutral" data-role="canvas-vote-total">
-        {vote_count_label(@summary.total_votes)}<span :if={@summary.my_choice}> · you voted <span class="font-medium text-base-content">{label_for(@choices, @summary.my_choice)}</span></span>
-        <span :if={not @can_respond?}>
-          · you can't vote here
-        </span>
+      <%!-- Always rendered, so a screen reader is already watching it when
+           "Saved" or the error line arrives. --%>
+      <div id={"#{@id}-status"} role="status" aria-live="polite" class="space-y-0.5 text-sm">
+        <p :if={@vote_error} class="font-medium text-error" data-role="canvas-vote-error">
+          {@vote_error}
+        </p>
+        <p
+          :if={@summary.my_choice && !@vote_error}
+          class="text-base-content phx-click-loading:hidden"
+          data-role="canvas-vote-saved"
+        >
+          Your vote: <span class="font-semibold">{label_for(@choices, @summary.my_choice)}</span>
+          · Saved
+        </p>
+      </div>
+      <p
+        :if={@summary.my_choice && @can_respond?}
+        class="text-xs text-subtle"
+        data-role="canvas-vote-change-hint"
+      >
+        Select another option to change your vote
+      </p>
+
+      <p class="text-xs text-subtle" data-role="canvas-vote-total">
+        {vote_count_label(@summary.total_votes)}<span :if={not @can_respond?}> · you can't vote here</span>
       </p>
 
       <div
         :if={@feedback_open? or @summary.feedback != []}
         class="space-y-2 border-t border-edge pt-3"
       >
-        <p class="text-xs font-semibold uppercase tracking-widest text-base-content">
-          Feedback
-        </p>
         <ul :if={@summary.feedback != []} class="space-y-2" data-role="canvas-vote-feedback-list">
           <li
             :for={item <- @summary.feedback}
@@ -292,17 +344,14 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
               <span class="font-semibold text-base-content" data-role="canvas-vote-feedback-author">
                 {item.author_name}<span
                   :if={item.author_id == @viewer_id}
-                  class="font-normal text-neutral"
+                  class="font-normal text-subtle"
                 > (you)</span>
               </span>
-              <time class="text-neutral" datetime={DateTime.to_iso8601(item.inserted_at)}>
+              <time class="text-subtle" datetime={DateTime.to_iso8601(item.inserted_at)}>
                 {ChatHelpers.relative_time(item.inserted_at)}
               </time>
             </p>
-            <p
-              class="mt-0.5 text-sm text-base-content"
-              data-role="canvas-vote-feedback-body"
-            >
+            <p class="mt-0.5 text-sm text-base-content" data-role="canvas-vote-feedback-body">
               <span class="whitespace-pre-line">{item.body}</span>
             </p>
           </li>
@@ -320,13 +369,36 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
           <.input
             field={@feedback_form[:body]}
             type="textarea"
-            rows="2"
+            label="Feedback"
+            rows="3"
             maxlength={CanvasResponse.max_body()}
-            placeholder={@props["feedback_placeholder"] || "Leave feedback on this proposal"}
             disabled={not @can_respond?}
-            aria-label="Feedback"
+            aria-describedby={"#{@id}-feedback-help #{@id}-feedback-visibility"}
+            class="w-full textarea focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           />
-          <p :if={@feedback_error} class="text-xs text-error" role="alert">{@feedback_error}</p>
+          <p
+            id={"#{@id}-feedback-help"}
+            class="text-xs text-subtle"
+            data-role="canvas-vote-feedback-help"
+          >
+            {@help}
+          </p>
+          <p
+            id={"#{@id}-feedback-visibility"}
+            class="text-xs text-base-content"
+            data-role="canvas-vote-feedback-visibility"
+          >
+            {visibility_text()}
+          </p>
+          <div role="status" aria-live="polite">
+            <p
+              :if={@feedback_error}
+              class="text-sm font-medium text-error"
+              data-role="canvas-vote-feedback-error"
+            >
+              {@feedback_error}
+            </p>
+          </div>
           <div class="flex justify-end">
             <button
               type="submit"

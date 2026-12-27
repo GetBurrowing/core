@@ -11,7 +11,8 @@ defmodule Platform.Chat.Canvas.Kinds.Vote do
     * `choices` (required, 1..10) — `[%{label, value}]`. `value` is what is
       stored and what `canvas_responses_list` returns; values are unique.
     * `feedback` (boolean, default true) — offer a written-feedback box.
-    * `feedback_placeholder` (string, optional) — the box's placeholder.
+    * `feedback_help` (string, optional) — helper text under the box's
+      visible "Feedback" label.
 
   ## Where the data comes from: a table, not the document
 
@@ -48,6 +49,18 @@ defmodule Platform.Chat.Canvas.Kinds.Vote do
         "feedback about. `proposal_key` + `choices` [{label, value}] required. Votes and " <>
         "feedback are stored per person, not in the document; read them with " <>
         "canvas_responses_list."
+
+  @doc "Does `document` hold at least one `vote` node?"
+  @spec in_document?(term()) :: boolean()
+  def in_document?(%{"root" => root}), do: in_node?(root)
+  def in_document?(_), do: false
+
+  defp in_node?(%{"type" => "vote"}), do: true
+
+  defp in_node?(%{"children" => children}) when is_list(children),
+    do: Enum.any?(children, &in_node?/1)
+
+  defp in_node?(_), do: false
 
   @doc "An interactive kind: an inline preview must not open the canvas on click."
   def inline_opens_canvas?, do: false
@@ -100,7 +113,11 @@ defmodule Platform.Chat.Canvas.Kinds.Vote do
           "type" => "boolean",
           "description" => "Offer a written-feedback box (default true)."
         },
-        "feedback_placeholder" => %{"type" => "string"},
+        "feedback_help" => %{
+          "type" => "string",
+          "description" =>
+            "Helper text under the Feedback label (default: \"What works, or what would you change?\")."
+        },
         "class_overrides" => %{"type" => "string"}
       }
     }

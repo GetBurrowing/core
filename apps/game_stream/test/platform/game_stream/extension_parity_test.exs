@@ -499,15 +499,16 @@ defmodule Platform.GameStream.ExtensionParityTest do
     # and the core `vote` kind enters canvas_create/patch's document schema,
     # the kind summaries and the tool schemas, so every tool-definition and
     # kind digest moves (flag off and on). Bundles and metrics are unchanged.
-    # Measured locally at the task's branch.
-    @previous_tool_digest_off "0d1325582fa159c756f63ab9ba8b6a56eddc78ca7044da49c57ef46ae27c8954"
-    @previous_tool_digest_on "8551d29ff34a5b67253bdc795efdb5dbe68802902f50a0da603a91c35042d12b"
-    @main_tool_digest_off "ddac8352fe710a85a1b29c02ddee7522538cf2784d253442d318f14f1f6b9660"
-    @main_tool_digest_on "298852158b8980fe0ea7ddab53826ea6989b8b5c107c5da6284af0091d4136cf"
-    @main_kinds_summaries_digest_off "cfe1e6e8b3c6212a0e3e387d43959cf14b0b28b04e568431c4deff460083aa57"
-    @main_kinds_summaries_digest_on "927da490334d4c25de6679d113d818a0103309d8a142d45277cbd213a2e4dcc4"
-    @main_kinds_tool_schemas_digest_off "bb2364471dd6e1f9304a4d6c52f3f63e0186fab4d1233f3d9a98fa1b76cc5167"
-    @main_kinds_tool_schemas_digest_on "4f3ba90a8e9e7686f61ba40b3978d3551cac116fd7bdd9a842fcf086c078fbeb"
+    # Measured locally at the task's branch, and again after the UX review
+    # renamed the kind's `feedback_placeholder` prop to `feedback_help`.
+    @previous_tool_digest_off "1e3aa021d76dda88c0952d74e7f0051cf7e823f384d9dfd8319b74966b91adbe"
+    @previous_tool_digest_on "4e5507ec4d3d64a80f6b379a93421c8a2c6b12c6494b76a70f67bd3400d7a1fe"
+    @main_tool_digest_off "3a38088c87bccd45cd975120afc91541e670798af0fe389160ce3eacc8e358a3"
+    @main_tool_digest_on "509c2babea86c93406449c73bd77d11fe41ed90beff2f8e253a1ba920ff9a939"
+    @main_kinds_summaries_digest_off "071cf67c98aa7b741c438b02b43fc57e9f23bcfce90cbf0114e083df8d58341c"
+    @main_kinds_summaries_digest_on "59d8b6dedf8d7042081f6ae3321fb76999137eb2d77b481ebe128fa0caad47b4"
+    @main_kinds_tool_schemas_digest_off "a436bca22be499c8cb1462d10f5b7948799ea2dae80bd8849c3d7d9164553c5a"
+    @main_kinds_tool_schemas_digest_on "fe2ae24da3a06ef136d1980b4d092a02fb253bc7424b314831dbdad137679938"
     # Task 01a13867 adds the core metric insight_acceptance_rate to the catalog.
     # Task 01a16974 stage 3 adds meeting_synthesis_resolution_rate. Removing
     # only that catalog entry recovers the previous 3a5e4c9b... pin exactly.
@@ -833,7 +834,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
              ] == [
                @previous_tool_digest_off,
                @main_tool_digest_off,
-               "0f3ce2d177c0b0527e9f022debfe9fecc38c00eafab590cd2794d87bf324b3a6"
+               "80c6af8035e7e47cea3394861a9c7cf94d548d08ff4131e9027bc1b83e8f80aa"
              ]
     end
 
@@ -860,7 +861,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
              ] == [
                @previous_tool_digest_on,
                @main_tool_digest_on,
-               "da8d531a25903a74e0bf64de4d4cd1d5b61ad23c628dcfc2a354e2e2d0cf22fc"
+               "9ebd88c03e01cb7016882b2f42a5cd6c4fdd3907862b472691f3a6fd530b33fe"
              ]
     end
 
