@@ -4,6 +4,15 @@ This guide runs Burrow on one Ubuntu 24.04 server that you control. You render t
 on your own machine, and the server sets itself up at first boot from that render, pulling
 the public Burrow images from `ghcr.io/getburrowing`.
 
+## Before you start: the license
+
+Burrow Core is under the Business Source License 1.1 (see [LICENSE](../LICENSE)). You may
+set it up to try it out, and you may run it for your own personal, family or household use,
+or inside a non-profit organization or an educational institution, without asking anyone.
+**If a business will use this server, including for its own team, you need a commercial
+agreement first.** See https://getburrow.ing for how to reach us. A hosted Burrow from us
+is a separate offer with its own terms.
+
 ## 1. What you need
 
 - An **Ubuntu 24.04 server** from any provider that accepts cloud-init user data when you
