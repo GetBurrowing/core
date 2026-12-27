@@ -31,8 +31,9 @@ defmodule Platform.AI.InstallModelsLeakGuardTest do
        another feature's readable row present. A row whose grant is revoked
        is off, `list/1` says `:needs_key`, and no credentials come back.
     4. Registry completeness. Every registry feature's config reader lays
-       the saved row over its env config, and every provider-adapter caller
-       and `api_key_env` reader under lib/ is a registry feature, an
+       the saved row over its env config, and every provider-adapter
+       caller, `api_key_env` reader and resolver adapter/credentials caller
+       under any app's lib/ (apps/*/lib) is a registry feature, an
        `@excluded` entry, or the providers/registry themselves.
 
   async: false: app env, OS env, the Logger level, the adapters' Req
@@ -1228,40 +1229,51 @@ defmodule Platform.AI.InstallModelsLeakGuardTest do
       end
     end
 
-    # Every file under lib/ that names a provider adapter or reads
-    # `api_key_env` in CODE (comments and heredocs are skipped), and who
-    # owns it. An owner is a registry feature key, an `@excluded` key, or
-    # "providers" / "registry" for the adapters and the resolver itself.
+    # Every file under ANY app's lib/ (apps/*/lib: an earlier platform-only
+    # grep missed apps/social) that, in CODE (comments and heredocs are
+    # skipped), names a provider adapter, reads `api_key_env`, or reaches a
+    # provider through the resolver (`ModelResolver.adapter`,
+    # `credentials`, `call_credentials`, `env_credentials`, `read_key`;
+    # Moore, stage 5: meetings/summarizer.ex and org/tenants_summary.ex
+    # call no adapter by name), and who owns it. An owner is a registry
+    # feature key, an `@excluded` key, or "providers" / "registry" for the
+    # adapters and the resolver itself. Paths are relative to the umbrella
+    # root.
     @callers %{
-      "lib/platform/agents/providers/anthropic.ex" => "providers",
-      "lib/platform/agents/providers/openai.ex" => "providers",
-      "lib/platform/agents/providers/ollama.ex" => "providers",
-      "lib/platform/ai/model_resolver.ex" => "registry",
-      "lib/platform/ai/install_models.ex" => "registry",
-      "lib/platform/chat/composer_suggest.ex" => "composer_suggest",
-      "lib/platform/chat/composer_suggest/config.ex" => "composer_suggest",
-      "lib/platform/meetings/intent_model.ex" => "meetings_intent",
-      "lib/platform/meetings/intent_classifier.ex" => "meetings_intent",
-      "lib/platform/designer/evaluator.ex" => "design_evaluator",
-      "lib/platform/chat/context_summary.ex" => "chat_context_summary",
-      "lib/platform/chat/context_summary/config.ex" => "chat_context_summary",
-      "lib/platform/meetings/config.ex" => "meetings_summary",
-      "lib/platform/meetings/synthesis.ex" => "meetings_summary",
-      "lib/platform/files/cataloger.ex" => "file_cards",
-      "lib/platform/tasks/stacks/dep_inference/anthropic_adapter.ex" =>
+      "apps/platform/lib/platform/agents/providers/anthropic.ex" => "providers",
+      "apps/platform/lib/platform/agents/providers/openai.ex" => "providers",
+      "apps/platform/lib/platform/agents/providers/ollama.ex" => "providers",
+      "apps/platform/lib/platform/ai/model_resolver.ex" => "registry",
+      "apps/platform/lib/platform/ai/install_models.ex" => "registry",
+      "apps/platform/lib/platform/ai/install_models/features.ex" => "registry",
+      "apps/platform/lib/platform/chat/composer_suggest.ex" => "composer_suggest",
+      "apps/platform/lib/platform/chat/composer_suggest/config.ex" => "composer_suggest",
+      "apps/platform/lib/platform/meetings/intent_model.ex" => "meetings_intent",
+      "apps/platform/lib/platform/meetings/intent_classifier.ex" => "meetings_intent",
+      "apps/platform/lib/platform/designer/evaluator.ex" => "design_evaluator",
+      "apps/platform/lib/platform/chat/context_summary.ex" => "chat_context_summary",
+      "apps/platform/lib/platform/chat/context_summary/config.ex" => "chat_context_summary",
+      "apps/platform/lib/platform/meetings/config.ex" => "meetings_summary",
+      "apps/platform/lib/platform/meetings/synthesis.ex" => "meetings_summary",
+      "apps/platform/lib/platform/meetings/summarizer.ex" => "meetings_summary",
+      "apps/platform/lib/platform/org/tenants_summary.ex" => "meetings_summary",
+      "apps/platform/lib/platform/files/cataloger.ex" => "file_cards",
+      "apps/platform/lib/platform/tasks/stacks/dep_inference/anthropic_adapter.ex" =>
         "stack_dependency_inference",
-      "lib/platform/mail/triage/classifier.ex" => "agent_assignee_toolless_chat",
-      "lib/platform/mail/triage/drafter.ex" => "agent_assignee_toolless_chat",
-      "lib/platform/feedback/classifier.ex" => "agent_assignee_toolless_chat",
-      "lib/platform/experiments/labeler.ex" => "agent_assignee_toolless_chat",
-      "lib/platform/ux/friction_watch.ex" => "agent_assignee_toolless_chat",
-      "lib/platform/security/llm_enrichment.ex" => "agent_assignee_toolless_chat",
-      "lib/mix/tasks/platform.intent_eval.prelabel.ex" => "operator_eval_tools",
-      "lib/platform/meetings/intent_eval/harness.ex" => "operator_eval_tools",
-      "lib/platform/meetings/open_question_pilot/runner.ex" => "operator_eval_tools"
+      "apps/platform/lib/platform/mail/triage/classifier.ex" => "agent_assignee_toolless_chat",
+      "apps/platform/lib/platform/mail/triage/drafter.ex" => "agent_assignee_toolless_chat",
+      "apps/platform/lib/platform/feedback/classifier.ex" => "agent_assignee_toolless_chat",
+      "apps/platform/lib/platform/experiments/labeler.ex" => "agent_assignee_toolless_chat",
+      "apps/platform/lib/platform/ux/friction_watch.ex" => "agent_assignee_toolless_chat",
+      "apps/platform/lib/platform/security/llm_enrichment.ex" => "agent_assignee_toolless_chat",
+      "apps/social/lib/platform/social/composer.ex" => "agent_assignee_toolless_chat",
+      "apps/social/lib/platform/social/weekly_note_sweep.ex" => "agent_assignee_toolless_chat",
+      "apps/platform/lib/mix/tasks/platform.intent_eval.prelabel.ex" => "operator_eval_tools",
+      "apps/platform/lib/platform/meetings/intent_eval/harness.ex" => "operator_eval_tools",
+      "apps/platform/lib/platform/meetings/open_question_pilot/runner.ex" => "operator_eval_tools"
     }
 
-    test "every provider-adapter caller and api_key_env reader under lib/ has an owner" do
+    test "every provider-adapter, resolver and api_key_env caller under apps/*/lib has an owner" do
       owners =
         Features.keys() ++ Enum.map(Features.excluded(), & &1.key) ++ ~w(providers registry)
 
@@ -1275,7 +1287,7 @@ defmodule Platform.AI.InstallModelsLeakGuardTest do
       unlisted = found -- Map.keys(@callers)
 
       assert unlisted == [],
-             "new provider callers or api_key_env readers under lib/ belong to no registry feature, " <>
+             "new provider, resolver or api_key_env callers under apps/*/lib belong to no registry feature, " <>
                "Features.@excluded entry, or the providers: #{inspect(unlisted)}. " <>
                "Add the feature to the registry or an @excluded entry with its reason."
 
@@ -1284,13 +1296,17 @@ defmodule Platform.AI.InstallModelsLeakGuardTest do
     end
   end
 
-  @caller_pattern ~r/Providers\.(Anthropic|OpenAI|Ollama)\b|Providers\.\{|api_key_env/
+  # A provider adapter by name, an `api_key_env` read, or a resolver call
+  # that yields an adapter or a key. `import` / `alias ..., as:` of the
+  # resolver count too, so a renamed call cannot slip past.
+  @caller_pattern ~r/Providers\.(Anthropic|OpenAI|Ollama)\b|Providers\.\{|api_key_env|ModelResolver\.(adapter|credentials|call_credentials|env_credentials|read_key)\b|import\s+Platform\.AI\.ModelResolver\b|alias\s+Platform\.AI\.ModelResolver\s*,\s*as:/
 
+  # mix test runs in apps/platform; the umbrella root is two levels up.
   defp code_callers do
-    root = File.cwd!()
+    root = Path.expand("../..", File.cwd!())
 
     root
-    |> Path.join("lib/**/*.{ex,exs}")
+    |> Path.join("apps/*/lib/**/*.{ex,exs}")
     |> Path.wildcard()
     |> Enum.filter(&code_match?/1)
     |> Enum.map(&Path.relative_to(&1, root))

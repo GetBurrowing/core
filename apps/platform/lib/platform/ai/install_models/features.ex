@@ -136,7 +136,7 @@ defmodule Platform.AI.InstallModels.Features do
     %{
       key: "agent_assignee_toolless_chat",
       where:
-        "mail/classifier.ex, mail/drafter.ex, feedback/classifier.ex, experiments/labeler.ex, ux/friction_watch.ex, security/llm_enrichment.ex",
+        "mail/classifier.ex, mail/drafter.ex, feedback/classifier.ex, experiments/labeler.ex, ux/friction_watch.ex, security/llm_enrichment.ex; apps/social social/composer.ex, social/weekly_note_sweep.ex",
       reason: "These run on the assigned agent's own credentials, not an install-level model."
     },
     %{
@@ -223,8 +223,11 @@ defmodule Platform.AI.InstallModels.Features do
   @spec default_model(String.t(), term()) :: String.t() | nil
   def default_model(key, provider) do
     case get(key) do
-      nil -> nil
-      feature -> Map.get(feature.default_models, to_string(provider)) || provider_default(provider)
+      nil ->
+        nil
+
+      feature ->
+        Map.get(feature.default_models, to_string(provider)) || provider_default(provider)
     end
   end
 
