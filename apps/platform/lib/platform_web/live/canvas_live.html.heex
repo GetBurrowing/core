@@ -258,10 +258,15 @@
               dom_id_base={"canvas-history-#{@history_preview.revision}"}
             />
           </div>
+          <%!-- `responder`, never `viewer`: a reader here may vote and leave
+             feedback on a `vote` node (stored outside the document, task
+             01a2b8c9), and nothing else. `viewer` would also unlock
+             document-writing controls this page does not offer. --%>
           <PlatformWeb.Chat.CanvasRenderer.canvas_document
             :if={!@history_preview}
             canvas={@canvas}
             dom_id_base="canvas-standalone"
+            responder={@current_user_id && {:user, @current_user_id}}
           />
 
           <%!-- Mono earns its place here: it makes "a specific revision of a

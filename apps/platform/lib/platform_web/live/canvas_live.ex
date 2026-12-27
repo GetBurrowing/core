@@ -86,7 +86,18 @@ defmodule PlatformWeb.CanvasLive do
   plug and a `live_redirect` inside one `live_session` never re-enters the
   plug pipeline).
 
-  ## Read-only, including the events
+  ## Read-only, including the events — except reader responses
+
+  The document is read-only here. The one kind of input this page takes is
+  the reader's own response on a `vote` node (task 01a2b8c9): a vote or a
+  piece of written feedback, stored in `canvas_responses` and never in the
+  document. Those events are handled by the node's own LiveComponent
+  (`PlatformWeb.Components.Canvases.VoteNode`, `phx-target={@myself}`), which
+  re-checks read access and refuses external users, so no write clause is
+  added here. The template passes `responder` (not `viewer`) for it, and
+  `handle_info/2` refreshes open tallies on
+  `{:canvas_responses_changed, _, _}`.
+
 
   `action_row` renders `phx-click="canvas_action_click"` and `form` renders
   `phx-submit="canvas_form_submit"`. There are no write `handle_event/3`
@@ -194,6 +205,12 @@ defmodule PlatformWeb.CanvasLive do
     else
       {:noreply, socket}
     end
+  end
+
+  # Someone voted or left feedback on a `vote` node of this canvas.
+  def handle_info({:canvas_responses_changed, canvas_id, _proposal_key}, socket) do
+    PlatformWeb.Components.Canvases.VoteNode.refresh(canvas_id)
+    {:noreply, socket}
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}

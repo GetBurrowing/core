@@ -111,6 +111,9 @@ defmodule Platform.Design.PlaceholderContrastTest do
     # Empty-room agent search uses the shared input and no placeholder:
     # utility; the guarded global ::placeholder rule paints its subtle text.
     "platform_web/live/chat/partials/mention_list.ex" => :global_default,
+    # The `vote` canvas node's feedback box (task 01a2b8c9): the shared
+    # `.input` textarea with no placeholder: utility, so the base rule.
+    "platform_web/components/canvases/vote_node.ex" => :global_default,
     # The character builder's Try-it field, "Ask <name> anything…" (task
     # 01a1b6ad stage 2): no placeholder: utility, so the base ::placeholder rule.
     "platform_web/live/control_center/character_builder.ex" => :global_default,

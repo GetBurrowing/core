@@ -29,9 +29,10 @@ defmodule Platform.Chat.Canvas.KindsGameStreamTest do
 
   # The registry in `@modules` order. Typed, not derived. main's sixteen at
   # 23ff27a0, plus `prototype` (registered last by 01a1316b stage 2,
-  # 32f23bcf4; re-pinned by 01a1316b-aab0 stage 3).
+  # 32f23bcf4; re-pinned by 01a1316b-aab0 stage 3), plus `vote` (task
+  # 01a2b8c9).
   @main_kind_names ~w(stack row card text markdown heading badge image code mermaid embed
-                      form action_row checklist checklist_item table prototype)
+                      form action_row checklist checklist_item table prototype vote)
 
   @sha "0123456789abcdef0123456789abcdef01234567"
 
@@ -64,8 +65,8 @@ defmodule Platform.Chat.Canvas.KindsGameStreamTest do
   defp gs_node(props \\ %{}), do: %{"id" => "gs", "type" => "game_stream", "props" => props}
 
   describe "GUARD: with GAME_STREAM_ENABLED unset the registry is main's" do
-    test "Kinds.names() is exactly the base's 17 names, in order" do
-      assert length(@main_kind_names) == 17
+    test "Kinds.names() is exactly the base's 18 names, in order" do
+      assert length(@main_kind_names) == 18
       assert Kinds.names() == @main_kind_names
     end
 
