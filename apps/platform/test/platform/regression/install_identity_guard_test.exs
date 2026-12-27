@@ -74,7 +74,10 @@ defmodule Platform.Regression.InstallIdentityGuardTest do
     # KEEP: emoji keyword data (English words and one country name)
     "apps/platform/assets/emoji/data.js" => 37,
     # KEEP: the hosted feedback broker's default URL, the one place it is written
-    "apps/platform/lib/platform/feedback/github_publisher/broker.ex" => 2
+    "apps/platform/lib/platform/feedback/github_publisher/broker.ex" => 2,
+    # KEEP: a license has to name who grants it (the Licensor line and the
+    # copyright line of the Business Source License parameters)
+    "LICENSE" => 2
   }
 
   # Empty since the pre-public scrub. Its one entry, the security guard
