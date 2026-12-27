@@ -65,6 +65,18 @@ defmodule Platform.Agents.EndpointCheck do
 
   def validate(_params), do: validate(%{})
 
+  @doc """
+  True when `model` is one model id the agent host accepts (the same rule
+  `validate/1` applies). Shared with `Platform.AI.InstallModels`.
+  """
+  @spec valid_model_id?(term()) :: boolean()
+  def valid_model_id?(model) when is_binary(model), do: Regex.match?(@model_id, model)
+  def valid_model_id?(_model), do: false
+
+  @doc "The base-URL rule `validate/1` applies: nil when acceptable, else the message."
+  @spec base_url_message(String.t()) :: String.t() | nil
+  def base_url_message(url) when is_binary(url), do: base_url_error(String.trim(url))
+
   defp trimmed(value) when is_binary(value), do: String.trim(value)
   defp trimmed(_value), do: ""
 

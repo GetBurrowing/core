@@ -79,10 +79,13 @@ defmodule Platform.Vault do
   (`grant_system/3`, `revoke_system_grant/3`), with an `update` log row each.
 
   The map is compile-time config (`config :platform, Platform.Vault,
-  system_principals: %{...}`) and is EMPTY by default: core ships no named
-  system reader. Its one former reader, the hosted-installs provisioner,
-  moved to Burrow Cloud with its own secret store (task 01a19249 stage 5);
-  config/test.exs names a test-only reader so the mechanism stays covered.
+  system_principals: %{...}`). Core ships six readers, one per /admin/models
+  feature, named `"install_models.<feature>"` (`Platform.AI.InstallModels`,
+  task 01a2b8da): each feature reads its chosen key through its own
+  principal, so one feature's grant never opens another's key. The former
+  hosted-installs provisioner reader moved to Burrow Cloud (task 01a19249
+  stage 5). config/test.exs replaces the map: it lists the six plus a
+  test-only reader so the mechanism stays covered.
 
   ## Known limit
 

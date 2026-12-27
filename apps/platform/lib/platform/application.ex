@@ -326,6 +326,9 @@ defmodule Platform.Application do
          # log (task 01a223a2 stage 1): an ETS owner with no sweep; the boot
          # log reads, never writes, and is off in the test env.
          Platform.Meetings.Readiness.Cache,
+         # The model resolver's few-second row/grant cache (task 01a2b8da):
+         # an ETS owner subscribed to its PubSub bust topic.
+         Platform.AI.ModelResolver.Cache,
          # Per-room meeting service tiers (task 01a223a2 stage 3): an ETS
          # owner whose only timer is a presence check armed by a webhook
          # request on this node, acting on the room that request named.

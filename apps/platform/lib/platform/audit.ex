@@ -448,6 +448,15 @@ defmodule Platform.Audit do
   defp maybe_cursor(query, nil), do: query
   defp maybe_cursor(query, cursor), do: where(query, [e], e.id > ^cursor)
 
+  @doc """
+  Broadcast an event that was inserted inside a caller's transaction (an
+  `Ecto.Multi` step), AFTER that transaction committed: a row that rolled
+  back is never announced. `record/1` does both at once for callers with
+  no transaction of their own.
+  """
+  @spec broadcast_committed(Event.t()) :: :ok
+  def broadcast_committed(%Event{} = event), do: broadcast(event)
+
   # -- PubSub --
 
   @doc "Subscribe to audit events on the given topic."

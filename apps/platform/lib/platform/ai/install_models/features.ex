@@ -1,0 +1,208 @@
+defmodule Platform.AI.InstallModels.Features do
+  @moduledoc """
+  The static registry of install-level AI features an admin can point at a
+  provider on /admin/models (task 01a2b8da stage 1).
+
+  Each entry carries:
+
+    * `key` - the feature key, also the `install_model_settings.feature`
+      value and the suffix of its vault principal `"install_models.<key>"`;
+    * `label` - the name shown on the page;
+    * `data_sent` - what the feature sends to a provider, as a lowercase
+      phrase that reads after "Send ..." and before "will be sent to ...";
+    * `providers` - the provider strings the page may offer (`"off"` is
+      always one of them);
+    * `default_models` - the model used when an admin leaves Model blank,
+      per provider (no entry means the adapter's own default);
+    * `env` - where the server default (the env/YAML value) is read from,
+      used by `Platform.AI.InstallModels.list/1` when no row is saved;
+    * `vault_fallback?` - whether the env path falls back to the platform
+      Vault slug (`"anthropic"` / `"openai"`) when its env key is unset.
+      This is the server default's own behaviour, kept unchanged; it never
+      applies to a saved row;
+    * `adapter_seam` - the app-env key a feature's tests already use to
+      replace its provider adapter, honoured by the Test button so it goes
+      through the same adapter the feature does.
+
+  ## Excluded, on purpose
+
+  `excluded/0` lists every other LLM caller and the reason it is not on the
+  page; stage 4's registry-completeness guard checks the codebase against
+  `all/0` plus this list. Dependency inference is excluded from the editable
+  list but surfaced read-only through `read_only_notices/0`.
+  """
+
+  @anthropic_host "Anthropic (api.anthropic.com)"
+
+  @features [
+    %{
+      key: "composer_suggest",
+      label: "Composer suggestions",
+      data_sent: "the recent messages in a channel",
+      providers: ~w(off anthropic openai openai_compatible),
+      default_models: %{"anthropic" => "claude-haiku-5-5"},
+      env: {:app_env, :chat_composer_suggest},
+      vault_fallback?: false,
+      adapter_seam: :chat_composer_suggest_provider
+    },
+    %{
+      key: "meetings_intent",
+      label: "Meeting intent",
+      data_sent: "meeting transcript lines",
+      providers: ~w(off anthropic openai openai_compatible),
+      default_models: %{},
+      env: {:app_env, :meetings_intent_model},
+      vault_fallback?: true,
+      adapter_seam: :meetings_intent_provider
+    },
+    %{
+      key: "design_evaluator",
+      label: "Design evaluator",
+      data_sent: "published prototype content",
+      providers: ~w(off openai),
+      default_models: %{},
+      env: {:app_env, :design_evaluator_model},
+      vault_fallback?: true,
+      adapter_seam: :design_evaluator_provider
+    },
+    %{
+      key: "chat_context_summary",
+      label: "Message context summaries",
+      data_sent: "the messages before an agent's reply",
+      providers: ~w(off anthropic openai openai_compatible),
+      default_models: %{},
+      env: {:app_env, :chat_context_summary},
+      vault_fallback?: true,
+      adapter_seam: nil
+    },
+    %{
+      key: "meetings_summary",
+      label: "Meeting summaries",
+      data_sent:
+        "meeting transcripts, and each tenant organisation's name and identity notes for the organisation summary",
+      providers: ~w(off anthropic openai openai_compatible),
+      default_models: %{},
+      env: {:meetings_config, :summary},
+      vault_fallback?: true,
+      adapter_seam: nil
+    },
+    %{
+      key: "file_cards",
+      label: "File catalog cards",
+      data_sent: "the contents of uploaded files",
+      providers: ~w(off anthropic openai openai_compatible),
+      default_models: %{},
+      env: {:app_env_map, :file_cards},
+      vault_fallback?: true,
+      adapter_seam: nil
+    }
+  ]
+
+  @keys Enum.map(@features, & &1.key)
+
+  @excluded [
+    %{
+      key: "stack_dependency_inference",
+      where: "lib/platform/tasks/stacks/dep_inference/anthropic_adapter.ex",
+      reason:
+        "Its adapter behaviour is Anthropic-only: there is no provider choice to make. Shown read-only (read_only_notices/0)."
+    },
+    %{
+      key: "agent_assignee_toolless_chat",
+      where:
+        "mail/classifier.ex, mail/drafter.ex, feedback/classifier.ex, experiments/labeler.ex, ux/friction_watch.ex, security/llm_enrichment.ex",
+      reason: "These run on the assigned agent's own credentials, not an install-level model."
+    },
+    %{
+      key: "speech_to_text",
+      where: "config/runtime.exs MEETINGS_STT_*",
+      reason: "Speech-to-text is not a chat model; it has its own settings."
+    },
+    %{
+      key: "starter_anthropic_key",
+      where: "config/runtime.exs STARTER_ANTHROPIC_API_KEY",
+      reason: "The starter allowance for new agents, not a feature's model."
+    },
+    %{
+      key: "anthropic_api_key",
+      where: "config/runtime.exs :anthropic_api_key",
+      reason: "The platform's shared Anthropic key, not a per-feature choice."
+    },
+    %{
+      key: "proof_runner_auth",
+      where: "config/runtime.exs proof runner auth env",
+      reason: "Credentials for the proof runner's own agent, not a feature's model."
+    },
+    %{
+      key: "memory_service",
+      where: "config/runtime.exs MEMORY_SERVICE_API_KEY",
+      reason: "The memory service's own key, not a chat model."
+    },
+    %{
+      key: "agent_providers",
+      where: "lib/platform_web/live/connect_ai_live.ex",
+      reason: "Agents' own providers are chosen on Connect your AI, per agent."
+    }
+  ]
+
+  @read_only_notices [
+    %{
+      key: "stack_dependency_inference",
+      label: "Stack dependency inference",
+      data_sent: "the titles and descriptions of the tasks in a stack",
+      recipient: @anthropic_host,
+      notice:
+        "Stack dependency inference sends the titles and descriptions of the tasks in a stack to #{@anthropic_host}. It has no provider choice."
+    }
+  ]
+
+  @doc "Every editable feature, in page order."
+  @spec all() :: [map()]
+  def all, do: @features
+
+  @doc "Every editable feature key, in page order."
+  @spec keys() :: [String.t()]
+  def keys, do: @keys
+
+  @doc "The feature for `key`, or nil."
+  @spec get(term()) :: map() | nil
+  def get(key) when is_binary(key), do: Enum.find(@features, &(&1.key == key))
+  def get(_key), do: nil
+
+  @doc "True when `key` is an editable feature."
+  @spec known?(term()) :: boolean()
+  def known?(key), do: key in @keys
+
+  @doc "The vault system principal name for `key`: `\"install_models.<key>\"`."
+  @spec principal(String.t()) :: String.t()
+  def principal(key) when key in @keys, do: "install_models." <> key
+
+  @doc "True when `provider` (a string) may be chosen for `key`."
+  @spec provider_allowed?(String.t(), term()) :: boolean()
+  def provider_allowed?(key, provider) do
+    case get(key) do
+      nil -> false
+      feature -> provider in feature.providers
+    end
+  end
+
+  @doc "The model used for `provider` when Model is left blank, or nil."
+  @spec default_model(String.t(), term()) :: String.t() | nil
+  def default_model(key, provider) do
+    case get(key) do
+      nil -> nil
+      feature -> Map.get(feature.default_models, to_string(provider))
+    end
+  end
+
+  @doc "LLM callers deliberately left off the page, each with its reason."
+  @spec excluded() :: [map()]
+  def excluded, do: @excluded
+
+  @doc """
+  Features that send data to a provider but offer no choice, for one line
+  each on the page: `%{key, label, data_sent, recipient, notice}`.
+  """
+  @spec read_only_notices() :: [map()]
+  def read_only_notices, do: @read_only_notices
+end

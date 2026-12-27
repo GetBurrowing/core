@@ -309,7 +309,20 @@ config :platform,
 # The agreed direction is to delete the `workspace_id` column outright in
 # follow-up work. This flag is expected to be removed in the same change. If the
 # column is gone and this key is still here, delete it.
-config :platform, Platform.Vault, allow_unscoped_workspace_access: false
+config :platform, Platform.Vault,
+  allow_unscoped_workspace_access: false,
+  # Named system readers (Platform.Vault moduledoc). One per /admin/models
+  # feature (task 01a2b8da), so the vault itself keeps one feature from
+  # reading another's key. Never reuse or change a uuid: grant and log rows
+  # hold it. config/test.exs replaces this map and must list these too.
+  system_principals: %{
+    "install_models.composer_suggest" => "cf7b9923-64d3-4c8e-891d-a1b0a6e0c470",
+    "install_models.meetings_intent" => "b4aebf1a-5da0-4f74-9767-6251e17ae5a1",
+    "install_models.design_evaluator" => "ba958f8f-e4f4-47ae-ace1-de49df0bcab7",
+    "install_models.chat_context_summary" => "6585e836-5eb1-4544-8d5b-3e91b82d7190",
+    "install_models.meetings_summary" => "c210e56a-f542-4c41-ba7a-726bd649ebf5",
+    "install_models.file_cards" => "d98abc2f-d368-4144-ac29-37d4d0f34277"
+  }
 
 # The "Connect your AI" first-run screen (task 01a10315 stage 5): the order its
 # three options are offered in. The experiment surface; ChatGPT (Codex) first,
