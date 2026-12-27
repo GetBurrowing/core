@@ -38,7 +38,9 @@ defmodule Platform.Vault.SystemGrantTest do
     assert Map.fetch!(principals, "test-reader") == @principal_id
 
     assert principals |> Map.delete("test-reader") |> Map.keys() |> Enum.sort() ==
-             Enum.sort(Enum.map(Platform.AI.InstallModels.Features.keys(), &("install_models." <> &1)))
+             Enum.sort(
+               Enum.map(Platform.AI.InstallModels.Features.keys(), &("install_models." <> &1))
+             )
 
     # One distinct uuid each: a shared uuid would let one feature read another's key.
     assert principals |> Map.values() |> Enum.uniq() |> length() == map_size(principals)
