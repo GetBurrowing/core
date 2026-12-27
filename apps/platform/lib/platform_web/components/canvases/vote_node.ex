@@ -31,6 +31,27 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
   are recorded in the process dictionary in `update/2` (a component always
   runs inside its LiveView's process); an id whose component has since gone
   costs one debug log line in `send_update`, nothing else.
+
+  ## Native radios, an explicit Save vote, and unsaved input
+
+  The choices are native `<input type="radio">`s in a `<fieldset>` whose
+  `<legend>` is the proposal title, inside a form with a "Save vote" submit
+  button, so the browser supplies the radio keyboard model (Tab in and out,
+  arrows move the local selection) with no JS hook. Changing the selection
+  writes nothing: only Save vote casts or changes the vote.
+
+  Unsaved input lives in this component's assigns, never only in the DOM:
+  both forms carry `phx-change`, so the pending selection (`:selected`) and
+  the feedback draft (`:draft`) are on the server. A live refresh caused by
+  someone else's vote re-renders from them, so it cannot put the radio back
+  to the saved choice (and make Save vote save the wrong one) or drop draft
+  text. The saved line keeps showing the SAVED vote until the server confirms
+  a new one; a refused save keeps the pending selection for a retry.
+
+  The radios' ids and `name` carry this component's id, which includes the
+  host's render scope, so two rendered copies of one canvas (chat's panel
+  and overlay) never share an id or a radio group. The vote and feedback
+  forms are siblings, never nested.
   """
 
   use PlatformWeb, :live_component
@@ -64,15 +85,18 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
 
   defp register(_id, _canvas_id), do: :ok
 
-  @vote_error "Couldn't save your vote. Try again."
   @feedback_failed "Couldn't send your feedback. Your text is kept; try again."
   @visibility "Everyone who can open this canvas sees your name and feedback, and agents can read it."
 
-  @doc "The line shown when a vote was not saved."
-  def vote_error_text, do: @vote_error
-
   @doc "The visibility line at the feedback box."
   def visibility_text, do: @visibility
+
+  @doc "The line shown when a save was refused; names the vote still saved."
+  @spec vote_error_text(String.t() | nil) :: String.t()
+  def vote_error_text(nil), do: "Couldn't save your vote. Try again."
+
+  def vote_error_text(previous),
+    do: "Couldn't save your vote. Your previous vote (#{previous}) is still saved. Try again."
 
   @impl true
   def mount(socket) do
@@ -81,6 +105,8 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
        load_key: nil,
        summary: empty_summary(),
        can_respond?: false,
+       selected: nil,
+       draft: "",
        vote_error: nil,
        feedback_error: nil
      )}
@@ -105,7 +131,6 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
       |> assign(:props, props)
       |> assign(:canvas_id, canvas_id)
       |> assign(:actor, actor)
-      |> assign_new(:feedback_form, fn -> blank_form(assigns.id) end)
 
     socket =
       if socket.assigns.load_key == key do
@@ -136,35 +161,57 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
   defp user_id({:user, id}) when is_binary(id), do: id
   defp user_id(_), do: nil
 
-  defp blank_form(id), do: to_form(%{"body" => ""}, as: :feedback, id: "#{id}-feedback")
+  # The radio group's `name`; unique per rendered copy (see the moduledoc).
+  defp radio_name(id), do: "choice-" <> id
 
-  # A refused vote keeps the previous choice: the summary is not reloaded, so
-  # the selected option and the tallies stay as the server last confirmed
-  # them, and the Saved line is replaced by the error line.
+  defp offered(socket, choice),
+    do: is_binary(choice) and choice in CanvasResponses.choice_values(socket.assigns.props)
+
+  # Pending selection only: writes nothing.
   @impl true
-  def handle_event("vote", %{"choice" => choice}, socket) do
-    %{actor: actor, canvas_id: canvas_id, node: node} = socket.assigns
+  def handle_event("vote_change", params, socket) do
+    choice = params[radio_name(socket.assigns.id)]
 
-    case CanvasResponses.cast_vote(actor, canvas_id, node["id"], choice) do
-      {:ok, _response} -> {:noreply, socket |> assign(:vote_error, nil) |> load()}
-      {:error, _reason} -> {:noreply, assign(socket, :vote_error, @vote_error)}
+    if offered(socket, choice),
+      do: {:noreply, assign(socket, selected: choice, vote_error: nil)},
+      else: {:noreply, socket}
+  end
+
+  def handle_event("vote", params, socket) do
+    %{actor: actor, canvas_id: canvas_id, node: node, id: id} = socket.assigns
+    choice = params[radio_name(id)] || socket.assigns.selected
+
+    case choice && CanvasResponses.cast_vote(actor, canvas_id, node["id"], choice) do
+      {:ok, _response} ->
+        {:noreply, socket |> assign(selected: nil, vote_error: nil) |> load()}
+
+      {:error, _reason} ->
+        previous = label_for(socket.assigns.props, socket.assigns.summary.my_choice)
+
+        {:noreply,
+         assign(socket,
+           selected: if(offered(socket, choice), do: choice, else: socket.assigns.selected),
+           vote_error: vote_error_text(previous)
+         )}
+
+      nil ->
+        {:noreply, socket}
     end
   end
 
+  def handle_event("feedback_draft", %{"feedback" => %{"body" => body}}, socket),
+    do: {:noreply, assign(socket, :draft, body)}
+
   def handle_event("feedback", %{"feedback" => %{"body" => body}}, socket) do
-    %{actor: actor, canvas_id: canvas_id, node: node, id: id} = socket.assigns
+    %{actor: actor, canvas_id: canvas_id, node: node} = socket.assigns
 
     case CanvasResponses.add_feedback(actor, canvas_id, node["id"], body) do
       {:ok, _response} ->
-        {:noreply, socket |> assign(feedback_form: blank_form(id), feedback_error: nil) |> load()}
+        {:noreply, socket |> assign(draft: "", feedback_error: nil) |> load()}
 
       {:error, reason} ->
-        # The typed text is handed back so a failed send never loses it.
-        {:noreply,
-         assign(socket,
-           feedback_form: to_form(%{"body" => body}, as: :feedback, id: "#{id}-feedback"),
-           feedback_error: feedback_error(reason, body)
-         )}
+        # The typed text stays as the draft, so a failed send never loses it.
+        {:noreply, assign(socket, draft: body, feedback_error: feedback_error(reason, body))}
     end
   end
 
@@ -189,30 +236,46 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
   def render(assigns) do
     props = assigns.props
     summary = assigns.summary
+    checked = assigns.selected || summary.my_choice
 
     choices =
       props
       |> Map.get("choices")
       |> List.wrap()
       |> Enum.filter(&match?(%{"value" => v} when is_binary(v), &1))
-      |> Enum.map(fn choice ->
+      |> Enum.with_index()
+      |> Enum.map(fn {choice, index} ->
         count = Map.get(summary.tallies, choice["value"], 0)
 
         %{
+          input_id: "#{assigns.id}-choice-#{index}",
           label: choice["label"] || choice["value"],
           value: choice["value"],
           count: count,
           percent: percent(count, summary.total_votes),
-          selected?: summary.my_choice == choice["value"]
+          checked?: checked == choice["value"],
+          saved?: summary.my_choice == choice["value"]
         }
       end)
+
+    pending = assigns.selected && assigns.selected != summary.my_choice && assigns.selected
 
     assigns =
       assigns
       |> assign(:choices, choices)
+      |> assign(:pending, pending)
+      |> assign(:can_save?, assigns.can_respond? and is_binary(pending))
+      |> assign(:radio_name, radio_name(assigns.id))
+      # The radios carry their own per-copy `name`; the form struct is only
+      # the vote form's identity.
+      |> assign(:vote_form, to_form(%{}, as: :vote, id: "#{assigns.id}-vote"))
       |> assign(:feedback_open?, CanvasResponses.feedback_open?(props))
       |> assign(:viewer_id, user_id(assigns.actor))
       |> assign(:help, props["feedback_help"] || "What works, or what would you change?")
+      |> assign(
+        :feedback_form,
+        to_form(%{"body" => assigns.draft}, as: :feedback, id: "#{assigns.id}-feedback")
+      )
 
     ~H"""
     <section
@@ -225,108 +288,120 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
       data-proposal-key={@props["proposal_key"]}
       data-can-respond={to_string(@can_respond?)}
     >
-      <header :if={@props["title"] || @props["description"]} class="space-y-1">
-        <h3 :if={@props["title"]} id={"#{@id}-title"} class="text-sm font-semibold text-base-content">
-          {@props["title"]}
-        </h3>
-        <%!-- pre-line on an inner span: the formatter puts the text on its
-             own line, and pre-line on the <p> would render that newline. --%>
-        <p :if={@props["description"]} class="text-sm text-base-content">
-          <span class="whitespace-pre-line">{@props["description"]}</span>
-        </p>
-      </header>
-
-      <%!-- A radio group of buttons: each is its own tab stop (Tab moves
-           between options; there is no arrow-key roving), and Enter or Space
-           casts the vote. The click pushes with `loading` on the whole node,
-           so the node carries `phx-click-loading` until the server answers
-           and the Saved line hides while the request is pending. --%>
-      <div
-        class="flex flex-col gap-2"
-        role="radiogroup"
-        aria-labelledby={@props["title"] && "#{@id}-title"}
-        aria-label={!@props["title"] && "Vote"}
-        aria-disabled={to_string(not @can_respond?)}
-        data-role="canvas-vote-choices"
+      <.form
+        for={@vote_form}
+        id={"#{@id}-vote-form"}
+        phx-change="vote_change"
+        phx-submit="vote"
+        phx-target={@myself}
+        class="space-y-3"
+        data-role="canvas-vote-form"
       >
-        <button
-          :for={choice <- @choices}
-          type="button"
-          role="radio"
-          phx-click={
-            JS.push("vote", value: %{choice: choice.value}, target: @myself, loading: "##{@id}")
-          }
+        <fieldset
+          class="space-y-2"
           disabled={not @can_respond?}
-          aria-checked={to_string(choice.selected?)}
-          data-role="canvas-vote-choice"
-          data-choice={choice.value}
-          data-selected={to_string(choice.selected?)}
-          class={[
-            "relative flex min-h-11 w-full items-center gap-3 overflow-hidden rounded-field border px-3 py-2 text-left text-sm transition",
-            "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
-            choice.selected? && "border-primary text-base-content",
-            !choice.selected? && "border-edge text-base-content",
-            @can_respond? && "cursor-pointer hover:bg-base-200",
-            !@can_respond? && "cursor-default"
-          ]}
+          aria-describedby={@props["description"] && "#{@id}-description"}
+          data-role="canvas-vote-choices"
         >
-          <span
-            class={[
-              "absolute inset-y-0 left-0 transition-[width]",
-              choice.selected? && "bg-primary/10",
-              !choice.selected? && "bg-base-200"
-            ]}
-            style={"width: #{choice.percent}%"}
-            aria-hidden="true"
+          <legend
+            id={"#{@id}-title"}
+            class={["mb-1 text-sm font-semibold text-base-content", !@props["title"] && "sr-only"]}
           >
-          </span>
-          <span
-            class={[
-              "relative size-4 shrink-0",
-              choice.selected? && "hero-check-circle-solid text-primary",
-              !choice.selected? && "hero-stop-circle text-subtle"
-            ]}
-            aria-hidden="true"
+            {@props["title"] || "Vote"}
+          </legend>
+          <%!-- pre-line on an inner span: the formatter puts the text on its
+               own line, and pre-line on the <p> would render that newline. --%>
+          <p
+            :if={@props["description"]}
+            id={"#{@id}-description"}
+            class="mb-2 text-sm text-base-content"
           >
-          </span>
-          <span class="relative min-w-0 flex-1 truncate font-medium">{choice.label}</span>
-          <span
-            class="relative shrink-0 font-mono text-xs text-base-content"
-            data-role="canvas-vote-tally"
+            <span class="whitespace-pre-line">{@props["description"]}</span>
+          </p>
+          <label
+            :for={choice <- @choices}
+            for={choice.input_id}
+            data-role="canvas-vote-choice"
             data-choice={choice.value}
-            data-count={choice.count}
+            data-selected={to_string(choice.checked?)}
+            data-saved={to_string(choice.saved?)}
+            class={[
+              "relative flex min-h-11 w-full items-center gap-3 overflow-hidden rounded-field border px-3 py-2 text-sm text-base-content transition",
+              "has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-primary",
+              choice.checked? && "border-primary",
+              !choice.checked? && "border-edge",
+              @can_respond? && "cursor-pointer hover:bg-base-200",
+              !@can_respond? && "cursor-default"
+            ]}
           >
-            {choice.count}<span class="sr-only"> {if choice.count == 1, do: "vote", else: "votes"}</span>
-          </span>
-        </button>
-      </div>
+            <span
+              class={[
+                "absolute inset-y-0 left-0 transition-[width]",
+                choice.checked? && "bg-primary/10",
+                !choice.checked? && "bg-base-200"
+              ]}
+              style={"width: #{choice.percent}%"}
+              aria-hidden="true"
+            >
+            </span>
+            <input
+              type="radio"
+              id={choice.input_id}
+              name={@radio_name}
+              value={choice.value}
+              checked={choice.checked?}
+              class="radio radio-sm radio-primary relative shrink-0"
+            />
+            <span class="relative min-w-0 flex-1 truncate font-medium">{choice.label}</span>
+            <span
+              class="relative shrink-0 font-mono text-xs text-base-content"
+              data-role="canvas-vote-tally"
+              data-choice={choice.value}
+              data-count={choice.count}
+            >
+              {choice.count}<span class="sr-only"> {if choice.count == 1, do: "vote", else: "votes"}</span>
+            </span>
+          </label>
+        </fieldset>
 
-      <%!-- Always rendered, so a screen reader is already watching it when
-           "Saved" or the error line arrives. --%>
-      <div id={"#{@id}-status"} role="status" aria-live="polite" class="space-y-0.5 text-sm">
-        <p :if={@vote_error} class="font-medium text-error" data-role="canvas-vote-error">
-          {@vote_error}
+        <%!-- Always rendered, so a screen reader is already watching it when
+             "Saved" or the error line arrives. The saved line names the vote
+             the SERVER holds; it changes only once a save is confirmed. --%>
+        <div id={"#{@id}-status"} role="status" aria-live="polite" class="space-y-0.5 text-sm">
+          <p :if={@summary.my_choice} class="text-base-content" data-role="canvas-vote-saved">
+            Your vote: <span class="font-semibold">{label_for(@props, @summary.my_choice)}</span>
+            · Saved
+          </p>
+          <p :if={@vote_error} class="font-medium text-error" data-role="canvas-vote-error">
+            {@vote_error}
+          </p>
+        </div>
+        <p :if={@pending} class="text-sm text-base-content" data-role="canvas-vote-pending">
+          Not saved yet: <span class="font-semibold">{label_for(@props, @pending)}</span>
         </p>
         <p
-          :if={@summary.my_choice && !@vote_error}
-          class="text-base-content phx-click-loading:hidden"
-          data-role="canvas-vote-saved"
+          :if={@can_respond? && !@pending}
+          class="text-xs text-subtle"
+          data-role="canvas-vote-change-hint"
         >
-          Your vote: <span class="font-semibold">{label_for(@choices, @summary.my_choice)}</span>
-          · Saved
+          Choose an option, then Save vote
         </p>
-      </div>
-      <p
-        :if={@summary.my_choice && @can_respond?}
-        class="text-xs text-subtle"
-        data-role="canvas-vote-change-hint"
-      >
-        Select another option to change your vote
-      </p>
 
-      <p class="text-xs text-subtle" data-role="canvas-vote-total">
-        {vote_count_label(@summary.total_votes)}<span :if={not @can_respond?}> · you can't vote here</span>
-      </p>
+        <div class="flex items-center justify-between gap-3">
+          <p class="text-xs text-subtle" data-role="canvas-vote-total">
+            {vote_count_label(@summary.total_votes)}<span :if={not @can_respond?}> · you can't vote here</span>
+          </p>
+          <button
+            :if={@can_respond?}
+            type="submit"
+            class="btn btn-sm btn-primary rounded-field"
+            disabled={not @can_save?}
+            data-role="canvas-vote-save"
+          >
+            Save vote
+          </button>
+        </div>
+      </.form>
 
       <div
         :if={@feedback_open? or @summary.feedback != []}
@@ -361,6 +436,7 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
           :if={@feedback_open?}
           for={@feedback_form}
           id={"#{@id}-feedback-form"}
+          phx-change="feedback_draft"
           phx-submit="feedback"
           phx-target={@myself}
           class="space-y-2"
@@ -421,10 +497,15 @@ defmodule PlatformWeb.Components.Canvases.VoteNode do
   defp vote_count_label(1), do: "1 vote"
   defp vote_count_label(n), do: "#{n} votes"
 
-  defp label_for(choices, value) do
-    case Enum.find(choices, &(&1.value == value)) do
-      %{label: label} -> label
-      nil -> value
-    end
+  defp label_for(_props, nil), do: nil
+
+  defp label_for(props, value) do
+    props
+    |> Map.get("choices")
+    |> List.wrap()
+    |> Enum.find_value(value, fn
+      %{"value" => ^value, "label" => label} when is_binary(label) -> label
+      _ -> nil
+    end)
   end
 end

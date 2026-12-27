@@ -27,7 +27,8 @@ defmodule PlatformWeb.Canvases.CanvasVotesLiveTest do
         "title" => title,
         "choices" => [
           %{"label" => "Ship it", "value" => "yes"},
-          %{"label" => "Not yet", "value" => "no"}
+          %{"label" => "Not yet", "value" => "no"},
+          %{"label" => "Needs a pilot", "value" => "pilot"}
         ],
         "feedback_help" => "Why?"
       }
@@ -95,7 +96,24 @@ defmodule PlatformWeb.Canvases.CanvasVotesLiveTest do
 
   defp selected(scope, value), do: ~s|#{choice(scope, value)}[data-selected="true"]|
 
-  defp vote(view, scope, value), do: view |> element(choice(scope, value)) |> render_click()
+  defp vote_form(scope), do: ~s|#{scope} [data-role="canvas-vote-form"]|
+
+  # The radio group's name carries the component id (unique per copy).
+  defp radio(scope), do: "choice-" <> String.trim_leading(scope, "#")
+
+  # Move the local selection: phx-change only, nothing is written.
+  defp select(view, scope, value),
+    do: view |> form(vote_form(scope), %{radio(scope) => value}) |> render_change()
+
+  # Select, then Save vote.
+  defp vote(view, scope, value) do
+    select(view, scope, value)
+    view |> form(vote_form(scope), %{radio(scope) => value}) |> render_submit()
+  end
+
+  # A submit carrying a value the form does not offer, past the form builder.
+  defp forge_vote(view, scope, value),
+    do: view |> element(vote_form(scope)) |> render_submit(%{radio(scope) => value})
 
   defp leave_feedback(view, scope, body) do
     view
@@ -269,9 +287,11 @@ defmodule PlatformWeb.Canvases.CanvasVotesLiveTest do
         )
 
       doc = LazyHTML.from_fragment(html)
-      buttons = LazyHTML.query(doc, ~s|[data-role="canvas-vote-choice"]|)
-      assert Enum.count(buttons) == 2
-      assert Enum.all?(LazyHTML.attribute(buttons, "disabled"), &(&1 != nil))
+
+      assert doc |> LazyHTML.query(~s|fieldset[disabled] input[type="radio"]|) |> Enum.count() ==
+               3
+
+      assert doc |> LazyHTML.query(~s|[data-role="canvas-vote-save"]|) |> Enum.to_list() == []
       assert [_] = doc |> LazyHTML.query(~s|textarea[disabled]|) |> Enum.to_list()
 
       assert [_] =
@@ -290,10 +310,8 @@ defmodule PlatformWeb.Canvases.CanvasVotesLiveTest do
     } do
       {view, scope} = open_chat(conn, alice, space, canvas)
 
-      # A choice the node does not offer, sent straight at the component.
-      view
-      |> element(choice(scope, "yes"))
-      |> render_click(%{"choice" => "maybe"})
+      # A choice the node does not offer, submitted straight at the component.
+      forge_vote(view, scope, "maybe")
 
       assert Repo.aggregate(CanvasResponse, :count) == 0
     end
@@ -366,7 +384,7 @@ defmodule PlatformWeb.Canvases.CanvasVotesLiveTest do
   end
 
   describe "the saved state" do
-    test "the Saved line appears only once the server has confirmed the vote", %{
+    test "selection alone writes nothing; Save vote writes; the saved line waits for it", %{
       conn: conn,
       space: space,
       canvas: canvas,
@@ -374,35 +392,105 @@ defmodule PlatformWeb.Canvases.CanvasVotesLiveTest do
     } do
       {view, scope} = open_chat(conn, alice, space, canvas)
       refute has_element?(view, saved(scope))
-      refute has_element?(view, "#{scope} [data-role=\"canvas-vote-change-hint\"]")
-
-      # The click carries the node as its loading target, and the Saved line
-      # hides under that loading class, so it is never shown mid-request.
-      button = view |> element(choice(scope, "yes")) |> render()
-      assert button =~ "loading"
-      assert view |> element(choice(scope, "yes")) |> render() =~ String.trim_leading(scope, "#")
-
-      vote(view, scope, "yes")
-
-      assert has_element?(view, saved(scope), "Your vote:")
-      assert has_element?(view, saved(scope), "Ship it")
-      assert has_element?(view, saved(scope), "Saved")
-      assert view |> element(saved(scope)) |> render() =~ "phx-click-loading:hidden"
 
       assert has_element?(
                view,
                "#{scope} [data-role=\"canvas-vote-change-hint\"]",
-               "Select another option to change your vote"
+               "Choose an option, then Save vote"
              )
 
-      # It sits in a polite live region that is always present.
+      select(view, scope, "yes")
+
+      assert Repo.aggregate(CanvasResponse, :count) == 0
+      assert has_element?(view, selected(scope, "yes"))
+      assert has_element?(view, tally(scope, "yes", 0))
+      refute has_element?(view, saved(scope))
+
+      assert has_element?(
+               view,
+               "#{scope} [data-role=\"canvas-vote-pending\"]",
+               "Not saved yet: Ship it"
+             )
+
+      view |> form(vote_form(scope), %{radio(scope) => "yes"}) |> render_submit()
+
+      assert [%{kind: "vote", choice: "yes"}] = CanvasResponses.list_for_canvas(canvas.id)
+      assert has_element?(view, saved(scope), "Your vote:")
+      assert has_element?(view, saved(scope), "Ship it")
+      assert has_element?(view, saved(scope), "Saved")
+      refute has_element?(view, "#{scope} [data-role=\"canvas-vote-pending\"]")
+
+      # A different selection leaves the saved line on the SAVED vote.
+      select(view, scope, "no")
+      assert has_element?(view, saved(scope), "Ship it")
+      refute has_element?(view, saved(scope), "Not yet")
+
+      assert has_element?(
+               view,
+               "#{scope} [data-role=\"canvas-vote-pending\"]",
+               "Not saved yet: Not yet"
+             )
+
+      assert [%{choice: "yes"}] = CanvasResponses.list_for_canvas(canvas.id)
+
       assert has_element?(
                view,
                "#{scope} [role=\"status\"][aria-live=\"polite\"] [data-role=\"canvas-vote-saved\"]"
              )
     end
 
-    test "a refused vote shows the error line, never Saved, and keeps the previous choice", %{
+    test "Save vote is disabled with nothing selected and when the selection is the saved vote",
+         %{
+           conn: conn,
+           space: space,
+           canvas: canvas,
+           alice: alice
+         } do
+      {view, scope} = open_chat(conn, alice, space, canvas)
+      save = "#{scope} [data-role=\"canvas-vote-save\"]"
+
+      assert has_element?(view, "#{save}[disabled]")
+      select(view, scope, "yes")
+      refute has_element?(view, "#{save}[disabled]")
+      view |> form(vote_form(scope), %{radio(scope) => "yes"}) |> render_submit()
+      assert has_element?(view, "#{save}[disabled]")
+      select(view, scope, "no")
+      refute has_element?(view, "#{save}[disabled]")
+      select(view, scope, "yes")
+      assert has_element?(view, "#{save}[disabled]")
+    end
+
+    test "a refused save keeps the new selection and names the vote still saved", %{
+      conn: conn,
+      space: space,
+      canvas: canvas,
+      alice: alice
+    } do
+      {view, scope} = open_standalone(conn, alice, canvas)
+      vote(view, scope, "no")
+      revoke!(space, alice)
+
+      vote(view, scope, "pilot")
+
+      assert has_element?(
+               view,
+               vote_error(scope),
+               "Couldn't save your vote. Your previous vote (Not yet) is still saved. Try again."
+             )
+
+      assert has_element?(view, selected(scope, "pilot"))
+      assert has_element?(view, saved(scope), "Not yet")
+      refute has_element?(view, saved(scope), "Needs a pilot")
+      refute has_element?(view, "#{scope} [data-role=\"canvas-vote-save\"][disabled]")
+      assert [%{choice: "no"}] = CanvasResponses.list_for_canvas(canvas.id)
+
+      assert has_element?(
+               view,
+               "#{scope} [aria-live=\"polite\"] [data-role=\"canvas-vote-error\"]"
+             )
+    end
+
+    test "a forged choice is refused with the error line and no write", %{
       conn: conn,
       space: space,
       canvas: canvas,
@@ -410,43 +498,51 @@ defmodule PlatformWeb.Canvases.CanvasVotesLiveTest do
     } do
       {view, scope} = open_chat(conn, alice, space, canvas)
       vote(view, scope, "yes")
-      assert has_element?(view, saved(scope))
+      forge_vote(view, scope, "maybe")
 
-      # A choice the node does not offer is refused by the server.
-      view |> element(choice(scope, "no")) |> render_click(%{"choice" => "maybe"})
-
-      assert has_element?(view, vote_error(scope), "Couldn't save your vote. Try again.")
-      refute has_element?(view, saved(scope))
-      assert has_element?(view, selected(scope, "yes"))
-      assert has_element?(view, tally(scope, "yes", 1))
-
-      assert has_element?(
-               view,
-               "#{scope} [aria-live=\"polite\"] [data-role=\"canvas-vote-error\"]"
-             )
-
-      # The next confirmed vote clears the error.
-      vote(view, scope, "no")
-      refute has_element?(view, vote_error(scope))
-      assert has_element?(view, saved(scope), "Not yet")
-    end
-
-    test "a vote refused for lost access shows the error and keeps the previous choice", %{
-      conn: conn,
-      space: space,
-      canvas: canvas,
-      alice: alice
-    } do
-      {view, scope} = open_standalone(conn, alice, canvas)
-      vote(view, scope, "yes")
-      revoke!(space, alice)
-
-      vote(view, scope, "no")
-
-      assert has_element?(view, vote_error(scope), "Couldn't save your vote. Try again.")
-      refute has_element?(view, saved(scope))
-      assert has_element?(view, selected(scope, "yes"))
+      assert has_element?(view, vote_error(scope), "Your previous vote (Ship it) is still saved")
+      assert has_element?(view, saved(scope), "Ship it")
       assert [%{choice: "yes"}] = CanvasResponses.list_for_canvas(canvas.id)
+    end
+  end
+
+  describe "unsaved input survives a live refresh" do
+    test "A's pending selection and draft survive B's vote, and A's Save saves A's choice", %{
+      conn: conn,
+      canvas: canvas,
+      alice: alice,
+      bob: bob
+    } do
+      {a, scope} = open_standalone(conn, alice, canvas)
+      {b, b_scope} = open_standalone(build_conn(), bob, canvas)
+
+      vote(a, scope, "no")
+      select(a, scope, "pilot")
+
+      a
+      |> form("#{scope} [data-role=\"canvas-vote-feedback-form\"]",
+        feedback: %{body: "half-written"}
+      )
+      |> render_change()
+
+      vote(b, b_scope, "yes")
+
+      # The broadcast reaches A's LiveView, whose handle_info queues a
+      # send_update; the first render drains the broadcast, the second the update.
+      _ = render(a)
+      _ = render(a)
+      assert has_element?(a, tally(scope, "yes", 1))
+      assert has_element?(a, selected(scope, "pilot"))
+      assert has_element?(a, "#{scope} input[type=\"radio\"][value=\"pilot\"][checked]")
+      assert has_element?(a, saved(scope), "Not yet")
+      assert a |> element("#{scope} textarea") |> render() =~ "half-written"
+
+      a |> element(vote_form(scope)) |> render_submit(%{})
+
+      assert has_element?(a, saved(scope), "Needs a pilot")
+
+      assert Enum.sort(Enum.map(CanvasResponses.list_for_canvas(canvas.id), & &1.choice)) ==
+               ["pilot", "yes"]
     end
   end
 
@@ -521,44 +617,73 @@ defmodule PlatformWeb.Canvases.CanvasVotesLiveTest do
     end
   end
 
-  describe "accessibility" do
-    test "the choices are a labelled radio group with aria-checked on the chosen one", %{
+  describe "accessibility and structure" do
+    test "the choices are native radios in a fieldset whose legend is the title", %{
       conn: conn,
       space: space,
       canvas: canvas,
       alice: alice
     } do
       {view, scope} = open_chat(conn, alice, space, canvas)
+      name = radio(scope)
 
-      group =
-        ~s|#{scope} [role="radiogroup"][aria-labelledby="#{String.trim_leading(scope, "#")}-title"]|
-
-      assert has_element?(view, group)
-      assert has_element?(view, "#{scope}-title", "Adopt pricing v2?")
+      assert has_element?(view, "#{scope} fieldset legend", "Adopt pricing v2?")
 
       assert has_element?(
                view,
-               ~s|#{group} [role="radio"][aria-checked="false"][data-choice="yes"]|
+               ~s|#{scope} fieldset input[type="radio"][name="#{name}"][value="yes"]|
              )
+
+      refute has_element?(view, ~s|#{scope} input[type="radio"][checked]|)
 
       vote(view, scope, "yes")
 
-      assert has_element?(
-               view,
-               ~s|#{group} [role="radio"][aria-checked="true"][data-choice="yes"]|
-             )
+      assert has_element?(view, ~s|#{scope} input[type="radio"][value="yes"][checked]|)
+      refute has_element?(view, ~s|#{scope} input[type="radio"][value="no"][checked]|)
 
-      assert has_element?(
-               view,
-               ~s|#{group} [role="radio"][aria-checked="false"][data-choice="no"]|
-             )
+      # Each radio has a visible label tied to it.
+      doc = view |> render() |> LazyHTML.from_fragment()
 
-      # Every interactive control shows a visible focus ring.
-      for value <- ~w(yes no) do
-        assert view |> element(choice(scope, value)) |> render() =~ "focus-visible:outline-2"
+      for id <-
+            doc |> LazyHTML.query(~s|#{scope} input[type="radio"]|) |> LazyHTML.attribute("id") do
+        assert [_] = doc |> LazyHTML.query(~s|label[for="#{id}"]|) |> Enum.to_list()
       end
 
+      # Visible focus rings on every control.
+      assert view |> element(choice(scope, "yes")) |> render() =~ "has-[:focus-visible]:outline-2"
       assert view |> element("#{scope} textarea") |> render() =~ "focus-visible:outline-2"
+    end
+
+    test "the vote and feedback forms are siblings, and two rendered copies share no id", %{
+      conn: conn,
+      space: space,
+      canvas: canvas,
+      alice: alice
+    } do
+      {view, scope} = open_chat(conn, alice, space, canvas)
+      doc = view |> render() |> LazyHTML.from_fragment()
+
+      # Chat renders the open canvas twice (desktop panel, mobile overlay).
+      copies = doc |> LazyHTML.query(~s|[data-role="canvas-vote"][data-proposal-key="pricing"]|)
+      assert Enum.count(copies) >= 2
+
+      ids = doc |> LazyHTML.query("[id]") |> LazyHTML.attribute("id")
+      assert ids -- Enum.uniq(ids) == []
+
+      names =
+        copies
+        |> LazyHTML.query(~s|input[type="radio"]|)
+        |> LazyHTML.attribute("name")
+        |> Enum.uniq()
+
+      assert length(names) == Enum.count(copies)
+
+      assert doc |> LazyHTML.query("form form") |> Enum.to_list() == []
+
+      assert [_] =
+               doc
+               |> LazyHTML.query(~s|#{scope} > form[data-role="canvas-vote-form"]|)
+               |> Enum.to_list()
     end
   end
 end
