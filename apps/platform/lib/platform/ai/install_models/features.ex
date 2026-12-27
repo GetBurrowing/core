@@ -206,6 +206,46 @@ defmodule Platform.AI.InstallModels.Features do
     end
   end
 
+  @doc """
+  The feature's env-only config, the server default with NO saved row laid
+  over it (stage 2). `list/1` uses it for the "From server environment"
+  fields and `verify/3` for the non-provider request settings.
+  """
+  @spec env_config(String.t()) :: map()
+  def env_config("composer_suggest"), do: Platform.Chat.ComposerSuggest.Config.config_from_env()
+  def env_config("meetings_intent"), do: Platform.Meetings.IntentModel.config_from_env()
+  def env_config("design_evaluator"), do: Platform.Designer.Evaluator.config_from_env()
+
+  def env_config("chat_context_summary"),
+    do: Platform.Chat.ContextSummary.Config.summary_from_env()
+
+  def env_config("meetings_summary"), do: Platform.Meetings.Config.summary_from_env()
+  def env_config("file_cards"), do: Platform.Files.Cataloger.llm_config_from_env()
+
+  @doc """
+  The request settings a feature sends on EVERY provider call besides the
+  prompt, model, base_url and timeout, defined once (Moore, stage 2): the
+  feature's real call and the Test button (`InstallModels.verify/3`) both
+  take them from here, so a Test exercises what the feature really sends.
+  `cfg` is the feature's effective config (its `provider` decides the
+  provider-specific switches).
+
+  Temperature is passed as the features always did; the Anthropic adapter
+  drops it for models outside its sampling allowlist (Claude 5 included).
+  """
+  @spec request_opts(String.t(), map()) :: keyword()
+  def request_opts("composer_suggest", cfg) do
+    [max_tokens: cfg.max_tokens, temperature: cfg.temperature] ++
+      if(cfg.provider == :anthropic, do: [think: false], else: [])
+  end
+
+  def request_opts("meetings_intent", _cfg), do: [temperature: 0.0, max_tokens: 1024]
+  def request_opts("design_evaluator", _cfg), do: [temperature: 0.0, max_tokens: 600]
+
+  def request_opts(key, cfg)
+      when key in ["chat_context_summary", "meetings_summary", "file_cards"],
+      do: [max_tokens: cfg.max_tokens, temperature: cfg.temperature]
+
   @doc "LLM callers deliberately left off the page, each with its reason."
   @spec excluded() :: [map()]
   def excluded, do: @excluded

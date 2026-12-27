@@ -25,11 +25,33 @@ defmodule Platform.InstallModelsFixtures do
   @doc "A canary key value: `sk-canary-` plus 16 random hex characters."
   def canary, do: "sk-canary-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
 
-  @doc "Insert a settings row directly, with NO grant (bypasses the context)."
+  @doc """
+  Insert a settings row directly, with NO grant (bypasses the context).
+  A non-off row gets the `verified_fingerprint` a verified save would have
+  stored, unless `attrs` names one (pass `verified_fingerprint: nil` for a
+  row that was never verified).
+  """
   def raw_row!(feature, attrs) do
+    attrs = Map.merge(%{feature: feature}, attrs)
+
+    attrs =
+      if Map.has_key?(attrs, :verified_fingerprint) or attrs[:provider] == "off",
+        do: attrs,
+        else: Map.put(attrs, :verified_fingerprint, fingerprint_of(attrs))
+
     %Setting{}
-    |> Setting.changeset(Map.merge(%{feature: feature}, attrs))
+    |> Setting.changeset(attrs)
     |> Repo.insert!()
+  end
+
+  @doc "The fingerprint a verified save stores for these row fields."
+  def fingerprint_of(attrs) do
+    Platform.AI.InstallModels.fingerprint(%{
+      provider: attrs[:provider],
+      base_url: attrs[:base_url],
+      model: attrs[:model],
+      credential_id: attrs[:credential_id]
+    })
   end
 
   @doc "The credential ids `principal` holds a system grant on."

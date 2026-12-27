@@ -39,7 +39,9 @@ defmodule Platform.AI.ModelResolverTest do
         assert ModelResolver.row(key) == nil
         assert ModelResolver.override(key) == nil
         refute ModelResolver.usable?(key)
-        assert ModelResolver.credentials(key) == {:error, :not_configured}
+
+        assert ModelResolver.credentials(key, ModelResolver.override(key)) ==
+                 {:error, :not_configured}
       end
     end
 
@@ -57,7 +59,11 @@ defmodule Platform.AI.ModelResolverTest do
 
       assert ModelResolver.override("composer_suggest") == :off
       refute ModelResolver.usable?("composer_suggest")
-      assert ModelResolver.credentials("composer_suggest") == {:error, :not_configured}
+
+      assert ModelResolver.credentials(
+               "composer_suggest",
+               ModelResolver.override("composer_suggest")
+             ) == {:error, :not_configured}
     end
 
     test "openai_compatible hands the :ollama adapter atom and always the row's base_url" do
@@ -74,7 +80,11 @@ defmodule Platform.AI.ModelResolverTest do
 
       # Keyless: usable, and credentials are an empty map (no key, no slug).
       assert ModelResolver.usable?("chat_context_summary")
-      assert ModelResolver.credentials("chat_context_summary") == %{}
+
+      assert ModelResolver.credentials(
+               "chat_context_summary",
+               ModelResolver.override("chat_context_summary")
+             ) == %{}
     end
 
     test "anthropic with a blank model uses the feature default" do
@@ -90,7 +100,11 @@ defmodule Platform.AI.ModelResolverTest do
       put_anthropic!(admin!(), "meetings_intent", shared_secret!(value))
 
       assert ModelResolver.usable?("meetings_intent")
-      assert ModelResolver.credentials("meetings_intent") == %{api_key: value}
+
+      assert ModelResolver.credentials(
+               "meetings_intent",
+               ModelResolver.override("meetings_intent")
+             ) == %{api_key: value}
     end
 
     test "usable? decrypts nothing and writes no vault access-log row" do
@@ -118,13 +132,21 @@ defmodule Platform.AI.ModelResolverTest do
       shared_value = "sk-intent-#{unique()}"
       secret = shared_secret!(shared_value)
       put_anthropic!(admin!(), "meetings_intent", secret)
-      assert ModelResolver.credentials("meetings_intent") == %{api_key: shared_value}
+
+      assert ModelResolver.credentials(
+               "meetings_intent",
+               ModelResolver.override("meetings_intent")
+             ) == %{api_key: shared_value}
 
       # Composer's row names the SAME secret, but its own principal was never
       # granted (written around the context, as a revoked grant would leave it).
       raw_row!("composer_suggest", %{provider: "anthropic", credential_id: secret.id})
 
-      assert ModelResolver.credentials("composer_suggest") == {:error, :not_configured}
+      assert ModelResolver.credentials(
+               "composer_suggest",
+               ModelResolver.override("composer_suggest")
+             ) == {:error, :not_configured}
+
       refute ModelResolver.usable?("composer_suggest")
     end
 
@@ -137,7 +159,9 @@ defmodule Platform.AI.ModelResolverTest do
       :ok = Shared.revoke_system_grant(admin, secret.id, "install_models.file_cards")
 
       refute ModelResolver.usable?("file_cards")
-      assert ModelResolver.credentials("file_cards") == {:error, :not_configured}
+
+      assert ModelResolver.credentials("file_cards", ModelResolver.override("file_cards")) ==
+               {:error, :not_configured}
     end
   end
 
@@ -241,12 +265,20 @@ defmodule Platform.AI.ModelResolverTest do
       admin = admin!()
       secret = shared_secret!("sk-first-#{unique()}")
       put_anthropic!(admin, "meetings_summary", secret)
-      assert %{api_key: "sk-first-" <> _} = ModelResolver.credentials("meetings_summary")
+
+      assert %{api_key: "sk-first-" <> _} =
+               ModelResolver.credentials(
+                 "meetings_summary",
+                 ModelResolver.override("meetings_summary")
+               )
 
       second = "sk-second-#{unique()}"
       :ok = rotate!(admin, secret.slug, second)
 
-      assert ModelResolver.credentials("meetings_summary") == %{api_key: second}
+      assert ModelResolver.credentials(
+               "meetings_summary",
+               ModelResolver.override("meetings_summary")
+             ) == %{api_key: second}
     end
   end
 

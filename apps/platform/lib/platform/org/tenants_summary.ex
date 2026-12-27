@@ -32,7 +32,8 @@ defmodule Platform.Org.TenantsSummary do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Platform.Agents.Providers.{Anthropic, Ollama, OpenAI}
+  alias Platform.AI.InstallModels.Features
+  alias Platform.AI.ModelResolver
   alias Platform.Meetings.Config
   alias Platform.Org.Wiki
   alias Platform.Org.WikiPage
@@ -207,9 +208,16 @@ defmodule Platform.Org.TenantsSummary do
     :telemetry.execute(
       [:platform, :org, :tenants_summary_failed],
       %{tenant_count: tenant_count, system_time: System.system_time()},
-      %{reason: reason}
+      # An atom (or the error tuple's tag) only, never the reason term: a
+      # provider error carries the response body (task 01a2b8da stage 2).
+      %{reason: reason_atom(reason)}
     )
   end
+
+  defp reason_atom(reason) when is_atom(reason), do: reason
+  defp reason_atom({tag, _}) when is_atom(tag), do: tag
+  defp reason_atom({tag, _, _}) when is_atom(tag), do: tag
+  defp reason_atom(_reason), do: :other
 
   # ── Default LLM bridge ─────────────────────────────────────────────────
 
@@ -233,12 +241,8 @@ defmodule Platform.Org.TenantsSummary do
         ]
 
         opts =
-          [
-            system: @system_prompt,
-            model: cfg.model,
-            max_tokens: cfg.max_tokens,
-            temperature: cfg.temperature
-          ]
+          ([system: @system_prompt, model: cfg.model] ++
+             Features.request_opts("meetings_summary", cfg))
           |> maybe_put(:base_url, cfg.base_url)
 
         call_provider(cfg, messages, opts)
@@ -246,7 +250,13 @@ defmodule Platform.Org.TenantsSummary do
   end
 
   defp call_provider(%{provider: provider} = cfg, messages, opts) do
-    credentials = llm_credentials(cfg)
+    case ModelResolver.call_credentials("meetings_summary", cfg, &llm_credentials/1) do
+      {:ok, credentials} -> call_adapter(provider, credentials, messages, opts)
+      {:error, _} = error -> error
+    end
+  end
+
+  defp call_adapter(provider, credentials, messages, opts) do
     adapter = provider_adapter(provider)
 
     case adapter.chat(credentials, messages, opts) do
@@ -257,33 +267,9 @@ defmodule Platform.Org.TenantsSummary do
     end
   end
 
-  defp provider_adapter(:anthropic), do: Anthropic
-  defp provider_adapter(:openai), do: OpenAI
-  defp provider_adapter(:ollama), do: Ollama
-  defp provider_adapter(other), do: raise(ArgumentError, "Unknown provider: #{inspect(other)}")
+  defp provider_adapter(provider), do: ModelResolver.adapter(provider)
 
-  defp llm_credentials(%{provider: :anthropic, api_key_env: env}) do
-    case env && System.get_env(env) do
-      nil -> %{credential_slug: "anthropic"}
-      key -> %{api_key: key}
-    end
-  end
-
-  defp llm_credentials(%{provider: :openai, api_key_env: env}) do
-    case env && System.get_env(env) do
-      nil -> %{credential_slug: "openai"}
-      key -> %{api_key: key}
-    end
-  end
-
-  defp llm_credentials(%{provider: :ollama, api_key_env: env}) do
-    case env && System.get_env(env) do
-      nil -> %{}
-      key -> %{api_key: key}
-    end
-  end
-
-  defp llm_credentials(_), do: %{}
+  defp llm_credentials(cfg), do: ModelResolver.env_credentials(cfg)
 
   defp maybe_put(opts, _key, nil), do: opts
   defp maybe_put(opts, key, value), do: Keyword.put(opts, key, value)

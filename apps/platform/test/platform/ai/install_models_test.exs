@@ -629,7 +629,12 @@ defmodule Platform.AI.InstallModelsTest do
                 confirm("composer_suggest", attrs)
               )
 
-            _ = ModelResolver.credentials("composer_suggest")
+            _ =
+              ModelResolver.credentials(
+                "composer_suggest",
+                ModelResolver.override("composer_suggest")
+              )
+
             _ = ModelResolver.usable?("composer_suggest")
             {:ok, _} = InstallModels.list(admin)
             :ok = InstallModels.cancel_edit(admin, "composer_suggest")

@@ -145,7 +145,9 @@ defmodule Platform.Agents.Providers.Anthropic do
             auth_mode: Atom.to_string(resolved.auth_mode),
             credential_slug: resolved.credential_slug,
             status: status,
-            error: inspect(reason)
+            # A type from a fixed list or "other", never the body (task
+            # 01a2b8da stage 2): an error body can echo what was sent.
+            error: error_type(reason)
           }
         )
 
@@ -162,7 +164,7 @@ defmodule Platform.Agents.Providers.Anthropic do
             model: model,
             auth_mode: Atom.to_string(resolved.auth_mode),
             credential_slug: resolved.credential_slug,
-            error: inspect(reason)
+            error: transport_error(reason)
           }
         )
 
@@ -216,6 +218,18 @@ defmodule Platform.Agents.Providers.Anthropic do
     do: type
 
   defp body_error_type(_body), do: "other"
+
+  @transport_errors ~w(timeout econnrefused nxdomain closed econnreset ehostunreach)a
+
+  @doc false
+  # A transport failure's reason from a fixed list, else "other". Shared by
+  # the OpenAI adapter's telemetry.
+  @spec transport_error(term()) :: String.t()
+  def transport_error(%{reason: reason}) when reason in @transport_errors,
+    do: Atom.to_string(reason)
+
+  def transport_error(reason) when reason in @transport_errors, do: Atom.to_string(reason)
+  def transport_error(_reason), do: "other"
 
   defp put_sampling(body, model, opts) do
     if sampling_allowed?(model) do

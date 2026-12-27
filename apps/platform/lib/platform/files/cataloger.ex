@@ -78,9 +78,7 @@ defmodule Platform.Files.Cataloger do
 
   require Logger
 
-  alias Platform.Agents.Providers.Anthropic
-  alias Platform.Agents.Providers.Ollama
-  alias Platform.Agents.Providers.OpenAI
+  alias Platform.AI.ModelResolver
   alias Platform.Files
   alias Platform.Files.CardPrompt
   alias Platform.Files.File, as: PlatformFile
@@ -465,7 +463,15 @@ defmodule Platform.Files.Cataloger do
     call_llm(cfg, messages, opts)
   end
 
-  defp llm_config do
+  # The env config with the choice saved on /admin/models laid over it
+  # (`ModelResolver.apply_override/2`, task 01a2b8da stage 2).
+  @doc "The effective file-card model config: the env config with any saved choice laid over it."
+  @spec llm_config() :: map()
+  def llm_config, do: ModelResolver.apply_override("file_cards", llm_config_from_env())
+
+  @doc "The env-only file-card model config (the server default), ignoring any saved choice."
+  @spec llm_config_from_env() :: map()
+  def llm_config_from_env do
     case Application.fetch_env(:platform, :file_cards) do
       {:ok, injected} when is_map(injected) -> Map.merge(@default_llm, injected)
       _ -> @default_llm
@@ -477,7 +483,13 @@ defmodule Platform.Files.Cataloger do
   end
 
   defp call_llm(%{provider: provider} = cfg, messages, opts) do
-    credentials = llm_credentials(cfg)
+    case ModelResolver.call_credentials("file_cards", cfg, &llm_credentials/1) do
+      {:ok, credentials} -> call_adapter(provider, credentials, messages, opts)
+      {:error, _} = error -> error
+    end
+  end
+
+  defp call_adapter(provider, credentials, messages, opts) do
     adapter = provider_adapter(provider)
 
     case adapter.chat(credentials, messages, opts) do
@@ -488,31 +500,9 @@ defmodule Platform.Files.Cataloger do
     end
   end
 
-  defp provider_adapter(:anthropic), do: Anthropic
-  defp provider_adapter(:openai), do: OpenAI
-  defp provider_adapter(:ollama), do: Ollama
+  defp provider_adapter(provider), do: ModelResolver.adapter(provider)
 
-  defp provider_adapter(other),
-    do: raise(ArgumentError, "Unknown file-card provider: #{inspect(other)}")
-
-  defp llm_credentials(%{provider: :ollama, api_key_env: env}) do
-    case api_key_from_env(env) do
-      nil -> %{}
-      key -> %{api_key: key}
-    end
-  end
-
-  defp llm_credentials(%{provider: provider, api_key_env: env}) do
-    case api_key_from_env(env) do
-      nil -> %{credential_slug: Atom.to_string(provider)}
-      key -> %{api_key: key}
-    end
-  end
-
-  defp llm_credentials(_), do: %{}
-
-  defp api_key_from_env(nil), do: nil
-  defp api_key_from_env(name) when is_binary(name), do: System.get_env(name)
+  defp llm_credentials(cfg), do: ModelResolver.env_credentials(cfg)
 
   defp maybe_put(opts, _key, nil), do: opts
   defp maybe_put(opts, key, value), do: Keyword.put(opts, key, value)

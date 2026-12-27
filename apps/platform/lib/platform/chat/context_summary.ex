@@ -65,8 +65,7 @@ defmodule Platform.Chat.ContextSummary do
   require Logger
 
   alias Platform.Agents.Providers.Anthropic
-  alias Platform.Agents.Providers.Ollama
-  alias Platform.Agents.Providers.OpenAI
+  alias Platform.AI.ModelResolver
   alias Platform.Chat
   alias Platform.Chat.ContextSummary.Config
   alias Platform.Chat.ContextSummaryCache
@@ -183,8 +182,18 @@ defmodule Platform.Chat.ContextSummary do
 
   defp generate(agent_msg, viewer, scope) do
     {experiment_id, variant, payload} = resolve_arm(agent_msg)
-    cfg = effective_config(payload)
 
+    case effective_config(payload) do
+      {:error, :arm_provider_conflict} = error ->
+        Logger.warning("[ContextSummary] arm_provider_conflict")
+        error
+
+      cfg ->
+        generate(agent_msg, viewer, scope, cfg, experiment_id, variant)
+    end
+  end
+
+  defp generate(agent_msg, viewer, scope, cfg, experiment_id, variant) do
     history = history(agent_msg, viewer, scope, cfg.max_messages)
 
     if history == [] do
@@ -269,8 +278,33 @@ defmodule Platform.Chat.ContextSummary do
   # The arm's payload over the configured defaults. `base_url` and
   # `api_key_env` belong to the configured provider only; an arm that names
   # a different provider uses that provider's default credentials.
+  #
+  # A choice saved on /admin/models (`override: true`) wins outright: its
+  # provider, model, base_url and key are the destination the admin
+  # confirmed. An arm or promoted default may then vary only the prompt,
+  # max_tokens and message window; one naming a DIFFERENT provider makes no
+  # call at all (`{:error, :arm_provider_conflict}`, task 01a2b8da stage 2).
   defp effective_config(payload) do
-    cfg = Config.summary()
+    case Config.summary() do
+      %{override: true} = cfg -> override_config(cfg, payload)
+      cfg -> env_effective_config(cfg, payload)
+    end
+  end
+
+  defp override_config(cfg, payload) do
+    if payload_provider(payload, cfg.provider) == cfg.provider do
+      %{
+        cfg
+        | system_prompt: Map.get(payload, "system_prompt", cfg.system_prompt),
+          max_messages: clamp_messages(Map.get(payload, "max_messages", cfg.max_messages)),
+          max_tokens: Map.get(payload, "max_tokens", cfg.max_tokens)
+      }
+    else
+      {:error, :arm_provider_conflict}
+    end
+  end
+
+  defp env_effective_config(cfg, payload) do
     provider = payload_provider(payload, cfg.provider)
 
     cfg =
@@ -340,7 +374,13 @@ defmodule Platform.Chat.ContextSummary do
   defp call_llm(%{provider: :none}, _messages, _opts), do: {:error, :not_configured}
 
   defp call_llm(%{provider: provider} = cfg, messages, opts) do
-    credentials = llm_credentials(cfg)
+    with {:ok, credentials} <-
+           ModelResolver.call_credentials("chat_context_summary", cfg, &llm_credentials/1) do
+      call_adapter(provider, credentials, messages, opts)
+    end
+  end
+
+  defp call_adapter(provider, credentials, messages, opts) do
     adapter = provider_adapter(provider)
 
     case adapter.chat(credentials, messages, opts) do
@@ -384,19 +424,8 @@ defmodule Platform.Chat.ContextSummary do
     )
   end
 
-  defp provider_adapter(provider) do
-    case Application.get_env(:platform, :chat_context_summary_provider) do
-      module when is_atom(module) and not is_nil(module) -> module
-      _ -> builtin_adapter(provider)
-    end
-  end
-
-  defp builtin_adapter(:anthropic), do: Anthropic
-  defp builtin_adapter(:openai), do: OpenAI
-  defp builtin_adapter(:ollama), do: Ollama
-
-  defp builtin_adapter(other),
-    do: raise(ArgumentError, "Unknown context summary provider: #{inspect(other)}")
+  defp provider_adapter(provider),
+    do: ModelResolver.adapter(provider, :chat_context_summary_provider)
 
   defp extract_text_from_response(%{content: content}) when is_list(content) do
     text =
@@ -410,31 +439,7 @@ defmodule Platform.Chat.ContextSummary do
 
   defp extract_text_from_response(_), do: {:error, :unrecognized_response}
 
-  defp llm_credentials(%{provider: :anthropic, api_key_env: env}) do
-    case api_key_from_env(env) do
-      nil -> %{credential_slug: "anthropic"}
-      key -> %{api_key: key}
-    end
-  end
-
-  defp llm_credentials(%{provider: :openai, api_key_env: env}) do
-    case api_key_from_env(env) do
-      nil -> %{credential_slug: "openai"}
-      key -> %{api_key: key}
-    end
-  end
-
-  defp llm_credentials(%{provider: :ollama, api_key_env: env}) do
-    case api_key_from_env(env) do
-      nil -> %{}
-      key -> %{api_key: key}
-    end
-  end
-
-  defp llm_credentials(_), do: %{}
-
-  defp api_key_from_env(nil), do: nil
-  defp api_key_from_env(name) when is_binary(name), do: System.get_env(name)
+  defp llm_credentials(cfg), do: ModelResolver.env_credentials(cfg)
 
   # ── Telemetry ──────────────────────────────────────────────────────
 

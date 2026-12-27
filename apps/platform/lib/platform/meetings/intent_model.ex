@@ -39,9 +39,7 @@ defmodule Platform.Meetings.IntentModel do
   """
 
   alias Platform.Agents.ModelRoute
-  alias Platform.Agents.Providers.Anthropic
-  alias Platform.Agents.Providers.Ollama
-  alias Platform.Agents.Providers.OpenAI
+  alias Platform.AI.ModelResolver
   alias Platform.Chat.ContextSummary.Config
 
   @responsibility "meetings.intent_classify"
@@ -60,9 +58,20 @@ defmodule Platform.Meetings.IntentModel do
              }}
           | {:error, :not_configured}
 
-  @doc "The install-level intent model setting, as a map with atom keys."
+  @feature "meetings_intent"
+
+  @doc """
+  The install-level intent model setting, as a map with atom keys: the env
+  config with the choice saved on /admin/models laid over it
+  (`ModelResolver.apply_override/2`, task 01a2b8da stage 2; marked
+  `override: true` when a choice is saved).
+  """
   @spec config() :: map()
-  def config, do: Config.read(:meetings_intent_model, @defaults)
+  def config, do: ModelResolver.apply_override(@feature, config_from_env())
+
+  @doc "The env-only setting (the server default), ignoring any saved choice."
+  @spec config_from_env() :: map()
+  def config_from_env, do: Config.read(:meetings_intent_model, @defaults)
 
   @doc "Resolve the model route for the given intent classifier assignee."
   @spec route(map() | nil) :: route()
@@ -94,6 +103,27 @@ defmodule Platform.Meetings.IntentModel do
 
   defp hosted_route(%{provider: :none}), do: {:error, :not_configured}
 
+  # A saved choice: the row's provider, model and base_url, and NO key yet.
+  # The key is read only at call time (`call_credentials/1`), through the
+  # feature's own principal and for this exact choice, so `status/0` and
+  # the meeting top bar never decrypt. Not usable (no grant, deleted key,
+  # changed fingerprint) means not configured: no call.
+  defp hosted_route(%{override: true, provider: provider} = cfg)
+       when provider in [:anthropic, :openai, :ollama] do
+    if ModelResolver.usable?(@feature) do
+      {:hosted,
+       %{
+         provider: provider,
+         module: adapter(provider),
+         credentials: {:install_model, cfg},
+         model: blank_to_nil(cfg.model),
+         base_url: blank_to_nil(cfg.base_url)
+       }}
+    else
+      {:error, :not_configured}
+    end
+  end
+
   defp hosted_route(%{provider: provider} = cfg)
        when provider in [:anthropic, :openai, :ollama] do
     {:hosted,
@@ -108,16 +138,18 @@ defmodule Platform.Meetings.IntentModel do
 
   defp hosted_route(_), do: {:error, :not_configured}
 
-  defp adapter(provider) do
-    case Application.get_env(:platform, :meetings_intent_provider) do
-      module when is_atom(module) and not is_nil(module) -> module
-      _ -> builtin_adapter(provider)
-    end
-  end
+  @doc """
+  The credentials of a hosted route at call time: a saved choice's key
+  through `ModelResolver.call_credentials/3` (`{:error, reason}` means make
+  no call), or the env-path map the route already carries.
+  """
+  @spec call_credentials(map() | {:install_model, map()}) :: {:ok, map()} | {:error, atom()}
+  def call_credentials({:install_model, cfg}),
+    do: ModelResolver.call_credentials(@feature, cfg, fn _ -> %{} end)
 
-  defp builtin_adapter(:anthropic), do: Anthropic
-  defp builtin_adapter(:openai), do: OpenAI
-  defp builtin_adapter(:ollama), do: Ollama
+  def call_credentials(credentials) when is_map(credentials), do: {:ok, credentials}
+
+  defp adapter(provider), do: ModelResolver.adapter(provider, :meetings_intent_provider)
 
   # Mirrors Platform.Chat.ContextSummary.llm_credentials/1.
   defp credentials(%{provider: :anthropic, api_key_env: env}) do

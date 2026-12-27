@@ -77,8 +77,8 @@ defmodule Platform.Chat.ComposerSuggest do
   require Logger
 
   alias Platform.Agents.Providers.Anthropic
-  alias Platform.Agents.Providers.Ollama
-  alias Platform.Agents.Providers.OpenAI
+  alias Platform.AI.InstallModels.Features
+  alias Platform.AI.ModelResolver
   alias Platform.Chat
   alias Platform.Chat.ComposerSuggest.Config
   alias Platform.Chat.ContextSummaryCache
@@ -391,12 +391,10 @@ defmodule Platform.Chat.ComposerSuggest do
       [
         system: system_prompt(),
         model: Config.model(cfg),
-        max_tokens: cfg.max_tokens,
-        temperature: cfg.temperature,
         base_url: cfg.base_url
       ]
       |> Enum.reject(fn {_k, v} -> is_nil(v) end)
-      |> Kernel.++(if cfg.provider == :anthropic, do: [think: false], else: [])
+      |> Kernel.++(Features.request_opts("composer_suggest", cfg))
 
     case call_llm(cfg, build_messages(ctx), provider_opts) do
       {:ok, text} ->
@@ -474,7 +472,14 @@ defmodule Platform.Chat.ComposerSuggest do
   defp call_llm(%{provider: :none}, _messages, _opts), do: {:error, :not_configured}
 
   defp call_llm(%{provider: provider} = cfg, messages, opts) do
-    case provider_adapter(provider).chat(llm_credentials(cfg), messages, opts) do
+    case ModelResolver.call_credentials("composer_suggest", cfg, &llm_credentials/1) do
+      {:ok, credentials} -> do_call_llm(provider, credentials, messages, opts)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp do_call_llm(provider, credentials, messages, opts) do
+    case provider_adapter(provider).chat(credentials, messages, opts) do
       {:ok, %{content: content, stop_reason: "max_tokens"}} when content in ["", nil] ->
         # The whole budget went before any text block (thinking, on a model
         # that thinks by default). A clean no-suggestion, not a crash.
@@ -556,16 +561,8 @@ defmodule Platform.Chat.ComposerSuggest do
 
   def error_kind(_reason), do: {"unknown", nil}
 
-  defp provider_adapter(provider) do
-    case Application.get_env(:platform, :chat_composer_suggest_provider) do
-      module when is_atom(module) and not is_nil(module) -> module
-      _ -> builtin_adapter(provider)
-    end
-  end
-
-  defp builtin_adapter(:anthropic), do: Anthropic
-  defp builtin_adapter(:openai), do: OpenAI
-  defp builtin_adapter(:ollama), do: Ollama
+  defp provider_adapter(provider),
+    do: ModelResolver.adapter(provider, :chat_composer_suggest_provider)
 
   # The key from `COMPOSER_SUGGEST_API_KEY` (by name) or nothing. No Vault
   # fallback: `Config.enabled?/1` already refused an anthropic/openai config

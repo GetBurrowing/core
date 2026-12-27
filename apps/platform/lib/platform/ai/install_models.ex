@@ -59,7 +59,6 @@ defmodule Platform.AI.InstallModels do
 
   @verify_salt "install_models.verify"
   @verify_max_age_s 15 * 60
-  @test_max_tokens 8
   @test_timeout_ms 15_000
   @env_defaults %{provider: :none, model: nil, base_url: nil, api_key_env: nil}
 
@@ -196,7 +195,9 @@ defmodule Platform.AI.InstallModels do
     do: SharedConfig.read(key, @env_defaults) |> Map.take(Map.keys(@env_defaults))
 
   def env_config(%{env: {:meetings_config, :summary}}) do
-    Platform.Meetings.Config.summary()
+    # The env-only reader: `summary/0` now lays the saved row over it, and
+    # this is the "server default" (task 01a2b8da stage 2).
+    Platform.Meetings.Config.summary_from_env()
     |> Map.take(Map.keys(@env_defaults))
     |> Map.update(:provider, :none, &SharedConfig.parse_provider/1)
     |> then(&Map.merge(@env_defaults, &1))
@@ -258,8 +259,9 @@ defmodule Platform.AI.InstallModels do
   @doc """
   The Test button. Validates `attrs` as `put/4` would, grants the feature's
   principal on the chosen credential (so the first test of a new key is not
-  refused), makes ONE call through the feature's real adapter with
-  `max_tokens: #{@test_max_tokens}`, then revokes that grant again unless
+  refused), makes ONE call through the feature's real adapter with the
+  feature's own request settings (`Features.request_opts/2`; a reply with
+  no text fails as `:empty_reply`), then revokes that grant again unless
   the saved row already uses the credential, whether the call passed or
   failed.
 
@@ -339,14 +341,24 @@ defmodule Platform.AI.InstallModels do
       adapter = adapter_for(f, ModelResolver.provider_atom(norm.provider))
       messages = [%{role: "user", content: "Reply with the word ok."}]
 
+      provider_atom = ModelResolver.provider_atom(norm.provider)
+
+      # The feature's OWN request settings (`Features.request_opts/2`, the
+      # one definition its real call uses too), with the provider under
+      # test: the Test exercises what the feature really sends (Moore,
+      # stage 2). Temperature is dropped by the Anthropic adapter for
+      # models outside its sampling allowlist, as on the real call.
+      feature_opts =
+        Features.request_opts(
+          f.key,
+          Map.put(Features.env_config(f.key), :provider, provider_atom)
+        )
+
       opts =
-        [
-          model: present(norm.model) || Features.default_model(f.key, norm.provider),
-          base_url: if(norm.provider == "openai_compatible", do: norm.base_url),
-          max_tokens: @test_max_tokens,
-          temperature: 0.0,
-          receive_timeout: @test_timeout_ms
-        ]
+        ([
+           model: present(norm.model) || Features.default_model(f.key, norm.provider),
+           base_url: if(norm.provider == "openai_compatible", do: norm.base_url)
+         ] ++ feature_opts ++ [receive_timeout: @test_timeout_ms])
         |> Enum.reject(fn {_k, v} -> is_nil(v) end)
 
       started = System.monotonic_time(:millisecond)
@@ -361,12 +373,33 @@ defmodule Platform.AI.InstallModels do
         end
 
       case result do
-        {:ok, _reply} -> {:ok, System.monotonic_time(:millisecond) - started}
-        {:error, reason} -> {:error, classify(reason)}
-        _ -> {:error, :not_openai}
+        {:ok, reply} ->
+          if reply_text?(reply),
+            do: {:ok, System.monotonic_time(:millisecond) - started},
+            else: {:error, :empty_reply}
+
+        {:error, reason} ->
+          {:error, classify(reason)}
+
+        _ ->
+          {:error, :not_openai}
       end
     end
   end
+
+  # A test answered with no text is a failed test (Moore, stage 2): the
+  # feature would get nothing either.
+  defp reply_text?(%{content: content}) when is_binary(content), do: String.trim(content) != ""
+
+  defp reply_text?(%{content: [_ | _] = blocks}) do
+    Enum.any?(blocks, fn
+      %{"text" => t} when is_binary(t) -> String.trim(t) != ""
+      %{text: t} when is_binary(t) -> String.trim(t) != ""
+      _ -> false
+    end)
+  end
+
+  defp reply_text?(_reply), do: false
 
   defp test_credentials(_key, %{credential_id: nil}), do: {:ok, %{}}
 
@@ -438,6 +471,9 @@ defmodule Platform.AI.InstallModels do
   def reason_text(:unauthorized), do: "Only an install admin can change model settings."
   def reason_text(:provider_not_allowed), do: "That provider isn't available for this feature."
   def reason_text(:unknown_feature), do: "That feature isn't on this page."
+
+  def reason_text(:empty_reply),
+    do: "The endpoint answered the test request with no text. Check the model ID."
 
   def reason_text(reason)
       when reason in [
