@@ -25,6 +25,7 @@ defmodule Platform.Experiments.LabelerTest do
   alias Platform.Experiments.Signals.MailSource
   alias Platform.Roles
   alias Platform.Security.ExternalContent
+  alias Platform.Test.AnthropicBodyStub
   alias Platform.Test.ExperimentsLabelerStub, as: Stub
   alias Platform.Tenancy
 
@@ -102,6 +103,24 @@ defmodule Platform.Experiments.LabelerTest do
       assert candidate.title == "Projected"
     end
 
+    test "on Anthropic Haiku 5.5 the body has thinking disabled and max_tokens >= 1024",
+         ctx do
+      AnthropicBodyStub.claude!(ctx.agent, "claude-haiku-5-5")
+      AnthropicBodyStub.route!(:experiments_labeler_provider)
+      AnthropicBodyStub.stub!(:labeler_anthropic_body, Jason.encode!(verdict(nil)))
+      experiment = mail_experiment!(%{org_id: ctx.org_a})
+      {1, inbound} = ingest!(ctx.account)
+
+      assert [{:ok, _signal}] = MailSource.on_inbound(inbound.id)
+
+      assert_receive {:anthropic_body, body}
+      assert body["model"] == "claude-haiku-5-5"
+      assert body["thinking"] == %{"type" => "disabled"}
+      assert body["max_tokens"] >= 1024
+      refute Map.has_key?(body, "temperature")
+      assert length(signals(experiment)) == 1
+    end
+
     test "the provider request carries no tools key", ctx do
       experiment = mail_experiment!(%{org_id: ctx.org_a})
       Stub.reply!(Stub.json(verdict(nil)))
@@ -112,6 +131,9 @@ defmodule Platform.Experiments.LabelerTest do
       assert_received {:labeler_stub_called, _c, _messages, opts}
       refute Keyword.has_key?(opts, :tools)
       assert Keyword.get(opts, :temperature) == 0.0
+      # Not the Anthropic adapter: the cap and opts are as they always were.
+      assert Keyword.get(opts, :max_tokens) == 256
+      refute Keyword.has_key?(opts, :think)
       assert signals(experiment) |> length() == 1
     end
   end

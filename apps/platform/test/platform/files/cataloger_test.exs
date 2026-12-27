@@ -282,6 +282,26 @@ defmodule Platform.Files.CatalogerTest do
       refute is_nil(reloaded.card_generated_at)
     end
 
+    test "on Haiku 5.5 the card call has thinking disabled and max_tokens raised from 700" do
+      cfg = Application.get_env(:platform, :file_cards)
+      # POSITIVE CONTROL: the configured cap is the small one.
+      assert cfg.max_tokens == 700
+      Application.put_env(:platform, :file_cards, %{cfg | model: "claude-haiku-5-5"})
+
+      project = globex_project!("Thinking Off")
+      file = ingested_file!(project, "Notes.md", "Some notes.")
+
+      stub_llm!(self(), "Notes.\nSUPERSEDES: none")
+
+      assert {:ok, _page} = Cataloger.catalog_file(file)
+
+      assert_received {:llm_body, body}
+      assert body["model"] == "claude-haiku-5-5"
+      assert body["thinking"] == %{"type" => "disabled"}
+      assert body["max_tokens"] >= 1024
+      refute Map.has_key?(body, "temperature")
+    end
+
     test "a human_only file never reaches the LLM" do
       # The seam is a disclosure boundary. This module re-checks it
       # rather than trusting its caller, because a boundary that trusts

@@ -149,7 +149,12 @@ defmodule Platform.Chat.ContextSummaryTest do
       assert reply.id in Enum.map(Chat.list_messages(ctx.space.id, thread_id: thread.id), & &1.id)
 
       assert {:ok, result} = ContextSummary.summarize(agent_msg, ctx.viewer)
-      {input, _opts} = provider_input!()
+      {input, opts} = provider_input!()
+
+      # The stub stands in for the :ollama provider: the cap and opts are
+      # the configured ones, with nothing Anthropic-specific.
+      assert Keyword.get(opts, :max_tokens) == 300
+      refute Keyword.has_key?(opts, :think)
 
       assert input =~ top
       refute input =~ in_thread
@@ -491,6 +496,36 @@ defmodule Platform.Chat.ContextSummaryTest do
       assert_receive {:body, body}
       assert body["temperature"] == 0.2
       refute Map.has_key?(body, "thinking")
+    end
+
+    test "Haiku 5.5 gets thinking disabled and max_tokens raised from 300 to 1024", ctx do
+      post!(ctx.space.id, ctx.viewer.id, "earlier")
+      agent_msg = post!(ctx.space.id, ctx.agent_p.id, "the answer")
+
+      # POSITIVE CONTROL: the configured cap is the small one.
+      assert Platform.Chat.ContextSummary.Config.summary().max_tokens == 300
+
+      set_model!("claude-haiku-5-5")
+      body_stub!(:summary_body_test_haiku55)
+      assert {:ok, _} = ContextSummary.summarize(agent_msg, ctx.viewer)
+      assert_receive {:body, body}
+      assert body["model"] == "claude-haiku-5-5"
+      assert body["thinking"] == %{"type" => "disabled"}
+      assert body["max_tokens"] >= 1024
+      refute Map.has_key?(body, "temperature")
+    end
+
+    test "a model that rejects disabled gets low effort, and the cap is still raised", ctx do
+      post!(ctx.space.id, ctx.viewer.id, "earlier")
+      agent_msg = post!(ctx.space.id, ctx.agent_p.id, "the answer")
+
+      set_model!("claude-opus-5-5")
+      body_stub!(:summary_body_test_opus55)
+      assert {:ok, _} = ContextSummary.summarize(agent_msg, ctx.viewer)
+      assert_receive {:body, body}
+      assert body["output_config"] == %{"effort" => "low"}
+      refute Map.has_key?(body, "thinking")
+      assert body["max_tokens"] >= 1024
     end
 
     test "a 400 logs status and error type only: no key, no prompt, no message text", ctx do
