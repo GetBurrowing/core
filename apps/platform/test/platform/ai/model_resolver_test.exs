@@ -51,6 +51,34 @@ defmodule Platform.AI.ModelResolverTest do
   end
 
   describe "a saved row" do
+    # Review, stage 5: a blank Model resolves HERE to the feature's or the
+    # adapter's default, so no feature's real call gets an explicit nil
+    # model (which went out as "model": null) while its Test ran on the
+    # adapter default.
+    test "a blank Model resolves to a concrete model for every feature and vendor" do
+      secret = shared_secret!("sk-test-#{unique()}")
+
+      for feature <- Features.all(),
+          provider <- Enum.filter(feature.providers, &(&1 in ["anthropic", "openai"])) do
+        Repo.delete_all(Platform.AI.InstallModels.Setting)
+        raw_row!(feature.key, %{provider: provider, model: nil, credential_id: secret.id})
+
+        model = ModelResolver.override(feature.key).model
+        assert is_binary(model) and model != "", "#{feature.key}/#{provider}: #{inspect(model)}"
+        assert model == Features.default_model(feature.key, provider)
+
+        cfg =
+          ModelResolver.apply_override(feature.key, %{
+            provider: :none,
+            model: nil,
+            base_url: nil,
+            api_key_env: nil
+          })
+
+        assert cfg.model == model
+      end
+    end
+
     test "'off' overrides a provider set in the environment" do
       put_app_env(:chat_composer_suggest, %{provider: "anthropic", api_key_env: "X_COMPOSER_KEY"})
       put_os_env("X_COMPOSER_KEY", "env-dummy-#{unique()}")
@@ -279,6 +307,87 @@ defmodule Platform.AI.ModelResolverTest do
                "meetings_summary",
                ModelResolver.override("meetings_summary")
              ) == %{api_key: second}
+    end
+  end
+
+  # Task 01a2b8da stage 5 (review case 01a2b8eb): a change on /admin/vault
+  # busts the cache, so with the cache ON (TTL a minute) a revoked key
+  # reads :needs_key at once, not after one TTL.
+  describe "a vault change busts the cache" do
+    setup do
+      enable_cache(60_000)
+      admin = admin!()
+      secret = shared_secret!("sk-test-#{unique()}")
+      put_anthropic!(admin, "composer_suggest", secret)
+
+      # Warm the cache: these reads are now served from it.
+      assert ModelResolver.usable?("composer_suggest")
+      assert status("composer_suggest", admin) == :active
+      assert Platform.Chat.ComposerSuggest.enabled?()
+
+      %{admin: admin, secret: secret}
+    end
+
+    defp status(key, admin) do
+      {:ok, entries} = InstallModels.list(admin)
+      Enum.find(entries, &(&1.key == key)).status
+    end
+
+    defp assert_revoked(admin) do
+      assert status("composer_suggest", admin) == :needs_key
+      refute ModelResolver.usable?("composer_suggest")
+      refute Platform.Chat.ComposerSuggest.enabled?()
+
+      assert ModelResolver.credentials(
+               "composer_suggest",
+               ModelResolver.override("composer_suggest")
+             ) == {:error, :not_configured}
+    end
+
+    test "deleting the shared secret (Vault.Shared.revoke/2)", %{admin: admin, secret: secret} do
+      assert {:ok, _} = Shared.revoke(admin, secret.slug)
+      assert_revoked(admin)
+    end
+
+    test "revoking the feature's system grant", %{admin: admin, secret: secret} do
+      assert :ok =
+               Shared.revoke_system_grant(
+                 admin,
+                 secret.id,
+                 Features.principal("composer_suggest")
+               )
+
+      assert_revoked(admin)
+    end
+
+    test "rotating the secret drops cached grant checks too", %{admin: admin, secret: secret} do
+      # A grant removed behind the cache's back (no bust) stays "usable"
+      # while cached; the rotate is what drops the entry.
+      Repo.delete_all(Platform.Vault.AccessGrant)
+      assert ModelResolver.usable?("composer_suggest")
+
+      :ok = rotate!(admin, secret.slug, "sk-rotated-#{unique()}")
+      refute ModelResolver.usable?("composer_suggest")
+    end
+
+    test "granting a system reader shows at once too", %{admin: admin, secret: secret} do
+      principal = Features.principal("composer_suggest")
+      Repo.delete_all(Platform.Vault.AccessGrant)
+      Platform.AI.ModelResolver.Cache.clear_local()
+      refute ModelResolver.usable?("composer_suggest")
+
+      assert :ok = Shared.grant_system(admin, secret.id, principal)
+      assert ModelResolver.usable?("composer_suggest")
+    end
+
+    test "list/1 reads past the cache, even for a change nothing busted", %{admin: admin} do
+      # Behind every bust: the grant goes straight from the table.
+      Repo.delete_all(Platform.Vault.AccessGrant)
+
+      # The hot gate still serves its cached answer (one TTL at most) ...
+      assert ModelResolver.usable?("composer_suggest")
+      # ... the page never does.
+      assert status("composer_suggest", admin) == :needs_key
     end
   end
 

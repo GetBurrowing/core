@@ -755,6 +755,66 @@ defmodule PlatformWeb.AdminModelsLiveTest do
     end
   end
 
+  # Task 01a2b8da stage 5: review items and Moore's held page line.
+  describe "stage 5 review" do
+    test "one general line says agents and modules may use their own provider", %{
+      conn: conn,
+      admin: admin
+    } do
+      view = open(conn, admin)
+
+      assert has_element?(
+               view,
+               ~s(p.text-subtle[data-role="models-scope-note"]),
+               "Agents and installed modules can use their own AI provider; those aren't listed here."
+             )
+    end
+
+    test "clearing the Endpoint says it is required beside the field", %{
+      conn: conn,
+      admin: admin,
+      secret: secret
+    } do
+      view = open(conn, admin)
+      edit(view, "composer_suggest")
+
+      # Empty from the start: not flagged yet.
+      change(view, Map.put(compat(secret), "base_url", ""))
+      refute has_element?(view, ~s([role="alert"]), "Endpoint is required")
+
+      change(view, compat(secret))
+      change(view, Map.put(compat(secret), "base_url", ""))
+
+      assert has_element?(
+               view,
+               ~s(#model-edit-form [role="alert"]),
+               "Endpoint is required. Enter its base URL."
+             )
+
+      assert save_disabled?(view)
+
+      # It stays while the Endpoint is empty, even when another field changes ...
+      change(view, compat(secret) |> Map.put("base_url", "") |> Map.put("model", "other-model"))
+      assert has_element?(view, ~s(#model-edit-form [role="alert"]), "Endpoint is required")
+
+      # ... and goes once it is filled in.
+      change(view, compat(secret))
+      refute has_element?(view, ~s(#model-edit-form [role="alert"]), "Endpoint is required")
+    end
+
+    test "the aria-modal edit dialog traps focus", %{conn: conn, admin: admin} do
+      view = open(conn, admin)
+      edit(view, "composer_suggest")
+
+      # LiveView's focus_wrap: its hook keeps Tab inside the dialog, and the
+      # dialog focuses its first control when it opens.
+      assert has_element?(
+               view,
+               ~s(#model-edit-panel[role="dialog"][aria-modal="true"][phx-hook="Phoenix.FocusWrap"][phx-mounted])
+             )
+    end
+  end
+
   describe "hosted" do
     test "every row reads Unavailable, Edit is disabled and nothing can be saved", %{
       conn: conn,
