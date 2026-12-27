@@ -731,7 +731,7 @@ defmodule PlatformWeb.SettingsLive do
           <span class="min-w-0">
             <span class="block">Suggest what I'll say next</span>
             <span class="block text-xs text-subtle">
-              Tab to use it, Enter to send it as is.
+              Tab or a tap puts it in the box to edit.
             </span>
           </span>
           <span class={track_class(@composer_suggestions?)} aria-hidden="true">
