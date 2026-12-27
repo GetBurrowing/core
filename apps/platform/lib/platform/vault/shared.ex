@@ -132,8 +132,11 @@ defmodule Platform.Vault.Shared do
             notify_changed()
             {:ok, summary(cred)}
 
-          {:error, %Ecto.Changeset{} = cs} -> {:error, changeset_reason(cs)}
-          {:error, reason} -> {:error, reason}
+          {:error, %Ecto.Changeset{} = cs} ->
+            {:error, changeset_reason(cs)}
+
+          {:error, reason} ->
+            {:error, reason}
         end
       else
         {:error, :value_required}
@@ -153,7 +156,8 @@ defmodule Platform.Vault.Shared do
           notify_changed()
           {:ok, %{slug: slug}}
 
-        {:error, reason} -> {:error, reason}
+        {:error, reason} ->
+          {:error, reason}
       end
     end)
   end
@@ -261,7 +265,8 @@ defmodule Platform.Vault.Shared do
             notify_changed()
             :ok
 
-          {:error, reason} -> {:error, reason}
+          {:error, reason} ->
+            {:error, reason}
         end
       else
         {:error, :unknown_system_principal} = error -> error
