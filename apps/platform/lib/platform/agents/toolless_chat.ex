@@ -36,17 +36,12 @@ defmodule Platform.Agents.ToollessChat do
   An agent with no `vault_key`, or one that does not resolve, gets `%{}` and
   the provider sends no Authorization header. See `agent_credentials/1`.
 
-  ## Not for the Anthropic provider (today)
+  ## Anthropic
 
-  Every caller's provider module defaults to `Platform.Agents.Providers.Ollama`
-  (an OpenAI-shape call), and this module does not support
-  `Platform.Agents.Providers.Anthropic`. Whoever adds that support must handle
-  two things here, once, for every caller: callers put a `role: "system"`
-  message inside `messages`, which Anthropic rejects (it takes the system
-  prompt as the top-level `system` field); and on models that think by
-  default, thinking counts toward `max_tokens`, so these small caps need
-  `Platform.Agents.Providers.Anthropic.small_cap_opts/1` (`think: false`,
-  `max_tokens` at least 1024).
+  Anthropic works for callers that send only user messages; a `system`
+  message isn't supported yet. Whoever adds system-message support should
+  also see `Platform.Agents.Providers.Anthropic.small_cap_opts/1` for the
+  thinking/`max_tokens` limits on small caps.
 
   ## Candidates, not migrated here
 
