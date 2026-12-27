@@ -66,7 +66,6 @@ defmodule Platform.Mail.Triage.Classifier do
   """
 
   alias Platform.Agents.Agent
-  alias Platform.Agents.Providers.Anthropic
   alias Platform.Agents.ToollessChat
   alias Platform.Mail.Inbound
   alias Platform.Mail.InboundMessage
@@ -215,21 +214,11 @@ defmodule Platform.Mail.Triage.Classifier do
   def classify(%Agent{} = agent, %InboundMessage{} = inbound, ctx) do
     messages = build_messages(inbound, ctx)
 
-    module = provider_module()
-
-    case ToollessChat.call(
-           module,
-           agent,
-           messages,
-           small_cap_for(
-             [
-               temperature: 0.0,
-               max_tokens: @max_tokens,
-               log_tag: "[Mail.Triage.Classifier]",
-               log_context: "inbound=#{inbound.id}"
-             ],
-             module
-           )
+    case ToollessChat.call(provider_module(), agent, messages,
+           temperature: 0.0,
+           max_tokens: @max_tokens,
+           log_tag: "[Mail.Triage.Classifier]",
+           log_context: "inbound=#{inbound.id}"
          ) do
       {:ok, content} ->
         case parse(content) do
@@ -370,13 +359,6 @@ defmodule Platform.Mail.Triage.Classifier do
 
   defp maybe_put(opts, _key, nil), do: opts
   defp maybe_put(opts, key, value), do: Keyword.put(opts, key, value)
-
-  # On the Anthropic adapter only: `think: false` and a cap of at least 1024
-  # (`Anthropic.small_cap_opts/1`), so a model that thinks by default does
-  # not spend the whole budget before the answer. The default Ollama route,
-  # and any other provider, keeps these opts unchanged.
-  defp small_cap_for(opts, Anthropic), do: Anthropic.small_cap_opts(opts)
-  defp small_cap_for(opts, _module), do: opts
 
   defp provider_module do
     Application.get_env(:platform, :mail_triage_provider, Platform.Agents.Providers.Ollama)

@@ -12,7 +12,6 @@ defmodule Platform.Mail.Triage.ClassifierTest do
 
   alias Platform.Mail.InboundMessage
   alias Platform.Mail.Triage.Classifier
-  alias Platform.Test.AnthropicBodyStub
   alias Platform.Security.ExternalContent
   alias Platform.Test.MailTriageStub, as: Stub
 
@@ -196,9 +195,6 @@ defmodule Platform.Mail.Triage.ClassifierTest do
       assert_received {:mail_triage_stub_called, _c, [system, user], opts}
       refute Keyword.has_key?(opts, :tools)
       assert Keyword.get(opts, :temperature) == 0.0
-      # Not the Anthropic adapter: the cap and opts are as they always were.
-      assert Keyword.get(opts, :max_tokens) == 256
-      refute Keyword.has_key?(opts, :think)
       assert system.content =~ "DATA TO CLASSIFY"
 
       assert length(Regex.scan(~r/<<<EXTERNAL_UNTRUSTED_CONTENT id="/, user.content)) == 1
@@ -214,73 +210,6 @@ defmodule Platform.Mail.Triage.ClassifierTest do
       ExUnit.CaptureLog.capture_log(fn ->
         assert :error = Classifier.classify(agent, inbound(), ctx())
       end)
-    end
-  end
-
-  # Through the REAL adapters, HTTP stubbed by Req.Test: the request body
-  # each one actually sends.
-  describe "the request body" do
-    setup do
-      :ok = Stub.install!(Stub.json(verdict()))
-      %{agent: Platform.Test.MailPrivacyFixtures.agent!("clf")}
-    end
-
-    test "on Anthropic Haiku 5.5: thinking disabled and max_tokens at least 1024",
-         %{agent: agent} do
-      agent = AnthropicBodyStub.claude!(agent, "claude-haiku-5-5")
-      AnthropicBodyStub.route!(:mail_triage_provider)
-      AnthropicBodyStub.stub!(:mail_classifier_anthropic_body, json(verdict()))
-
-      assert {:ok, %{tier: "action"}} = Classifier.classify(agent, inbound(), ctx())
-
-      assert_receive {:anthropic_body, body}
-      assert body["model"] == "claude-haiku-5-5"
-      assert body["thinking"] == %{"type" => "disabled"}
-      assert body["max_tokens"] >= 1024
-      refute Map.has_key?(body, "temperature")
-    end
-
-    test "on the default Ollama route: max_tokens 256, no think opt from the caller",
-         %{agent: agent} do
-      agent = AnthropicBodyStub.claude!(agent, "claude-haiku-5-5")
-      Application.put_env(:platform, :mail_triage_provider, Platform.Agents.Providers.Ollama)
-      agent = %{agent | base_url: "http://ollama.example.local/v1"}
-      pid = self()
-
-      Req.Test.stub(:mail_classifier_ollama_body, fn conn ->
-        {:ok, raw, conn} = Plug.Conn.read_body(conn)
-        send(pid, {:ollama_body, Jason.decode!(raw)})
-
-        Req.Test.json(conn, %{
-          "choices" => [%{"message" => %{"role" => "assistant", "content" => json(verdict())}}]
-        })
-      end)
-
-      prev = Application.fetch_env(:platform, :ollama_req_client)
-
-      Application.put_env(
-        :platform,
-        :ollama_req_client,
-        Req.new(plug: {Req.Test, :mail_classifier_ollama_body}, retry: false)
-      )
-
-      on_exit(fn ->
-        case prev do
-          {:ok, v} -> Application.put_env(:platform, :ollama_req_client, v)
-          :error -> Application.delete_env(:platform, :ollama_req_client)
-        end
-      end)
-
-      assert {:ok, %{tier: "action"}} = Classifier.classify(agent, inbound(), ctx())
-
-      assert_receive {:ollama_body, body}
-      assert body["max_tokens"] == 256
-      assert body["temperature"] == 0.0
-      # The Ollama adapter's own default, unchanged: the caller passed no
-      # `think`, so nothing Anthropic-specific reached it.
-      assert body["think"] == false
-      refute Map.has_key?(body, "thinking")
-      refute Map.has_key?(body, "output_config")
     end
   end
 end

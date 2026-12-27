@@ -31,7 +31,6 @@ defmodule Platform.Security.LlmEnrichmentTest do
   alias Platform.Repo
   alias Platform.Roles
   alias Platform.Security.LlmEnrichment
-  alias Platform.Test.AnthropicBodyStub
 
   @cve_key "security.cve_scan"
   @cve_slug "security.cve_scan.v1"
@@ -309,37 +308,6 @@ defmodule Platform.Security.LlmEnrichmentTest do
 
       # Exactly one LLM call.
       assert call_count() == 1
-    end
-
-    test "on Anthropic Haiku 5.5 the body has thinking disabled and max_tokens >= 1024",
-         %{agent: agent} do
-      AnthropicBodyStub.claude!(agent, "claude-haiku-5-5")
-      AnthropicBodyStub.route!(:security_llm_enrichment_provider)
-
-      AnthropicBodyStub.stub!(
-        :enrichment_anthropic_body,
-        Jason.encode!(%{"summary" => "s", "priority" => "high", "remediation_steps" => ["a"]})
-      )
-
-      assert {:enriched, _} = LlmEnrichment.enrich_finding(cve_finding(), @cve_key)
-
-      assert_receive {:anthropic_body, body}
-      assert body["model"] == "claude-haiku-5-5"
-      assert body["thinking"] == %{"type" => "disabled"}
-      assert body["max_tokens"] >= 1024
-      refute Map.has_key?(body, "temperature")
-    end
-
-    test "off Anthropic the opts are unchanged: max_tokens 512, no think" do
-      plant_stub!(fn _c, _m, _o ->
-        encode_ok(%{"summary" => "s", "priority" => "high", "remediation_steps" => ["a"]})
-      end)
-
-      _ = LlmEnrichment.enrich_finding(cve_finding(), @cve_key)
-
-      opts = Process.get(:security_llm_enrichment_last_opts)
-      assert Keyword.get(opts, :max_tokens) == 512
-      refute Keyword.has_key?(opts, :think)
     end
 
     test "passes the rendered prompt as the system message + finding JSON as user message" do

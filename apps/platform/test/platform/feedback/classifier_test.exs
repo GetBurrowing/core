@@ -11,7 +11,6 @@ defmodule Platform.Feedback.ClassifierTest do
 
   alias Platform.Feedback.Classifier
   alias Platform.Orchestration.PromptTemplates
-  alias Platform.Test.AnthropicBodyStub
   alias Platform.Test.FeedbackIntakeStub, as: Stub
 
   @issue %{
@@ -110,23 +109,8 @@ defmodule Platform.Feedback.ClassifierTest do
   describe "the model request" do
     setup do
       :ok = Stub.install!(reply: Stub.json(Stub.verdict()))
-      %{agent: Stub.classifier_agent!()}
-    end
-
-    test "on Anthropic Haiku 5.5 the body has thinking disabled and max_tokens >= 1024",
-         %{agent: agent} do
-      PromptTemplates.seed_defaults()
-      AnthropicBodyStub.claude!(agent, "claude-haiku-5-5")
-      AnthropicBodyStub.route!(:feedback_intake_classifier_provider)
-      AnthropicBodyStub.stub!(:feedback_classifier_anthropic_body, Jason.encode!(Stub.verdict()))
-
-      assert {:ok, %{status: "classified"}} = Classifier.classify(@issue)
-
-      assert_receive {:anthropic_body, body}
-      assert body["model"] == "claude-haiku-5-5"
-      assert body["thinking"] == %{"type" => "disabled"}
-      assert body["max_tokens"] >= 1024
-      refute Map.has_key?(body, "temperature")
+      Stub.classifier_agent!()
+      :ok
     end
 
     test "issue text rides only the wrapped user message, and the request has no tools" do
@@ -148,9 +132,6 @@ defmodule Platform.Feedback.ClassifierTest do
 
       refute Keyword.has_key?(opts, :tools)
       assert Keyword.get(opts, :temperature) == 0.0
-      # Not the Anthropic adapter: the cap and opts are as they always were.
-      assert Keyword.get(opts, :max_tokens) == 256
-      refute Keyword.has_key?(opts, :think)
     end
 
     test "a spoofed end marker in the body cannot close the wrapper" do

@@ -12,7 +12,7 @@ defmodule Platform.Agents.ToollessChat do
   ## Tool-less by construction
 
   Provider opts are built from an ALLOWLIST (`base_url`, `model`,
-  `temperature`, `max_tokens`, `think`). Nothing else a caller passes reaches the
+  `temperature`, `max_tokens`). Nothing else a caller passes reaches the
   provider — in particular a `:tools` key is dropped even when supplied. A
   caller cannot opt back into tool use through this module; that is the
   property the blind labeler (`Platform.Experiments.Labeler`) relies on,
@@ -22,9 +22,6 @@ defmodule Platform.Agents.ToollessChat do
   ## Options
 
     * `:temperature`, `:max_tokens` — forwarded when non-nil.
-    * `:think` — forwarded when non-nil. Only the Anthropic adapter reads it
-      (`think: false`, see `Platform.Agents.Providers.Anthropic.small_cap_opts/1`);
-      callers pass it on that route only.
     * `:log_tag` — prefix for every warning (default `"[Agents.ToollessChat]"`),
       so each caller keeps its own log prefix.
     * `:log_context` — appended after the event name in each warning
@@ -39,6 +36,18 @@ defmodule Platform.Agents.ToollessChat do
   An agent with no `vault_key`, or one that does not resolve, gets `%{}` and
   the provider sends no Authorization header. See `agent_credentials/1`.
 
+  ## Not for the Anthropic provider (today)
+
+  Every caller's provider module defaults to `Platform.Agents.Providers.Ollama`
+  (an OpenAI-shape call), and this module does not support
+  `Platform.Agents.Providers.Anthropic`. Whoever adds that support must handle
+  two things here, once, for every caller: callers put a `role: "system"`
+  message inside `messages`, which Anthropic rejects (it takes the system
+  prompt as the top-level `system` field); and on models that think by
+  default, thinking counts toward `max_tokens`, so these small caps need
+  `Platform.Agents.Providers.Anthropic.small_cap_opts/1` (`think: false`,
+  `max_tokens` at least 1024).
+
   ## Candidates, not migrated here
 
   Similar private helpers exist in `Platform.Meetings.IntentClassifier`
@@ -52,7 +61,7 @@ defmodule Platform.Agents.ToollessChat do
 
   require Logger
 
-  @allowed_opts [:temperature, :max_tokens, :think]
+  @allowed_opts [:temperature, :max_tokens]
   @default_log_tag "[Agents.ToollessChat]"
 
   @doc """
