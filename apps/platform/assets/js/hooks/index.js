@@ -12,6 +12,7 @@ import CalendarScroll from "./calendar_scroll"
 import {CalendarAgenda, CalendarDay, CalendarPhoneLayout, CalendarSwipe} from "../lib/load_calendar_mobile"
 import CalendarSelection, {CalendarEditorFocus} from "./calendar_selection"
 import CandidateClock, { SheetHandleClock } from "./candidate_clock"
+import CanvasBack from "./canvas_back"
 import CanvasRoomBridge from "./canvas_room_bridge"
 import CanvasSidebarResize from "./canvas_sidebar_resize"
 import CanvasMobilePanel from "./canvas_mobile_panel"
@@ -128,6 +129,7 @@ export default {
   CalendarSelection,
   CalendarEditorFocus,
   CandidateClock,
+  CanvasBack,
   CanvasRoomBridge,
   ChatClip,
   ChatViewer,
