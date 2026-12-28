@@ -16,6 +16,7 @@ defmodule PlatformWeb.MeetingBarLiveTest do
     meeting_space_name: "Weekly sync",
     meeting_space_slug: "weekly-sync",
     meeting_slug: "weekly-sync-2026-11-17",
+    meeting_call_kind: :meeting,
     meeting_started_at: ~U[2026-04-14 08:00:00Z],
     in_call_room: false,
     meeting_roster: [
@@ -164,20 +165,94 @@ defmodule PlatformWeb.MeetingBarLiveTest do
     end
   end
 
+  # Task 01a2ba9f stage 1: the target follows the call KIND. Both links (the
+  # phone strip and desktop "Return to call") carry the same href.
   describe "return to call" do
-    test "deep-links to /meetings/<meeting_slug>" do
-      assert attr(doc(@meeting_assigns), "[data-role=meeting-return]", "href") ==
-               "/meetings/weekly-sync-2026-11-17"
+    defp hrefs(assigns) do
+      d = doc(assigns)
+
+      {attr(d, "[data-role=meeting-strip-link]", "href"),
+       attr(d, "[data-role=meeting-return]", "href")}
     end
 
-    test "falls back to /chat/<space_slug> when meeting_slug is nil" do
-      d = doc(Map.put(@meeting_assigns, :meeting_slug, nil))
-      assert attr(d, "[data-role=meeting-return]", "href") == "/chat/weekly-sync"
+    @chat_call %{
+      meeting_call_kind: :chat_call,
+      meeting_slug: nil,
+      meeting_space_slug: "general",
+      meeting_space_id: "space-123",
+      meeting_space_name: "general"
+    }
+
+    @dm_call %{
+      meeting_call_kind: :dm_call,
+      meeting_slug: nil,
+      meeting_space_slug: nil,
+      meeting_space_id: "0190aaaa-0000-7000-8000-000000000001",
+      meeting_space_name: "Sam Rivera"
+    }
+
+    test "a meeting deep-links to /meetings/<meeting_slug>" do
+      assert hrefs(@meeting_assigns) ==
+               {"/meetings/weekly-sync-2026-11-17", "/meetings/weekly-sync-2026-11-17"}
     end
 
-    test "falls back to /chat/<space_id> when both slugs are nil" do
-      d = doc(%{@meeting_assigns | meeting_slug: nil, meeting_space_slug: nil})
-      assert attr(d, "[data-role=meeting-return]", "href") == "/chat/space-123"
+    test "a channel call opens its own chat's call view, never /meetings" do
+      assert hrefs(Map.merge(@meeting_assigns, @chat_call)) ==
+               {"/chat/general?call=open", "/chat/general?call=open"}
+    end
+
+    test "a DM call opens the DM by id with the call view, and names the person" do
+      assigns = Map.merge(@meeting_assigns, @dm_call)
+      path = "/chat/0190aaaa-0000-7000-8000-000000000001?call=open"
+
+      assert hrefs(assigns) == {path, path}
+      d = doc(assigns)
+      assert text(d, "[data-role=meeting-name]") == "Sam Rivera"
+
+      assert attr(d, "[data-role=meeting-strip-link]", "aria-label") ==
+               "Return to call: Sam Rivera"
+    end
+
+    # The kind decides, not the presence of a slug: a chat call whose state
+    # carries a slug (the old space-slug-as-meeting-slug bug) still goes to
+    # its chat.
+    test "a chat call with a stray slug still never links to /meetings" do
+      assigns = Map.merge(@meeting_assigns, %{@chat_call | meeting_slug: "general"})
+      assert hrefs(assigns) == {"/chat/general?call=open", "/chat/general?call=open"}
+    end
+
+    test "the banner links navigate; neither joins" do
+      d = doc(Map.merge(@meeting_assigns, @chat_call))
+
+      for role <- ["meeting-strip-link", "meeting-return"] do
+        assert attr(d, "[data-role=#{role}]", "data-phx-link") == "redirect"
+        assert attr(d, "[data-role=#{role}]", "phx-click") == nil
+      end
+    end
+
+    test "return_to_call_path/1 per kind" do
+      f = &MeetingBarLive.return_to_call_path/1
+
+      assert f.(%{kind: :meeting, meeting_slug: "m-1", space_slug: "s", space_id: "id"}) ==
+               "/meetings/m-1"
+
+      assert f.(%{kind: :chat_call, meeting_slug: nil, space_slug: "s", space_id: "id"}) ==
+               "/chat/s?call=open"
+
+      assert f.(%{kind: :chat_call, meeting_slug: nil, space_slug: nil, space_id: "id"}) ==
+               "/chat/id?call=open"
+
+      assert f.(%{kind: :dm_call, meeting_slug: nil, space_slug: nil, space_id: "id"}) ==
+               "/chat/id?call=open"
+
+      assert f.(%{}) == "/meetings"
+    end
+
+    test "rejoin_path/1 is the call room's bare path (no ?call=open)" do
+      assert MeetingBarLive.rejoin_path(%{kind: :chat_call, space_slug: "general"}) ==
+               "/chat/general"
+
+      assert MeetingBarLive.rejoin_path(%{kind: :meeting, meeting_slug: "m-1"}) == "/meetings/m-1"
     end
   end
 

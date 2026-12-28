@@ -199,6 +199,7 @@ defmodule PlatformWeb.ShellLive do
       |> assign(:meeting_space_name, nil)
       |> assign(:meeting_space_slug, nil)
       |> assign(:meeting_slug, nil)
+      |> assign(:meeting_call_kind, nil)
       |> assign(:meeting_started_at, nil)
       |> assign(:in_call_room, false)
       |> assign(:meeting_presence_sub, nil)
@@ -320,10 +321,17 @@ defmodule PlatformWeb.ShellLive do
           if params["more"] == "1", do: assign(socket, :more_sheet_open, true), else: socket
 
         # Task 01a1e82a stage 1: the top bar hides ONLY in the call room
-        # (`/meetings/<meeting_slug>`). The meeting's own chat
-        # (`/chat/<slug>` or `/chat/<space_id>`) now shows it like every
-        # other page. One definition: `MeetingBarPresence.in_call_room?/2`.
-        in_call_room = MeetingBarPresence.in_call_room?(uri.path, socket.assigns[:meeting_slug])
+        # (`/meetings/<meeting_slug>`, or a chat call's own chat while its
+        # call view is open, task 01a2ba9f stage 1). One definition:
+        # `MeetingBarPresence.in_call_room?/3`. `:call_view_open` here is
+        # the value BEFORE the host's `handle_params`; ChatLive refreshes
+        # `:in_call_room` itself when it opens or minimizes the view.
+        in_call_room =
+          MeetingBarPresence.in_call_room?(
+            uri.path,
+            MeetingBarPresence.call(socket.assigns),
+            socket.assigns[:call_view_open] == true
+          )
 
         # Task 01a01b29 stage 1: navigating INTO a channel is what calls
         # `mark_read_at_channel_tip/2` (`chat/messages_hooks.ex`), which moves
@@ -448,15 +456,12 @@ defmodule PlatformWeb.ShellLive do
           end
 
         {:meeting_joined, payload}, socket ->
-          path = socket.assigns[:current_path] || "/"
           space_id = payload[:space_id]
           space_name = payload[:space_name]
           space_slug = payload[:space_slug] || space_id
           meeting_slug = payload[:meeting_slug]
+          call_kind = MeetingState.call_kind(payload[:call_kind], meeting_slug)
           started_at = payload[:started_at] || DateTime.utc_now()
-
-          # See the `:track_path` hook above: only the call room hides the bar.
-          in_call_room = MeetingBarPresence.in_call_room?(path, meeting_slug)
 
           # Task 01a1e82a stage 2: the restore-on-reconnect join re-broadcasts
           # `:meeting_joined` for a user who never left; that is not a join to
@@ -472,8 +477,10 @@ defmodule PlatformWeb.ShellLive do
             |> assign(:meeting_space_name, space_name)
             |> assign(:meeting_space_slug, space_slug)
             |> assign(:meeting_slug, meeting_slug)
+            |> assign(:meeting_call_kind, call_kind)
             |> assign(:meeting_started_at, started_at)
-            |> assign(:in_call_room, in_call_room)
+            # See the `:track_path` hook above: only the call room hides the bar.
+            |> MeetingBarPresence.refresh_in_call_room()
             |> MeetingBarPresence.assign_roster()
             |> MeetingPresenceEvents.track()
             |> MeetingBarPresence.schedule_subscribe()
@@ -629,6 +636,7 @@ defmodule PlatformWeb.ShellLive do
             |> assign(:meeting_space_name, nil)
             |> assign(:meeting_space_slug, nil)
             |> assign(:meeting_slug, nil)
+            |> assign(:meeting_call_kind, nil)
             |> assign(:meeting_started_at, nil)
             |> assign(:in_call_room, false)
             |> MeetingBarPresence.release()
@@ -1169,13 +1177,14 @@ defmodule PlatformWeb.ShellLive do
         space_slug: space_slug,
         meeting_slug: meeting_slug,
         started_at: started_at
-      } ->
+      } = state ->
         socket
         |> assign(:meeting_active, true)
         |> assign(:meeting_space_id, space_id)
         |> assign(:meeting_space_name, space_name)
         |> assign(:meeting_space_slug, space_slug)
         |> assign(:meeting_slug, meeting_slug)
+        |> assign(:meeting_call_kind, MeetingState.call_kind(state[:call_kind], meeting_slug))
         |> assign(:meeting_started_at, started_at)
         |> MeetingBarPresence.assign_roster()
         |> MeetingPresenceEvents.track()
@@ -1215,6 +1224,7 @@ defmodule PlatformWeb.ShellLive do
       |> assign(:meeting_space_name, nil)
       |> assign(:meeting_space_slug, nil)
       |> assign(:meeting_slug, nil)
+      |> assign(:meeting_call_kind, nil)
       |> assign(:meeting_started_at, nil)
       |> assign(:in_call_room, false)
       |> MeetingBarPresence.release()

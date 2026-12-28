@@ -195,6 +195,26 @@ defmodule PlatformWeb.MeetingPresenceEventsTest do
     refute_push_event(view, @event, %{kind: "left"})
   end
 
+  # Task 01a2ba9f stage 1: for a chat call, Rejoin's target is the chat's
+  # BARE path. meeting_presence.js compares it with `location.pathname` and
+  # then pushes `join_meeting`, which ChatLive now answers; a `?call=open`
+  # here would never match, and `/meetings/<channel slug>` never existed.
+  test "a chat call's \"You left\" Rejoin goes to the chat's bare path", ctx do
+    %{user: user, space: space} = ctx
+
+    :ok =
+      MeetingState.broadcast_joined(user.id, space.id, space.name, space.slug, nil, :chat_call)
+
+    {:ok, view, _html} = live(ctx.conn, ~p"/calendar")
+    _ = render(view)
+
+    send(view.pid, :meeting_bar_leave)
+    _ = render(view)
+
+    assert_push_event(view, @event, %{kind: "left", return_path: return_path})
+    assert return_path == "/chat/#{space.slug}"
+  end
+
   test "a leave from another surface still says \"You left\"", ctx do
     join!(ctx)
     {:ok, view, _html} = live(ctx.conn, ~p"/inbox")

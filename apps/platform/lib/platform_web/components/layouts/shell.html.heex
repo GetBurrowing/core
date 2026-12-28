@@ -140,6 +140,7 @@
       meeting_space_name={@meeting_space_name}
       meeting_space_slug={@meeting_space_slug}
       meeting_slug={@meeting_slug}
+      meeting_call_kind={assigns[:meeting_call_kind]}
       meeting_started_at={@meeting_started_at}
       in_call_room={@in_call_room}
       meeting_roster={@meeting_roster}
@@ -381,9 +382,7 @@
       data-meeting-name={@meeting_space_name}
       data-return-path={
         PlatformWeb.MeetingBarLive.return_to_call_path(
-          @meeting_slug,
-          @meeting_space_slug,
-          @meeting_space_id
+          PlatformWeb.MeetingBarPresence.call(assigns) || %{}
         )
       }
       data-call-room={to_string(@in_call_room == true)}

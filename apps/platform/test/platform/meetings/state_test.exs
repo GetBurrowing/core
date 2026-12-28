@@ -183,7 +183,7 @@ defmodule Platform.Meetings.StateTest do
     end
   end
 
-  describe "broadcast_joined/5" do
+  describe "broadcast_joined/6" do
     test "broadcast payload contains all six fields" do
       :ok = MeetingState.subscribe("test-user-1")
 
@@ -206,6 +206,37 @@ defmodule Platform.Meetings.StateTest do
                meeting_slug: "design-sync-q3",
                started_at: %DateTime{}
              } = payload
+    end
+
+    # Task 01a2ba9f stage 1: every row names its call kind.
+    test "carries the call kind: implied by a slug, or stated for a chat or DM call" do
+      :ok = MeetingState.subscribe("test-user-1")
+
+      :ok =
+        MeetingState.broadcast_joined("test-user-1", "space-abc", "Design", "design", "sync-1")
+
+      assert_receive {:meeting_joined, %{call_kind: :meeting, meeting_slug: "sync-1"}}
+
+      :ok =
+        MeetingState.broadcast_joined(
+          "test-user-1",
+          "space-abc",
+          "general",
+          "general",
+          nil,
+          :chat_call
+        )
+
+      assert_receive {:meeting_joined, %{call_kind: :chat_call, meeting_slug: nil}}
+
+      assert %{call_kind: :chat_call, meeting_slug: nil} =
+               MeetingState.get_for_user("test-user-1")
+
+      :ok = MeetingState.broadcast_joined("test-user-1", "dm-1", "Sam Rivera", nil, nil, :dm_call)
+      assert_receive {:meeting_joined, %{call_kind: :dm_call, space_name: "Sam Rivera"}}
+
+      :ok = MeetingState.broadcast_joined("test-user-1", "space-abc", "general", "general", nil)
+      assert_receive {:meeting_joined, %{call_kind: :chat_call}}
     end
 
     test "writes ETS before broadcasting so reactive reads see fresh state" do

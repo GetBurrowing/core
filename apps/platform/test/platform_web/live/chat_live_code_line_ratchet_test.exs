@@ -706,7 +706,13 @@ defmodule PlatformWeb.ChatLiveCodeLineRatchetTest do
   # line) and entered on both space-entry paths (one line each). Scheduling,
   # the async call and the events live in
   # `PlatformWeb.ChatLive.ComposerSuggestionHooks`.
-  @chat_live_code_line_count 2062
+  # Task 01a2ba9f stage 1 (chat calls get a real return target): +3, measured
+  # by this guard (2062 -> 2065). The space route pipes through
+  # `MeetingHooks.apply_call_param/3` (the `?call=open` read), which is too
+  # long for a one-line `case` clause, so the formatter expands all three
+  # `BackgroundNotice.landing/3` clauses. The read, the restore and the
+  # replace patch live in `PlatformWeb.ChatLive.MeetingHooks`.
+  @chat_live_code_line_count 2065
 
   @doc """
   Count the CODE lines of a source file.

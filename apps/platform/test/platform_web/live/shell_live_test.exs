@@ -1370,13 +1370,100 @@ defmodule PlatformWeb.ShellLiveTest do
       assert assigns.in_call_room == false
       refute Map.has_key?(assigns, :on_meeting_page)
 
+      assert assigns.meeting_call_kind == :meeting
+
       alias PlatformWeb.MeetingBarPresence
-      assert MeetingBarPresence.in_call_room?("/meetings/tracked-meeting", "tracked-meeting")
-      refute MeetingBarPresence.in_call_room?("/chat/tracked-space", "tracked-meeting")
-      refute MeetingBarPresence.in_call_room?("/chat/space-track-1", "tracked-meeting")
-      refute MeetingBarPresence.in_call_room?("/meetings/other", "tracked-meeting")
-      refute MeetingBarPresence.in_call_room?("/tasks", "tracked-meeting")
+
+      call = %{
+        kind: :meeting,
+        meeting_slug: "tracked-meeting",
+        space_slug: "tracked-space",
+        space_id: "space-track-1"
+      }
+
+      assert MeetingBarPresence.in_call_room?("/meetings/tracked-meeting", call)
+      # A meeting's own chat is never its call room, view open or not.
+      refute MeetingBarPresence.in_call_room?("/chat/tracked-space", call, true)
+      refute MeetingBarPresence.in_call_room?("/chat/space-track-1", call)
+      refute MeetingBarPresence.in_call_room?("/meetings/other", call)
+      refute MeetingBarPresence.in_call_room?("/tasks", call)
       refute MeetingBarPresence.in_call_room?("/meetings/tracked-meeting", nil)
+
+      :ok = MeetingState.broadcast_left(user_id)
+    end
+
+    # Task 01a2ba9f stage 1: a chat or DM call's room is its own chat, and
+    # only while the server-held call view is open. Minimizing keeps the URL,
+    # so the path alone must never hide the bar.
+    test "a chat call's room is its own chat with the call view open" do
+      alias PlatformWeb.MeetingBarPresence
+
+      chat = %{kind: :chat_call, meeting_slug: nil, space_slug: "general", space_id: "sp-1"}
+      dm = %{kind: :dm_call, meeting_slug: nil, space_slug: nil, space_id: "dm-1"}
+
+      assert MeetingBarPresence.in_call_room?("/chat/general", chat, true)
+      assert MeetingBarPresence.in_call_room?("/chat/sp-1", chat, true)
+      refute MeetingBarPresence.in_call_room?("/chat/general", chat, false)
+      refute MeetingBarPresence.in_call_room?("/chat/general", chat)
+      refute MeetingBarPresence.in_call_room?("/chat/random", chat, true)
+      refute MeetingBarPresence.in_call_room?("/meetings/general", chat, true)
+      refute MeetingBarPresence.in_call_room?("/tasks", chat, true)
+
+      assert MeetingBarPresence.in_call_room?("/chat/dm-1", dm, true)
+      refute MeetingBarPresence.in_call_room?("/chat/dm-1", dm, false)
+    end
+
+    test "a chat call's :meeting_joined carries its kind and no meeting slug to the bar",
+         %{conn: conn} do
+      conn = authenticated_conn(conn)
+      user_id = conn.private.plug_session["current_user_id"]
+      {:ok, view, _html} = live(conn, ~p"/tasks")
+
+      :ok =
+        MeetingState.broadcast_joined(
+          user_id,
+          "space-cc-1",
+          "general",
+          "general",
+          nil,
+          :chat_call
+        )
+
+      html = render(view)
+      assigns = :sys.get_state(view.pid).socket.assigns
+      assert assigns.meeting_call_kind == :chat_call
+      assert assigns.meeting_slug == nil
+      assert assigns.in_call_room == false
+
+      doc = LazyHTML.from_fragment(html)
+
+      assert doc |> LazyHTML.query("[data-role=meeting-return]") |> LazyHTML.attribute("href") ==
+               ["/chat/general?call=open"]
+
+      assert doc |> LazyHTML.query("[data-role=meeting-strip-link]") |> LazyHTML.attribute("href") ==
+               ["/chat/general?call=open"]
+
+      # "Back to call" on the still-in toast reads the same target.
+      assert doc |> LazyHTML.query("#meeting-presence") |> LazyHTML.attribute("data-return-path") ==
+               ["/chat/general?call=open"]
+
+      :ok = MeetingState.broadcast_left(user_id)
+    end
+
+    test "a fresh shell mount seeds the call kind from the stored state", %{conn: conn} do
+      conn = authenticated_conn(conn)
+      user_id = conn.private.plug_session["current_user_id"]
+
+      :ok = MeetingState.broadcast_joined(user_id, "dm-seed-1", "Sam Rivera", nil, nil, :dm_call)
+
+      {:ok, view, html} = live(conn, ~p"/tasks")
+      assigns = :sys.get_state(view.pid).socket.assigns
+      assert assigns.meeting_call_kind == :dm_call
+
+      assert html
+             |> LazyHTML.from_fragment()
+             |> LazyHTML.query("[data-role=meeting-return]")
+             |> LazyHTML.attribute("href") == ["/chat/dm-seed-1?call=open"]
 
       :ok = MeetingState.broadcast_left(user_id)
     end

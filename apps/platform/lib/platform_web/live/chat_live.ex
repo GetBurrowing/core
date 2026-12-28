@@ -950,7 +950,7 @@ defmodule PlatformWeb.ChatLive do
   end
 
   @impl true
-  def handle_params(%{"space_slug" => slug_or_id} = params, _url, socket) do
+  def handle_params(%{"space_slug" => slug_or_id} = params, url, socket) do
     socket = socket |> leave_active_space() |> BackgroundNotice.clear(&render/1)
 
     # Try slug first, then ID fallback (for DM/group spaces without slugs).
@@ -983,10 +983,20 @@ defmodule PlatformWeb.ChatLive do
     # external session, an unknown plugin or a viewer without the plugin's
     # page permission gets exactly the missing-conversation path (X3), which
     # never names the plugin.
+    #
+    # `?call=open` (the Return-to-call banner of a chat or DM call, task
+    # 01a2ba9f stage 1) is read AFTER the space is entered: it opens the call
+    # view of a call the viewer is already in, never joins one, and is then
+    # removed from the URL. See `MeetingHooks.apply_call_param/3`.
     case BackgroundNotice.landing(space, socket.assigns[:access_scope], external_session?(socket)) do
-      nil -> open_space_route(params, space, socket)
-      :hidden -> {:noreply, socket |> handle_route_stale("chat") |> push_navigate(to: ~p"/chat")}
-      notice -> {:noreply, BackgroundNotice.show(socket, notice)}
+      nil ->
+        params |> open_space_route(space, socket) |> MeetingHooks.apply_call_param(params, url)
+
+      :hidden ->
+        {:noreply, socket |> handle_route_stale("chat") |> push_navigate(to: ~p"/chat")}
+
+      notice ->
+        {:noreply, BackgroundNotice.show(socket, notice)}
     end
   end
 

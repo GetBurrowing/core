@@ -26,7 +26,7 @@ defmodule Platform.Meetings.State do
 
   | Event                  | Payload                                                                                              |
   |------------------------|------------------------------------------------------------------------------------------------------|
-  | `:meeting_joined`      | `%{user_id, space_id, space_name, space_slug, meeting_slug, started_at}`                             |
+  | `:meeting_joined`      | `%{user_id, space_id, space_name, space_slug, meeting_slug, call_kind, started_at}`                  |
   | `:meeting_left`        | `%{user_id}`                                                                                         |
   | `:meeting_media_state` | `%{user_id, mic_enabled, camera_enabled}` — authoritative post-toggle media state; plus `native`, `mic_pending` when the iOS app's native call owns the media |
 
@@ -108,7 +108,7 @@ defmodule Platform.Meetings.State do
 
   @doc """
   Look up the currently-active meeting for `user_id`. Returns the stored
-  map (`%{space_id, space_name, space_slug, meeting_slug, started_at}`)
+  map (`%{space_id, space_name, space_slug, meeting_slug, call_kind, started_at}`)
   or `nil` when the user is not in a meeting.
 
   Direct ETS lookup — no GenServer round-trip. Safe to call from any
@@ -127,7 +127,7 @@ defmodule Platform.Meetings.State do
   # ── Broadcast ──────────────────────────────────────────────────────────────
 
   @doc """
-  Record that `user_id` has joined a meeting in `space_id` and broadcast
+  Record that `user_id` has joined a call in `space_id` and broadcast
   the join. Writes the ETS row *first* so any handler that reads via
   `get_for_user/1` in response sees the new state.
 
@@ -140,22 +140,52 @@ defmodule Platform.Meetings.State do
          space_name: space_name,
          space_slug: space_slug,
          meeting_slug: meeting_slug,
+         call_kind: :meeting | :chat_call | :dm_call,
          started_at: %DateTime{}
        }}
+
+  ## The call kind (task 01a2ba9f stage 1)
+
+  A call is one of three things, and the Return-to-call target depends on
+  which (`PlatformWeb.MeetingBarLive.return_to_call_path/1`):
+
+    * `:meeting` — a live `meetings` row; `meeting_slug` is ITS slug and
+      the call room is `/meetings/<slug>`.
+    * `:chat_call` — a channel quick call with no `meetings` row. There is
+      no meeting slug: `meeting_slug` is always nil. (It used to carry the
+      CHANNEL slug, which sent the banner to `/meetings/general`, "Meeting
+      not found.")
+    * `:dm_call` — a DM or group-DM call (a `dm_call` row, ADR 0067), which
+      never has a `/meetings` page either; `meeting_slug` is nil.
+
+  `kind` is optional for the callers that predate it: a binary
+  `meeting_slug` means `:meeting`, nil means `:chat_call`. The slug is
+  stored as given; the Return-to-call target reads it only for `:meeting`.
 
   `started_at` is stamped here (not by callers) so reads via
   `get_for_user/1` and broadcast payloads agree on the same instant.
   """
-  @spec broadcast_joined(binary(), binary(), binary(), binary() | nil, binary() | nil) :: :ok
-  def broadcast_joined(user_id, space_id, space_name, space_slug, meeting_slug)
+  @type call_kind :: :meeting | :chat_call | :dm_call
+
+  @spec broadcast_joined(
+          binary(),
+          binary(),
+          binary() | nil,
+          binary() | nil,
+          binary() | nil,
+          call_kind() | nil
+        ) :: :ok
+  def broadcast_joined(user_id, space_id, space_name, space_slug, meeting_slug, kind \\ nil)
       when is_binary(user_id) and is_binary(space_id) do
     started_at = DateTime.utc_now()
+    kind = call_kind(kind, meeting_slug)
 
     state = %{
       space_id: space_id,
       space_name: space_name,
       space_slug: space_slug,
       meeting_slug: meeting_slug,
+      call_kind: kind,
       started_at: started_at
     }
 
@@ -173,6 +203,15 @@ defmodule Platform.Meetings.State do
       {:meeting_joined, Map.put(state, :user_id, user_id)}
     )
   end
+
+  @doc """
+  The call kind a state map carries, or the one implied by its slug for a
+  map written without one (a binary `meeting_slug` is a meeting).
+  """
+  @spec call_kind(call_kind() | nil, binary() | nil) :: call_kind()
+  def call_kind(kind, _slug) when kind in [:meeting, :chat_call, :dm_call], do: kind
+  def call_kind(_kind, slug) when is_binary(slug), do: :meeting
+  def call_kind(_kind, _slug), do: :chat_call
 
   @doc """
   Record that `user_id` has left their meeting and broadcast the leave.
@@ -297,7 +336,7 @@ defmodule Platform.Meetings.State do
 
   def media_intent_at(_), do: nil
 
-  # The pair AND its stamp, carried across `broadcast_joined/5`'s rewrite.
+  # The pair AND its stamp, carried across `broadcast_joined/6`'s rewrite.
   defp committed_intent(user_id) do
     case get_for_user(user_id) do
       %{} = row -> Map.take(row, [:mic_enabled, :camera_enabled, :intent_at])

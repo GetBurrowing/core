@@ -174,12 +174,11 @@ defmodule PlatformWeb.MeetingPresenceEvents do
       name: name(socket),
       names: names,
       count: length(names),
+      # Rejoin's target: the call room's bare path (`rejoin_path/1`), which
+      # the client compares with `location.pathname` before it pushes
+      # `join_meeting` (task 01a2ba9f stage 1).
       return_path:
-        PlatformWeb.MeetingBarLive.return_to_call_path(
-          socket.assigns[:meeting_slug],
-          socket.assigns[:meeting_space_slug],
-          space_id
-        )
+        PlatformWeb.MeetingBarLive.rejoin_path(MeetingBarPresence.call(socket.assigns) || %{})
     }
   end
 

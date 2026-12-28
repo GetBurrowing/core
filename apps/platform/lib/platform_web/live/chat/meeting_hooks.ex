@@ -79,7 +79,8 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       push_event: 3,
       put_flash: 3,
       connected?: 1,
-      get_connect_params: 1
+      get_connect_params: 1,
+      push_patch: 2
     ]
 
   alias Platform.Accounts
@@ -113,6 +114,11 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     socket =
       socket
       |> assign(:in_meeting, false)
+      # Task 01a2ba9f stage 1: whether the in-chat call view (phone overlay,
+      # desktop rail) is up. Server-held so the banner, a reload and a
+      # history entry all agree with what is on screen. See `set_call_view/2`.
+      |> assign(:call_view_open, false)
+      |> assign(:call_name, nil)
       |> assign(:meetings_enabled, Meetings.enabled?())
       |> assign(:mic_enabled, true)
       |> assign(:camera_enabled, true)
@@ -1249,6 +1255,21 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
   defp handle_event("meeting_join", _params, socket) do
     {:halt, join(socket)}
+  end
+
+  # The "left" toast's Rejoin (assets/js/meeting_presence.js `rejoinAt`)
+  # pushes the call room's explicit Join, `join_meeting`. MeetingLive owns
+  # that event (its lobby Join), so only ChatLive maps it onto its own
+  # explicit join here (task 01a2ba9f stage 1). It is a click on Rejoin,
+  # never a URL: `?call=open` does not reach this.
+  defp handle_event("join_meeting", _params, %{view: PlatformWeb.ChatLive} = socket) do
+    {:halt, join(socket)}
+  end
+
+  # The call view's "Chat" (minimize). The call carries on behind the
+  # banner; only the server-held view state changes (task 01a2ba9f stage 1).
+  defp handle_event("call_view_minimize", _params, socket) do
+    {:halt, set_call_view(socket, false)}
   end
 
   defp handle_event("meeting_rejoin_token", params, socket) do
@@ -2510,6 +2531,12 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
         socket
         |> assign(:current_participant, participant)
         |> assign(:in_meeting, true)
+        # A join (explicit, a reconnect restore, or a banner tap that
+        # restored a held call) shows the call view. Minimizing closes it;
+        # see `set_call_view/2`.
+        |> set_call_view(true)
+        # The call view's title: the channel, or the DM's other person.
+        |> assign(:call_name, call_name(space, user_id))
         # The space and room this call was joined in. `:active_space` can
         # move during the call; a rejoin token must follow the call.
         |> assign(:call_space_id, space.id)
@@ -2535,10 +2562,14 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
           meeting_id: call_meeting && call_meeting.id
         })
 
-      meeting_slug =
+      # The call kind and its meeting slug (task 01a2ba9f stage 1). Only a
+      # live `meetings` row has a slug; a channel quick call and a DM call
+      # have none, and the CHANNEL slug is not one (it sent the banner to
+      # `/meetings/general`, "Meeting not found.").
+      {call_kind, meeting_slug} =
         case live_meeting do
-          %{slug: slug} when is_binary(slug) -> slug
-          _ -> space.slug
+          %{slug: slug} when is_binary(slug) -> {:meeting, slug}
+          _ -> {chat_call_kind(space), nil}
         end
 
       socket =
@@ -2547,7 +2578,14 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
         |> hold_dm_call_topic(if(is_nil(live_meeting), do: call_meeting))
         |> PlatformWeb.ChatLive.MeetingServiceHooks.enter(room)
 
-      MeetingState.broadcast_joined(user_id, space.id, space.name, space.slug, meeting_slug)
+      MeetingState.broadcast_joined(
+        user_id,
+        space.id,
+        call_name(space, user_id),
+        space.slug,
+        meeting_slug,
+        call_kind
+      )
 
       # A fresh bar mount that just adopted us on `:meeting_joined` has no
       # mic/camera signal yet — emit the initial truth (both enabled per
@@ -2869,6 +2907,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     |> release_roster_topic()
     |> PlatformWeb.ChatLive.MeetingServiceHooks.leave()
     |> assign(:in_meeting, false)
+    |> set_call_view(false)
     |> assign(:call_space_id, nil)
     |> assign(:call_room_name, nil)
     |> assign(:speaking_identities, MapSet.new())
@@ -2879,4 +2918,116 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     |> assign_native_call_defaults()
     |> assign_screen_share(false)
   end
+
+  # ── The call view and its Return-to-call target (task 01a2ba9f stage 1) ──
+
+  @doc """
+  Open or minimize the in-chat call view (`:call_view_open`), and recompute
+  the shell's `:in_call_room` so the banner hides exactly while the view
+  is up in the call's own chat.
+  """
+  @spec set_call_view(Phoenix.LiveView.Socket.t(), boolean()) :: Phoenix.LiveView.Socket.t()
+  def set_call_view(socket, open?) when is_boolean(open?) do
+    socket
+    |> assign(:call_view_open, open?)
+    |> PlatformWeb.MeetingBarPresence.refresh_in_call_room()
+  end
+
+  @doc """
+  Consume `?call=open`, the banner's target for a chat or DM call
+  (`PlatformWeb.MeetingBarLive.return_to_call_path/1`). Pipe ChatLive's
+  `handle_params/3` result through it.
+
+  It opens the view of a call the viewer is ALREADY in, and never joins:
+
+    * in this space's call already (same LiveView) — open the view;
+    * not in a call in this LiveView, but holding a joined call in this
+      space (a `MeetingState` row for it and a live participant row: the
+      banner tap from another page, which mounted a fresh ChatLive) —
+      restore it the way a reconnect does (`do_join/1`), which re-adopts the
+      Room the client kept connected (`meeting_client.js` adopts a
+      connected Room of the same name), then open the view. This is the
+      chat twin of MeetingLive's `holds_joined_call?/2` restore;
+    * anything else (no call here, or someone else's call) — nothing.
+
+  Then the parameter is removed with a replace patch, so the URL never
+  carries the open state: minimizing keeps the URL, and a reload or a
+  history entry must not reopen the view.
+  """
+  @spec apply_call_param({:noreply, Phoenix.LiveView.Socket.t()}, map(), String.t()) ::
+          {:noreply, Phoenix.LiveView.Socket.t()}
+  # A route that already redirected (a denied space) keeps its redirect. The
+  # dead render leaves the parameter alone: a patch there is an HTTP
+  # redirect, which would drop it before the connected mount could read it.
+  def apply_call_param({:noreply, %{redirected: nil} = socket}, %{"call" => "open"}, url)
+      when is_binary(url) do
+    if connected?(socket) do
+      socket = open_held_call_view(socket)
+      {:noreply, push_patch(socket, to: without_call_param(url), replace: true)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def apply_call_param(result, _params, _url), do: result
+
+  defp open_held_call_view(socket) do
+    space = socket.assigns[:active_space]
+    user_id = socket.assigns[:user_id]
+
+    cond do
+      is_nil(space) ->
+        socket
+
+      socket.assigns[:in_meeting] == true ->
+        if socket.assigns[:call_space_id] == space.id,
+          do: set_call_view(socket, true),
+          else: socket
+
+      holds_joined_call?(user_id, space.id) ->
+        do_join(socket)
+
+      true ->
+        socket
+    end
+  end
+
+  defp holds_joined_call?(user_id, space_id) when is_binary(user_id) do
+    with %{space_id: ^space_id} <- MeetingState.get_for_user(user_id),
+         %{} <- Meetings.active_participant_for_user_in_space(space_id, user_id) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  defp holds_joined_call?(_user_id, _space_id), do: false
+
+  defp without_call_param(url) do
+    uri = URI.parse(url)
+
+    query =
+      (uri.query || "")
+      |> URI.decode_query()
+      |> Map.delete("call")
+
+    if query == %{}, do: uri.path, else: uri.path <> "?" <> URI.encode_query(query)
+  end
+
+  # A DM or group-DM call has no `meetings` row and no /meetings page
+  # (ADR 0067); everything else without a live meeting is a channel call.
+  defp chat_call_kind(%{kind: kind}) when kind in ["dm", "group"], do: :dm_call
+  defp chat_call_kind(_space), do: :chat_call
+
+  @doc """
+  The name the banner shows for a call in `space`: a channel's name, and
+  for a DM or group DM the other person or people, as the DM list names
+  them (`Chat.display_name_for_space/3`), never "Meeting".
+  """
+  @spec call_name(map(), binary() | nil) :: String.t() | nil
+  def call_name(%{kind: kind} = space, user_id) when kind in ["dm", "group"] do
+    Chat.display_name_for_space(space, Chat.list_participants(space.id), user_id)
+  end
+
+  def call_name(space, _user_id), do: space.name
 end

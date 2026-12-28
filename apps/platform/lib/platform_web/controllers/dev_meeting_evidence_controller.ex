@@ -23,16 +23,30 @@ defmodule PlatformWeb.DevMeetingEvidenceController do
         space_id = Map.get(params, "space_id") || "00000000-0000-0000-0000-000000000000"
         space_name = Map.get(params, "space_name") || "Dev Evidence Space"
         space_slug = Map.get(params, "space_slug") || "dev-evidence-space"
-        meeting_slug = Map.get(params, "meeting_slug") || "dev-evidence-meeting"
+        # `kind=chat_call` / `kind=dm_call` seeds a chat or DM call, which has
+        # no meeting slug (task 01a2ba9f stage 1); the default stays a meeting.
+        kind = call_kind(Map.get(params, "kind"))
+
+        meeting_slug =
+          if kind == :meeting,
+            do: Map.get(params, "meeting_slug") || "dev-evidence-meeting"
 
         :ok =
-          MeetingState.broadcast_joined(user_id, space_id, space_name, space_slug, meeting_slug)
+          MeetingState.broadcast_joined(
+            user_id,
+            space_id,
+            space_name,
+            space_slug,
+            meeting_slug,
+            kind
+          )
 
         json(conn, %{
           status: "ok",
           user_id: user_id,
           space_id: space_id,
-          meeting_slug: meeting_slug
+          meeting_slug: meeting_slug,
+          call_kind: kind
         })
     end
   end
@@ -47,4 +61,8 @@ defmodule PlatformWeb.DevMeetingEvidenceController do
         json(conn, %{status: "ok", user_id: user_id})
     end
   end
+
+  defp call_kind("chat_call"), do: :chat_call
+  defp call_kind("dm_call"), do: :dm_call
+  defp call_kind(_), do: :meeting
 end

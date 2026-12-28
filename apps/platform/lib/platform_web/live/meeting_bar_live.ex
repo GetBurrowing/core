@@ -14,15 +14,15 @@ defmodule PlatformWeb.MeetingBarLive do
     * `:meeting_space_id` — the space ID of the active meeting
     * `:meeting_space_name` — display name of the meeting space
     * `:meeting_space_slug` — URL slug for the meeting space
-    * `:meeting_slug` — slug of the active `%Platform.Meetings.Meeting{}` row
-      (used by the Return-to-call deep link to `/meetings/<slug>`); may be nil
-      if the meeting row hasn't been persisted yet, in which case the bar
-      falls back to the chat surface via `space_slug`
+    * `:meeting_slug` — slug of the active `%Platform.Meetings.Meeting{}` row,
+      for a `:meeting` call only (nil for a chat or DM call)
+    * `:meeting_call_kind` — `:meeting | :chat_call | :dm_call`, which decides
+      the Return-to-call target (`return_to_call_path/1`)
     * `:meeting_started_at` — `DateTime` the MEETING started (its row's
       `started_at`; task 01a1e82a remediation), falling back to the join time
       for an ad-hoc room with no meeting row
-    * `:in_call_room` — boolean, true only on `/meetings/<meeting_slug>`
-      (computed once, by `PlatformWeb.MeetingBarPresence.in_call_room?/2`)
+    * `:in_call_room` — boolean, true only in the call room (computed once,
+      by `PlatformWeb.MeetingBarPresence.in_call_room?/3`)
     * `:meeting_roster` — up to four `%{id, name, initials}` faces
     * `:meeting_here_count` — how many participants are in the call
     * `:meeting_can_end` — the viewer hosts the meeting, so the desktop bar
@@ -100,6 +100,7 @@ defmodule PlatformWeb.MeetingBarLive do
           {:meeting_space_name, :space_name},
           {:meeting_space_slug, :space_slug},
           {:meeting_slug, :meeting_slug},
+          {:meeting_call_kind, :call_kind},
           {:meeting_started_at, :started_at},
           {:in_call_room, :in_call_room},
           {:meeting_roster, :roster},
@@ -148,7 +149,12 @@ defmodule PlatformWeb.MeetingBarLive do
       |> assign_new(:can_end, fn -> false end)
       |> assign(
         :return_path,
-        return_to_call_path(assigns[:meeting_slug], assigns[:space_slug], assigns[:space_id])
+        return_to_call_path(%{
+          kind: assigns[:call_kind],
+          meeting_slug: assigns[:meeting_slug],
+          space_slug: assigns[:space_slug],
+          space_id: assigns[:space_id]
+        })
       )
       |> assign(:devices_id, @devices_id)
       |> assign(:devices?, is_nil(assigns[:native]))
@@ -485,22 +491,48 @@ defmodule PlatformWeb.MeetingBarLive do
     do:
       "bg-success-content text-success group-data-[state=reconnecting]:bg-warning-content group-data-[state=reconnecting]:text-warning lg:hover:opacity-90"
 
-  # Build the Return-to-call href. Prefer the canonical MeetingLive surface
-  # (`/meetings/<meeting_slug>`); fall back to the chat surface (`/chat/<slug>`)
-  # if the meeting_slug isn't available yet. The final `space_id` fallback
-  # mirrors the pre-existing space-name link logic so a truly nil bar still
-  # renders without a broken `nil` interpolation.
-  @doc false
-  def return_to_call_path(meeting_slug, _space_slug, _space_id) when is_binary(meeting_slug),
-    do: "/meetings/#{meeting_slug}"
+  @doc """
+  The ONE Return-to-call target (task 01a2ba9f stage 1). Every caller goes
+  through it: this bar's two links, the shell's `#meeting-presence`
+  `data-return-path` ("Back to call"), and, through `rejoin_path/1`, the
+  "left" toast's Rejoin (`PlatformWeb.MeetingPresenceEvents.left_payload/1`).
 
-  def return_to_call_path(_, space_slug, _space_id) when is_binary(space_slug),
-    do: "/chat/#{space_slug}"
+    * `:meeting` — the meeting room, `/meetings/<meeting_slug>`.
+    * `:chat_call` / `:dm_call` — the call's own chat with `?call=open`,
+      which ChatLive's `handle_params` turns into the server-held
+      `:call_view_open` and then strips from the URL. Never `/meetings`: a
+      chat call has no meeting row, and its space slug is not a meeting slug.
 
-  def return_to_call_path(_, _, space_id) when is_binary(space_id),
-    do: "/chat/#{space_id}"
+  Tapping it only navigates; it never joins or opens a second Room.
+  """
+  @spec return_to_call_path(map()) :: String.t()
+  def return_to_call_path(%{kind: :meeting, meeting_slug: slug}) when is_binary(slug),
+    do: "/meetings/#{slug}"
 
-  def return_to_call_path(_, _, _), do: "/meetings"
+  def return_to_call_path(%{kind: kind} = call) when kind in [:chat_call, :dm_call] do
+    case chat_path(call) do
+      nil -> "/meetings"
+      path -> path <> "?call=open"
+    end
+  end
+
+  def return_to_call_path(_call), do: "/meetings"
+
+  @doc """
+  Where the "left" toast's Rejoin goes: the call room's path, with no query.
+  `meeting_presence.js` compares it with `location.pathname` to decide whether
+  to push `join_meeting` now or after navigating, so a `?call=open` here would
+  never match. ChatLive answers `join_meeting` with its explicit join.
+  """
+  @spec rejoin_path(map()) :: String.t()
+  def rejoin_path(call), do: call |> return_to_call_path() |> URI.parse() |> Map.fetch!(:path)
+
+  defp chat_path(call) do
+    case call[:space_slug] || call[:space_id] do
+      seg when is_binary(seg) and seg != "" -> "/chat/#{seg}"
+      _ -> nil
+    end
+  end
 
   @impl true
   def handle_event("meeting_bar_state", %{"mic" => mic, "camera" => camera} = _params, socket) do

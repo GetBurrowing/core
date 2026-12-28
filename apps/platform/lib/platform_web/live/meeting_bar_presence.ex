@@ -5,9 +5,12 @@ defmodule PlatformWeb.MeetingBarPresence do
   Task 01a1e82a stage 1. Two jobs, kept out of `PlatformWeb.ShellLive` so
   that file does not grow again:
 
-    * `in_call_room?/2` is the ONE definition of "this page is the call
-      room". The bar hides only there (`/meetings/<meeting_slug>`); every
-      other authenticated page shows it, the meeting's own chat included.
+    * `in_call_room?/3` is the ONE definition of "this page is the call
+      room". The bar hides only there: `/meetings/<meeting_slug>` for a
+      meeting, and for a chat or DM call (task 01a2ba9f stage 1) the call's
+      own chat WHILE its call view is open (the server-held
+      `:call_view_open`, never the URL). Every other authenticated page
+      shows it, a meeting's own chat and a minimized chat call included.
     * The roster behind the bar's avatars and "<N> here": read from the
       meeting participant rows (`Meetings.active_participants_for_space/1`)
       and refreshed on the existing per-space presence topic
@@ -34,12 +37,64 @@ defmodule PlatformWeb.MeetingBarPresence do
   @max_faces 4
   @pubsub Platform.PubSub
 
-  @doc "True only on the call room, `/meetings/<meeting_slug>`."
-  @spec in_call_room?(String.t() | nil, String.t() | nil) :: boolean()
-  def in_call_room?(path, meeting_slug) when is_binary(path) and is_binary(meeting_slug),
-    do: path == "/meetings/#{meeting_slug}"
+  @doc """
+  True only on the call room. `call` is the shell's call (see `call/1`):
 
-  def in_call_room?(_path, _meeting_slug), do: false
+    * `:meeting` — `/meetings/<meeting_slug>`.
+    * `:chat_call` / `:dm_call` — the call's own chat (`/chat/<slug>` or
+      `/chat/<space id>`), and only while `call_view_open?`. Minimizing does
+      not change the URL, so the path alone can never say the view is up.
+  """
+  @spec in_call_room?(String.t() | nil, map() | nil, boolean()) :: boolean()
+  def in_call_room?(path, call, call_view_open? \\ false)
+
+  def in_call_room?(path, %{kind: :meeting, meeting_slug: slug}, _open?)
+      when is_binary(path) and is_binary(slug),
+      do: path == "/meetings/#{slug}"
+
+  def in_call_room?(path, %{kind: kind} = call, true)
+      when is_binary(path) and kind in [:chat_call, :dm_call],
+      do: path in chat_paths(call)
+
+  def in_call_room?(_path, _call, _open?), do: false
+
+  defp chat_paths(call) do
+    for seg <- [call[:space_slug], call[:space_id]], is_binary(seg), do: "/chat/#{seg}"
+  end
+
+  @doc """
+  The shell's active call as one map, the input to `in_call_room?/3` and
+  `PlatformWeb.MeetingBarLive.return_to_call_path/1`. nil when not in a call.
+  """
+  @spec call(map()) :: map() | nil
+  def call(%{meeting_active: true} = assigns) do
+    %{
+      kind: assigns[:meeting_call_kind],
+      meeting_slug: assigns[:meeting_slug],
+      space_slug: assigns[:meeting_space_slug],
+      space_id: assigns[:meeting_space_id]
+    }
+  end
+
+  def call(_assigns), do: nil
+
+  @doc """
+  Recompute `:in_call_room` from the shell's call, `:current_path` and the
+  host's server-held `:call_view_open` (ChatLive's; absent elsewhere). The
+  shell calls it on every navigation and join; ChatLive calls it whenever
+  it opens or minimizes the call view, because its `handle_params` runs
+  after the shell's `:track_path` hook.
+  """
+  @spec refresh_in_call_room(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def refresh_in_call_room(socket) do
+    a = socket.assigns
+
+    assign(
+      socket,
+      :in_call_room,
+      in_call_room?(a[:current_path], call(a), a[:call_view_open] == true)
+    )
+  end
 
   @doc "Default assigns for a shell with no active meeting."
   @spec reset(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
