@@ -376,8 +376,15 @@
             >
               The organizer turned the Burrow call off for this event, so there is nothing to join.
             </p>
+            <p
+              :if={Platform.Meetings.call_enabled?(@meeting) and assigns[:call_elsewhere] == true}
+              data-role="meeting-call-elsewhere"
+              class="text-center text-sm text-subtle"
+            >
+              {MeetingHooks.call_elsewhere_line(assigns[:call_elsewhere_held])}
+            </p>
             <button
-              :if={Platform.Meetings.call_enabled?(@meeting)}
+              :if={Platform.Meetings.call_enabled?(@meeting) and assigns[:call_elsewhere] != true}
               type="button"
               phx-click="join_meeting"
               data-role="meeting-lobby-join"
@@ -1547,7 +1554,26 @@
                 <span>No call for this event</span>
               </span>
             <% end %>
-            <%= if not @in_meeting and Platform.Meetings.call_enabled?(@meeting) do %>
+            <%!-- One call at a time (task 01a2ba9f stage 4 review): in a
+             call in another space, Join would be refused, so it is hidden
+             and the bar says where that call is instead (from lg; below lg
+             the same line is a row under this header, which has no
+             room for it). `attempt_join/1` still refuses a join pushed
+             anyway. Two lines at most; the full line is in `title`. --%>
+            <p
+              :if={call_elsewhere_line?(assigns)}
+              id="meeting-call-elsewhere"
+              data-role="meeting-call-elsewhere"
+              title={MeetingHooks.call_elsewhere_line(assigns[:call_elsewhere_held])}
+              class="hidden min-h-11 max-w-52 items-center gap-1.5 rounded-full border border-edge px-3 text-xs text-subtle lg:inline-flex xl:max-w-72"
+            >
+              <span class="hero-phone size-4 shrink-0" aria-hidden="true"></span>
+              <span class="line-clamp-2 min-w-0">
+                {MeetingHooks.call_elsewhere_line(assigns[:call_elsewhere_held])}
+              </span>
+            </p>
+            <%= if not @in_meeting and Platform.Meetings.call_enabled?(@meeting) and
+                  assigns[:call_elsewhere] != true do %>
               <button
                 type="button"
                 phx-click="meeting_join"
@@ -1618,6 +1644,17 @@
           </button>
         </div>
       </header>
+      <p
+        :if={call_elsewhere_line?(assigns)}
+        id="meeting-call-elsewhere-phone"
+        data-role="meeting-call-elsewhere"
+        class="flex shrink-0 items-start gap-1.5 border-b border-edge bg-base-100/60 px-3 py-2 text-xs text-subtle lg:hidden"
+      >
+        <span class="hero-phone mt-px size-4 shrink-0" aria-hidden="true"></span>
+        <span class="min-w-0">
+          {MeetingHooks.call_elsewhere_line(assigns[:call_elsewhere_held])}
+        </span>
+      </p>
 
       <%!-- ── Body: left rail + center stage + chat panel ─────────────────── --%>
       <div class="relative flex min-h-0 flex-1">

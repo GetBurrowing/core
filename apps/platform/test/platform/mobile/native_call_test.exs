@@ -207,4 +207,47 @@ defmodule Platform.Mobile.NativeCallTest do
       assert {:error, :not_found} = NativeCall.leave(ctx.user, other.id)
     end
   end
+
+  # One call at a time (task 01a2ba9f stage 4 review): the native join goes
+  # through the web join's guard, `Meetings.call_elsewhere/2`.
+  describe "join/2 while in a call in another space" do
+    setup ctx do
+      _ = start_supervised(Platform.Meetings.State)
+      held = meeting!(ctx.org)
+
+      # The call the person is in: a live participant row plus the state
+      # entry the web join writes (`MeetingState.broadcast_joined/6`).
+      {:ok, _} = NativeCall.join(ctx.user, held.id)
+
+      Platform.Meetings.State.broadcast_joined(
+        ctx.user.id,
+        held.chat_space_id,
+        "Design sync",
+        nil,
+        held.slug,
+        :meeting
+      )
+
+      on_exit(fn -> Platform.Meetings.State.broadcast_left(ctx.user.id) end)
+      %{held: held}
+    end
+
+    test "is refused before anything is started or written", ctx do
+      assert {:error, :in_another_call} = NativeCall.join(ctx.user, ctx.meeting.id)
+
+      assert Repo.get!(Meeting, ctx.meeting.id).status == "scheduled"
+      assert live_rows(ctx.meeting.chat_space_id) == []
+      assert [%Participant{left_at: nil}] = live_rows(ctx.held.chat_space_id)
+    end
+
+    test "the held call's own meeting still rejoins", ctx do
+      assert {:ok, _} = NativeCall.join(ctx.user, ctx.held.id)
+    end
+
+    test "joins once the held call is left", ctx do
+      :ok = NativeCall.leave(ctx.user, ctx.held.id)
+      assert {:ok, _} = NativeCall.join(ctx.user, ctx.meeting.id)
+      assert [%Participant{left_at: nil}] = live_rows(ctx.meeting.chat_space_id)
+    end
+  end
 end

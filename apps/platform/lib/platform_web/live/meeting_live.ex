@@ -1380,6 +1380,10 @@ defmodule PlatformWeb.MeetingLive do
           # removes the viewer from it (task 01a07410 stage 6).
           |> attach_call_recap_hook()
           |> MeetingHooks.attach(List.wrap(meeting.chat_space_id))
+          # One call at a time (task 01a2ba9f stage 4 review): a person in a
+          # call in another space sees where it is in place of Join. The
+          # shell re-reads it on every join and leave.
+          |> MeetingHooks.assign_call_elsewhere()
 
         # THE `/meetings` HALF OF THE TWO-SURFACE AGENT-ACTIVITY TICK (task
         # 01a06e07 stage 3, correction 1). `MeetingHooks.attach/2` just
@@ -6202,6 +6206,13 @@ defmodule PlatformWeb.MeetingLive do
 
   # No user, or no meeting on this surface (the index): nothing to start.
   defp maybe_start_meeting_if_permitted(socket), do: socket
+
+  # The room header's Join is replaced by where the person's other call is
+  # (task 01a2ba9f stage 4 review). Only where Join would otherwise show.
+  defp call_elsewhere_line?(assigns) do
+    not assigns.in_meeting and assigns[:call_elsewhere] == true and
+      Platform.Meetings.call_enabled?(assigns.meeting)
+  end
 
   # Flip a `scheduled` meeting to `live` (stamping `started_at` and
   # broadcasting `{:meeting_started, _}` so the index re-buckets it under

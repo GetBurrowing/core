@@ -122,6 +122,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       # A call the person holds in ANOTHER space (`call_elsewhere/2`): hides
       # this chat's Call, as `:in_meeting` does. See `assign_call_elsewhere/1`.
       |> assign(:call_elsewhere, false)
+      |> assign(:call_elsewhere_held, nil)
       |> assign(:meetings_enabled, Meetings.enabled?())
       |> assign(:mic_enabled, true)
       |> assign(:camera_enabled, true)
@@ -2661,6 +2662,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
         {:refused,
          socket
          |> assign(:call_elsewhere, true)
+         |> assign(:call_elsewhere_held, held)
          |> Phoenix.LiveView.put_flash(:error, in_another_call_message(held))}
 
       _ ->
@@ -3068,19 +3070,13 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   call, Leave) is the way to the held call.
   """
   @spec call_elsewhere(binary() | nil, binary() | nil) :: map() | nil
-  def call_elsewhere(user_id, space_id) when is_binary(user_id) do
-    with %{space_id: other} = held when is_binary(other) and other != space_id <-
-           MeetingState.get_for_user(user_id),
-         %{} <- Meetings.active_participant_for_user_in_space(other, user_id) do
-      held
-    else
-      _ -> nil
-    end
-  end
+  defdelegate call_elsewhere(user_id, space_id), to: Meetings
 
-  def call_elsewhere(_user_id, _space_id), do: nil
-
-  @doc "Assign `:call_elsewhere` for the open space (`call_elsewhere/2`)."
+  @doc """
+  Assign `:call_elsewhere` (a boolean) and `:call_elsewhere_held` (the held
+  call's state map, or nil) for the open space (`call_elsewhere/2`).
+  MeetingLive names the held call in place of its Join.
+  """
   @spec assign_call_elsewhere(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def assign_call_elsewhere(socket) do
     space_id =
@@ -3089,7 +3085,11 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
         _ -> nil
       end
 
-    assign(socket, :call_elsewhere, call_elsewhere(socket.assigns[:user_id], space_id) != nil)
+    held = call_elsewhere(socket.assigns[:user_id], space_id)
+
+    socket
+    |> assign(:call_elsewhere, held != nil)
+    |> assign(:call_elsewhere_held, held)
   end
 
   @doc """
@@ -3108,8 +3108,27 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
   @doc false
   def in_another_call_message(held) do
-    "You're in a call in #{held[:space_name] || "another chat"}. Leave it to start another."
+    "You're in a call #{where_held(held)}. Leave it to start another."
   end
+
+  @doc """
+  The line a meeting page shows in place of Join while the person is in a
+  call elsewhere: where that call is, and that they leave it first.
+  """
+  @spec call_elsewhere_line(map() | nil) :: String.t()
+  def call_elsewhere_line(held), do: "Leave your call #{where_held(held)} to join this one."
+
+  @doc """
+  Where the held call is, for a line that names it: "with <name>" for a DM
+  or group-DM call (the banner names the other person), "in <name>" for a
+  channel or a meeting.
+  """
+  @spec where_held(map() | nil) :: String.t()
+  def where_held(%{call_kind: :dm_call, space_name: name}) when is_binary(name) and name != "",
+    do: "with " <> name
+
+  def where_held(%{space_name: name}) when is_binary(name) and name != "", do: "in " <> name
+  def where_held(_held), do: "in another chat"
 
   # A DM or group-DM call has no `meetings` row and no /meetings page
   # (ADR 0067); everything else without a live meeting is a channel call.

@@ -14,6 +14,9 @@ defmodule Platform.Mobile.NativeCall do
       (`Meetings.get_meeting_for_user/2`, the listing rule the app's meeting
       list uses), else `{:error, :not_found}`;
     * an `ended` or `cancelled` meeting is `{:error, :meeting_over}`;
+    * a person still in a call in ANOTHER space is `{:error,
+      :in_another_call}` (`Meetings.call_elsewhere/2`, the web join's
+      one-call-at-a-time guard), with nothing started or written;
     * a `scheduled` meeting is started, stamping `started_by_user_id`, exactly
       as MeetingLive's auto-join does;
     * a callee who holds a ring on a `dm_call` is answering it: the join
@@ -55,7 +58,13 @@ defmodule Platform.Mobile.NativeCall do
   """
   @spec join(User.t(), term()) ::
           {:ok, join_result()}
-          | {:error, :not_found | :meeting_over | :join_not_permitted | :call_disabled | term()}
+          | {:error,
+             :not_found
+             | :meeting_over
+             | :join_not_permitted
+             | :call_disabled
+             | :in_another_call
+             | term()}
   def join(%User{} = user, meeting_id) do
     with {:ok, meeting} <- Meetings.get_meeting_for_user(user, meeting_id),
          :ok <- refuse_over(meeting),
@@ -63,6 +72,11 @@ defmodule Platform.Mobile.NativeCall do
          # meeting live (task 01a1b8a5 stage 4). `join_for_user/3` refuses
          # it as well; this keeps the refusal free of side effects.
          :ok <- refuse_call_off(meeting),
+         # One call at a time (task 01a2ba9f stage 4 review), the web join's
+         # own guard (`Meetings.call_elsewhere/2`): a person still in a call
+         # in another space is refused before anything is started or
+         # written, so no second room or participant row opens beside it.
+         :ok <- refuse_call_elsewhere(meeting, user),
          {:ok, meeting} <- ensure_started(meeting, user),
          {:ok, joined} <-
            Meetings.join_for_user(
@@ -104,6 +118,13 @@ defmodule Platform.Mobile.NativeCall do
     do: {:error, :meeting_over}
 
   defp refuse_over(%Meeting{}), do: :ok
+
+  defp refuse_call_elsewhere(%Meeting{chat_space_id: space_id}, %User{id: user_id}) do
+    case Meetings.call_elsewhere(user_id, space_id) do
+      nil -> :ok
+      _held -> {:error, :in_another_call}
+    end
+  end
 
   defp refuse_call_off(%Meeting{} = meeting),
     do: if(Meetings.call_enabled?(meeting), do: :ok, else: {:error, :call_disabled})

@@ -631,6 +631,114 @@ defmodule PlatformWeb.ChatLiveCallViewTest do
     end
   end
 
+  # ── Stage 4 re-review: the meeting page and the DM wording ──────────────
+  describe "one call at a time on the meeting page (stage 4 re-review)" do
+    setup %{conn: conn} do
+      alice = user!("Alice Park")
+      call_space = channel!([alice])
+
+      Repo.insert!(%Platform.Tenancy.OrgMembership{
+        user_id: alice.id,
+        org_id: Platform.TenancyFixtures.acme_org_id(),
+        role: "admin"
+      })
+
+      {:ok, project} =
+        Platform.Tasks.create_project(%{
+          name: "One Call Page #{System.unique_integer([:positive])}",
+          org_id: Platform.TenancyFixtures.acme_org_id()
+        })
+
+      {:ok, meeting} = Meetings.create_meeting(%{project_id: project.id, name: "Weekly review"})
+      %{conn: conn, alice: alice, call_space: call_space, meeting: meeting}
+    end
+
+    defp meeting_page(ctx) do
+      {:ok, view, _} =
+        ctx.conn |> conn_as(ctx.alice) |> live(~p"/meetings/#{ctx.meeting.slug}")
+
+      view
+    end
+
+    defp elsewhere_lines(view) do
+      view
+      |> q(~s([data-role="meeting-call-elsewhere"]))
+      |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
+    end
+
+    test "Join is hidden and the page names the held call instead", ctx do
+      first = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      start_call(first)
+
+      view = meeting_page(ctx)
+      refute has_element?(view, ~s([data-role="meeting-join"]))
+
+      line = "Leave your call in #{ctx.call_space.name} to join this one."
+      # The header pill (lg) and the row under the header (below lg).
+      assert elsewhere_lines(view) == [line, line]
+
+      # The server still refuses a join pushed anyway.
+      render_hook(view, "meeting_join", %{})
+      refute_push_event(view, "join-meeting", _)
+      assert active_rows(%{id: ctx.meeting.chat_space_id}, ctx.alice) == 0
+      assert Repo.get!(Meeting, ctx.meeting.id).status == "scheduled"
+    end
+
+    test "Join comes back once the held call is left", ctx do
+      first = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      start_call(first)
+      view = meeting_page(ctx)
+      assert elsewhere_lines(view) != []
+
+      render_click(first, "meeting_leave", %{})
+      _ = :sys.get_state(view.pid)
+
+      assert elsewhere_lines(view) == []
+      assert has_element?(view, ~s([data-role="meeting-join"]))
+    end
+
+    test "with no other call the page offers Join and no line", ctx do
+      view = meeting_page(ctx)
+      assert has_element?(view, ~s([data-role="meeting-join"]))
+      assert elsewhere_lines(view) == []
+    end
+
+    test "a held DM call reads 'with <name>' on the page and in the refusal", ctx do
+      bob = user!("Bob Lee")
+      {:ok, dm} = Chat.find_or_create_dm(ctx.alice.id, "user", bob.id)
+      first = open_as(ctx.conn, ctx.alice, dm)
+      start_call(first)
+
+      view = meeting_page(ctx)
+      line = "Leave your call with Bob Lee to join this one."
+      assert elsewhere_lines(view) == [line, line]
+
+      html = render_hook(view, "meeting_join", %{})
+      assert html =~ "You&#39;re in a call with Bob Lee. Leave it to start another."
+      refute html =~ "in a call in Bob Lee"
+    end
+  end
+
+  describe "the refusal's wording (stage 4 re-review)" do
+    alias PlatformWeb.ChatLive.MeetingHooks
+
+    test "a DM call is 'with', a channel or meeting is 'in'" do
+      assert MeetingHooks.in_another_call_message(%{call_kind: :dm_call, space_name: "Dev Sam"}) ==
+               "You're in a call with Dev Sam. Leave it to start another."
+
+      assert MeetingHooks.in_another_call_message(%{
+               call_kind: :chat_call,
+               space_name: "Design sync"
+             }) == "You're in a call in Design sync. Leave it to start another."
+
+      assert MeetingHooks.in_another_call_message(%{call_kind: :meeting, space_name: "Standup"}) ==
+               "You're in a call in Standup. Leave it to start another."
+
+      assert MeetingHooks.in_another_call_message(%{}) ==
+               "You're in a call in another chat. Leave it to start another."
+    end
+  end
+
   # ── Stage 4 review: a long call name is read whole on the call view ──────
   describe "the call view's title" do
     test "carries the full name and wraps it, never an ellipsis", %{conn: conn} do

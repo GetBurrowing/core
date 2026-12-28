@@ -58,6 +58,11 @@ defmodule PlatformWeb.AppMeetingsController do
       {:error, :call_disabled} ->
         error(conn, :conflict, "call_disabled")
 
+      # One call at a time (task 01a2ba9f stage 4 review): the user is still
+      # in a call in another space. Leave that one first.
+      {:error, :in_another_call} ->
+        error(conn, :conflict, "in_another_call")
+
       {:error, reason} when reason in [:livekit_not_configured, :meetings_disabled] ->
         error(conn, :service_unavailable, "meetings_unavailable")
 

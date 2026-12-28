@@ -509,4 +509,33 @@ defmodule PlatformWeb.AppMeetingsControllerTest do
       assert filtered["environment"] == "sandbox"
     end
   end
+
+  # One call at a time (task 01a2ba9f stage 4 review).
+  describe "POST /api/app/meetings/:id/join while in a call in another space" do
+    test "is 409 in_another_call and writes nothing", ctx do
+      _ = start_supervised(Platform.Meetings.State)
+      held = meeting!(ctx.org)
+      {:ok, _} = Platform.Mobile.NativeCall.join(ctx.user, held.id)
+
+      Platform.Meetings.State.broadcast_joined(
+        ctx.user.id,
+        held.chat_space_id,
+        "Design sync",
+        nil,
+        held.slug,
+        :meeting
+      )
+
+      on_exit(fn -> Platform.Meetings.State.broadcast_left(ctx.user.id) end)
+
+      conn =
+        ctx.conn
+        |> bearer(ctx.token)
+        |> post("/api/app/meetings/#{ctx.meeting.id}/join", %{})
+
+      assert json_response(conn, 409) == %{"error" => "in_another_call"}
+      assert Repo.get!(Meeting, ctx.meeting.id).status == "scheduled"
+      assert Meetings.active_participants_for_space(ctx.meeting.chat_space_id) == []
+    end
+  end
 end

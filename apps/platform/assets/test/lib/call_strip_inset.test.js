@@ -85,3 +85,38 @@ describe("app.css keeps the strip above the phone's sheets", () => {
     expect(b.match(/calc\(100dvh - var\(--call-strip-bottom, 0px\)\)/g).length).toBe(2)
   })
 })
+
+// Stage 4 re-review: a top toast (the refusal flash, the reconnect toasts,
+// the nav-rollback toast) covered the strip's controls on desktop and sat
+// under the strip on the phone. While the strip is mounted, every top toast
+// starts 1rem below its bottom edge, at every width (not inside the
+// `width < 64rem` block).
+describe("app.css stacks notices below the strip", () => {
+  const css = () => require("node:fs").readFileSync(require("node:path").resolve(__dirname, "../../css/app.css"), "utf8")
+  const RULE = /:root:has\(#meeting-top-bar\) \.toast\.toast-top \{\s*top: calc\(var\(--call-strip-bottom, 0px\) \+ 1rem\);\s*\}/
+
+  it("offsets every top toast by the strip's bottom edge", () => {
+    expect(css()).toMatch(RULE)
+  })
+
+  it("is unlayered and outside any media query", () => {
+    const src = css()
+    const at = src.search(RULE)
+    // Walk the braces before the rule: depth 0 means top level.
+    let depth = 0
+    for (let i = 0; i < at; i++) {
+      if (src[i] === "{") depth++
+      else if (src[i] === "}") depth--
+    }
+    expect(depth).toBe(0)
+  })
+
+  it("the flash and the nav-rollback toast are top toasts the rule reaches", () => {
+    const fs = require("node:fs")
+    const path = require("node:path")
+    const core = fs.readFileSync(path.resolve(__dirname, "../../../lib/platform_web/components/core_components.ex"), "utf8")
+    const nav = fs.readFileSync(path.resolve(__dirname, "../../js/lib/nav_pending.js"), "utf8")
+    expect(core).toMatch(/class="toast toast-top /)
+    expect(nav).toMatch(/"toast toast-top /)
+  })
+})
