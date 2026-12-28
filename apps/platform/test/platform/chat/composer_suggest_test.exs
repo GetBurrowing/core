@@ -450,6 +450,67 @@ defmodule Platform.Chat.ComposerSuggestTest do
     end
   end
 
+  # Task 01a2bd72: a reply cut at max_tokens WITH text keeps only its
+  # complete sentences; with none it is no suggestion at all.
+  describe "max_tokens with text" do
+    defp suggest_with(ctx, reply) do
+      configure!()
+      ContextSummaryCache.clear()
+      post!(ctx.space.id, ctx.other.id, "Ready to ship?")
+      expect(@mock, :chat, fn _c, _m, _o -> {:ok, reply} end)
+
+      {result, _log} =
+        with_log(fn -> ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user) end)
+
+      result
+    end
+
+    test "binary content keeps the complete sentences", ctx do
+      assert {:ok, %{text: "Sure, done."}} =
+               suggest_with(ctx, %{
+                 content: "Sure, done. I'll check the rel",
+                 stop_reason: "max_tokens"
+               })
+    end
+
+    test "binary content with no complete sentence is :no_suggestion", ctx do
+      assert {:error, :no_suggestion} =
+               suggest_with(ctx, %{content: "I'll check the rel", stop_reason: "max_tokens"})
+    end
+
+    test "content-list shape keeps the complete sentences", ctx do
+      assert {:ok, %{text: "Sure, done."}} =
+               suggest_with(ctx, %{
+                 content: [%{"type" => "text", "text" => "Sure, done. I'll check the rel"}],
+                 stop_reason: "max_tokens"
+               })
+    end
+
+    test "content-list shape with no complete sentence is :no_suggestion", ctx do
+      assert {:error, :no_suggestion} =
+               suggest_with(ctx, %{
+                 content: [%{"type" => "text", "text" => "I'll check the rel"}],
+                 stop_reason: "max_tokens"
+               })
+    end
+
+    test "a quoted reply cut at max_tokens does not keep its lone opening quote", ctx do
+      assert {:ok, %{text: "Sure, done."}} =
+               suggest_with(ctx, %{
+                 content: "\"Sure, done. I'll check the rel",
+                 stop_reason: "max_tokens"
+               })
+    end
+  end
+
+  describe "the system prompt" do
+    test "states the 280-character ceiling and keeps the 25-word target" do
+      prompt = ComposerSuggest.system_prompt()
+      assert prompt =~ "at most 280 characters"
+      assert prompt =~ "under 25 words"
+    end
+  end
+
   # Through the REAL Anthropic adapter (no provider mock), with the HTTP
   # layer stubbed by Req.Test: what goes on the wire and what is logged.
   describe "through the real Anthropic adapter" do
@@ -720,10 +781,62 @@ defmodule Platform.Chat.ComposerSuggestTest do
       assert ComposerSuggest.shape_output("none.") == ""
       assert ComposerSuggest.shape_output("   ") == ""
 
+      # Task 01a2bd72: over the 280 limit, the line is cut back to its last
+      # whole sentence, never mid-text and never with an added "…".
       long = String.duplicate("a", 300)
+      assert ComposerSuggest.shape_output(long) == ""
+    end
+
+    # 52 characters each; eight of them joined by spaces is 423 characters.
+    @sentence "We can ship the release after the last check passes."
+
+    test "a 400-character line keeps the last whole sentence that fits in 280, no added ellipsis" do
+      long = Enum.join(List.duplicate(@sentence, 8), " ")
+      assert String.length(long) > 400
+
       shaped = ComposerSuggest.shape_output(long)
-      assert String.length(shaped) == 140
-      assert String.ends_with?(shaped, "…")
+
+      # Five sentences plus four spaces = 264; a sixth would make 317.
+      assert shaped == Enum.join(List.duplicate(@sentence, 5), " ")
+      assert String.length(shaped) == 264
+      refute String.contains?(shaped, "…")
+    end
+
+    test "a sentence may end in ! or ?, optionally followed by a closing quote or bracket" do
+      head = String.duplicate("x", 250)
+      tail = String.duplicate(" more words follow", 10)
+
+      assert ComposerSuggest.shape_output(head <> " done?" <> tail) == head <> " done?"
+      assert ComposerSuggest.shape_output(head <> " (ok!)" <> tail) == head <> " (ok!)"
+      assert ComposerSuggest.shape_output(head <> " \"ok.\"" <> tail) == head <> " \"ok.\""
+      # A dot inside a token (a version number) is not a sentence end.
+      assert ComposerSuggest.shape_output(head <> " v1.2" <> tail) == ""
+    end
+
+    test "a 400-character line with no sentence end is empty" do
+      long = String.trim(String.duplicate("word ", 80))
+      assert String.length(long) >= 399
+      assert ComposerSuggest.shape_output(long) == ""
+    end
+
+    test "a line of exactly 280 characters is kept whole" do
+      exact = String.duplicate("b", 280)
+      assert ComposerSuggest.shape_output(exact) == exact
+    end
+
+    test "a 200-character line with no terminator is kept whole" do
+      line = String.duplicate("c", 200)
+      assert ComposerSuggest.shape_output(line) == line
+    end
+
+    test "a lone opening quote is stripped, straight or curly" do
+      assert ComposerSuggest.shape_output("\"Sure, done.") == "Sure, done."
+      assert ComposerSuggest.shape_output("“Sure, done.") == "Sure, done."
+      assert ComposerSuggest.shape_output("'Sure, done.") == "Sure, done."
+      assert ComposerSuggest.shape_output("‘Sure, done.") == "Sure, done."
+      # A matched pair is still stripped, and an apostrophe is not a closer.
+      assert ComposerSuggest.shape_output("\"Sure, done.\"") == "Sure, done."
+      assert ComposerSuggest.shape_output("'I'll check it.") == "I'll check it."
     end
   end
 
