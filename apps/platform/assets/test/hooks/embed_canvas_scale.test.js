@@ -553,6 +553,17 @@ describe("EmbedCanvasScale — expand overlay joins the overlay stack", () => {
     expect(win.history.back).toHaveBeenCalledTimes(1)
   })
 
+  it("the expanded frame fills the space below the bar, not the declared size", () => {
+    // A 390x2000 embed (or a 960x320 one squeezed to a phone) clipped its
+    // reflowed content when the frame kept the declared height.
+    const { scroller } = openHook()
+    const frame = scroller.children[0]
+    expect(frame.tagName).toBe("IFRAME")
+    expect(frame.style.width).toBe("100%")
+    expect(frame.style.height).toBe("100%")
+    expect(frame.style.maxWidth).toBe(undefined)
+  })
+
   it("destroyed() with the overlay open releases the layer without history.back()", () => {
     const { hook, overlay } = openHook()
     hook.destroyed()

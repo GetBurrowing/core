@@ -260,12 +260,14 @@ export default {
       iframe.setAttribute("sandbox", "")
       iframe.srcdoc = this.injectViewportMeta(this.el.dataset.srcdoc || "")
     }
+    // The frame fills the space below the close bar. Holding it at the
+    // declared height while the width shrank to the phone made the content
+    // reflow taller than the frame and clipped it, with a blank band below.
     Object.assign(iframe.style, {
-      width: this.declaredWidth + "px",
-      height: this.declaredHeight + "px",
+      width: "100%",
+      height: "100%",
       border: "0",
       display: "block",
-      maxWidth: "100%",
     })
     scroller.appendChild(iframe)
 
