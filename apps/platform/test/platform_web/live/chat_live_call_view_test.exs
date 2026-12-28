@@ -785,4 +785,157 @@ defmodule PlatformWeb.ChatLiveCallViewTest do
       end
     end
   end
+
+  # Task 01a2ba9f, Moore's Switch finding, web half. Call 1 is a channel
+  # call held on a computer tab; call 2 is a DM call that rings the person.
+  # Answering it on the phone moves them over (`NativeCall.join/2`); the
+  # tab's own late `meeting_left` must leave call 2 alone, and a web join
+  # while a call is held stays refused even for a rung call.
+  describe "answering a ring elsewhere while a call is held" do
+    setup %{conn: conn} do
+      Application.put_env(:platform, :notifications_module, __MODULE__.Quiet)
+      Application.put_env(:platform, :voip_push_module, __MODULE__.Quiet)
+
+      on_exit(fn ->
+        Application.delete_env(:platform, :notifications_module)
+        Application.delete_env(:platform, :voip_push_module)
+      end)
+
+      alice = user!("Alice Park")
+      bob = user!("Bob Lee")
+      org = Platform.Tenancy.get_org_by_slug!("globex")
+      Platform.ExternalUserFixtures.plain_member!(alice, org)
+      Platform.ExternalUserFixtures.plain_member!(bob, org)
+
+      call_space = channel!([alice])
+      other = channel!([alice])
+      {:ok, dm} = Chat.find_or_create_dm(bob.id, "user", alice.id)
+      {:ok, _} = Meetings.join_for_user(dm.id, bob.id, bob.name)
+      call = Repo.one!(from(m in Meeting, where: m.chat_space_id == ^dm.id))
+
+      Repo.delete_all(
+        from(r in Platform.Meetings.Ring,
+          where: r.meeting_id == ^call.id and r.user_id == ^alice.id
+        )
+      )
+
+      %Platform.Meetings.Ring{}
+      |> Platform.Meetings.Ring.changeset(%{
+        meeting_id: call.id,
+        user_id: alice.id,
+        inviter_user_id: bob.id,
+        trigger: "meeting_started",
+        state: "ringing"
+      })
+      |> Repo.insert!()
+
+      test_pid = self()
+      {:ok, _} = Application.ensure_all_started(:req)
+      Application.put_env(:platform, :livekit_req_client, Req.new(plug: {Req.Test, :web_move}))
+
+      Req.Test.stub(:web_move, fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+
+        if conn.request_path == "/twirp/livekit.RoomService/RemoveParticipant" do
+          %{"room" => room, "identity" => identity} = Jason.decode!(raw)
+          send(test_pid, {:livekit_remove, room, identity})
+        end
+
+        Req.Test.json(conn, %{})
+      end)
+
+      on_exit(&Platform.LivekitStubPlug.restore_default_req_client/0)
+
+      %{conn: conn, alice: alice, call_space: call_space, other: other, dm: dm, call: call}
+    end
+
+    defp state_space(user) do
+      case MeetingState.get_for_user(user.id) do
+        %{space_id: id} -> id
+        nil -> nil
+      end
+    end
+
+    test "a web join of the rung call while a call is held is still refused", ctx do
+      tab = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      start_call(tab)
+
+      dm_view = open_as(ctx.conn, ctx.alice, ctx.dm)
+      render_hook(dm_view, "meeting_join", %{})
+
+      refute_push_event(dm_view, "join-meeting", _)
+      assert active_rows(ctx.dm, ctx.alice) == 0
+      assert active_rows(ctx.call_space, ctx.alice) == 1
+      assert state_space(ctx.alice) == ctx.call_space.id
+    end
+
+    test "answered on the phone: the tab's identity leaves room 1, its late leave spares call 2",
+         ctx do
+      tab = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      %{room_name: room_1} = start_call(tab)
+
+      assert {:ok, _} = Platform.Mobile.NativeCall.join(ctx.alice, ctx.call.id)
+
+      identity = "user:#{ctx.alice.id}"
+      assert_receive {:livekit_remove, ^room_1, ^identity}, 2_000
+
+      # The removed tab's Room reports Disconnected (no reason it can name).
+      render_hook(tab, "meeting_left", %{})
+
+      assert assigns(tab).in_meeting == false
+      assert active_rows(ctx.dm, ctx.alice) == 1
+      assert active_rows(ctx.call_space, ctx.alice) == 0
+      assert state_space(ctx.alice) == ctx.dm.id
+    end
+
+    test "a tab that hopped chats during call 1 spares call 2 on its late leave too", ctx do
+      tab = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      start_call(tab)
+
+      # A fresh ChatLive in another chat: it never joined, its client adopts
+      # call 1's Room.
+      hopped = open_as(ctx.conn, ctx.alice, ctx.other)
+      assert {:ok, _} = Platform.Mobile.NativeCall.join(ctx.alice, ctx.call.id)
+
+      render_hook(hopped, "meeting_left", %{})
+
+      assert active_rows(ctx.dm, ctx.alice) == 1
+      assert state_space(ctx.alice) == ctx.dm.id
+    end
+
+    test "Switch in the app: call 1's late leaves (native, then the page) spare call 2", ctx do
+      # Call 1 is a DM call the app's web page started and handed to the
+      # native call (the join-meeting payload names its meeting).
+      carol = user!("Carol Diaz")
+
+      Platform.ExternalUserFixtures.plain_member!(
+        carol,
+        Platform.Tenancy.get_org_by_slug!("globex")
+      )
+
+      {:ok, dm_1} = Chat.find_or_create_dm(ctx.alice.id, "user", carol.id)
+      page = open_as(ctx.conn, ctx.alice, dm_1)
+      %{meeting_id: call_1} = start_call(page)
+      assert is_binary(call_1)
+      assert {:ok, _} = Platform.Mobile.NativeCall.join(ctx.alice, call_1)
+
+      # Switch: the join for call 2 goes out at once ...
+      assert {:ok, _} = Platform.Mobile.NativeCall.join(ctx.alice, ctx.call.id)
+
+      # ... and call 1's leave, and the page's callEnded, arrive after it.
+      assert :ok = Platform.Mobile.NativeCall.leave(ctx.alice, call_1)
+      render_hook(page, "meeting_left", %{})
+
+      assert active_rows(ctx.dm, ctx.alice) == 1
+      assert active_rows(dm_1, ctx.alice) == 0
+      assert state_space(ctx.alice) == ctx.dm.id
+    end
+  end
+
+  defmodule Quiet do
+    @moduledoc false
+    def deliver_voip_to_user(_user_id, _payload), do: :ok
+    def fan_out_to_humans(_ids, _payload, _opts \\ []), do: :ok
+    def fan_out_to_user(_user_id, _payload, _opts \\ []), do: :ok
+  end
 end

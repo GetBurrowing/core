@@ -123,6 +123,10 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       # this chat's Call, as `:in_meeting` does. See `assign_call_elsewhere/1`.
       |> assign(:call_elsewhere, false)
       |> assign(:call_elsewhere_held, nil)
+      # The call the person held when this view mounted: the Room its
+      # meeting client adopts, so a later `meeting_left` knows its own call
+      # even if the person has moved to another since. See `left_own_call/2`.
+      |> assign(:mounted_call_space_id, held_call_space_id(socket.assigns[:user_id]))
       |> assign(:meetings_enabled, Meetings.enabled?())
       |> assign(:mic_enabled, true)
       |> assign(:camera_enabled, true)
@@ -176,6 +180,13 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       assign(socket, :meeting_counts, Meetings.active_meeting_counts(space_ids))
     else
       socket
+    end
+  end
+
+  defp held_call_space_id(user_id) do
+    case MeetingState.get_for_user(user_id) do
+      %{space_id: id} when is_binary(id) -> id
+      _ -> nil
     end
   end
 
@@ -1297,9 +1308,13 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   # tab was replaced by the same user's other connection (the iOS app, another
   # tab), which is still in the call, so the shared participant row stays
   # open (task 01a2391c stage 6). This tab's own call UI still ends.
+  #
+  # A leave touches only its OWN call (task 01a2ba9f, the Switch finding):
+  # the person may already be in another call by the time it lands (the
+  # app's Switch, or a ring answered on the phone that took this tab's
+  # identity off the LiveKit room). See `left_own_call/2`.
   defp handle_event("meeting_left", params, socket) do
-    stamp_local_left(socket, disconnect_reason: left_reason(params))
-    MeetingState.broadcast_left(socket.assigns.user_id)
+    left_own_call(socket, disconnect_reason: left_reason(params))
     {:halt, reset_meeting_state(socket)}
   end
 
@@ -2164,6 +2179,33 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     end
   end
 
+  # A Disconnected report (`meeting_left`) closes only the call this view was
+  # in: the one it joined (`:call_space_id`), else the one the person held
+  # when it mounted, whose Room the hook adopts (`:mounted_call_space_id`).
+  # Never the CURRENT `MeetingState` entry: by the time a late leave lands
+  # it can name a call the person has since moved to, and stamping or
+  # deleting that would take them out of it. The state entry is deleted only
+  # while it still names this call; a view that knows no call of its own
+  # ends its display and writes nothing.
+  @doc false
+  @spec left_own_call(Phoenix.LiveView.Socket.t(), keyword()) :: :ok
+  def left_own_call(socket, opts \\ []) do
+    user_id = socket.assigns[:user_id]
+    own = socket.assigns[:call_space_id] || socket.assigns[:mounted_call_space_id]
+
+    if is_binary(user_id) and is_binary(own) do
+      Meetings.leave_for_user(own, user_id, opts)
+
+      case MeetingState.get_for_user(user_id) do
+        %{space_id: ^own} -> MeetingState.broadcast_left(user_id)
+        nil -> MeetingState.broadcast_left(user_id)
+        _another_call -> :ok
+      end
+    end
+
+    :ok
+  end
+
   defp left_reason(%{"reason" => reason}) when is_binary(reason), do: reason
   defp left_reason(_params), do: nil
 
@@ -2944,6 +2986,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     |> assign(:in_meeting, false)
     |> set_call_view(false)
     |> assign(:call_space_id, nil)
+    |> assign(:mounted_call_space_id, nil)
     |> assign(:call_room_name, nil)
     |> assign(:speaking_identities, MapSet.new())
     |> assign(:muted_identities, MapSet.new())

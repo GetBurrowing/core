@@ -10899,10 +10899,13 @@ defmodule Platform.Meetings do
 
   This is the LOW-LEVEL WIRE CALL and does NO authorization: it will remove
   any identity, human or agent, from any room the configured credentials can
-  administer. Its only sanctioned caller is `remove_agent_from_call/3`, which
-  enforces host-only and agent-only before it gets here; do not call this
-  from a LiveView, a tool, or anything reachable by a client-supplied
-  identity.
+  administer. It has two sanctioned callers. `remove_agent_from_call/3`
+  enforces host-only and agent-only before it gets here. The native app's
+  move-over (`Platform.Mobile.NativeCall.join/2`, task 01a2ba9f) removes the
+  SIGNED-IN person's own identity (`"user:" <> user.id` of the
+  authenticated user, never a client-supplied value) from the call they
+  just left by answering a ring elsewhere. Do not call this from a
+  LiveView, a tool, or anything reachable by a client-supplied identity.
 
   Built exactly as `list_livekit_participants/1` is: the `roomAdmin` token
   scoped to the room, the injectable `:livekit_req_client`, the ws->http
