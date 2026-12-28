@@ -109,18 +109,37 @@ defmodule Platform.Mobile.NativeCall do
 
   @doc """
   Leave meeting `meeting_id`'s call: stamps the user's live participant row
-  left through `Meetings.leave_for_user/3`, the web leave's own helper.
+  left through `Meetings.leave_for_user/3`, the web leave's own helper, and
+  clears the user's `MeetingState` entry while it names this meeting's space.
 
   `opts[:disconnect_reason]` is the app's LiveKit disconnect reason, when it
   has one. `"duplicate_identity"` means the user's other connection (a
-  browser tab) replaced this one and is still in the call, so the row stays
-  open (task 01a2391c stage 6).
+  browser tab) replaced this one and is still in the call, so the row and
+  the state entry stay (task 01a2391c stage 6).
   """
   @spec leave(User.t(), term(), keyword()) :: :ok | {:error, :not_found}
   def leave(%User{} = user, meeting_id, opts \\ []) do
     with {:ok, meeting} <- Meetings.get_meeting_for_user(user, meeting_id) do
-      Meetings.leave_for_user(meeting.chat_space_id, user.id, opts)
+      :ok = Meetings.leave_for_user(meeting.chat_space_id, user.id, opts)
+      leave_state(meeting.chat_space_id, user.id, Keyword.get(opts, :disconnect_reason))
     end
+  end
+
+  # The person's `MeetingState` entry goes with the call it names (task
+  # 01a2ba9f, brought forward from 01a2bd9f). After a move-over the entry is
+  # the one `move_over/3` wrote for the native call, and no web page holds
+  # that call, so nothing else would delete it: every page kept "In call"
+  # after the phone hung up. Deleted (with the left broadcast the web leave
+  # sends) only while it still names this meeting's space, so call 1's late
+  # leave never takes call 2's entry; and kept on a `duplicate_identity`
+  # leave, whose other connection is still in the call.
+  defp leave_state(space_id, user_id, reason) do
+    with false <- Meetings.replaced_connection?(reason),
+         %{space_id: ^space_id} <- State.get_for_user(user_id) do
+      State.broadcast_left(user_id)
+    end
+
+    :ok
   end
 
   defp refuse_over(%Meeting{status: status}) when status in @over_statuses,

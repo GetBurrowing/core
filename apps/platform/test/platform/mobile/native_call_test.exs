@@ -325,6 +325,74 @@ defmodule Platform.Mobile.NativeCallTest do
       assert space_id == ctx.dm.id
     end
 
+    test "after Switch, hanging up call 2 on the phone clears the state row and says left",
+         ctx do
+      assert {:ok, _} = NativeCall.join(ctx.user, ctx.call.id)
+      :ok = Platform.Meetings.State.subscribe(ctx.user.id)
+
+      assert :ok = NativeCall.leave(ctx.user, ctx.call.id)
+
+      assert Platform.Meetings.State.get_for_user(ctx.user.id) == nil
+      user_id = ctx.user.id
+      assert_receive {:meeting_left, %{user_id: ^user_id}}
+      refute open_row?(ctx.dm.id, ctx.user)
+    end
+
+    test "call 1's late leave, then call 2's hang-up: the row survives the first, not the second",
+         ctx do
+      assert {:ok, _} = NativeCall.join(ctx.user, ctx.call.id)
+      :ok = Platform.Meetings.State.subscribe(ctx.user.id)
+
+      assert :ok = NativeCall.leave(ctx.user, ctx.held.id)
+      assert %{space_id: space_id} = Platform.Meetings.State.get_for_user(ctx.user.id)
+      assert space_id == ctx.dm.id
+      refute_receive {:meeting_left, _}, 50
+
+      assert :ok = NativeCall.leave(ctx.user, ctx.call.id)
+      assert Platform.Meetings.State.get_for_user(ctx.user.id) == nil
+    end
+
+    test "a duplicate_identity leave of call 2 keeps the state row", ctx do
+      assert {:ok, _} = NativeCall.join(ctx.user, ctx.call.id)
+      :ok = Platform.Meetings.State.subscribe(ctx.user.id)
+
+      assert :ok =
+               NativeCall.leave(ctx.user, ctx.call.id, disconnect_reason: "duplicate_identity")
+
+      assert %{space_id: space_id} = Platform.Meetings.State.get_for_user(ctx.user.id)
+      assert space_id == ctx.dm.id
+      assert open_row?(ctx.dm.id, ctx.user)
+      refute_receive {:meeting_left, _}, 50
+    end
+
+    test "the caller hangs up first: the callee is still in call 2 and keeps the row", ctx do
+      assert {:ok, _} = NativeCall.join(ctx.user, ctx.call.id)
+
+      # The other person leaves; a DM call stays live while anyone is in it
+      # (`DmCall.human_in_call?/1`), and the phone does not end a call when
+      # the far side leaves, only when its room goes.
+      :ok = Meetings.leave_for_user(ctx.dm.id, ctx.caller.id)
+
+      assert %{space_id: space_id} = Platform.Meetings.State.get_for_user(ctx.user.id)
+      assert space_id == ctx.dm.id
+      assert open_row?(ctx.dm.id, ctx.user)
+      assert Repo.get!(Meeting, ctx.call.id).status == "live"
+    end
+
+    test "call 2 ended from the server: the phone's leave for it still clears the row", ctx do
+      assert {:ok, _} = NativeCall.join(ctx.user, ctx.call.id)
+
+      # The room emptied or the call was ended elsewhere (`end_meeting/1`, as
+      # the `room_finished` webhook does). A dm_call has no project topic, so
+      # no shell hears it; the row goes when the phone, disconnected by the
+      # room ending, reports its leave.
+      {:ok, _} = Meetings.end_meeting(Repo.get!(Meeting, ctx.call.id))
+      assert %{space_id: _} = Platform.Meetings.State.get_for_user(ctx.user.id)
+
+      assert :ok = NativeCall.leave(ctx.user, ctx.call.id)
+      assert Platform.Meetings.State.get_for_user(ctx.user.id) == nil
+    end
+
     test "removes the person's own identity from call 1's LiveKit room", ctx do
       room_1 = Meetings.get_active_room(ctx.held.chat_space_id).livekit_room_name
 

@@ -930,6 +930,22 @@ defmodule PlatformWeb.ChatLiveCallViewTest do
       assert active_rows(dm_1, ctx.alice) == 0
       assert state_space(ctx.alice) == ctx.dm.id
     end
+
+    test "after Switch, hanging up call 2 on the phone takes the strip off every page", ctx do
+      tab = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      start_call(tab)
+      assert {:ok, _} = Platform.Mobile.NativeCall.join(ctx.alice, ctx.call.id)
+
+      page = open_as(ctx.conn, ctx.alice, ctx.other)
+      assert has_element?(page, "#meeting-top-bar")
+
+      assert :ok = Platform.Mobile.NativeCall.leave(ctx.alice, ctx.call.id)
+
+      assert state_space(ctx.alice) == nil
+      _ = :sys.get_state(page.pid)
+      refute has_element?(page, "#meeting-top-bar")
+      refute has_element?(open_as(ctx.conn, ctx.alice, ctx.other), "#meeting-top-bar")
+    end
   end
 
   defmodule Quiet do
