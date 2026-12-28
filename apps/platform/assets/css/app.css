@@ -5355,6 +5355,20 @@ body, .font-suite {
   z-index: 110;
 }
 
+/* The phone Live Canvas panel in chat (#canvas-mobile-overlay, fixed z-50,
+   live/chat/partials.ex canvas_overlay/1; task 01a2ba1f stage 2) covered the
+   bar, so Chat, Tasks and Meetings were unreachable while it was open. The
+   bar now rises above the panel; the panel's scroller pads its end with
+   --phone-chrome-bottom (.clears-tab-bar) so the last content clears the
+   glass, and its mobile version-history sheet already ends at the bar's top
+   edge. Phone widths only: from lg up nothing changes. Guarded by
+   assets/test/hooks/canvas_mobile_panel.test.js. */
+@media (max-width: 1023.98px) {
+  :root:has(#canvas-mobile-overlay) .bottom-nav {
+    z-index: 60;
+  }
+}
+
 /* Inside the iOS app with the native tab bar (task 01a1557b stage 3). The
    app's document-start script sets <html data-native-tab-bar> and
    --native-tab-bar-height (the native bar's height above the safe area, the

@@ -974,6 +974,119 @@ defmodule PlatformWeb.ChatLiveTest do
     assert html =~ "Canvas should render the latest stored state."
   end
 
+  # Task 01a2ba1f stage 2: the phone Live Canvas panel. Its header was
+  # `h-12 ... safe-area-top`, so under border-box a 59px inset ate the 48px
+  # height and the 24px icon-only close centred on the status-bar edge. The
+  # header is now the shared overlay-close-bar and the exit a labelled 44x44
+  # overlay-close-control; the desktop #canvas-sidebar stays as on main.
+  describe "phone Live Canvas panel" do
+    defp open_panel_canvas(conn) do
+      conn = authenticated_conn(conn)
+      {:ok, view, _html} = live(conn, ~p"/chat/general", on_error: :warn)
+
+      user = Repo.get_by!(User, email: "chat_test@example.com")
+      space = Repo.get_by!(Chat.Space, slug: "general")
+
+      participant =
+        Repo.get_by(Chat.Participant,
+          space_id: space.id,
+          participant_type: "user",
+          participant_id: user.id
+        ) ||
+          elem(
+            Chat.add_participant(space.id, %{participant_type: "user", participant_id: user.id}),
+            1
+          )
+
+      {:ok, canvas, _message} =
+        Chat.create_canvas_with_message(space.id, participant.id, %{title: "Phone panel canvas"})
+
+      render_click(view, "canvas_open", %{"canvas-id" => canvas.id})
+      {view, LazyHTML.from_fragment(render(view))}
+    end
+
+    defp classes_of(doc, selector) do
+      doc
+      |> LazyHTML.query(selector)
+      |> LazyHTML.attribute("class")
+      |> Enum.flat_map(&String.split/1)
+    end
+
+    test "the overlay carries the CanvasMobilePanel hook and its header is the safe-area close bar",
+         %{conn: conn} do
+      {_view, doc} = open_panel_canvas(conn)
+
+      assert [_] =
+               doc
+               |> LazyHTML.query(~s(#canvas-mobile-overlay[phx-hook="CanvasMobilePanel"]))
+               |> Enum.to_list()
+
+      header = classes_of(doc, "#canvas-mobile-overlay > header")
+      assert "overlay-close-bar" in header
+      refute "safe-area-top" in header
+      refute "h-12" in header
+      assert "relative" in header and "z-20" in header
+      assert "bg-base-100" in header and "border-edge" in header
+    end
+
+    test "Close is labelled, named 'Close canvas' and is a 44x44 overlay-close-control",
+         %{conn: conn} do
+      {view, doc} = open_panel_canvas(conn)
+
+      selector =
+        ~s(#canvas-mobile-overlay header [data-role="canvas-panel-close"][aria-label="Close canvas"])
+
+      assert has_element?(view, selector, "Close")
+
+      button = LazyHTML.query(doc, selector)
+      assert LazyHTML.text(button) |> String.trim() == "Close"
+      assert LazyHTML.attribute(button, "type") == ["button"]
+      assert LazyHTML.attribute(button, "phx-click") == ["canvas_close"]
+
+      cls = classes_of(doc, selector)
+
+      for c <- ~w(overlay-close-control shrink-0 bg-base-200 border-edge rounded-field
+                  text-base-content font-medium focus-visible-ring) do
+        assert c in cls, "expected #{c} on the phone Close, got #{inspect(cls)}"
+      end
+
+      refute "btn-xs" in cls
+    end
+
+    test "the panel scroller clears the bottom bar", %{conn: conn} do
+      {_view, doc} = open_panel_canvas(conn)
+      assert "clears-tab-bar" in classes_of(doc, "#canvas-mobile-overlay > div.overflow-y-auto")
+    end
+
+    test "the desktop sidebar close button is unchanged", %{conn: conn} do
+      {_view, doc} = open_panel_canvas(conn)
+
+      button = LazyHTML.query(doc, ~s(#canvas-sidebar button[title="Close canvas"]))
+      assert LazyHTML.attribute(button, "class") == ["btn btn-ghost btn-xs"]
+      assert LazyHTML.attribute(button, "phx-click") == ["canvas_close"]
+      assert LazyHTML.attribute(button, "aria-label") == []
+      assert length(Enum.to_list(button)) == 1
+
+      assert LazyHTML.query(doc, ~s(#canvas-sidebar [data-role="canvas-panel-close"]))
+             |> Enum.empty?()
+
+      assert classes_of(doc, "#canvas-sidebar > div.border-b") ==
+               ~w(flex h-12 flex-shrink-0 items-center justify-between border-b border-edge px-4)
+    end
+
+    test "tapping the phone Close removes the overlay", %{conn: conn} do
+      {view, _doc} = open_panel_canvas(conn)
+      assert has_element?(view, "#canvas-mobile-overlay")
+
+      view
+      |> element(~s(#canvas-mobile-overlay [data-role="canvas-panel-close"]))
+      |> render_click()
+
+      refute has_element?(view, "#canvas-mobile-overlay")
+      refute has_element?(view, "#canvas-sidebar")
+    end
+  end
+
   # Task 019e2c4b stage 2. `canvas-id` is an event param, so a client can push
   # any UUID regardless of what was rendered, and `CanvasHooks.find/2` resolves
   # it through the UNAUTHORIZED `Chat.get_canvas/1` — pinning a stranger's

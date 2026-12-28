@@ -846,9 +846,20 @@ defmodule PlatformWeb.ChatLive.Partials do
       />
     </div>
 
-    <div :if={@canvas} class="fixed inset-0 z-50 flex flex-col bg-base-100 lg:hidden safe-area-x">
-      <header class="flex h-12 flex-shrink-0 items-center justify-between border-b border-edge px-4 safe-area-top">
-        <div class="min-w-0 flex items-center gap-2">
+    <%!-- Phone panel (task 01a2ba1f stage 2). The header is the shared
+         overlay-close-bar (3.5rem plus the top safe-area inset, padded by it),
+         so the labelled Close sits wholly below the status bar; the
+         CanvasMobilePanel hook gives the panel one history entry below lg so
+         back closes it; app.css raises .bottom-nav above it while it is open
+         and the scroller's end clears the bar. --%>
+    <div
+      :if={@canvas}
+      id="canvas-mobile-overlay"
+      phx-hook="CanvasMobilePanel"
+      class="fixed inset-0 z-50 flex flex-col bg-base-100 lg:hidden safe-area-x"
+    >
+      <header class="overlay-close-bar relative z-20 flex items-center justify-between gap-3 border-b border-edge bg-base-100">
+        <div class="min-w-0 flex flex-1 items-center gap-2 pl-2">
           <div class="min-w-0">
             <p class="text-sm font-semibold">Live Canvas</p>
             <p class="truncate text-xs text-subtle">
@@ -867,11 +878,18 @@ defmodule PlatformWeb.ChatLive.Partials do
             <span class="hero-clock size-4"></span>
           </button>
         </div>
-        <button phx-click="canvas_close" class="btn btn-ghost btn-xs" title="Close canvas">
-          <span class="hero-x-mark size-4"></span>
+        <button
+          type="button"
+          phx-click="canvas_close"
+          data-role="canvas-panel-close"
+          aria-label="Close canvas"
+          class="overlay-close-control inline-flex shrink-0 items-center justify-center gap-1.5 rounded-field border border-edge bg-base-200 px-3 text-sm font-medium text-base-content focus-visible-ring"
+        >
+          <span class="hero-x-mark size-4" aria-hidden="true"></span>
+          <span>Close</span>
         </button>
       </header>
-      <div class="flex-1 overflow-y-auto px-4 py-4">
+      <div class="flex-1 overflow-y-auto px-4 pt-4 clears-tab-bar">
         <.canvas_document canvas={@canvas} dom_id_base="chat-live-canvas-overlay" viewer={@viewer} />
       </div>
       <.canvas_versions_panel
@@ -897,7 +915,7 @@ defmodule PlatformWeb.ChatLive.Partials do
       class={[
         "absolute inset-y-0 right-0 z-30 flex w-80 flex-col border-l border-edge bg-base-100 shadow-xl transition-transform",
         @mobile &&
-          "fixed top-12 bottom-[calc(env(safe-area-inset-bottom)+var(--bottom-nav-height,0px))]"
+          "fixed top-[calc(3.5rem+env(safe-area-inset-top,0px))] bottom-[calc(env(safe-area-inset-bottom)+var(--bottom-nav-height,0px))]"
       ]}
     >
       <div class="flex h-12 flex-shrink-0 items-center justify-between border-b border-edge px-4">

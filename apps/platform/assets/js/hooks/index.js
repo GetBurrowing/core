@@ -14,6 +14,7 @@ import CalendarSelection, {CalendarEditorFocus} from "./calendar_selection"
 import CandidateClock, { SheetHandleClock } from "./candidate_clock"
 import CanvasRoomBridge from "./canvas_room_bridge"
 import CanvasSidebarResize from "./canvas_sidebar_resize"
+import CanvasMobilePanel from "./canvas_mobile_panel"
 import ChannelPicker from "./channel_picker"
 import ChatDock from "./chat_dock"
 import ChatClip from "./chat_clip"
@@ -131,6 +132,7 @@ export default {
   ChatClip,
   ChatViewer,
   CanvasSidebarResize,
+  CanvasMobilePanel,
   ChannelPicker,
   ChatDock,
   ChatScrollToMessage,
