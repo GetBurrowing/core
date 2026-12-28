@@ -2,6 +2,7 @@
  * The protocol: core's commands in, observed state out.
  *
  *   in   agent.start | agent.restart  {agent_id, runtime_id, runtime_token, harness, core_url, env, files}
+ *                                     settings: the names in env that are not secrets (agents.ts settingNames)
  *        agent.restart + ref          the same, answered by agent.restarted (tools.ts)
  *        agent.stop                   {agent_id}
  *        agent.logs                   {agent_id, lines, ref}
@@ -103,7 +104,7 @@ export const WATCH_MS = 5_000;
  * core asked for one, and every "Connect AI" waited out core's 35 s for
  * nothing and showed "Burrow didn't answer".
  */
-export const HOST_FEATURES = ["claude_login"] as const;
+export const HOST_FEATURES = ["claude_login", "compact_catch_up"] as const;
 
 export class Host {
   private readonly last = new Map<string, string>();

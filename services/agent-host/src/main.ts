@@ -52,7 +52,7 @@ if (import.meta.main) {
   }
   const log = (line: string): void => console.error(`agent-host: ${line}`);
   const secrets = new SecretRegistry();
-  secrets.add(token);
+  secrets.add(token, "AGENT_HOST_TOKEN");
 
   // The unit execs bun on the runner, as the agent. Both paths must be
   // readable by every agent user (they are, under /opt/burrow or /usr/local).

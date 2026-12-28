@@ -1606,5 +1606,7 @@ defmodule PlatformWeb.Router do
   scope "/api/runtime", PlatformWeb do
     pipe_through(:mcp)
     get("/self", RuntimeSelfController, :show)
+    # What a shortened conversation may have lost (task 01a2ac7d).
+    get("/catch_up", RuntimeCatchUpController, :show)
   end
 end
