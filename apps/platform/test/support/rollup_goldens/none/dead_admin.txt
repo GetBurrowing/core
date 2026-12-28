@@ -729,11 +729,6 @@ status: 200
 
   <div class="flex flex-1 flex-col overflow-hidden min-w-0 min-h-0">
 
-    <div class="contents" id="meeting-bar-mount">
-  
-  
-</div>
-
     <header class="relative flex h-11 items-center justify-between border-b border-edge bg-base-200/60 px-4 lg:hidden" id="phone-top-bar">
 
 
@@ -763,6 +758,11 @@ status: 200
         
       </div>
     </header>
+
+    <div class="contents" id="meeting-bar-mount">
+  
+  
+</div>
     
 
     
