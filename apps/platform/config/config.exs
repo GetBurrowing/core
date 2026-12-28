@@ -505,6 +505,17 @@ config :esbuild,
     cd: Path.expand("../assets", __DIR__)
   ]
 
+# The phone call view's back (task 01a2ba9f stage 4): the dismissable-layer
+# wiring for the in-chat call overlay, fetched by the `CallViewLayer` hook.
+# Separate so app.js stays under its byte ceiling; the hook passes openLayer
+# in, so this bundle never carries dismissable_overlay.js.
+config :esbuild,
+  call_view_layer: [
+    args:
+      ~w(js/call_view_layer_island.js --bundle --target=es2022 --outdir=../priv/static/assets/js),
+    cd: Path.expand("../assets", __DIR__)
+  ]
+
 # The Voice tab's on-device half (task 01a20dc5 stage 3): the BurrowVoice
 # bridge and its capability seam, built SEPARATELY from js/app.js and fetched
 # by js/hooks/voice_tab.js only inside the iOS app with the plugin present.

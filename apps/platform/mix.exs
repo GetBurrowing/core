@@ -318,6 +318,7 @@ defmodule Platform.MixProject do
         "esbuild compose_suggestion",
         "esbuild meeting_bar_native",
         "esbuild meeting_bar_conn",
+        "esbuild call_view_layer",
         "esbuild voice_native",
         "esbuild calendar_mobile",
         "cmd --cd assets node scripts/copy_excalidraw_assets.mjs"
@@ -338,6 +339,7 @@ defmodule Platform.MixProject do
         "esbuild compose_suggestion --minify",
         "esbuild meeting_bar_native --minify",
         "esbuild meeting_bar_conn --minify",
+        "esbuild call_view_layer --minify",
         "esbuild voice_native --minify",
         "esbuild calendar_mobile --minify",
         "cmd --cd assets node scripts/copy_excalidraw_assets.mjs",

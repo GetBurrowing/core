@@ -562,10 +562,13 @@ export function createMeetingPresence(env = {}) {
     notify()
   }
 
-  // The phone overlay's "Chat" minimizes the in-chat call instead of leaving
-  // it: the call carries on behind the strip, which is a kept call.
+  // The phone overlay's "Chat" (or a back that closes its layer) minimizes
+  // the in-chat call instead of leaving it: the call carries on behind the
+  // strip, which is a kept call. Not gated on inCallRoom: at the tap the page
+  // still IS the call room, and the server's answer comes after (task
+  // 01a2ba9f stage 4; stage 1's gate silenced this toast).
   function noteMinimized() {
-    if (call.inCall && !call.inCallRoom && !explicitLeave) maybeStillIn()
+    if (call.inCall && !explicitLeave) maybeStillIn()
   }
 
   // The live mic / camera moved: the lock-screen card follows.

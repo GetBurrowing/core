@@ -359,4 +359,114 @@ defmodule PlatformWeb.ChatLiveCallViewTest do
       assert Meetings.get_live_meeting_for_space(channel.id) == nil
     end
   end
+
+  # ── Stage 4: every back path keeps the call reachable ────────────────
+
+  defp overlay_title(view) do
+    view
+    |> q(~s([data-role="quickmeet-mobile-overlay"] header > div:first-child p))
+    |> LazyHTML.text()
+    |> String.trim()
+  end
+
+  defp panel_title(view) do
+    view
+    |> q(~s(#meeting-panel > div:first-child > div:first-child p))
+    |> LazyHTML.text()
+    |> String.trim()
+  end
+
+  defp panel_classes(view) do
+    view
+    |> q("#meeting-panel")
+    |> LazyHTML.attribute("class")
+    |> Enum.flat_map(&String.split/1)
+  end
+
+  describe "the call view stays in the call's own chat (stage 4)" do
+    setup %{conn: conn} do
+      alice = user!("Alice Park")
+      call_space = channel!([alice])
+      other = channel!([alice])
+      %{conn: conn, alice: alice, call_space: call_space, other: other}
+    end
+
+    test "another chat while the view is OPEN shows that chat, not the call view", ctx do
+      view = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      start_call(view)
+      assert overlay_open(view) == ["true"]
+
+      # Never minimized: the server still holds the view open.
+      render_patch(view, chat_path(ctx.other))
+      assert assigns(view).in_meeting == true
+      assert assigns(view).call_view_open == true
+
+      assert overlay_open(view) == ["false"]
+      assert "hidden" in overlay_classes(view)
+      refute "lg:flex" in panel_classes(view)
+      # The tab bar's hide rule keys on a visible [data-in-call].
+      refute has_element?(view, "[data-in-call]:not(.hidden)")
+
+      # ...with the banner on top, pointing at the call's own chat.
+      assert assigns(view).in_call_room == false
+      assert has_element?(view, "#meeting-top-bar")
+      assert return_href(view) == ["#{chat_path(ctx.call_space)}?call=open"]
+    end
+
+    test "the call view is titled with the call's chat, never the chat on screen", ctx do
+      view = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      start_call(view)
+      render_click(view, "call_view_minimize", %{})
+      render_patch(view, chat_path(ctx.other))
+
+      assert overlay_title(view) == ctx.call_space.name
+      assert panel_title(view) == ctx.call_space.name
+      refute overlay_title(view) == ctx.other.name
+    end
+
+    test "the banner target from another chat opens THAT call in one step", ctx do
+      view = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      start_call(view)
+      render_click(view, "call_view_minimize", %{})
+      render_patch(view, chat_path(ctx.other))
+      assert overlay_open(view) == ["false"]
+
+      render_patch(view, "#{chat_path(ctx.call_space)}?call=open")
+      assert_patched(view, chat_path(ctx.call_space))
+
+      assert overlay_open(view) == ["true"]
+      refute "hidden" in overlay_classes(view)
+      assert overlay_title(view) == ctx.call_space.name
+      assert assigns(view).in_call_room == true
+      refute_push_event(view, "join-meeting", _)
+    end
+
+    test "the overlay is a dismissable layer whose native Back minimizes", ctx do
+      view = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      start_call(view)
+
+      assert view
+             |> q(
+               ~s(#quickmeet-mobile-overlay[phx-hook="CallViewLayer"][data-role="quickmeet-mobile-overlay"])
+             )
+             |> Enum.count() == 1
+
+      [minimize] =
+        view
+        |> q(~s(#quickmeet-mobile-overlay [data-role="quickmeet-minimize"]))
+        |> Enum.to_list()
+
+      assert LazyHTML.attribute(minimize, "data-native-back") == ["close"]
+      assert LazyHTML.attribute(minimize, "aria-label") == ["Back to chat"]
+      assert [click] = LazyHTML.attribute(minimize, "phx-click")
+      assert click =~ "call_view_minimize"
+      assert click =~ "meeting-presence:minimized"
+
+      # The minimize the layer's back pushes is the same server event.
+      render_hook(view, "call_view_minimize", %{})
+      assert assigns(view).call_view_open == false
+      assert overlay_open(view) == ["false"]
+      assert has_element?(view, "#meeting-top-bar")
+    end
+  end
 end
