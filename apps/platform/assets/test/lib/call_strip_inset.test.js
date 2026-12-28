@@ -62,3 +62,25 @@ describe("call strip inset", () => {
     expect(() => stop()).not.toThrow()
   })
 })
+
+describe("app.css keeps the strip above the phone's sheets", () => {
+  // Read lazily so the fs import stays local to this guard.
+  const css = () => require("node:fs").readFileSync(require("node:path").resolve(__dirname, "../../css/app.css"), "utf8")
+  const block = () => {
+    const src = css()
+    const start = src.indexOf("@media (width < 64rem) {\n  #meeting-top-bar")
+    expect(start).toBeGreaterThan(-1)
+    return src.slice(start, src.indexOf("\n}\n", start))
+  }
+
+  it("raises the strip over the generic sheet (z 100) and the calendar's scrims", () => {
+    expect(block()).toMatch(/#meeting-top-bar \{\s*z-index: 101;\s*\}/)
+  })
+
+  it("caps a bottom sheet and the calendar details below the strip", () => {
+    const b = block()
+    expect(b).toContain(":root:has(#meeting-top-bar) .sheet:not(.more-sheet) .sheet-panel")
+    expect(b).toContain(":root:has(#meeting-top-bar) .cal-details")
+    expect(b.match(/calc\(100dvh - var\(--call-strip-bottom, 0px\)\)/g).length).toBe(2)
+  })
+})
