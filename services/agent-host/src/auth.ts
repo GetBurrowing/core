@@ -200,3 +200,20 @@ export function paneAuthFailure(pane: string): PaneAuthError | null {
   }
   return null;
 }
+
+/**
+ * Claude Code's startup notice when the organization's managed settings
+ * leave `channelsEnabled` unset. Team and Enterprise orgs ship with channels
+ * OFF (Pro and Max have them on), and Burrow reaches the agent through a
+ * channel, so the agent starts signed in, drops every inbound message, and
+ * whatever burrow-cli reads off the failed turn ("Not logged in") is noise.
+ * Measured on legacypie 2026-12-28 (2.1.354, a Claude Team sign-in): the
+ * fix is an org owner enabling channels, not a login. Pure; matched loosely
+ * because the notice wraps at the pane width.
+ */
+export const CHANNELS_BLOCKED_NOTICE = "--dangerously-load-development-channels blocked by org policy";
+export const CHANNELS_BLOCKED_FIX = "channelsEnabled: true in managed settings";
+export function paneChannelsBlocked(pane: string): boolean {
+  const flat = pane.replace(/[│┃▌▎|]/g, " ").replace(/\s+/g, " ");
+  return flat.includes(CHANNELS_BLOCKED_NOTICE) || flat.includes(CHANNELS_BLOCKED_FIX);
+}
