@@ -293,6 +293,40 @@ case meetings_intent_env.("MEETINGS_INTENT_PROVIDER") do
     }
 end
 
+# COMPOSER_SUGGEST_PROVIDER  the install-level model for the chat composer's
+#                     next-message suggestion (task 01a2b499): `anthropic`,
+#                     `openai` or `ollama`. Unset or blank leaves suggestions
+#                     off, silently. Separate from the context summary and
+#                     meeting intent settings; never the starter allowance.
+# COMPOSER_SUGGEST_MODEL     model name; unset uses a small default for
+#                     anthropic, else the adapter's default.
+# COMPOSER_SUGGEST_BASE_URL  base URL, read by the ollama provider only.
+# COMPOSER_SUGGEST_API_KEY   the provider API key. Only its NAME is stored in
+#                     config (`api_key_env`); the value is read at call time.
+#                     Required for anthropic and openai: unset or blank leaves
+#                     suggestions off (no Vault fallback). Ollama needs none.
+# See Platform.Chat.ComposerSuggest.Config.
+case meetings_intent_env.("COMPOSER_SUGGEST_PROVIDER") do
+  nil ->
+    :ok
+
+  provider ->
+    config :platform, :chat_composer_suggest, %{
+      # A fixed list, never String.to_atom/1: anything else reads as :none.
+      provider:
+        case String.downcase(provider) do
+          "anthropic" -> :anthropic
+          "openai" -> :openai
+          "ollama" -> :ollama
+          _ -> :none
+        end,
+      model: meetings_intent_env.("COMPOSER_SUGGEST_MODEL"),
+      base_url: meetings_intent_env.("COMPOSER_SUGGEST_BASE_URL"),
+      api_key_env:
+        if(meetings_intent_env.("COMPOSER_SUGGEST_API_KEY"), do: "COMPOSER_SUGGEST_API_KEY")
+    }
+end
+
 # Meetings render names (task 01a223a2 stage 2), written by the installer
 # into core-platform's env and read by Platform.Meetings.Readiness. Non-secret
 # words and hosts only:

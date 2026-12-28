@@ -225,6 +225,9 @@ defmodule Platform.Role do
     Platform.SupportAccess.JunkLimit,
     Platform.Push.APNsFinch,
     Platform.Chat.ContextSummaryCache,
+    # Composer suggestion per-user throttle (task 01a2b499): claimed by the
+    # chat LiveView, so it serves requests.
+    Platform.Chat.ComposerSuggest.Throttle,
     Platform.Chat.ReplyFailure.Dedupe,
     # The LLM relay reports failed calls to it, so it serves requests.
     Platform.Chat.ReplyFailure.FailedCalls,

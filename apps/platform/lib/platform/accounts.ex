@@ -961,6 +961,43 @@ defmodule Platform.Accounts do
 
   def put_meeting_ring(_user_id, _enabled), do: {:error, :not_found}
 
+  # ── Chat: suggest what I'll say next (task 01a2b499) ───────────────────
+
+  @composer_suggestions_key "chat_composer_suggestions"
+
+  @doc """
+  The `users.preferences` key the composer's next-message suggestion setting
+  lives under (`Platform.Chat.ComposerSuggest`).
+  """
+  @spec composer_suggestions_key() :: String.t()
+  def composer_suggestions_key, do: @composer_suggestions_key
+
+  @doc """
+  True unless the person has turned composer suggestions off. Default ON:
+  only a stored literal `false` is off; a missing key, an unknown user and
+  any non-boolean value read as `true`. A `%User{}` is read with no query.
+  """
+  @spec composer_suggestions?(User.t() | binary() | nil) :: boolean()
+  def composer_suggestions?(%User{preferences: prefs}),
+    do: Map.get(prefs || %{}, @composer_suggestions_key) != false
+
+  def composer_suggestions?(user_id) when is_binary(user_id),
+    do: Map.get(get_user_preferences(user_id), @composer_suggestions_key) != false
+
+  def composer_suggestions?(_user), do: true
+
+  @doc """
+  Turn composer suggestions on (`true`) or off (`false`) for `user_id`,
+  through `update_user_preference/3`. Returns `{:ok, user}` or
+  `{:error, :not_found}`.
+  """
+  @spec put_composer_suggestions(binary(), boolean()) ::
+          {:ok, User.t()} | {:error, :not_found | Ecto.Changeset.t()}
+  def put_composer_suggestions(user_id, enabled)
+      when is_binary(user_id) and is_boolean(enabled) do
+    update_user_preference(user_id, @composer_suggestions_key, enabled)
+  end
+
   # ── Navigation order (`Platform.Navigation`) ───────────────────────────
 
   @doc """

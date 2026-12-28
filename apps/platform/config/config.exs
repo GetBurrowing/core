@@ -469,6 +469,18 @@ config :esbuild,
     cd: Path.expand("../assets", __DIR__)
   ]
 
+# The composer's next-message suggestion controller (task 01a2b499), fetched
+# by js/hooks/compose_suggestion.js (through js/lib/load_island.js) when the
+# first suggestion arrives. Separate so app.js stays under its byte ceiling
+# (test/no_excalidraw_in_app_bundle_test.mjs); same reasoning as the islands
+# above: without --splitting a dynamic import() would be inlined into app.js.
+config :esbuild,
+  compose_suggestion: [
+    args:
+      ~w(js/compose_suggestion_island.js --bundle --target=es2022 --outdir=../priv/static/assets/js),
+    cd: Path.expand("../assets", __DIR__)
+  ]
+
 # The Voice tab's on-device half (task 01a20dc5 stage 3): the BurrowVoice
 # bridge and its capability seam, built SEPARATELY from js/app.js and fetched
 # by js/hooks/voice_tab.js only inside the iOS app with the plugin present.

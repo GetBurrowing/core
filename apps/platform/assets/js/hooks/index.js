@@ -23,6 +23,7 @@ import MessageContextPopover from "./message_context_popover"
 import CodeBlock from "./code_block"
 import CommandPalette from "./command_palette"
 import ComposeInput from "./compose_input"
+import ComposeSuggestion from "./compose_suggestion"
 import ConnectAiCode from "./connect_ai_code"
 import CopyToClipboard from "./copy_to_clipboard"
 import DateEntryGuard from "./date_entry_guard"
@@ -137,6 +138,7 @@ export default {
   CodeBlock,
   CommandPalette,
   ComposeInput,
+  ComposeSuggestion,
   ConnectAiCode,
   CopyToClipboard,
   DateEntryGuard,
