@@ -882,6 +882,7 @@ defmodule PlatformWeb.ChatLive.Partials do
           type="button"
           phx-click="canvas_close"
           data-role="canvas-panel-close"
+          data-native-back="close"
           aria-label="Close canvas"
           class="overlay-close-control inline-flex shrink-0 items-center justify-center gap-1.5 rounded-field border border-edge bg-base-200 px-3 text-sm font-medium text-base-content focus-visible-ring"
         >

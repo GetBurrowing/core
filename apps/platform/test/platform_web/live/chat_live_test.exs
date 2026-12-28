@@ -1074,6 +1074,44 @@ defmodule PlatformWeb.ChatLiveTest do
                ~w(flex h-12 flex-shrink-0 items-center justify-between border-b border-edge px-4)
     end
 
+    # Return-to-conversation fix (sponsor report). The iPhone Duo's native
+    # Back mirrors the first visible [data-native-back="close"], else the
+    # first "back" (js/hooks/native_back.js backTarget/2). Without the marker
+    # on the panel's Close it picked the conversation header's chat-back,
+    # which patches to /chat, so closing a canvas landed on the root list.
+    test "the phone Close is the one native-back close control on the page", %{conn: conn} do
+      {view, _doc} = open_panel_canvas(conn)
+
+      assert has_element?(
+               view,
+               ~s(#canvas-mobile-overlay [data-native-back="close"][aria-label="Close canvas"])
+             )
+
+      doc = LazyHTML.from_fragment(render(view))
+      closes = doc |> LazyHTML.query(~s([data-native-back="close"])) |> Enum.to_list()
+      assert length(closes) == 1
+
+      assert [_] =
+               doc
+               |> LazyHTML.query(~s(#canvas-mobile-overlay [data-native-back="close"]))
+               |> Enum.to_list()
+    end
+
+    test "canvas_open_mobile opens the same panel with the native-back close", %{conn: conn} do
+      {view, _doc} = open_panel_canvas(conn)
+      render_click(view, "canvas_close", %{})
+      refute has_element?(view, "#canvas-mobile-overlay")
+
+      space = Repo.get_by!(Chat.Space, slug: "general")
+      [canvas | _] = Chat.list_canvases(space.id)
+      render_click(view, "canvas_open_mobile", %{"canvas-id" => canvas.id})
+
+      assert has_element?(
+               view,
+               ~s(#canvas-mobile-overlay [data-native-back="close"][aria-label="Close canvas"])
+             )
+    end
+
     test "tapping the phone Close removes the overlay", %{conn: conn} do
       {view, _doc} = open_panel_canvas(conn)
       assert has_element?(view, "#canvas-mobile-overlay")
