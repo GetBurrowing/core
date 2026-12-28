@@ -63,6 +63,32 @@ defmodule PlatformWeb.MeetingBarLiveTest do
     end
   end
 
+  describe "the first line follows data-lost (task 01a2ba9f stage 4, Moore)" do
+    test "connected: In call shows, its Disconnected twin waits for data-lost" do
+      d = doc(@meeting_assigns)
+
+      assert text(d, "[data-role=meeting-title] [data-role=meeting-conn-title]") == "In call"
+      assert "group-data-[lost=true]:hidden" in classes(d, "[data-role=meeting-conn-title]")
+
+      assert text(d, "[data-role=meeting-title] [data-role=meeting-lost-title]") ==
+               "Disconnected"
+
+      lost = classes(d, "[data-role=meeting-lost-title]")
+      assert "hidden" in lost
+      assert "group-data-[lost=true]:inline" in lost
+      # The switch is the strip's own `group`, the element data-lost lands on.
+      assert "group" in classes(d, "#meeting-top-bar")
+    end
+
+    test "a strip already reporting a state has one title and no twin" do
+      d = doc(Map.put(@meeting_assigns, :conn, "unknown"))
+
+      assert text(d, "[data-role=meeting-conn-title]") == "Call status unavailable"
+      refute "group-data-[lost=true]:hidden" in classes(d, "[data-role=meeting-conn-title]")
+      refute present?(d, "[data-role=meeting-lost-title]")
+    end
+  end
+
   describe "strip markup (task 01a2ba9f stage 2)" do
     test "says the call and the microphone in words, then Return, Mute, Leave" do
       d = doc(@meeting_assigns)
@@ -71,10 +97,12 @@ defmodule PlatformWeb.MeetingBarLiveTest do
       # The reconnecting / lost spans and Rejoin are in the markup but hidden
       # while connected; see "reconnecting and lost" below.
       assert bar =~
-               ~r/^In call · Weekly sync · Microphone on 0:00 (Reconnecting… 0:00 Disconnected · Reconnection available )?RP S 2 here Return to call Mute Cam off (Reconnect )?Leave$/
+               ~r/^In call Disconnected · Weekly sync · Microphone on 0:00 (Reconnecting… 0:00 Disconnected · Reconnection available )?RP S 2 here Return to call Mute Cam off (Reconnect )?Leave$/
 
+      # "Disconnected" is the hidden twin for the reconnect contract's
+      # data-lost (stage 4); see "the first line follows data-lost".
       assert text(d, "[data-role=meeting-title]") |> String.replace(~r/\s+/, " ") ==
-               "In call · Weekly sync"
+               "In call Disconnected · Weekly sync"
 
       assert text(d, "[data-role=meeting-name]") == "Weekly sync"
 
@@ -308,7 +336,8 @@ defmodule PlatformWeb.MeetingBarLiveTest do
       d = doc(@meeting_assigns)
 
       assert attr(d, "#meeting-top-bar", "data-conn") == "connected"
-      assert squish(d, "[data-role=meeting-title]") =~ "In call · Weekly sync"
+      assert squish(d, "[data-role=meeting-conn-title]") == "In call"
+      assert squish(d, "[data-role=meeting-name]") == "Weekly sync"
       refute present?(d, "[data-role=meeting-view-call]")
       refute present?(d, "[data-role=meeting-close]")
     end

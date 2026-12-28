@@ -3075,7 +3075,10 @@ defmodule PlatformWeb.ShellLiveTest do
       # The Room came back: the live strip returns.
       strip_conn(view, %{"state" => "connected"})
       assert has_element?(view, "[data-role=meeting-return]", "Return to call")
-      assert strip_text(view, "[data-role=meeting-title]") == "In call · Design sync"
+      # The hidden "Disconnected" twin rides in the markup while connected
+      # (stage 4: the reconnect contract's data-lost swaps them).
+      assert strip_text(view, "[data-role=meeting-conn-title]") == "In call"
+      assert strip_text(view, "[data-role=meeting-name]") == "Design sync"
     end
 
     test "a leave resets the strip, so the next call starts connected and unreported", ctx do

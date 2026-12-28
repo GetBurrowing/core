@@ -240,7 +240,24 @@ defmodule PlatformWeb.MeetingBarLive do
               title={@name}
               class="min-w-0 line-clamp-2 [overflow-wrap:anywhere] sm:line-clamp-1"
             >
-              {conn_title(@conn)}<span aria-hidden="true">{" · "}</span>
+              <%!-- A connected strip the reconnect contract marks lost
+                   (`data-lost`, meeting_presence.js after 30 s) says
+                   Disconnected here too, never "In call" over a second line
+                   that says Disconnected (Moore, task 01a2ba9f stage 4). --%>
+              <span
+                data-role="meeting-conn-title"
+                class={@connected? && "group-data-[lost=true]:hidden"}
+              >
+                {conn_title(@conn)}
+              </span>
+              <span
+                :if={@connected?}
+                data-role="meeting-lost-title"
+                class="hidden group-data-[lost=true]:inline"
+              >
+                {conn_title("lost")}
+              </span>
+              <span aria-hidden="true">{" · "}</span>
               <span data-role="meeting-name">
                 {@name}
               </span>
