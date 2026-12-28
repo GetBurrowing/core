@@ -8,7 +8,7 @@
 #       [--elixir-image IMAGE] [--mix-cache DIR] [--out DIR]
 #       [--subnet A.B.C] [--calm PERCENT]
 #
-#   --case N              1 to 9, repeatable; default 1 to 7
+#   --case N              1 to 9, 14 and 15, repeatable; default 1 to 7
 #   --ref REF             test core at this commit instead of HEAD, with this
 #                         checkout's copy of the rig (for the control on main)
 #   --elixir-image IMAGE  Elixir 1.20 / OTP 28 with git, CA certificates and a C
@@ -73,7 +73,17 @@
 #   9. REAL Codex, and streams that break partway. About 4 min:
 #        scripts/credits-refusal-lines-e2e.sh --case 9
 #
-# RUN 8 AND 9 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF in
+#  14. REAL Claude Code, then real Codex, refused in the middle of a turn (task
+#      01a29e21): after "I'll read it" and a tool; the same, but the third try
+#      succeeds; after the whole answer; and two people, one with an answer. After
+#      each, the next message is answered. --case 14-codex runs only Codex:
+#        scripts/credits-refusal-lines-e2e.sh --case 14
+#  15. The same two engines and EVERY kind of refusal, one message each: exactly
+#      one sentence, and the next message is answered. Core's
+#      own 413 and 400 are not in it: they tell nobody until the change after #538:
+#        scripts/credits-refusal-lines-e2e.sh --case 15
+#
+# RUN 8, 9, 14 AND 15 AGAIN when CLAUDE_CODE_VERSION, CODEX_VERSION or BURROW_CLI_REF in
 # services/agent-host/versions.env changes. When core's line comes rests on how
 # Claude Code retries and on it obeying `x-should-retry: false`.
 #
@@ -88,15 +98,15 @@
 # gateway (a stub on 127.0.0.1 that counts calls and answers what the case says)
 # and the engines (a stand-in that renders the channel tag from the broadcast the
 # way burrow-cli's bridge does and calls the relay on the Claude or Codex route).
-# In cases 8 and 9 the engines are real too: the agent host's own image, with the
+# In cases 8, 9, 14 and 15 the engines are real too: the agent host's own image, with the
 # pinned burrow-cli, Claude Code and Codex, started by core. There the providers'
 # names lead to 127.0.0.1, where a small stand-in tells Claude Code that channels
 # are switched on (scripts/agent_guard_outage_e2e/anthropic_flags.ts).
 # The notice window is the default, 300 s, except in the second half of case 3.
 #
 # Everything runs in containers on a network of its own with a throwaway
-# Postgres in memory, and all of it is removed at the end. Needs podman, and for cases 8 and
-# 9 the network, for the image's tools and the agents' channel plugin.
+# Postgres in memory, and all of it is removed at the end. Needs podman, and for the
+# real engines the network, for the image's tools and the agents' channel plugin.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -125,7 +135,11 @@ for c in "${CASES[@]}"; do
     3) PASSES+=(3 3-short-window) ;;
     1|2|4|5|6|7) PASSES+=("$c") ;;
     8|9) PASSES+=("$c"); REAL=1 ;;
-    *) echo "--case is 1 to 9" >&2; exit 2 ;;
+    14) PASSES+=(14 14-codex); REAL=1 ;;
+    15) PASSES+=(15 15-codex); REAL=1 ;;
+    14-codex) PASSES+=("$c"); REAL=1 ;;
+    15-codex) PASSES+=("$c"); REAL=1 ;;
+    *) echo "--case is 1 to 9, 14 or 15" >&2; exit 2 ;;
   esac
 done
 command -v podman >/dev/null || { echo "podman is required" >&2; exit 2; }

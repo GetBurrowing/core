@@ -211,6 +211,9 @@ defmodule Platform.Role do
     Platform.Canvas.ScriptEngine.Slots,
     Platform.CodeMode.Store,
     Platform.Push.RelayRateLimit,
+    # A timer is set only by a push from this node and sends only that push again
+    # (task 01a2b0fc).
+    Platform.Push.RelayRetry,
     Platform.Calendar.BookingRateLimit,
     # Runtime-channel join gate (task 01a2522c): read by RuntimeChannel.join/3,
     # so it serves requests.
@@ -222,6 +225,9 @@ defmodule Platform.Role do
     Platform.SupportAccess.JunkLimit,
     Platform.Push.APNsFinch,
     Platform.Chat.ContextSummaryCache,
+    # Composer suggestion per-user throttle (task 01a2b499): claimed by the
+    # chat LiveView, so it serves requests.
+    Platform.Chat.ComposerSuggest.Throttle,
     Platform.Chat.ReplyFailure.Dedupe,
     # The LLM relay reports failed calls to it, so it serves requests.
     Platform.Chat.ReplyFailure.FailedCalls,
@@ -320,6 +326,8 @@ defmodule Platform.Role do
     Platform.Experiments.Signals.MailSubscriber,
     Platform.Tenancy.ContainerPurger,
     Platform.Files.Purger,
+    # Asks the sign-in service again every 10 minutes (task 01a2b09a).
+    Platform.SignInAdmin.IdentityDeletion.Sweeper,
     Platform.Prototypes.Purger,
     Platform.Memory.Insights.Purger,
     Platform.Habits.Pruner,

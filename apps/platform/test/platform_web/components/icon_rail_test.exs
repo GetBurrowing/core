@@ -127,19 +127,13 @@ defmodule PlatformWeb.Components.IconRailTest do
       assert more_sheet_current_key(rows, "/control/usage") == :settings
     end
 
-    test "child_keys/1: Skills is a child only directly after Agents" do
-      rows = fn keys -> Enum.map(keys, &%{key: &1}) end
+    test "Skills comes directly after Agents in the More rows, and no row is a child" do
+      # The order is kept; the indented child drawing is gone (the owner:
+      # "Skills is adjusted out of line with the rest of the icons").
+      keys = Enum.map(more_sheet_rows(nil, true), & &1.key)
+      assert Enum.take(Enum.drop_while(keys, &(&1 != :agents)), 2) == [:agents, :skills]
 
-      assert child_keys(rows.([:files, :agents, :skills, :changelog])) == [:skills]
-      # Not directly after Agents: an ordinary row.
-      assert child_keys(rows.([:agents, :files, :skills])) == []
-      assert child_keys(rows.([:skills, :agents])) == []
-      # No Agents row at all.
-      assert child_keys(rows.([:files, :skills, :changelog])) == []
-      assert child_keys(rows.([:skills])) == []
-      assert child_keys([]) == []
-      # The real list, for an actor who sees everything: Skills follows Agents.
-      assert child_keys(more_sheet_rows(nil, true)) == [:skills]
+      refute function_exported?(PlatformWeb.Components.IconRail, :child_keys, 1)
     end
 
     test "the rail offers no Pipeline destination at all" do

@@ -427,6 +427,95 @@ defmodule PlatformWeb.Components.MoreSheetTest do
         refute html =~ "hero-check", path
       end
     end
+
+    # Inside an iPhone app whose bar cannot draw Tasks, the Tasks row here
+    # (`data-native-fallback`) is the way to the page, and it was never
+    # marked while Voice, Games and Settings were.
+    test "a native-fallback row is marked current on its own page, like an ordinary row" do
+      fallback = ~s(.more-sheet-list a.more-sheet-row[data-native-fallback])
+
+      page = fn path ->
+        assigns = %{path: path}
+
+        rendered_to_string(~H"""
+        <.more_entries root_user={true} current_path={@path} />
+        """)
+      end
+
+      for path <- ["/tasks", "/tasks/pipeline"],
+          {where, html} <- [
+            {"sheet", render_more_sheet(%{root_user: true, current_path: path})},
+            {"page", page.(path)}
+          ] do
+        at = "#{where} on #{path}"
+
+        # Positive control: nothing saved, so Tasks is a bar item and its
+        # only row here is the fallback one.
+        assert html |> doc() |> LazyHTML.query(fallback) |> LazyHTML.attribute("data-destination") ==
+                 ["tasks"],
+               at
+
+        assert row_keys(html) -- ["tasks"] == row_keys(html), at
+
+        # Exactly one mark on the whole sheet, and it is that row.
+        assert current_keys(html) == ["tasks"], at
+        current = html |> doc() |> LazyHTML.query(fallback <> ~s([aria-current="page"]))
+        assert Enum.count(current) == 1, at
+
+        # The ordinary row's mark: the class and the check.
+        [class] = LazyHTML.attribute(current, "class")
+        assert "more-sheet-row--current" in String.split(class), at
+        assert current |> LazyHTML.query(".hero-check.more-sheet-check") |> Enum.count() == 1, at
+        assert Enum.count(LazyHTML.query(doc(html), ".more-sheet-row--current")) == 1, at
+      end
+
+      # Off its page the fallback row carries no mark, and the ordinary
+      # row for the open page is the only one marked.
+      html = render_more_sheet(%{root_user: true, current_path: "/voice"})
+      assert current_keys(html) == ["voice"]
+      [class] = html |> doc() |> LazyHTML.query(fallback) |> LazyHTML.attribute("class")
+      assert String.split(class) == ~w(more-sheet-row focus-visible-ring)
+      assert html |> doc() |> LazyHTML.query(fallback <> " .hero-check") |> Enum.count() == 0
+    end
+
+    # The owner's report: "Skills is adjusted out of line with the rest of
+    # the icons". It was drawn as Agents' child when it followed Agents.
+    test "Skills directly after Agents is a row like its neighbour, on the sheet and the page" do
+      assigns = %{}
+
+      page =
+        rendered_to_string(~H"""
+        <.more_entries root_user={true} />
+        """)
+
+      for {where, html} <- [{"sheet", render_more_sheet(%{root_user: true})}, {"page", page}] do
+        keys = row_keys(html)
+        assert Enum.take(Enum.drop_while(keys, &(&1 != "agents")), 2) == ~w(agents skills), where
+
+        tokens = fn selector ->
+          html
+          |> doc()
+          |> LazyHTML.query(selector)
+          |> LazyHTML.attribute("class")
+          |> Enum.map(fn class ->
+            class |> String.split() |> Enum.reject(&String.starts_with?(&1, "hero-"))
+          end)
+        end
+
+        row = fn key -> ~s(.more-sheet-list .more-sheet-row[data-destination="#{key}"]) end
+
+        assert [[_ | _]] = tokens.(row.("agents")), where
+        assert tokens.(row.("skills")) == tokens.(row.("agents")), where
+        assert [[_ | _]] = tokens.(row.("agents") <> " .more-sheet-icon"), where
+
+        assert tokens.(row.("skills") <> " .more-sheet-icon") ==
+                 tokens.(row.("agents") <> " .more-sheet-icon"),
+               where
+
+        assert html |> doc() |> LazyHTML.query("[data-nav-child]") |> Enum.count() == 0, where
+        assert html |> doc() |> LazyHTML.query(~s([class*="--child"])) |> Enum.count() == 0, where
+      end
+    end
   end
 
   # An iPhone's visible sheet (Safari's 390x664 on a 390x844 phone, 375x667
@@ -691,6 +780,8 @@ defmodule PlatformWeb.Components.MoreSheetTest.Legacy do
             &(&1.key in [:chat, :calendar, :inbox])
           )
 
+    # Pinned by hand: the current row is looked up over the fallback rows
+    # too, so a bar item listed here is marked on its own page.
     assigns =
       assigns
       |> assign(:fallback_rows, fallback_rows)
@@ -698,7 +789,10 @@ defmodule PlatformWeb.Components.MoreSheetTest.Legacy do
       |> assign(:last_index, length(rows) - 1)
       |> assign(
         :current_key,
-        IconRail.more_sheet_current_key(rows, IconRail.nav_path(assigns[:current_path]))
+        IconRail.more_sheet_current_key(
+          fallback_rows ++ rows,
+          IconRail.nav_path(assigns[:current_path])
+        )
       )
       |> assign(:name, display_name(assigns[:current_user], assigns[:user]))
       |> assign(:avatar_url, Map.get(assigns[:user] || %{}, :avatar_url))
@@ -720,10 +814,14 @@ defmodule PlatformWeb.Components.MoreSheetTest.Legacy do
         <.link
           :for={dest <- @fallback_rows}
           navigate={dest.path}
-          class="more-sheet-row focus-visible-ring"
+          class={[
+            "more-sheet-row focus-visible-ring",
+            dest.key == @current_key && "more-sheet-row--current"
+          ]}
           data-native-fallback
           data-destination={dest.key}
           data-nav-label={dest.label}
+          aria-current={if dest.key == @current_key, do: "page"}
           aria-label={dest.label}
         >
           <.icon
@@ -731,6 +829,11 @@ defmodule PlatformWeb.Components.MoreSheetTest.Legacy do
             class="more-sheet-icon size-5"
           />
           <span class="min-w-0 truncate">{dest.label}</span>
+          <.icon
+            :if={dest.key == @current_key}
+            name="hero-check"
+            class="more-sheet-check ml-auto size-5 shrink-0"
+          />
         </.link>
         <%= for {dest, index} <- Enum.with_index(@rows) do %>
           <%!-- The scroll cue sits just before the last row, which covers it
@@ -747,12 +850,10 @@ defmodule PlatformWeb.Components.MoreSheetTest.Legacy do
             navigate={dest.path}
             class={[
               "more-sheet-row focus-visible-ring",
-              pinned_child?(@rows, index) && "more-sheet-row--child",
               dest.key == @current_key && "more-sheet-row--current"
             ]}
             data-destination={dest.key}
             data-nav-label={dest.label}
-            data-nav-child={pinned_child?(@rows, index) && "true"}
             aria-current={if dest.key == @current_key, do: "page"}
             aria-label={dest.label}
           >
@@ -836,14 +937,6 @@ defmodule PlatformWeb.Components.MoreSheetTest.Legacy do
   defp display_name(%{name: name}, _user) when is_binary(name) and name != "", do: name
   defp display_name(_, %{name: name}) when is_binary(name) and name != "", do: name
   defp display_name(_, _), do: "Account"
-
-  # Task 01a2522a stage 2, pinned here by hand and not through
-  # `IconRail.child_keys/1`: the Skills row directly after the Agents row is
-  # drawn as its child.
-  defp pinned_child?(rows, index) do
-    index > 0 and Enum.at(rows, index).key == :skills and
-      Enum.at(rows, index - 1).key == :agents
-  end
 end
 
 defmodule PlatformWeb.Components.MoreSheetEqualityTest do
@@ -903,6 +996,8 @@ defmodule PlatformWeb.Components.MoreSheetEqualityTest do
     %{open: true, root_user: false, current_path: "/settings", current_user: "Pat Example"},
     %{open: true, root_user: true, current_path: "/admin/prompts", user: @user},
     %{open: true, root_user: true, current_path: "/changelog"},
+    # A bar item's own page: its fallback row is the current one.
+    %{open: true, root_user: true, current_path: "/tasks"},
     %{open: true, gaming: true, root_user: true, current_path: "/files"}
   ]
 

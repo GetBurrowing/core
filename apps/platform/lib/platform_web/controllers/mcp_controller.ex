@@ -25,6 +25,7 @@ defmodule PlatformWeb.MCPController do
   alias Platform.Federation.Jsonable
   alias Platform.Federation.McpContent
   alias Platform.Federation.ResultBound
+  alias Platform.Federation.ScriptResults
   alias Platform.Federation.ToolAuthorization
   alias Platform.Federation.ToolCall
   alias Platform.Federation.ToolDoc
@@ -68,16 +69,18 @@ defmodule PlatformWeb.MCPController do
 
   # ── JSON-RPC method dispatch ────────────────────────────────────────
 
-  defp dispatch("initialize", _params, runtime) do
+  defp dispatch("initialize", params, runtime) do
     result = %{
       protocolVersion: @protocol_version,
       serverInfo: %{name: @server_name, version: @server_version},
       capabilities: %{tools: %{listChanged: false}}
     }
 
-    case CreditsWeb.server_instructions(runtime.agent_id) do
-      nil -> {:ok, result}
-      text -> {:ok, Map.put(result, :instructions, text)}
+    [CreditsWeb.server_instructions(runtime.agent_id), ScriptResults.instructions(params)]
+    |> Enum.reject(&is_nil/1)
+    |> case do
+      [] -> {:ok, result}
+      texts -> {:ok, Map.put(result, :instructions, Enum.join(texts, "\n"))}
     end
   end
 

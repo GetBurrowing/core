@@ -69,6 +69,10 @@ defmodule Platform.Files.Cataloger do
         temperature: 0.2
       }
 
+  On `provider: :anthropic` the call also carries `think: false` and a
+  `max_tokens` of at least 1024 (`Anthropic.small_cap_opts/1`); other
+  providers get `max_tokens` as configured.
+
   `provider: :none` (the default, and what `config/test.exs` pins) makes
   the LLM pass return `{:error, :no_card_provider_configured}`. That
   leaves `card_file_key` nil, which is indistinguishable from
@@ -461,9 +465,16 @@ defmodule Platform.Files.Cataloger do
         temperature: cfg.temperature
       ]
       |> maybe_put(:base_url, cfg.base_url)
+      |> small_cap_for(cfg.provider)
 
     call_llm(cfg, messages, opts)
   end
+
+  # On Anthropic only: `think: false` and a cap of at least 1024, so a model
+  # that thinks by default does not spend the card's budget before any text
+  # (`Anthropic.small_cap_opts/1`). OpenAI and Ollama keep `cfg`'s numbers.
+  defp small_cap_for(opts, :anthropic), do: Anthropic.small_cap_opts(opts)
+  defp small_cap_for(opts, _provider), do: opts
 
   defp llm_config do
     case Application.fetch_env(:platform, :file_cards) do

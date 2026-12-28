@@ -97,7 +97,8 @@ defmodule PlatformWeb.MoreLiveTest do
   end
 
   # Task 01a2522a stage 2: Experiments is no navigation row any more (it is
-  # a row of Settings > Admin), and Skills is drawn under Agents.
+  # a row of Settings > Admin). Skills comes directly after Agents and is a
+  # row like every other.
   @nav_lists [
     {"desktop sidebar", "#sidebar"},
     {"phone More sheet", "#more-sheet"},
@@ -148,7 +149,9 @@ defmodule PlatformWeb.MoreLiveTest do
     end
   end
 
-  test "Skills is drawn under Agents" do
+  # The owner's report: "Skills is adjusted out of line with the rest of the
+  # icons". It was indented with a smaller icon when it followed Agents.
+  test "Skills is an ordinary row directly after Agents" do
     for role <- ["admin", "member"] do
       {:ok, view, _html} = live(authed(user!(role)), "/more")
       html = render(view)
@@ -158,36 +161,39 @@ defmodule PlatformWeb.MoreLiveTest do
         keys = LazyHTML.attribute(rows, "data-destination")
         where = "#{role}, #{name}"
 
-        # Skills is its own row, directly after Agents.
+        # The order is kept: Skills is its own row, directly after Agents.
         assert Enum.take(Enum.drop_while(keys, &(&1 != "agents")), 2) == ["agents", "skills"],
                "#{where}: #{inspect(keys)}"
 
-        # It is the only row marked as a child, and it carries the child class.
-        children = query(html, root <> ~s( [data-destination][data-nav-child="true"]))
-        assert LazyHTML.attribute(children, "data-destination") == ["skills"], where
-        [class] = LazyHTML.attribute(children, "class")
+        # No row is marked or classed as a child.
+        assert Enum.count(query(html, root <> " [data-nav-child]")) == 0, where
+        assert Enum.count(query(html, root <> ~s( [class*="--child"]))) == 0, where
 
-        child_class =
-          if root == "#sidebar", do: "sidebar-row--child", else: "more-sheet-row--child"
-
-        assert child_class in String.split(class), where
-        # Still a whole row with the focus ring, opening its own page.
-        assert "focus-visible-ring" in String.split(class), where
-        assert LazyHTML.attribute(children, "href") == ["/skills"], where
-
-        # Its icon is smaller than its parent's on the sidebar.
-        if root == "#sidebar" do
-          icon = fn key ->
-            html
-            |> query(~s(#sidebar [data-destination="#{key}"] .icon-badge-anchor > span))
-            |> LazyHTML.attribute("class")
-            |> hd()
-            |> String.split()
-          end
-
-          assert "size-[14px]" in icon.("skills")
-          assert "size-[18px]" in icon.("agents")
+        # Skills carries exactly its neighbour's classes, row and icon box.
+        row_class = fn key ->
+          html
+          |> query(~s(#{root} [data-destination="#{key}"]))
+          |> LazyHTML.attribute("class")
+          |> Enum.map(&String.split/1)
         end
+
+        icon_box = fn key ->
+          html
+          |> query(~s(#{root} [data-destination="#{key}"] span[class*="size-"]))
+          |> LazyHTML.attribute("class")
+          |> Enum.map(fn class ->
+            class |> String.split() |> Enum.reject(&String.starts_with?(&1, "hero-"))
+          end)
+        end
+
+        assert [[_ | _]] = row_class.("agents"), where
+        assert row_class.("skills") == row_class.("agents"), where
+        assert [[_ | _]] = icon_box.("agents"), where
+        assert icon_box.("skills") == icon_box.("agents"), where
+
+        assert LazyHTML.attribute(query(html, ~s(#{root} [data-destination="skills"])), "href") ==
+                 ["/skills"],
+               where
       end
     end
   end
@@ -207,7 +213,7 @@ defmodule PlatformWeb.MoreLiveTest do
       end
     end
 
-    # The child row takes the row's own current paint on the sidebar.
+    # The Skills row takes the row's own current paint on the sidebar.
     {:ok, view, _html} = live(authed(user!("member")), "/skills")
 
     [class] =
@@ -216,8 +222,10 @@ defmodule PlatformWeb.MoreLiveTest do
       |> query(~s(#sidebar [data-destination="skills"]))
       |> LazyHTML.attribute("class")
 
-    for token <- ~w(sidebar-row--child sidebar-row--current bg-base-300 text-base-content),
+    for token <- ~w(sidebar-row--current bg-base-300 text-base-content),
         do: assert(token in String.split(class), token)
+
+    refute "sidebar-row--child" in String.split(class)
   end
 
   test "the admin sees more rows than the member, and the page follows the scope" do

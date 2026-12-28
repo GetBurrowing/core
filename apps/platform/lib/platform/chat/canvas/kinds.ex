@@ -45,7 +45,8 @@ defmodule Platform.Chat.Canvas.Kinds do
     Checklist,
     ChecklistItem,
     Table,
-    Prototype
+    Prototype,
+    Vote
   }
 
   @modules [
@@ -65,7 +66,8 @@ defmodule Platform.Chat.Canvas.Kinds do
     Checklist,
     ChecklistItem,
     Table,
-    Prototype
+    Prototype,
+    Vote
   ]
 
   @doc "Returns all registered kind modules, including every extension kind."

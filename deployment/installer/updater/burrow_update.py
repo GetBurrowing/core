@@ -58,6 +58,13 @@ read fails, the candidate is pulled and its file read, and the verdict is
 cached per digest (meta.json "verdict") so the next run does not pull it
 again; prune_images deletes the pulled candidate at the end of the run.
 
+THE PROXY'S LOG (v5). refresh_proxy_log adds PROXY_LOG to an older render's
+/opt/burrow/Caddyfile. It only adds, and only what the running proxy accepts.
+A reload closes open websockets: only right before a switch, or in
+[AGENT_RESTART_HOUR, +3h) with no live meeting. Since v6 a LATER run that
+switches first replaces the proxy's container, once (replace_proxy), so that
+its log is bounded. If that leaves no proxy, every run tries to start it.
+
 A FREE-DISK FLOOR guards every pull: below max(DISK_FLOOR_BYTES, 3 x the
 release's compressed layer bytes) of free space under docker's data root and
 the containerd image store, the run ends low_disk and pulls nothing (a full
@@ -81,7 +88,8 @@ BURROW_UPDATE_SYSTEMCTL, BURROW_UPDATE_REGISTRY_URL (also lets a blob redirect
 go to http://127.0.0.1), BURROW_UPDATE_NOW (epoch s), BURROW_UPDATE_FREE_BYTES
 (replaces the measured free bytes), BURROW_UPDATE_SOURCE_URL (replaces the
 self-update source base; may be http://127.0.0.1),
-BURROW_UPDATE_AGENT_HOST_POLL_S (s between is-active polls).
+BURROW_UPDATE_AGENT_HOST_POLL_S (s between is-active polls),
+BURROW_UPDATE_PROXY_WAIT_S (s a new proxy container gets to answer).
 """
 
 import argparse
@@ -137,7 +145,7 @@ UPDATER_SHA_LABEL = "burrow.updater.sha256"
 # This file's version. Every edit bumps it (test_updater pins the pair
 # (UPDATER_VERSION, sha256 of this file)); self_update installs only a strictly
 # greater one. The updaters before it carried none: they are version 1.
-UPDATER_VERSION = 4
+UPDATER_VERSION = 6
 UPDATER_REPO_PATH = "deployment/installer/updater/burrow_update.py"
 UPDATER_PATH = INSTALL_ROOT + "/bin/burrow-update"
 UPDATER_CAP = 512 * 1024
@@ -266,6 +274,78 @@ def read_tree(path):
     """The first line of ``path`` when it is 40 hex, else "unknown"."""
     line = ((read_text(path) or "").splitlines() or [""])[0].strip()
     return line if REV_RE.match(line) else "unknown"
+
+
+PROXY_CONTAINER = "caddy"
+PROXY_FILE = INSTALL_ROOT + "/Caddyfile"
+PROXY_MOUNT = "/etc/caddy/Caddyfile"
+PROXY_BEFORE = "Caddyfile.before"
+# Global options of the proxy, also rendered (templates.proxy_log).
+PROXY_LOG = """\
+	# Error lines leave out the request's details.
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp ^(/[a-z-]*)?.* $1
+				request>remote_ip delete
+				request>client_ip delete
+				request>headers delete
+				error regexp \\S+->\\S+ ""
+			}
+		}
+	}
+"""
+
+
+def with_proxy_log(text):
+    """``(new text, "add")``, or ``(None, why not)``; own_log: the owner set the default logger."""
+    eol = "\r\n" if "\r\n" in text else "\n"
+    block = PROXY_LOG.replace("\n", eol)
+    if block in text:
+        return None, "current"
+    lines = text.splitlines(keepends=True)
+    words = [[] if ln.lstrip().startswith("#") else ln.split() for ln in lines]
+    first = next((i for i, w in enumerate(words) if w), None)
+    if first is None:
+        return None, "not_understood"
+    if words[first][0] != "{":
+        # No global options: they have to be the first block of the file.
+        head = "{" + eol + block + "}" + eol + eol
+        return "".join(lines[:first]) + head + "".join(lines[first:]), "add"
+    depth = 0
+    for word in words[first:]:
+        if not word:
+            continue
+        if depth == 1 and word[0] == "log" and (len(word) == 1 or word[1] in ("{", "default")):
+            return None, "own_log"
+        if word[0] == "}":
+            depth -= 1
+        elif word[-1] == "{" or (word[0] == "{" and depth == 0):
+            depth += 1
+        if depth == 0:
+            return "".join(lines[: first + 1]) + block + "".join(lines[first + 1 :]), "add"
+    return None, "not_understood"
+
+
+def half_written(text, before):
+    """True when ``text`` is what write_in_place left of ``before`` and its new text."""
+    new = with_proxy_log(before)[0] or before
+    done = len(os.path.commonprefix([text, new]))
+    return done == len(text) or text[done:] == before[done:]
+
+
+def write_in_place(path, data):
+    """No rename: a container's mount of a single file follows the inode."""
+    fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view) :]
+        os.ftruncate(fd, len(data))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 MAX_BYTES = 4096
@@ -399,6 +479,12 @@ def read_text(path):
         return None
 
 
+def read_exact(path):
+    """The text with its own line ends; never through a link."""
+    with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as handle:
+        return handle.read().decode("utf-8")
+
+
 def read_json(path, default):
     text = read_text(path)
     if text is None:
@@ -501,7 +587,7 @@ def load_config():
 # ---------------------------------------------------------------------------
 
 
-def override_text(image=None):
+def override_text(image=None, proxy=False):
     """The whole override. A fresh render writes it with ``image=None``."""
     lines = [
         "# Owned by bin/burrow-update. Rewritten on every updater run, so a",
@@ -517,6 +603,8 @@ def override_text(image=None):
         f"      - {json.dumps(CORE_MOUNT)}",
         f"      - {json.dumps(STATUS_MOUNT)}",
     ]
+    if proxy:  # Docker's rotating log driver, as every container of a new install has
+        lines += [f"  {PROXY_CONTAINER}:", "    logging:", '      driver: "local"']
     return "\n".join(lines) + "\n"
 
 
@@ -547,14 +635,14 @@ def status_text(status):
 # ---------------------------------------------------------------------------
 
 
-def run(argv, cwd=None, stdout=None, timeout=1800):
+def run(argv, cwd=None, stdout=None, timeout=1800, data=None):
     try:
         proc = subprocess.run(
             argv,
             cwd=cwd,
             stdout=stdout if stdout is not None else subprocess.PIPE,
             stderr=subprocess.PIPE,
-            stdin=subprocess.DEVNULL,
+            **({"stdin": subprocess.DEVNULL} if data is None else {"input": data}),
             timeout=timeout,
             check=False,
         )
@@ -1079,6 +1167,7 @@ class Updater:
         settings = read_json(P(STATE + "/settings"), {})
         self.auto_update = settings.get("auto_update", cfg["auto_update_default"]) is True
         self.seq = 0
+        self.proxy_log_tried = False
 
     # -- state ----------------------------------------------------------------
 
@@ -1107,10 +1196,16 @@ class Updater:
 
     def pin(self, ref):
         write_atomic(self.state_path("pinned"), ref + "\n", 0o600)
-        write_atomic(P(OVERRIDE), override_text(ref), 0o644)
+        self.write_override(ref)
 
     def reassert_override(self):
-        write_atomic(P(OVERRIDE), override_text(self.pinned()), 0o644)
+        self.write_override(self.pinned())
+
+    def write_override(self, ref):
+        # Never a line for a service compose.yaml does not have: compose refuses it.
+        compose = read_text(P(INSTALL_ROOT + "/compose.yaml")) or ""
+        proxy = f"\n  {PROXY_CONTAINER}:\n" in compose and bool(self.meta.get("proxy_cap"))
+        write_atomic(P(OVERRIDE), override_text(ref, proxy), 0o644)
 
     def result(self, value, **fields):
         assert value in RESULTS, value
@@ -1370,10 +1465,12 @@ class Updater:
         """One updater run; prune_images runs after it whatever the result,
         also when docker() raised Refused (main records that error)."""
         self.note_version()
+        self.revive_proxy()
         try:
             self.run_once()
             if self.mode == "timer":
                 self.restart_agents()
+                self.refresh_proxy_log()
         finally:
             if self.mode == "timer":
                 try:
@@ -1538,6 +1635,7 @@ class Updater:
             # left by a switch that never happened blocks nothing.
             self.meta["crossed_into"] = new
             self.save_meta()
+        self.refresh_proxy_log(switching=True)
         if self.switch_to(new):
             self.meta["crossed_into"] = new if crossed else None
             self.result("ok", available=None, pending_irreversible=None, dump=None)
@@ -1635,6 +1733,125 @@ class Updater:
             write_atomic(P(AH_SETUP), setup, 0o755)
         info["setup_rewritten"] = bool(setup) or f"exec sh {AH_INSTALL} " in text
 
+    def quiet_hour(self):
+        return (time.localtime(now()).tm_hour - self.cfg["restart_hour"]) % 24 <= 2
+
+    def refresh_proxy_log(self, switching=False):
+        """Bring PROXY_LOG to the proxy (module docstring), at most once per run; never raises."""
+        if self.proxy_log_tried:
+            return
+        self.proxy_log_tried = switching
+        try:
+            result = self._refresh_proxy_log(switching)
+        except Exception:  # noqa: BLE001  never fails core's run
+            result = "failed"
+        self.note_proxy(result)
+
+    def note_proxy(self, result):
+        if self.meta.get("proxy_replace") == "down":
+            result = "proxy_down"
+        self.status["proxy_log"] = {"result": result, "at": iso(now())}
+
+    def revive_proxy(self):
+        """Every run, until the proxy listens: only after replace_proxy left none
+        ("down"). One its owner stopped is not touched."""
+        if self.meta.get("proxy_replace") != "down":
+            return
+        if self.proxy_up():
+            self.meta["proxy_replace"] = "done" if self.meta.get("proxy_cap") else "failed"
+        else:
+            print("burrow-update: the proxy is down, next try at the next run", file=sys.stderr)
+        self.save_meta()
+        self.note_proxy("replace_failed")
+
+    def _refresh_proxy_log(self, switching):
+        path, before = P(PROXY_FILE), self.state_path(PROXY_BEFORE)
+        if os.path.exists(before):
+            # A run ended between the write and the reload: the old file first,
+            # unless somebody has edited it since.
+            old, text = read_exact(before), read_exact(path)
+            half = half_written(text, old)
+            if half:
+                write_in_place(path, old.encode("utf-8"))
+            os.unlink(before)
+            if not half:
+                return "interrupted"
+        if not os.path.lexists(path):
+            return "no_file"
+        text = read_exact(path)
+        new, reason = with_proxy_log(text)
+        if reason == "current":
+            return self.replace_proxy(text, switching)
+        if new is None:
+            return reason
+        if not switching and not (self.quiet_hour() and self.live_meetings() == 0):
+            return "waiting"
+        rc, seen, _ = docker("exec", PROXY_CONTAINER, "cat", PROXY_MOUNT, timeout=60)
+        if rc:
+            return "not_running"
+        if seen != text:
+            return "other_file"  # it runs from a file replaced since: not ours to load
+        if not self.proxy_accepts(new):
+            return "invalid"
+        write_atomic(before, text, 0o600)
+        write_in_place(path, new.encode("utf-8"))
+        caddy = ("caddy", "reload", "--config", PROXY_MOUNT, "--adapter", "caddyfile")
+        if docker("exec", PROXY_CONTAINER, *caddy, timeout=60)[0]:
+            write_in_place(path, text.encode("utf-8"))  # the proxy runs what it ran
+            os.unlink(before)
+            return "reload_failed"
+        os.unlink(before)
+        return "updated"
+
+    def proxy_accepts(self, text):
+        caddy = ("caddy", "validate", "--config", "-", "--adapter", "caddyfile")
+        data = text.encode("utf-8")
+        return not docker("exec", "-i", PROXY_CONTAINER, *caddy, data=data, timeout=60)[0]
+
+    def replace_proxy(self, text, switching):
+        """A new proxy container with a bounded log, once, when the old one needs it."""
+        if self.meta.get("proxy_replace"):
+            return "replace_failed" if self.meta["proxy_replace"] == "failed" else "current"
+        fmt = "[{{json .Created}},{{json .HostConfig.LogConfig}}]"
+        rc, out, _ = docker("inspect", "--format", fmt, PROXY_CONTAINER)
+        if rc:
+            return "not_running"
+        created, log = json.loads(out)
+        bounded = log["Type"] != "json-file" or "max-size" in (log["Config"] or {})
+        if bounded and created[:19] >= iso(os.stat(P(PROXY_FILE)).st_mtime)[:19]:
+            self.meta["proxy_replace"] = "done"
+            return "current"
+        if not switching:
+            return "current"
+        if not self.proxy_accepts(text):  # it runs an older file; this one would not start
+            return "invalid"
+        # "down" until it listens: a run cut short here is picked up by the next.
+        self.meta.update(proxy_cap=True, proxy_replace="down")
+        self.save_meta()
+        self.reassert_override()
+        if self.proxy_up("--force-recreate"):
+            self.meta["proxy_replace"] = "done"
+            return "replaced"
+        self.meta["proxy_cap"] = None
+        self.save_meta()
+        self.reassert_override()
+        self.revive_proxy()
+        return "replace_failed"
+
+    def proxy_up(self, *flags):
+        """``compose up`` of the proxy alone, then it listens."""
+        up = ("compose", "up", "-d", "--no-deps", "--pull", "never", *flags, "-t", "3")
+        if docker(*up, PROXY_CONTAINER, cwd=P(INSTALL_ROOT), timeout=120)[0]:
+            return False
+        # 127.0.0.1: localhost is ::1 first in there. Port 80 for an owner's "admin off".
+        ask = ("sh", "-c", "nc -z 127.0.0.1 2019 || nc -z 127.0.0.1 80")
+        deadline = time.monotonic() + float(os.environ.get("BURROW_UPDATE_PROXY_WAIT_S", 15))
+        while docker("exec", PROXY_CONTAINER, *ask, timeout=10)[0]:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.5)
+        return True
+
     def restart_agents(self):
         """Restart the active agent units once per pending tree (module docstring)."""
         info = self.status.get("agent_host") or {}
@@ -1642,7 +1859,7 @@ class Updater:
         if not tree or tree == info.get("agents_restarted_tree"):
             info["agents_restart_pending"] = None
             return
-        if (time.localtime(now()).tm_hour - self.cfg["restart_hour"]) % 24 > 2:
+        if not self.quiet_hour():
             return
         if self.live_meetings() != 0:  # None (unknowable) waits too
             return

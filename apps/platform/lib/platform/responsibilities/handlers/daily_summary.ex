@@ -48,6 +48,7 @@ defmodule Platform.Responsibilities.Handlers.DailySummary do
 
   require Logger
 
+  alias Platform.LogShape
   alias Platform.Org.Context, as: OrgContext
   alias Platform.Responsibilities.ContextProviders
   alias Platform.Responsibilities.Responsibility
@@ -166,7 +167,7 @@ defmodule Platform.Responsibilities.Handlers.DailySummary do
   defp extract_summary(other) do
     Logger.warning(
       "[memory.daily_summary] handler rejected output — expected %{summary: string}; got " <>
-        inspect(other)
+        LogShape.of(other)
     )
 
     {:error, :invalid_output_shape}

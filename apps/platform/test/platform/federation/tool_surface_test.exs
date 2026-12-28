@@ -209,7 +209,8 @@ defmodule Platform.Federation.ToolSurfaceTest do
       # +1 read-only `prototype_files` in `prototype` (task 01a246ee stage 1).
       # +1 `plugin_call` in `messaging` (task 01a249a1 stage 2): ONE generic
       # entry however many plugins exist; no declared tool name is listed.
-      assert length(tools) == 168
+      # +1 read-only `canvas_responses_list` in `canvas` (task 01a2b8c9).
+      assert length(tools) == 169
 
       tool_names = Enum.map(tools, & &1.name)
       assert "calendar_list" in tool_names

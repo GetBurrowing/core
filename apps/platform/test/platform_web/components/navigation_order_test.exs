@@ -360,45 +360,75 @@ defmodule PlatformWeb.Components.NavigationOrderTest do
     assert Enum.take(theirs, 4) == ~w(chat calendar inbox tasks)
   end
 
-  # ── Skills under Agents reads the order as drawn ─────────────────────────
+  # ── Skills is an ordinary row wherever it stands ─────────────────────────
 
-  test "Skills moved away from Agents is an ordinary row; directly after Agents it is its child" do
-    child = ~s([data-destination="skills"][data-nav-child="true"])
+  # The owner's report: "Skills is adjusted out of line with the rest of the
+  # icons". It was drawn as Agents' child (indented, smaller icon) when it
+  # came directly after Agents. It is a row like its neighbours now.
+  test "Skills directly after Agents is drawn exactly as Agents is, in the sheet and the sidebar" do
+    classes = fn doc, selector ->
+      doc |> q(selector) |> LazyHTML.attribute("class") |> Enum.map(&String.split/1)
+    end
+
+    row = fn rows, key -> ~s(#{rows}[data-destination="#{key}"]) end
     lead = ~w(chat calendar inbox tasks)
 
-    # Nothing saved: Skills comes directly after Agents and is drawn under it.
-    assert count(sidebar(%{}), "#{@sidebar_rows}#{child}") == 1
-    assert count(sheet(%{}), "#{@sheet_rows}#{child}") == 1
+    orders = [
+      # Nothing saved: the default order has Skills directly after Agents.
+      %{},
+      # Directly after Agents somewhere else in the list.
+      %{user: saved(%{"order" => lead ++ ~w(files agents skills voice)})},
+      # Moved away from Agents.
+      %{user: saved(%{"order" => lead ++ ~w(skills voice agents)})}
+    ]
 
-    # Moved away: an ordinary row by itself, on both surfaces.
-    away = saved(%{"order" => lead ++ ~w(skills voice agents)})
-    assert count(sidebar(%{user: away}), ~s(#{@sidebar_rows}[data-destination="skills"])) == 1
-    assert count(sidebar(%{user: away}), "#{@sidebar_rows}#{child}") == 0
-    assert count(sidebar(%{user: away}), ".sidebar-row--child") == 0
-    assert count(sheet(%{user: away}), ~s(#{@sheet_rows}[data-destination="skills"])) == 1
-    assert count(sheet(%{user: away}), "#{@sheet_rows}#{child}") == 0
+    for assigns <- orders,
+        {doc, rows} <- [{sidebar(assigns), @sidebar_rows}, {sheet(assigns), @sheet_rows}] do
+      where = "#{rows} with #{inspect(assigns[:user] && assigns.user.preferences)}"
 
-    # Moved back directly after Agents, somewhere else in the list: a child again.
+      # Positive control: both rows are drawn, once each.
+      assert [agents] = classes.(doc, row.(rows, "agents")), where
+      assert [skills] = classes.(doc, row.(rows, "skills")), where
+
+      # The same classes on the row and on its icon, so the same left edge,
+      # height and icon size.
+      assert skills == agents, where
+
+      # The icon's classes without its picture (`hero-...`): its box.
+      icon = fn key ->
+        doc
+        |> classes.(row.(rows, key) <> ~s( span[class*="size-"]))
+        |> Enum.map(fn tokens -> Enum.reject(tokens, &String.starts_with?(&1, "hero-")) end)
+      end
+
+      assert [[_ | _]] = icon.("agents"), where
+      assert icon.("skills") == icon.("agents"), where
+
+      # No child mark of any kind, on any row.
+      assert count(doc, "[data-nav-child]") == 0, where
+      assert count(doc, ~s([class*="--child"])) == 0, where
+    end
+
+    # The default order keeps Skills directly after Agents on both lists.
+    for {doc, rows} <- [{sidebar(%{}), @sidebar_rows}, {sheet(%{}), @sheet_rows}] do
+      keys = dest_keys(doc, rows)
+      assert Enum.take(Enum.drop_while(keys, &(&1 != "agents")), 2) == ~w(agents skills)
+    end
+
+    # Both inside the four: the same in the sidebar's first group.
+    top = sidebar(%{user: saved(%{"order" => ~w(chat agents skills tasks)})})
+    four = ~s([data-role="sidebar-four"] .sidebar-row)
+    assert classes.(top, row.(four, "skills")) == classes.(top, row.(four, "agents"))
+    assert count(top, "[data-nav-child]") == 0
+
+    # Nothing about the two is stored: the saved value holds three lists.
     back = saved(%{"order" => lead ++ ~w(files agents skills voice)})
-    assert count(sidebar(%{user: back}), "#{@sidebar_rows}#{child}") == 1
-    assert count(sheet(%{user: back}), "#{@sheet_rows}#{child}") == 1
-
-    # Both inside the four: still drawn under Agents in the sidebar's group.
-    top = saved(%{"order" => ~w(chat agents skills tasks)})
-    assert count(sidebar(%{user: top}), ~s([data-role="sidebar-four"] .sidebar-row#{child})) == 1
-
-    # Agents the last of the four and Skills the first of the rest: they are
-    # in different groups, so Skills is not drawn under it.
-    split = saved(%{"order" => ~w(chat calendar inbox agents skills)})
-    assert count(sidebar(%{user: split}), "#{@sidebar_rows}#{child}") == 0
-    assert count(sheet(%{user: split}), "#{@sheet_rows}#{child}") == 0
-
-    # Agents hidden: Skills stays, as an ordinary row.
-    alone = saved(%{"hidden" => ["agents"]})
-    assert count(sidebar(%{user: alone}), ~s(#{@sidebar_rows}[data-destination="skills"])) == 1
-    assert count(sidebar(%{user: alone}), "#{@sidebar_rows}#{child}") == 0
-
-    # Nothing about the relation is stored: the saved value holds three lists.
     assert Map.keys(Platform.Navigation.get(back)) == ~w(hidden order shown)
+
+    # The styles that drew a child row are gone from the stylesheet.
+    css = File.read!("assets/css/app.css")
+    assert css =~ ".more-sheet-row--current {"
+    assert css =~ ".sidebar-row {"
+    refute css =~ "row--child"
   end
 end

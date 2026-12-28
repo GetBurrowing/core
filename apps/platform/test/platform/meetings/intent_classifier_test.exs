@@ -1883,6 +1883,48 @@ defmodule Platform.Meetings.IntentClassifierTest do
 
       assert queued_for_room("room-parse-missing-keys") == []
     end
+
+    # What the model answers about a meeting quotes the meeting. Both the reason and
+    # the answer itself used to be written out.
+    test "the log holds no text of an answer that can't be read" do
+      _ = attach_recorder!(:parse_error, :parse_error)
+      {pid, _name} = start_classifier!()
+      sentence = "Granny's pie recipe is under the blue stone"
+
+      for answer <- [sentence, Jason.encode!(%{"intent" => sentence, "note" => sentence})] do
+        plant_stub_fun(pid, fn _c, _m, _o -> {:ok, %{content: answer}} end)
+
+        log =
+          capture_log([level: :info], fn ->
+            _ = broadcast_chunk("room-parse-error")
+            assert_receive {:parse_error, %{count: 1}, _}, 500
+            _ = :sys.get_state(pid)
+          end)
+
+        refute log =~ sentence
+        assert log =~ "[IntentClassifier] classifier response parse failed "
+        assert log =~ "answer=string(#{byte_size(answer)} bytes)"
+      end
+    end
+
+    test "the log holds no words of a failed model call, only its status" do
+      _ = attach_recorder!(:model_error, :model_error)
+      {pid, _name} = start_classifier!()
+      sentence = "Granny's pie recipe is under the blue stone"
+      error = {:http_error, 400, %{"error" => sentence}}
+      plant_stub_fun(pid, fn _c, _m, _o -> {:error, error} end)
+
+      log =
+        capture_log([level: :info], fn ->
+          _ = broadcast_chunk("room-parse-error")
+          assert_receive {:model_error, %{count: 1}, _}, 500
+          _ = :sys.get_state(pid)
+        end)
+
+      refute log =~ sentence
+      assert log =~ "[IntentClassifier] LLM call failed "
+      assert log =~ "reason={:http_error, 400, map(error=string(43 bytes))}"
+    end
   end
 
   # The prompt's `target_role` enum is closed and its last member is the

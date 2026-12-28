@@ -44,6 +44,11 @@ defmodule PlatformWeb.Chat.CanvasRenderer do
   # `Platform.Chat.Canvas.Renderer.render_node/1`.
   attr(:viewer, :any, default: nil)
 
+  # The actor for reader input stored outside the document (the `vote` kind,
+  # task 01a2b8c9). nil falls back to `viewer`. See
+  # `Platform.Chat.Canvas.Renderer.render_node/1`.
+  attr(:responder, :any, default: nil)
+
   def canvas_document(assigns) do
     canvas = assigns.canvas
     # Mode suffix distinguishes inline (in-chat) vs. expanded (panel/overlay)
@@ -115,6 +120,7 @@ defmodule PlatformWeb.Chat.CanvasRenderer do
             canvas_id={@canvas.id}
             event_target={@event_target}
             viewer={@viewer}
+            responder={@responder}
           />
         </div>
         """

@@ -36,6 +36,13 @@ defmodule Platform.Agents.ToollessChat do
   An agent with no `vault_key`, or one that does not resolve, gets `%{}` and
   the provider sends no Authorization header. See `agent_credentials/1`.
 
+  ## Anthropic
+
+  Anthropic works for callers that send only user messages; a `system`
+  message isn't supported yet. Whoever adds system-message support should
+  also see `Platform.Agents.Providers.Anthropic.small_cap_opts/1` for the
+  thinking/`max_tokens` limits on small caps.
+
   ## Candidates, not migrated here
 
   Similar private helpers exist in `Platform.Meetings.IntentClassifier`
@@ -44,6 +51,8 @@ defmodule Platform.Agents.ToollessChat do
   (tenants_summary.ex:248). They are left alone (out of scope for task
   01a0d415) and are candidates for moving onto this module.
   """
+
+  alias Platform.LogShape
 
   require Logger
 
@@ -74,25 +83,25 @@ defmodule Platform.Agents.ToollessChat do
 
         {:ok, other} ->
           Logger.warning(
-            "#{tag} provider returned unexpected shape #{context} shape=#{inspect(other)}"
+            "#{tag} provider returned unexpected shape #{context} shape=#{LogShape.of(other)}"
           )
 
           :error
 
         {:error, reason} ->
-          Logger.warning("#{tag} provider call failed #{context} reason=#{inspect(reason)}")
+          Logger.warning("#{tag} provider call failed #{context} reason=#{LogShape.of(reason)}")
 
           :error
       end
     rescue
       exception ->
-        Logger.warning("#{tag} provider raised #{context} — #{Exception.message(exception)}")
+        Logger.warning("#{tag} provider raised #{context} — #{LogShape.of(exception)}")
 
         :error
     catch
       kind, reason ->
         Logger.warning(
-          "#{tag} provider caught #{context} kind=#{inspect(kind)} reason=#{inspect(reason)}"
+          "#{tag} provider caught #{context} kind=#{inspect(kind)} reason=#{LogShape.of(reason)}"
         )
 
         :error
