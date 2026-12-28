@@ -107,6 +107,35 @@ defmodule Platform.AgentHost.ClaudeLoginTest do
       refute Reconciler.claude_login_pending?(agent.id)
     end
 
+    # legacypie, 2026-12-28: a Team sign-in was accepted and the agent came
+    # back `auth_error`, because the API key saved earlier still rode along in
+    # the start env and Claude Code used it instead of the sign-in.
+    test "a good code drops the agent's saved API key, so the sign-in is what runs", %{
+      owner: owner,
+      agent: agent
+    } do
+      fake_host!()
+      :ok = NativeLogin.put_api_key(owner.id, agent, @key)
+      assert NativeLogin.api_key_set?(agent)
+
+      assert {:ok, _url} = AgentHost.claude_login_start(owner, agent)
+      assert {:ok, _login} = AgentHost.claude_login_submit(owner, agent, good_code())
+
+      refute NativeLogin.api_key_set?(agent)
+      assert NativeLogin.start_env(agent) == %{}
+    end
+
+    test "a bad code leaves a saved API key alone", %{owner: owner, agent: agent} do
+      fake_host!()
+      :ok = NativeLogin.put_api_key(owner.id, agent, @key)
+
+      assert {:ok, _url} = AgentHost.claude_login_start(owner, agent)
+      {:ok, wrong} = LoginCode.new("WRONG-01a1b365-wrong")
+      assert {:error, :bad_code} = AgentHost.claude_login_submit(owner, agent, wrong)
+
+      assert NativeLogin.api_key_set?(agent)
+    end
+
     test "a wrong code is bad_code, and the login must be started again", %{
       owner: owner,
       agent: agent
