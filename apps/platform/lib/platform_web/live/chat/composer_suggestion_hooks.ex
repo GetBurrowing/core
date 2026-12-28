@@ -12,7 +12,11 @@ defmodule PlatformWeb.ChatLive.ComposerSuggestionHooks do
       follows, so the client can tell a fresh suggestion from one the person
       dismissed.
     * `:composer_suggestion_token` — the pending refresh's token. A timer or
-      an async answer carrying any other token is stale and dropped.
+      an async answer carrying any other token is stale and dropped, and
+      leaves this token (and its timer) alone.
+    * `:composer_suggestion_inflight` — the token of the request whose async
+      task is running, or nil. Lets an exit (which carries no token) tell
+      whether it is the pending request.
     * `:composer_suggest_wanted?` — something happened that a new suggestion
       should answer (entering a space, a message from someone else) and no
       request has been made for it yet.
@@ -61,6 +65,7 @@ defmodule PlatformWeb.ChatLive.ComposerSuggestionHooks do
     socket
     |> assign(:composer_suggestion, nil)
     |> assign(:composer_suggestion_token, nil)
+    |> assign(:composer_suggestion_inflight, nil)
     |> assign(:composer_suggest_wanted?, false)
     |> assign(:composer_page_visible?, false)
     |> assign(:composer_box_empty?, false)
@@ -133,13 +138,28 @@ defmodule PlatformWeb.ChatLive.ComposerSuggestionHooks do
         _ -> socket
       end
 
-    {:halt, assign(socket, :composer_suggestion_token, nil)}
+    {:halt, settle(socket, token)}
   end
 
+  # An exit carries no token, so match it against the request in flight.
+  # LiveView drops the result of a task a later `start_async` replaced, so
+  # an exit is always for the request recorded in `:composer_suggestion_inflight`.
   defp handle_async(@async, {:exit, _reason}, socket),
-    do: {:halt, assign(socket, :composer_suggestion_token, nil)}
+    do: {:halt, settle(socket, socket.assigns[:composer_suggestion_inflight])}
 
   defp handle_async(_name, _result, socket), do: {:cont, socket}
+
+  # The request for `token` is done. Clear the pending token only if it is
+  # still this request's: a message that arrived while the request ran has
+  # already scheduled a newer token and timer, and clearing it here would make
+  # that timer's refresh look stale and drop it.
+  defp settle(socket, token) do
+    socket = assign(socket, :composer_suggestion_inflight, nil)
+
+    if token == socket.assigns[:composer_suggestion_token],
+      do: assign(socket, :composer_suggestion_token, nil),
+      else: socket
+  end
 
   # ── Gates ───────────────────────────────────────────────────────────
 
@@ -207,7 +227,9 @@ defmodule PlatformWeb.ChatLive.ComposerSuggestionHooks do
     user = socket.assigns.current_user_record
     scope = socket.assigns[:external_scope]
 
-    start_async(socket, @async, fn ->
+    socket
+    |> assign(:composer_suggestion_inflight, token)
+    |> start_async(@async, fn ->
       result =
         if Accounts.composer_suggestions?(user.id),
           do: ComposerSuggest.suggest(space, participant, user, scope: scope),

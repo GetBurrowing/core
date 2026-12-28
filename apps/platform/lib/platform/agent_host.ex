@@ -79,7 +79,7 @@ defmodule Platform.AgentHost do
   """
 
   alias Platform.AgentHost.{LoginCode, Reconciler, Redact, State}
-  alias Platform.Agents.{Agent, NativeAgents}
+  alias Platform.Agents.{Agent, NativeAgents, NativeLogin}
 
   require Logger
 
@@ -513,6 +513,12 @@ defmodule Platform.AgentHost do
 
       case result do
         {:ok, %{"result" => "ok", "account" => account, "plan" => plan}} ->
+          # A saved API key would ride along in the next start's env
+          # (`NativeLogin.start_env/1`) and Claude Code would use IT, not the
+          # sign-in that just worked: a dead key then reads `auth_error` while
+          # this page says Connected (legacypie, 2026-12-28). The sign-in is
+          # the person's choice; the key goes.
+          _ = NativeLogin.remove_api_key(actor, agent)
           # The host restarts the unit so it starts logged in; a logout left
           # the agent desired `stopped` (`claude_logout/3`), so the desire is
           # set back to running here, or the reconciler would stop it again.

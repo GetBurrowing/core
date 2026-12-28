@@ -404,6 +404,223 @@ defmodule Platform.Chat.ComposerSuggestTest do
     end
   end
 
+  describe "Claude 5 models (Haiku 5.5 400 fix)" do
+    test "anthropic calls pass think: false and max_tokens 256; temperature left to the adapter",
+         ctx do
+      configure!()
+      post!(ctx.space.id, ctx.other.id, "Ready to ship?")
+
+      expect(@mock, :chat, fn _c, _m, opts ->
+        assert opts[:think] == false
+        assert opts[:max_tokens] == 256
+        {:ok, %{content: "Yes."}}
+      end)
+
+      assert {:ok, %{text: "Yes."}} = ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user)
+    end
+
+    test "openai calls carry no think option", ctx do
+      configure!(%{provider: :openai})
+      post!(ctx.space.id, ctx.other.id, "Ready to ship?")
+
+      expect(@mock, :chat, fn _c, _m, opts ->
+        refute Keyword.has_key?(opts, :think)
+        assert opts[:temperature] == 0.3
+        {:ok, %{content: "Yes."}}
+      end)
+
+      assert {:ok, _} = ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user)
+    end
+
+    test "max_tokens spent before any text is a clean :no_suggestion, not cached", ctx do
+      configure!()
+      post!(ctx.space.id, ctx.other.id, "Ready to ship?")
+
+      expect(@mock, :chat, 2, fn _c, _m, _o ->
+        {:ok, %{content: "", stop_reason: "max_tokens"}}
+      end)
+
+      capture_log(fn ->
+        assert {:error, :no_suggestion} =
+                 ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user)
+
+        assert {:error, :no_suggestion} =
+                 ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user)
+      end)
+    end
+  end
+
+  # Task 01a2bd72: a reply cut at max_tokens WITH text keeps only its
+  # complete sentences; with none it is no suggestion at all.
+  describe "max_tokens with text" do
+    defp suggest_with(ctx, reply) do
+      configure!()
+      ContextSummaryCache.clear()
+      post!(ctx.space.id, ctx.other.id, "Ready to ship?")
+      expect(@mock, :chat, fn _c, _m, _o -> {:ok, reply} end)
+
+      {result, _log} =
+        with_log(fn -> ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user) end)
+
+      result
+    end
+
+    test "binary content keeps the complete sentences", ctx do
+      assert {:ok, %{text: "Sure, done."}} =
+               suggest_with(ctx, %{
+                 content: "Sure, done. I'll check the rel",
+                 stop_reason: "max_tokens"
+               })
+    end
+
+    test "binary content with no complete sentence is :no_suggestion", ctx do
+      assert {:error, :no_suggestion} =
+               suggest_with(ctx, %{content: "I'll check the rel", stop_reason: "max_tokens"})
+    end
+
+    test "content-list shape keeps the complete sentences", ctx do
+      assert {:ok, %{text: "Sure, done."}} =
+               suggest_with(ctx, %{
+                 content: [%{"type" => "text", "text" => "Sure, done. I'll check the rel"}],
+                 stop_reason: "max_tokens"
+               })
+    end
+
+    test "content-list shape with no complete sentence is :no_suggestion", ctx do
+      assert {:error, :no_suggestion} =
+               suggest_with(ctx, %{
+                 content: [%{"type" => "text", "text" => "I'll check the rel"}],
+                 stop_reason: "max_tokens"
+               })
+    end
+
+    test "a quoted reply cut at max_tokens does not keep its lone opening quote", ctx do
+      assert {:ok, %{text: "Sure, done."}} =
+               suggest_with(ctx, %{
+                 content: "\"Sure, done. I'll check the rel",
+                 stop_reason: "max_tokens"
+               })
+    end
+  end
+
+  describe "the system prompt" do
+    test "states the 280-character ceiling and keeps the 25-word target" do
+      prompt = ComposerSuggest.system_prompt()
+      assert prompt =~ "at most 280 characters"
+      assert prompt =~ "under 25 words"
+    end
+  end
+
+  # Through the REAL Anthropic adapter (no provider mock), with the HTTP
+  # layer stubbed by Req.Test: what goes on the wire and what is logged.
+  describe "through the real Anthropic adapter" do
+    @canary "sk-ant-api03-CANARYKEY0123456789abcdefCANARY"
+
+    setup do
+      configure!()
+      Application.delete_env(:platform, :chat_composer_suggest_provider)
+      System.put_env(@key_env, @canary)
+      prev_client = Application.get_env(:platform, :anthropic_req_client)
+
+      on_exit(fn -> restore(:anthropic_req_client, prev_client) end)
+      :ok
+    end
+
+    defp stub_anthropic!(name, fun) do
+      Req.Test.stub(name, fun)
+      Application.put_env(:platform, :anthropic_req_client, Req.new(plug: {Req.Test, name}))
+    end
+
+    test "claude-haiku-5-5 body: no sampling params, thinking disabled, max_tokens 256; text read by type",
+         ctx do
+      post!(ctx.space.id, ctx.other.id, "Ready to ship?")
+
+      stub_anthropic!(:composer_body_test, fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+        send(self(), {:body, Jason.decode!(raw)})
+
+        Req.Test.json(conn, %{
+          "stop_reason" => "end_turn",
+          "content" => [
+            %{"type" => "thinking", "thinking" => "hmm", "signature" => "s"},
+            %{"type" => "text", "text" => "Shipping now."}
+          ]
+        })
+      end)
+
+      assert {:ok, %{text: "Shipping now."}} =
+               ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user)
+
+      assert_receive {:body, body}
+      assert body["model"] == "claude-haiku-5-5"
+      refute Map.has_key?(body, "temperature")
+      refute Map.has_key?(body, "top_p")
+      refute Map.has_key?(body, "top_k")
+      assert body["thinking"] == %{"type" => "disabled"}
+      assert body["max_tokens"] == 256
+    end
+
+    test "claude-haiku-4-5 body: temperature still sent, no thinking key", ctx do
+      configure!(%{model: "claude-haiku-4-5"})
+      Application.delete_env(:platform, :chat_composer_suggest_provider)
+      post!(ctx.space.id, ctx.other.id, "Ready to ship?")
+
+      stub_anthropic!(:composer_body_test_45, fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+        send(self(), {:body, Jason.decode!(raw)})
+        Req.Test.json(conn, %{"content" => [%{"type" => "text", "text" => "Yes."}]})
+      end)
+
+      assert {:ok, _} = ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user)
+      assert_receive {:body, body}
+      assert body["temperature"] == 0.3
+      refute Map.has_key?(body, "thinking")
+    end
+
+    test "a 400 logs status and error type only: no key, no prompt, no message text", ctx do
+      post!(ctx.space.id, ctx.other.id, "PROMPT-SENTINEL ready to ship?")
+
+      stub_anthropic!(:composer_error_test, fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+
+        # Positive control: the canary and the prompt really were in the
+        # request, so their absence from the log below means something.
+        send(self(), {:request, raw, Plug.Conn.get_req_header(conn, "x-api-key")})
+
+        conn
+        |> Plug.Conn.put_status(400)
+        |> Req.Test.json(%{
+          "type" => "error",
+          "error" => %{
+            "type" => "invalid_request_error",
+            "message" => "MESSAGE-SENTINEL temperature rejected; key #{@canary}"
+          }
+        })
+      end)
+
+      log =
+        capture_log(
+          [metadata: [:composer_suggest_error, :http_status, :provider_error_type]],
+          fn ->
+            assert {:error, {:api_error, 400, _}} =
+                     ComposerSuggest.suggest(ctx.space, ctx.viewer, ctx.user)
+          end
+        )
+
+      assert_receive {:request, raw, [@canary]}
+      assert raw =~ "PROMPT-SENTINEL"
+
+      assert log =~
+               "[ComposerSuggest] provider call failed kind=api_error status=400 type=invalid_request_error"
+
+      assert log =~ "provider_error_type=invalid_request_error"
+      refute log =~ @canary
+      refute log =~ "CANARYKEY"
+      refute log =~ "PROMPT-SENTINEL"
+      refute log =~ "MESSAGE-SENTINEL"
+    end
+  end
+
   describe "the per-user throttle" do
     setup do
       Throttle.clear()
@@ -564,10 +781,62 @@ defmodule Platform.Chat.ComposerSuggestTest do
       assert ComposerSuggest.shape_output("none.") == ""
       assert ComposerSuggest.shape_output("   ") == ""
 
+      # Task 01a2bd72: over the 280 limit, the line is cut back to its last
+      # whole sentence, never mid-text and never with an added "…".
       long = String.duplicate("a", 300)
+      assert ComposerSuggest.shape_output(long) == ""
+    end
+
+    # 52 characters each; eight of them joined by spaces is 423 characters.
+    @sentence "We can ship the release after the last check passes."
+
+    test "a 400-character line keeps the last whole sentence that fits in 280, no added ellipsis" do
+      long = Enum.join(List.duplicate(@sentence, 8), " ")
+      assert String.length(long) > 400
+
       shaped = ComposerSuggest.shape_output(long)
-      assert String.length(shaped) == 140
-      assert String.ends_with?(shaped, "…")
+
+      # Five sentences plus four spaces = 264; a sixth would make 317.
+      assert shaped == Enum.join(List.duplicate(@sentence, 5), " ")
+      assert String.length(shaped) == 264
+      refute String.contains?(shaped, "…")
+    end
+
+    test "a sentence may end in ! or ?, optionally followed by a closing quote or bracket" do
+      head = String.duplicate("x", 250)
+      tail = String.duplicate(" more words follow", 10)
+
+      assert ComposerSuggest.shape_output(head <> " done?" <> tail) == head <> " done?"
+      assert ComposerSuggest.shape_output(head <> " (ok!)" <> tail) == head <> " (ok!)"
+      assert ComposerSuggest.shape_output(head <> " \"ok.\"" <> tail) == head <> " \"ok.\""
+      # A dot inside a token (a version number) is not a sentence end.
+      assert ComposerSuggest.shape_output(head <> " v1.2" <> tail) == ""
+    end
+
+    test "a 400-character line with no sentence end is empty" do
+      long = String.trim(String.duplicate("word ", 80))
+      assert String.length(long) >= 399
+      assert ComposerSuggest.shape_output(long) == ""
+    end
+
+    test "a line of exactly 280 characters is kept whole" do
+      exact = String.duplicate("b", 280)
+      assert ComposerSuggest.shape_output(exact) == exact
+    end
+
+    test "a 200-character line with no terminator is kept whole" do
+      line = String.duplicate("c", 200)
+      assert ComposerSuggest.shape_output(line) == line
+    end
+
+    test "a lone opening quote is stripped, straight or curly" do
+      assert ComposerSuggest.shape_output("\"Sure, done.") == "Sure, done."
+      assert ComposerSuggest.shape_output("“Sure, done.") == "Sure, done."
+      assert ComposerSuggest.shape_output("'Sure, done.") == "Sure, done."
+      assert ComposerSuggest.shape_output("‘Sure, done.") == "Sure, done."
+      # A matched pair is still stripped, and an apostrophe is not a closer.
+      assert ComposerSuggest.shape_output("\"Sure, done.\"") == "Sure, done."
+      assert ComposerSuggest.shape_output("'I'll check it.") == "I'll check it."
     end
   end
 

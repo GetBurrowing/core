@@ -979,7 +979,16 @@ defmodule PlatformWeb.SocialStudioTodayTest do
 
   test "Calendar distinguishes planned work from approved work needing a time", %{conn: conn} do
     w = studio_world!()
-    planned = studio_post!(w, w.tiktok, "planned", %{body: "Planned clip"})
+    # The plan is pinned to Thursday noon of the week the Calendar opens on.
+    # The fixture's default (now + 1 hour) is in next week during the last
+    # hour of a Sunday, and the row would not be drawn.
+    thursday = Date.utc_today() |> PlatformWeb.SocialCalendar.week_start() |> Date.add(3)
+
+    planned =
+      w
+      |> studio_post!(w.tiktok, "planned", %{body: "Planned clip"})
+      |> force!(%{scheduled_at: DateTime.new!(thursday, ~T[12:00:00.000000], "Etc/UTC")})
+
     approved = studio_post!(w, w.x, "approved", %{body: "Waiting for time"})
     view = open(conn, w.approver, "?profile=#{w.profile.id}")
     view |> element("[data-role='social-tab-button'][data-tab='calendar']") |> render_click()

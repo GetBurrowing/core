@@ -89,7 +89,12 @@
            supplies its own scroller. The provenance bar is `sticky top-0`
            INSIDE that scroller, which is what lets the document scroll under
            it. --%>
-      <div class="min-h-0 flex-1 overflow-y-auto" data-role="canvas-standalone-scroller">
+      <%!-- `clears-tab-bar` (phone widths only): the scroller's end clears
+           the bottom nav, which stays over it (z-30) and tappable. --%>
+      <div
+        class="clears-tab-bar min-h-0 flex-1 overflow-y-auto"
+        data-role="canvas-standalone-scroller"
+      >
         <%!-- PROVENANCE BAR — the signature element and the only band of tint
            on the page, so it reads as chrome and everything below it reads as
            document. One `--color-base-300` hairline; no other dividers.
@@ -116,9 +121,14 @@
            than the line is pushed onto its own line rather than shrunk, so
            `min-w-0 truncate` alone is not enough to keep the title, pill and
            copy control together. Zero-basis is what makes it truncate in
-           place. --%>
+           place.
+
+           `z-20`, not `z-10` (task 01a2ba1f stage 3): an embed's expand button
+           is `absolute z-10` in a wrapper that forms no stacking context, so
+           on a tie it came later in the DOM and painted and took taps OVER
+           this bar's exit once the embed scrolled under it. --%>
         <header
-          class="sticky top-0 z-10 border-b border-edge bg-base-200 px-4 py-2 sm:px-6"
+          class="sticky top-0 z-20 border-b border-edge bg-base-200 px-4 py-2 sm:px-6"
           data-role="canvas-provenance-bar"
         >
           <div class="mx-auto flex w-full max-w-[880px] flex-wrap items-center gap-x-3">
@@ -131,7 +141,7 @@
 
             <%!-- History shares the yielding crumb row on phones, keeping
                  the title's existing first-row space and all one-tap exits. --%>
-            <div class="order-5 flex min-w-0 basis-full items-center gap-2 sm:order-2 sm:grow sm:basis-0">
+            <div class="order-6 flex min-w-0 basis-full items-center gap-2 sm:order-2 sm:grow sm:basis-0">
               <p
                 class="order-5 min-w-0 basis-full truncate text-xs text-neutral sm:order-2 sm:grow sm:basis-0"
                 data-role="canvas-crumb"
@@ -158,13 +168,28 @@
             </div>
 
             <%!-- `--color-neutral`, deliberately not primary: read-only is a
-               fact about this page, not a feature of it. --%>
-            <span
-              class="badge badge-outline order-2 ml-auto shrink-0 border-neutral/40 text-neutral sm:order-3 sm:ml-0"
-              data-role="canvas-read-only-pill"
+               fact about this page, not a feature of it. A canvas holding a
+               `vote` node the viewer may answer says so instead (task
+               01a2b8c9): the document is still read-only, but the page is
+               not. --%>
+            <%!-- Below `sm` the status pill takes a line of its own under the
+               title (task 01a2b8c9): the full title and the close control keep
+               line one together, and the pill keeps its full text. `h-auto`
+               and `whitespace-normal` let a long label wrap at enlarged text
+               instead of overflowing a fixed-height badge. From `sm` up it sits
+               in the bar exactly as before. --%>
+            <div
+              class="order-5 flex basis-full pt-1 sm:order-3 sm:basis-auto sm:pt-0"
+              data-role="canvas-status-row"
             >
-              Read only
-            </span>
+              <span
+                class="badge badge-outline h-auto min-h-5 max-w-full shrink-0 whitespace-normal border-neutral/40 text-neutral sm:whitespace-nowrap"
+                data-role="canvas-read-only-pill"
+                data-responses-open={to_string(@responses_open?)}
+              >
+                {if @responses_open?, do: "Voting and feedback enabled", else: "Read only"}
+              </span>
+            </div>
 
             <PlatformWeb.Files.ItemActions.canvas_star
               canvas={@canvas}
@@ -201,12 +226,36 @@
                `shrink-0` and rightmost, so at 375px it squeezes the title
                further. That is the correct trade: an exit outranks a longer
                title. The destination follows the viewer's grant — see
-               `assign_close_path/3`. --%>
+               `assign_close_path/3`.
+
+               TWO ELEMENTS, one per width (task 01a2ba1f stage 3). Below lg
+               the exit is a labelled "Back" at least 44x44 on a solid
+               base-100 field, so it stays findable and tappable on a phone.
+               From lg up the x-mark below is unchanged. Only one of the two is
+               ever displayed, so the native bridge (`data-native-back`) still
+               sees exactly one visible Close.
+
+               CanvasBack goes back in history when the viewer came from a
+               Burrow page in this tab, and otherwise lets the href navigate:
+               a pasted link opened in a fresh tab still lands on the space or
+               /chat. --%>
+            <a
+              id="canvas-back"
+              href={@close_path}
+              phx-hook="CanvasBack"
+              data-role="canvas-back"
+              data-native-back="close"
+              class="order-4 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-field border border-edge bg-base-100 px-3 text-sm font-medium text-base-content focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-base-200 sm:order-5 lg:hidden"
+              aria-label="Back from canvas"
+            >
+              <.icon name="hero-arrow-left" class="size-5" />
+              <span>Back</span>
+            </a>
             <a
               href={@close_path}
               data-role="canvas-close"
               data-native-back="close"
-              class="btn btn-ghost btn-xs order-4 shrink-0 text-neutral hover:text-base-content sm:order-5"
+              class="btn btn-ghost btn-xs order-4 hidden shrink-0 text-neutral hover:text-base-content sm:order-5 lg:inline-flex"
               aria-label="Close canvas"
               title="Close canvas"
             >
@@ -258,10 +307,15 @@
               dom_id_base={"canvas-history-#{@history_preview.revision}"}
             />
           </div>
+          <%!-- `responder`, never `viewer`: a reader here may vote and leave
+             feedback on a `vote` node (stored outside the document, task
+             01a2b8c9), and nothing else. `viewer` would also unlock
+             document-writing controls this page does not offer. --%>
           <PlatformWeb.Chat.CanvasRenderer.canvas_document
             :if={!@history_preview}
             canvas={@canvas}
             dom_id_base="canvas-standalone"
+            responder={@current_user_id && {:user, @current_user_id}}
           />
 
           <%!-- Mono earns its place here: it makes "a specific revision of a
