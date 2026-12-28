@@ -24,6 +24,16 @@ defmodule Platform.Chat.ComposerSuggest.Config do
   wants a small, fast model. When `model` is nil and the provider is
   `:anthropic`, `model/1` answers `#{inspect("claude-haiku-5-5")}`; every
   other provider falls back to its adapter's own default.
+
+  `max_tokens` defaults to 256. The output is clamped to one line of 140
+  characters by `ComposerSuggest.shape_output/2` either way; the headroom is
+  for models that think by default (Haiku 5.5), where thinking tokens count
+  toward `max_tokens` and a cap of 80 could be spent before any text. The
+  call also passes `think: false` to the Anthropic adapter.
+
+  `temperature` is sent only to models that accept it: the Anthropic adapter
+  drops it for any model outside its sampling allowlist
+  (`Platform.Agents.Providers.Anthropic.sampling_allowed?/1`).
   """
 
   alias Platform.Chat.ContextSummary.Config, as: SharedConfig
@@ -35,7 +45,7 @@ defmodule Platform.Chat.ComposerSuggest.Config do
     model: nil,
     base_url: nil,
     api_key_env: nil,
-    max_tokens: 80,
+    max_tokens: 256,
     temperature: 0.3,
     max_messages: 20
   }

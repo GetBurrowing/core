@@ -43,8 +43,11 @@ defmodule Platform.Chat.ComposerSuggest do
   minutes, for something that must appear while the person is looking at an
   empty composer), and that agent would be handed messages scoped to the
   viewer's grant, which it may not hold. Provider opts come from a fixed
-  allowlist (`system`, `model`, `max_tokens`, `temperature`, `base_url`), so
-  no tool definitions reach the provider.
+  allowlist (`system`, `model`, `max_tokens`, `temperature`, `base_url`,
+  and `think: false` for Anthropic), so no tool definitions reach the
+  provider. The Anthropic adapter drops `temperature` for models outside its
+  sampling allowlist and turns `think: false` into whatever the model
+  accepts (`thinking: disabled` on Haiku 5.5).
 
   The provider and model are `Platform.Chat.ComposerSuggest.Config`. When the
   provider is `:none` (the default), or is `:anthropic`/`:openai` with no key
@@ -393,6 +396,7 @@ defmodule Platform.Chat.ComposerSuggest do
         base_url: cfg.base_url
       ]
       |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+      |> Kernel.++(if cfg.provider == :anthropic, do: [think: false], else: [])
 
     case call_llm(cfg, build_messages(ctx), provider_opts) do
       {:ok, text} ->
@@ -471,6 +475,15 @@ defmodule Platform.Chat.ComposerSuggest do
 
   defp call_llm(%{provider: provider} = cfg, messages, opts) do
     case provider_adapter(provider).chat(llm_credentials(cfg), messages, opts) do
+      {:ok, %{content: content, stop_reason: "max_tokens"}} when content in ["", nil] ->
+        # The whole budget went before any text block (thinking, on a model
+        # that thinks by default). A clean no-suggestion, not a crash.
+        Logger.warning("[ComposerSuggest] no text before max_tokens",
+          composer_suggest_error: "no_text"
+        )
+
+        {:error, :no_suggestion}
+
       {:ok, %{content: content}} when is_binary(content) ->
         {:ok, content}
 
@@ -485,7 +498,7 @@ defmodule Platform.Chat.ComposerSuggest do
         {:error, :unrecognized_response}
 
       {:error, reason} ->
-        log_provider_error(reason)
+        log_provider_error(provider, reason)
         {:error, reason}
     end
   rescue
@@ -497,17 +510,22 @@ defmodule Platform.Chat.ComposerSuggest do
       {:error, :provider_failed}
   end
 
-  # The error KIND only, never the prompt, the response body or the key: a
-  # provider error tuple can carry the response body (`{:api_error, status,
-  # body}`), so nothing from inside it is logged except its tag and status.
-  defp log_provider_error(reason) do
+  # The error KIND, status and (Anthropic) error type only, never the
+  # prompt, the response body, its message text or the key: a provider error
+  # tuple carries the response body (`{:api_error, status, body}`), and the
+  # only thing read from inside it is `error.type`, from a fixed list
+  # (`Anthropic.error_type/1`).
+  defp log_provider_error(provider, reason) do
     {kind, status} = error_kind(reason)
+    type = if provider == :anthropic, do: Anthropic.error_type(reason)
 
     Logger.warning(
       "[ComposerSuggest] provider call failed kind=#{kind}" <>
-        if(status, do: " status=#{status}", else: ""),
+        if(status, do: " status=#{status}", else: "") <>
+        if(type, do: " type=#{type}", else: ""),
       composer_suggest_error: kind,
-      http_status: status
+      http_status: status,
+      provider_error_type: type
     )
   end
 
