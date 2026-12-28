@@ -176,20 +176,81 @@ describe("the bar's Mic / Cam on a shell page act on the real room", () => {
     warn.mockRestore()
   })
 
-  it("inside the iOS app the native call owns media: the bar hands off to the server", async () => {
+  it("inside the iOS app on the chat (call client mounted): the bar hands off to the server", async () => {
     const room = fakeRoom({ mic: true, camera: false })
     win.__livekit_room = room
     win.Capacitor = {
       isNativePlatform: () => true,
       Plugins: { BurrowMeetings: {} },
     }
+    win.__burrow_meeting_bar_native = { toggleMic: vi.fn(), leave: vi.fn(), watch: vi.fn(() => () => {}) }
+    doc.getElementById = (id) => (id === "meeting-client" ? {} : null)
     const { mic, serverPushes } = mountBar()
 
     mic.click()
     await flush()
 
     expect(room.localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled()
+    expect(win.__burrow_meeting_bar_native.toggleMic).not.toHaveBeenCalled()
     expect(serverPushes).toContainEqual(["meeting_toggle_mic", {}])
+  })
+
+  // Task 01a2ba9f stage 2: on /tasks inside the app no call client is
+  // mounted, so `meeting_toggle_mic` asked nobody. The strip drives the
+  // native call through the meeting_bar_native island instead, and watches
+  // the call's confirmed state from mount.
+  it("inside the iOS app with no call client: Mute goes to the native island, never a web Room", async () => {
+    const room = fakeRoom({ mic: true, camera: false })
+    win.__livekit_room = room
+    win.Capacitor = { isNativePlatform: () => true, Plugins: { BurrowMeetings: {} } }
+    const island = { toggleMic: vi.fn(async () => "native"), leave: vi.fn(), watch: vi.fn(() => () => {}) }
+    win.__burrow_meeting_bar_native = island
+    const { mic, serverPushes } = mountBar()
+    await flush()
+    expect(island.watch).toHaveBeenCalledTimes(1)
+
+    mic.click()
+    await flush()
+
+    expect(island.toggleMic).toHaveBeenCalledTimes(1)
+    expect(island.toggleMic.mock.calls[0][0]).toBe(win)
+    expect(room.localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled()
+    expect(serverPushes.map(([e]) => e)).not.toContain("meeting_toggle_mic")
+  })
+
+  it("inside the iOS app Leave ends the native call through the island", async () => {
+    win.Capacitor = { isNativePlatform: () => true, Plugins: { BurrowMeetings: {} } }
+    const island = { toggleMic: vi.fn(), leave: vi.fn(), watch: vi.fn(() => () => {}) }
+    win.__burrow_meeting_bar_native = island
+    const leaveBtn = fakeButton()
+    const hook = Object.create(MeetingBar)
+    hook.el = {
+      dataset: {},
+      querySelector: () => null,
+      querySelectorAll: (sel) => (sel === "[data-bar-leave]" ? [leaveBtn] : []),
+    }
+    hook.pushEventTo = () => {}
+    hook.pushEvent = () => {}
+    hook.handleEvent = () => {}
+    hook.mounted()
+
+    leaveBtn.click()
+    await flush()
+
+    expect(island.leave).toHaveBeenCalledWith(win)
+    hook.destroyed()
+  })
+
+  it("in a browser the island is never fetched", async () => {
+    const room = fakeRoom({ mic: true, camera: false })
+    win.__livekit_room = room
+    const island = { toggleMic: vi.fn(), leave: vi.fn(), watch: vi.fn() }
+    win.__burrow_meeting_bar_native = island
+    const { mic } = mountBar()
+    mic.click()
+    await flush()
+    expect(island.watch).not.toHaveBeenCalled()
+    expect(island.toggleMic).not.toHaveBeenCalled()
   })
 
   it("on the chat (MeetingClient mounted) the bar keeps the MeetingHooks path", async () => {

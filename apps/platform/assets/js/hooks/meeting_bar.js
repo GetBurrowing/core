@@ -8,6 +8,11 @@ import {
   unregisterRoom,
 } from "../lib/media_devices"
 import { disconnectLiveKitRoom } from "../meeting_presence.js"
+import { loadIsland } from "../lib/load_island.js"
+
+// Inside the iOS app with no call client mounted, the strip drives the
+// native call itself (task 01a2ba9f stage 2): js/meeting_bar_native_island.js.
+export const barNative = (win) => loadIsland("meeting_bar_native", "__burrow_meeting_bar_native", null, win)
 
 /**
  * MeetingBar hook — bridges the in-call top bar controls to the LiveKit Room instance.
@@ -215,9 +220,12 @@ export function watchRoomDevices(win, doc) {
  * Toggle the local mic or camera from the top bar (or the lock screen) on
  * whatever page the person is on (task 01a1e82a remediation round 2).
  *
- *   - Native call owns media (iOS app): `meeting_toggle_*` to the server,
- *     which asks the native call with `%{want}` and repaints only on the
- *     call's confirmed state. Unchanged.
+ *   - Native call owns media (iOS app) with the chat's call client mounted:
+ *     `meeting_toggle_*` to the server, which asks the native call with
+ *     `%{want}` and repaints only on the call's confirmed state.
+ *   - Native call, no call client mounted (task 01a2ba9f stage 2): the mic
+ *     goes straight to the plugin through the `meeting_bar_native` island,
+ *     which reports pending, then the CONFIRMED state.
  *   - The chat's call client is mounted (`#meeting-client`): the same
  *     `meeting_toggle_*` push, so MeetingHooks keeps the chat's committed
  *     media intent (`data-mic-enabled`, which the reconnect reconciler
@@ -233,11 +241,12 @@ export function watchRoomDevices(win, doc) {
  */
 export async function toggleLocalMedia(kind, { win, doc, push }) {
   const camera = kind === "camera"
+  const callClient = doc && typeof doc.getElementById === "function" && doc.getElementById("meeting-client")
   if (nativeCallOwnsMedia(win)) {
+    if (!callClient && !camera) return barNative(win).then((m) => m.toggleMic(win, doc, push))
     push(camera ? "meeting_toggle_camera" : "meeting_toggle_mic", {})
     return "native"
   }
-  const callClient = doc && typeof doc.getElementById === "function" && doc.getElementById("meeting-client")
   if (callClient) {
     push(camera ? "meeting_toggle_camera" : "meeting_toggle_mic", {})
     return "client"
@@ -281,6 +290,11 @@ const MeetingBar = {
     window.addEventListener("livekit:room-connected", this._onConnected)
 
     this.handleEvent("meeting_bar_sync", () => this._syncState())
+
+    if (nativeCallOwnsMedia(window))
+      barNative(window).then((m) => {
+        if (!this._gone) this._stopNative = m.watch(window, document, (e, p) => this.pushEvent(e, p))
+      }, () => {})
   },
 
   updated() {
@@ -291,6 +305,8 @@ const MeetingBar = {
   },
 
   destroyed() {
+    this._gone = true
+    if (this._stopNative) this._stopNative()
     this._stopTimer()
     this._unbindControls()
     window.removeEventListener("livekit:room-disconnected", this._onDisconnected)
@@ -339,6 +355,8 @@ const MeetingBar = {
     // stops the local tracks) and nulls BOTH window pointers, so no later
     // mount finds the dead Room on window.__livekit_room.
     this._leaveHandler = () => {
+      // The native call has no web Room: end it through the plugin.
+      if (nativeCallOwnsMedia(window)) barNative(window).then((m) => m.leave(window), () => {})
       const room = window.__livekit_room || window.__livekitRoom
       if (!room) return
       disconnectLiveKitRoom(window)

@@ -824,6 +824,17 @@ defmodule PlatformWeb.ShellLive do
         "meeting_media_confirmed", _params, socket ->
           {:halt, socket}
 
+        # Task 01a2ba9f stage 2: the iOS app's NATIVE call, seen from a page
+        # with no call client mounted (/tasks, /calendar, a chat other than
+        # the call's). `meeting_client.js` is what normally reports the native
+        # call, and it is gone with its element, so the bar's
+        # `meeting_bar_native` island talks to the plugin itself and reports
+        # here: `pending` while a mute it asked for is unconfirmed, then the
+        # call's CONFIRMED pair (or `null` for a mic the call would not
+        # report, which the strip shows as "Microphone status unavailable").
+        "meeting_bar_native", params, socket when is_map(params) ->
+          {:halt, shell_native_media(socket, params)}
+
         # Task 01a1e82a stage 2: the explicit leave the full-load guard
         # ("Leave call and go") and the phone Leave sheet use. The same server
         # path as the bar's Leave (left_at stamped, other tabs flipped); the
@@ -1547,6 +1558,46 @@ defmodule PlatformWeb.ShellLive do
   # same `%{want: bool}` MeetingHooks sends, and the bar changes only when
   # `meeting_client.js` reports the CONFIRMED state. Where no MeetingClient
   # is mounted the ask goes nowhere and the bar keeps showing the truth.
+  # See the `meeting_bar_native` event. The native map is what the call's
+  # `capabilities()` said (or, without them, what the shell already holds);
+  # it rides the same `:meeting_media_state` broadcast MeetingHooks sends, so
+  # the bar, MeetingState and other tabs converge on the call's truth.
+  defp shell_native_media(socket, params) do
+    native = shell_native_caps(params["caps"], socket.assigns[:shell_bar_native])
+    mic = params["mic"]
+    camera = params["camera"]
+    pending? = params["pending"] == true or not is_boolean(mic)
+
+    mic_on = if is_boolean(mic), do: mic, else: socket.assigns[:shell_bar_mic_on] != false
+
+    camera_on =
+      if is_boolean(camera), do: camera, else: socket.assigns[:shell_bar_camera_on] == true
+
+    if uid = socket.assigns[:current_user_id] do
+      MeetingState.broadcast_media_state(uid, %{
+        mic_enabled: mic_on,
+        camera_enabled: camera_on,
+        native: native,
+        mic_pending: pending?
+      })
+    end
+
+    socket
+    |> assign(:shell_bar_native, native)
+    |> assign(:shell_bar_mic_on, mic_on)
+    |> assign(:shell_bar_camera_on, camera_on)
+  end
+
+  defp shell_native_caps(%{} = caps, _held),
+    do: %{
+      mic: caps["mic"] == true,
+      camera: false,
+      active_speakers: caps["activeSpeakers"] == true
+    }
+
+  defp shell_native_caps(_caps, %{} = held), do: held
+  defp shell_native_caps(_caps, _held), do: %{mic: false, camera: false, active_speakers: false}
+
   defp shell_meeting_toggle(%{assigns: %{shell_bar_native: %{mic: true}}} = socket, :mic) do
     push_event(socket, "toggle-mic", %{want: !socket.assigns.shell_bar_mic_on})
   end

@@ -1686,6 +1686,94 @@ defmodule PlatformWeb.ShellLiveTest do
       :ok = MeetingState.broadcast_left(user_id)
     end
 
+    # Task 01a2ba9f stage 2: the iPhone app's NATIVE call on a page with no
+    # call client (the reporter's case). The strip's meeting_bar_native island
+    # reports the call's own state; the strip says "Microphone status
+    # unavailable" until the call confirms, a pending mute is pending, and
+    # Leave is there throughout.
+    test "meeting_bar_native: the native call's strip, unconfirmed then confirmed",
+         %{conn: conn} do
+      conn = authenticated_conn(conn)
+      user_id = conn.private.plug_session["current_user_id"]
+      :ok = MeetingState.subscribe(user_id)
+
+      :ok =
+        MeetingState.broadcast_joined(
+          user_id,
+          "space-native-1",
+          "Design sync",
+          "design-sync",
+          nil,
+          :chat_call
+        )
+
+      {:ok, view, _html} = live(conn, ~p"/tasks")
+      assert_receive {:meeting_joined, %{user_id: ^user_id}}
+      caps = %{"mic" => true, "camera" => false, "activeSpeakers" => true}
+
+      # Before the call reports a mic: unavailable, never "on".
+      render_hook(view, "meeting_bar_native", %{"mic" => nil, "camera" => nil, "caps" => caps})
+      assert_receive {:meeting_media_state, %{user_id: ^user_id, mic_pending: true}}
+      _ = render_settled(view)
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone status unavailable")
+      assert has_element?(view, "#meeting-top-bar [data-bar-leave]", "Leave")
+
+      # The call confirms the mic is on.
+      render_hook(view, "meeting_bar_native", %{"mic" => true, "camera" => false, "caps" => caps})
+
+      assert_receive {:meeting_media_state,
+                      %{
+                        mic_enabled: true,
+                        mic_pending: false,
+                        native: %{mic: true, camera: false}
+                      }}
+
+      _ = render_settled(view)
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone on")
+      assert has_element?(view, "[data-bar-mic]", "Mute")
+      # Native: no web device carets, no camera chip.
+      refute has_element?(view, "[data-bar-mic-devices]")
+      refute has_element?(view, "[data-bar-camera]")
+
+      # A mute in flight: pending, and the mic line will not claim either way.
+      render_hook(view, "meeting_bar_native", %{
+        "pending" => true,
+        "mic" => true,
+        "camera" => false,
+        "caps" => caps
+      })
+
+      assert_receive {:meeting_media_state, %{mic_pending: true}}
+      _ = render_settled(view)
+      assert has_element?(view, "[data-bar-mic][disabled]", "Muting…")
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone status unavailable")
+
+      # The call confirms the mute.
+      render_hook(view, "meeting_bar_native", %{"mic" => false, "camera" => false, "caps" => caps})
+
+      assert_receive {:meeting_media_state, %{mic_enabled: false, mic_pending: false}}
+      _ = render_settled(view)
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone off")
+      assert has_element?(view, "[data-bar-mic]", "Unmute")
+      refute has_element?(view, "[data-bar-mic][disabled]")
+      # No `toggle-mic` push to a MeetingClient that is not here.
+      refute_push_event(view, "toggle-mic", %{})
+
+      # A build whose page cannot drive the mic: no Mute, nothing claimed.
+      render_hook(view, "meeting_bar_native", %{
+        "mic" => true,
+        "camera" => false,
+        "caps" => %{"mic" => false}
+      })
+
+      _ = render_settled(view)
+      refute has_element?(view, "[data-bar-mic]")
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone status unavailable")
+      assert has_element?(view, "#meeting-top-bar [data-bar-leave]")
+
+      :ok = MeetingState.broadcast_left(user_id)
+    end
+
     test "shell fallback consecutive toggles alternate (cached state, not default)",
          %{conn: conn} do
       # Without the cache update inside shell_meeting_toggle/2 the second
