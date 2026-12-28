@@ -20,10 +20,12 @@ import {
   runDir,
   statusFile,
 } from "../src/ids.ts";
-import { loginScreenStatus, observe, parseShow, parseStart, renderEnvFile } from "../src/agents.ts";
+import { holdSecrets, loginScreenStatus, observe, parseShow, parseStart, renderEnvFile } from "../src/agents.ts";
+import { HOLD_MS, LOOK_UP, WINDOW_ENV, catchUp, compactArgs, hookPaths, mayTry, worked } from "../src/compact_hook.ts";
+import { codexHooks, reconcileCodexHooks } from "../src/codex_hooks.ts";
 import { PACKAGED_RUNNER, dropIn, templateUnit } from "../src/units.ts";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { PhoenixChannel, agentHostUrl, backoffMs, type SocketLike } from "../src/phoenix.ts";
 import { writeRelayConfig } from "../src/codex_login.ts";
 import { CODEX_BRIDGE, alive, runAgent, type ClaudeRunnerIo } from "../src/runner.ts";
@@ -244,13 +246,60 @@ describe("observed state", () => {
 describe("no secret in argv (mirrors suite-cli's assertNoSecretsInArgv)", () => {
   test("an argv carrying a held secret is refused (positive control)", () => {
     const s = new SecretRegistry();
-    s.add("tok-SECRET-01a10322");
+    s.add("tok-SECRET-01a10322", "TEST_KEY");
     expect(() => assertNoSecretsInArgv(["runuser", "x", "--token=tok-SECRET-01a10322"], s)).toThrow(SecretInArgv);
   });
   test("an argv without one passes", () => {
     const s = new SecretRegistry();
-    s.add("tok-SECRET-01a10322");
+    s.add("tok-SECRET-01a10322", "TEST_KEY");
     expect(() => assertNoSecretsInArgv(["systemctl", "restart", `burrow-agent@${A}.service`], s)).not.toThrow();
+  });
+
+  // Core task 01a2ac7c: core marks the settings in `env`; all else is a secret.
+  const ID = "01a10340-e24f-7001-8356-98259d347cbe";
+  const ARGV = ["systemctl", "--now=true", "restart", `burrow-agent@${ID}.service`];
+  const held = (env: Record<string, string>, settings?: unknown) => {
+    const cmd = parseStart({ agent_id: ID, runtime_id: "ada-native-1234abcd", runtime_token: "t".repeat(32), harness: "claude_code", core_url: "http://core:4000", env, settings });
+    if (typeof cmd === "string") throw new Error(cmd);
+    const s = new SecretRegistry();
+    holdSecrets(s, cmd);
+    return { s, env: cmd.env, run: (argv: string[]) => () => assertNoSecretsInArgv(argv, s) };
+  };
+
+  test("a marked setting stops no command, whatever its value; it still reaches the agent", () => {
+    for (const value of ["1", "40", "true", ""]) {
+      const h = held({ SOME_SETTING: value }, ["SOME_SETTING"]);
+      expect(h.run(ARGV)).not.toThrow();
+      expect(h.env).toEqual({ SOME_SETTING: value });
+    }
+  });
+  test("an unmarked value is a secret: an older core marks nothing, a malformed mark counts for nothing", () => {
+    for (const settings of [undefined, null, [], ["OTHER"], "SOME_SETTING", { SOME_SETTING: true }, [["SOME_SETTING"]]]) {
+      expect(held({ SOME_SETTING: "40" }, settings).run(ARGV)).toThrow(SecretInArgv);
+    }
+  });
+  test("a key in a command line is refused, also next to settings, and the message names the variable only", () => {
+    const key = "brk_CANARY-01a2ac7c-key";
+    const { run } = held({ SOME_SETTING: "1", ANTHROPIC_API_KEY: key }, ["SOME_SETTING"]);
+    let message = "";
+    try {
+      run(["burrow", `--key=${key}`])();
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toContain("argument 1 contains a secret value (ANTHROPIC_API_KEY)");
+    expect(message).not.toContain(key);
+    expect(run(["burrow", "t".repeat(32)])).toThrow("(the runtime token)");
+  });
+  test("a credential's name can't be marked as a setting; a count of tokens can", () => {
+    const names = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CODEX_RELAY_KEY", "OPENAI_COMPATIBLE_API_KEY", "CLIENT_SECRET", "DB_PASSWORD"];
+    for (const name of names) expect(held({ [name]: "canary-value" }, [name]).run(["x", "canary-value"])).toThrow(`(${name})`);
+    expect(held({ CLAUDE_CODE_MAX_OUTPUT_TOKENS: "40" }, ["CLAUDE_CODE_MAX_OUTPUT_TOKENS"]).run(ARGV)).not.toThrow();
+  });
+  test("a value that is a setting of one agent and a key of another is still a secret", () => {
+    const { s, run } = held({ ANTHROPIC_API_KEY: "shared-value" });
+    holdSecrets(s, { runtime_token: "t".repeat(32), env: { SOME_SETTING: "shared-value" }, settings: ["SOME_SETTING"] });
+    expect(run(["x", "shared-value"])).toThrow(SecretInArgv);
   });
 });
 
@@ -322,6 +371,7 @@ describe("the runner", () => {
       log: (l) => logs.push(l),
       stopping: () => stop.v,
       modelInputs: () => ({ env: {}, files: [] }),
+      compactArgs: () => [],
     };
   };
 
@@ -1077,8 +1127,8 @@ describe("full root (task 01a17b10 stage 3)", () => {
   }
 
   test("the hello advertises full_root, false by default, the claude_login feature and an unknown build", () => {
-    expect(new Host(deps, { push: async () => "ok" }, "contained").hello()).toEqual({ profile: "contained", full_root: false, features: ["claude_login"], build: "unknown" });
-    expect(new Host(deps, { push: async () => "ok" }, "contained", undefined, true, null).hello()).toEqual({ profile: "contained", full_root: true, features: ["claude_login"], build: "unknown" });
+    expect(new Host(deps, { push: async () => "ok" }, "contained").hello()).toEqual({ profile: "contained", full_root: false, features: ["claude_login", "compact_catch_up"], build: "unknown" });
+    expect(new Host(deps, { push: async () => "ok" }, "contained", undefined, true, null).hello()).toEqual({ profile: "contained", full_root: true, features: ["claude_login", "compact_catch_up"], build: "unknown" });
   });
 
   describe("hello.build, read from BUILD_TREE beside src/", () => {
@@ -1419,5 +1469,189 @@ describe("a subscription login's expiry, read from the pane (task 01a27560)", ()
     expect(captures.length).toBeGreaterThan(0);
     expect(captures[0]).toEqual(captureArgv(A, 60));
     expect(seen.flat().some((a) => a === "send-keys")).toBe(false);
+  });
+});
+
+describe("around a shortened history (core task 01a2ac7d)", () => {
+  const home = mkdtempSync(resolve(tmpdir(), "agent-host-compact-"));
+  const paths = hookPaths(home, `${home}/work`);
+  const command = ["/usr/local/bin/bun", "run", "/opt/x y/compact_hook.ts", home, `${home}/work`];
+  const connect = () => {
+    mkdirSync(dirname(paths.record), { recursive: true });
+    writeFileSync(paths.record, JSON.stringify({ burrowUrl: "http://core-platform:4000" }));
+    writeFileSync(paths.credentials, JSON.stringify({ token: "tok-CANARY-01a2ac7d" }));
+  };
+  const io = (answers: (Response | Error)[]) => {
+    const asked: { url: string; auth: string | null }[] = [];
+    return {
+      asked,
+      fetch: async (url: string, init: RequestInit) => {
+        asked.push({ url, auth: new Headers(init.headers).get("authorization") });
+        const a = answers.shift() ?? new Error("nobody there");
+        if (a instanceof Error) throw a;
+        return a;
+      },
+      sleep: async () => {},
+      now: () => 0,
+    };
+  };
+
+  test("only an agent with the setting gets the hooks, in a file of their own", () => {
+    expect(compactArgs({}, paths, command)).toEqual([]);
+    expect(compactArgs({ [WINDOW_ENV]: "" }, paths, command)).toEqual([]);
+    expect(existsSync(paths.settings)).toBe(false);
+    expect(compactArgs({ [WINDOW_ENV]: "100000" }, paths, command)).toEqual(["--settings", paths.settings]);
+    const { hooks } = JSON.parse(readFileSync(paths.settings, "utf8"));
+    expect(Object.keys(hooks).sort()).toEqual(["PreCompact", "SessionStart"]);
+    expect(hooks.SessionStart[0].matcher).toBe("compact");
+    expect(hooks.SessionStart[0].hooks[0].command).toEndWith(`'/opt/x y/compact_hook.ts' '${home}' '${home}/work' 'session-start'`);
+    expect(hooks.PreCompact[0].matcher).toBe("auto");
+    expect(hooks.PreCompact[0].hooks[0].command).toEndWith("'pre-compact'");
+  });
+
+  test("the launch carries them after everything else", async () => {
+    const calls: string[][] = [];
+    const run = {
+      spawn: async (argv: string[]) => (calls.push(argv), { exitCode: argv[1] === "pane-status" ? 1 : 0, stdout: "" }),
+      sleep: async () => {},
+      log: () => {},
+      stopping: () => false,
+      modelInputs: () => ({ env: { ANTHROPIC_MODEL: "claude-sonnet-5-5" }, files: [] }),
+      compactArgs: () => ["--settings", "/s.json"],
+    };
+    expect(await runAgent(run)).toBe(1);
+    expect(calls[0]).toEqual(["burrow", "claude", "--session", "suite-agent", "--remote-terminal", "--settings", "/s.json"]);
+  });
+
+  test("core's answer is what the agent reads, asked for with its own token", async () => {
+    connect();
+    const w = io([new Response("two open messages\n")]);
+    expect(await catchUp(paths, w)).toBe("two open messages");
+    expect(w.asked).toEqual([{ url: "http://core-platform:4000/api/runtime/catch_up", auth: "Bearer tok-CANARY-01a2ac7d" }]);
+  });
+
+  test("core away for a moment is asked again; away for good, older, or without a record, the agent looks for itself", async () => {
+    connect();
+    expect(await catchUp(paths, io([new Error("refused"), new Response("busy", { status: 503 }), new Response("here")]))).toBe("here");
+    const away = io([]);
+    expect(await catchUp(paths, away)).toBe(LOOK_UP);
+    expect(away.asked).toHaveLength(3);
+    for (const status of [401, 404]) {
+      const old = io([new Response("no", { status })]);
+      expect(await catchUp(paths, old)).toBe(LOOK_UP);
+      expect(old.asked).toHaveLength(1);
+    }
+    // An empty answer is no answer: it would read as "nothing is open".
+    expect(await catchUp(paths, io([new Response(""), new Response(" "), new Response("")]))).toBe(LOOK_UP);
+    expect(await catchUp(hookPaths(`${home}/none`, "/none"), io([]))).toBe(LOOK_UP);
+    expect(LOOK_UP).toContain("space_get_messages");
+  });
+
+  test("after a try that did not work the next one waits a quarter of an hour; one that worked holds nothing back", () => {
+    worked(paths);
+    expect(mayTry(paths, 1_000)).toBe(true);
+    expect(mayTry(paths, 2_000)).toBe(false);
+    expect(mayTry(paths, 1_000 + HOLD_MS - 1)).toBe(false);
+    expect(mayTry(paths, 1_000 + HOLD_MS)).toBe(true);
+    worked(paths);
+    expect(mayTry(paths, 1_001 + HOLD_MS)).toBe(true);
+    // A clock set back, or a broken file, never blocks.
+    expect(mayTry(paths, 5)).toBe(true);
+    writeFileSync(paths.failed, "{");
+    expect(mayTry(paths, 6)).toBe(true);
+    compactArgs({ [WINDOW_ENV]: "100000" }, paths, command);
+    expect(mayTry(paths, 7)).toBe(true);
+  });
+
+  test("the hook as Claude Code runs it: text on stdout, 2 to block, and a subagent's shortening is left alone", async () => {
+    connect();
+    let older = false;
+    const core = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r) => new Response(r.headers.get("authorization") === "Bearer tok-CANARY-01a2ac7d" ? "open: one" : "", { status: older ? 404 : 200 }) });
+    writeFileSync(paths.record, JSON.stringify({ burrowUrl: `http://127.0.0.1:${core.port}` }));
+    const run = async (verb: string, input: object) => {
+      const p = Bun.spawn([process.execPath, "run", resolve(import.meta.dir, "../src/compact_hook.ts"), home, `${home}/work`, verb], { stdin: new Blob([JSON.stringify(input)]), stdout: "pipe", stderr: "pipe" });
+      return { out: await new Response(p.stdout).text(), code: await p.exited };
+    };
+    try {
+      worked(paths);
+      expect(await run("pre-compact", { trigger: "auto", agent_id: "sub" })).toEqual({ out: "", code: 0 });
+      expect((await run("pre-compact", { trigger: "auto" })).code).toBe(0);
+      expect((await run("pre-compact", { trigger: "auto" })).code).toBe(2);
+      expect(await run("session-start", { source: "compact" })).toEqual({ out: "If you are a helper, subagent or fork of another agent, ignore this.\nopen: one\n", code: 0 });
+      // The first line also where core is too old to be asked.
+      older = true;
+      expect((await run("session-start", { source: "compact" })).out).toStartWith("If you are a helper, subagent or fork of another agent, ignore this.\nYour conversation was just shortened");
+      expect((await run("pre-compact", { trigger: "auto" })).code).toBe(0);
+      expect(await run("session-start", { source: "compact", agent_id: "sub" })).toEqual({ out: "", code: 0 });
+    } finally {
+      core.stop(true);
+    }
+  });
+});
+
+describe("Codex's hook after a shortening (core task 01a2adc3)", () => {
+  const dir = mkdtempSync(resolve(tmpdir(), "agent-host-codex-hooks-"));
+  const path = `${dir}/etc/codex/hooks.json`;
+  const script = resolve(import.meta.dir, "../src/compact_hook.ts");
+
+  test("a file every user can read, for shortenings only, that names no agent", () => {
+    const log: string[] = [];
+    expect(reconcileCodexHooks((l) => log.push(l), path, codexHooks("/usr/local/bin/bun", "/opt/x y/compact_hook.ts"))).toBe("written");
+    expect(statSync(path).mode & 0o777).toBe(0o644);
+    const { hooks } = JSON.parse(readFileSync(path, "utf8"));
+    expect(Object.keys(hooks)).toEqual(["SessionStart"]);
+    expect(hooks.SessionStart).toHaveLength(1);
+    expect(hooks.SessionStart[0].matcher).toBe("compact");
+    expect(hooks.SessionStart[0].hooks).toEqual([
+      {
+        type: "command",
+        command: "[ ! -r '/opt/x y/compact_hook.ts' ] || exec '/usr/local/bin/bun' run '/opt/x y/compact_hook.ts' '' '' codex-session-start",
+        timeout: 30,
+        additionalContextLimit: 0,
+      },
+    ]);
+  });
+
+  test("kept while it is current, renewed after an update, and an owner's own file is left alone", () => {
+    const log: string[] = [];
+    const say = (l: string) => log.push(l);
+    expect(reconcileCodexHooks(say, path, codexHooks("/bun", "/one"))).toBe("written");
+    log.length = 0;
+    expect(reconcileCodexHooks(say, path, codexHooks("/bun", "/one"))).toBe("kept");
+    expect(log).toEqual([]);
+    expect(reconcileCodexHooks(say, path, codexHooks("/bun", "/two"))).toBe("written");
+    expect(readFileSync(path, "utf8")).toContain("'/two'");
+    const theirs = '{"hooks":{"Stop":[]}}';
+    writeFileSync(path, theirs);
+    expect(reconcileCodexHooks(say, path, codexHooks("/bun", "/two"))).toBe("foreign");
+    expect(readFileSync(path, "utf8")).toBe(theirs);
+    expect(log.at(-1)).toContain("is not ours");
+  });
+
+  test("as Codex runs it: an agent reads core's answer, a person's own Codex nothing, and a missing script is no error", async () => {
+    const home = `${dir}/home`;
+    const paths = hookPaths(home, `${home}/work`);
+    mkdirSync(dirname(paths.record), { recursive: true });
+    const core = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r) => new Response(r.headers.get("authorization") === "Bearer tok-CANARY-01a2adc3" ? "answered: one" : "", { status: 200 }) });
+    writeFileSync(paths.record, JSON.stringify({ burrowUrl: `http://127.0.0.1:${core.port}` }));
+    writeFileSync(paths.credentials, JSON.stringify({ token: "tok-CANARY-01a2adc3" }));
+    const run = async (command: string, who: string, cwd: string, more: object = {}) => {
+      const input = JSON.stringify({ hook_event_name: "SessionStart", source: "compact", cwd, ...more });
+      const p = Bun.spawn(["sh", "-c", command], { stdin: new Blob([input]), stdout: "pipe", stderr: "pipe", env: { ...process.env, HOME: who } });
+      return { out: await new Response(p.stdout).text(), err: await new Response(p.stderr).text(), code: await p.exited };
+    };
+    const command = JSON.parse(codexHooks(process.execPath, script)).hooks.SessionStart[0].hooks[0].command;
+    try {
+      expect(await run(command, home, `${home}/work`)).toEqual({ out: "If you are a helper, subagent or fork of another agent, ignore this.\nanswered: one\n", err: "", code: 0 });
+      // Codex doesn't run it for a helper today; should it ever, the helper's history holds no chat.
+      expect(await run(command, home, `${home}/work`, { agent_id: "helper" })).toEqual({ out: "", err: "", code: 0 });
+      // A person on the same machine, and an agent's user in another folder.
+      expect(await run(command, `${dir}/person`, `${dir}/person/code`)).toEqual({ out: "", err: "", code: 0 });
+      expect(await run(command, home, "/srv/elsewhere")).toEqual({ out: "", err: "", code: 0 });
+      const gone = JSON.parse(codexHooks(process.execPath, "/opt/gone/compact_hook.ts")).hooks.SessionStart[0].hooks[0].command;
+      expect(await run(gone, home, `${home}/work`)).toEqual({ out: "", err: "", code: 0 });
+    } finally {
+      core.stop(true);
+    }
   });
 });

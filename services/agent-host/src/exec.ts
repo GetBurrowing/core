@@ -13,9 +13,10 @@
 
 export class SecretInArgv extends Error {
   readonly index: number;
-  constructor(index: number) {
+  /** `name` is what the value is called (an env name), never the value. */
+  constructor(index: number, name: string) {
     super(
-      `argument ${index} contains a secret value; a command line is world-readable via ps. ` +
+      `argument ${index} contains a secret value (${name}); a command line is world-readable via ps. ` +
         `Pass it on stdin or in a 0600 file instead.`,
     );
     this.name = "SecretInArgv";
@@ -25,25 +26,30 @@ export class SecretInArgv extends Error {
 
 /** Every secret value this process currently holds, for the argv check. Never logged. */
 export class SecretRegistry {
-  private readonly held = new Set<string>();
-  add(value: string): void {
-    if (value !== "") this.held.add(value);
+  /** Value to what it is called, for a refusal's message. */
+  private readonly held = new Map<string, string>();
+  add(value: string, name: string): void {
+    if (value !== "" && !this.held.has(value)) this.held.set(value, name);
   }
   /** Forget a value held only for one operation (claude_login.ts: a pasted code, once its submit ends). */
   remove(value: string): void {
     this.held.delete(value);
   }
   values(): string[] {
-    return [...this.held];
+    return [...this.held.keys()];
+  }
+  /** What a held value inside `text` is called, or null when it holds none. */
+  nameIn(text: string): string | null {
+    for (const [value, name] of this.held) if (text.includes(value)) return name;
+    return null;
   }
 }
 
 /** Throw if any element of `argv` contains a held secret. */
 export function assertNoSecretsInArgv(argv: string[], secrets: SecretRegistry): void {
-  const values = secrets.values();
   for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i] ?? "";
-    if (values.some((s) => arg.includes(s))) throw new SecretInArgv(i);
+    const name = secrets.nameIn(argv[i] ?? "");
+    if (name !== null) throw new SecretInArgv(i, name);
   }
 }
 
