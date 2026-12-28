@@ -25,6 +25,7 @@ defmodule Platform.Chat.Canvas.Kinds.Row do
   attr :canvas_id, :string, default: nil
   attr :event_target, :any, default: nil
   attr :viewer, :any, default: nil
+  attr :responder, :any, default: nil
 
   def render(assigns) do
     props = assigns.node["props"] || %{}
@@ -42,6 +43,7 @@ defmodule Platform.Chat.Canvas.Kinds.Row do
         canvas_id={@canvas_id}
         event_target={@event_target}
         viewer={@viewer}
+        responder={@responder}
       />
     </div>
     """

@@ -175,6 +175,15 @@ defmodule Platform.Plugins.Kit.CanvasLive do
     {:noreply, socket |> assign(:canvas, nil) |> assign(:state, :unavailable)}
   end
 
+  # A vote or feedback on a `vote` node (task 01a2b8c9) reloads its tallies.
+  def handle_info(
+        {:canvas_responses_changed, id, _key},
+        %{assigns: %{canvas: %{id: id}}} = socket
+      ) do
+    PlatformWeb.Components.Canvases.VoteNode.refresh(id)
+    {:noreply, socket}
+  end
+
   def handle_info(_message, socket), do: {:noreply, socket}
 
   @impl true
