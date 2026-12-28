@@ -1711,11 +1711,16 @@ defmodule PlatformWeb.ShellLiveTest do
       assert_receive {:meeting_joined, %{user_id: ^user_id}}
       caps = %{"mic" => true, "camera" => false, "activeSpeakers" => true}
 
-      # Before the call reports a mic: unavailable, never "on".
+      # Before the call reports a mic: unavailable, never "on", and no Mute to
+      # tap (an unknown is not a mute in flight), but Leave is there.
       render_hook(view, "meeting_bar_native", %{"mic" => nil, "camera" => nil, "caps" => caps})
-      assert_receive {:meeting_media_state, %{user_id: ^user_id, mic_pending: true}}
+
+      assert_receive {:meeting_media_state,
+                      %{user_id: ^user_id, mic_pending: false, native: %{mic: false}}}
+
       _ = render_settled(view)
       assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone status unavailable")
+      refute has_element?(view, "[data-bar-mic]")
       assert has_element?(view, "#meeting-top-bar [data-bar-leave]", "Leave")
 
       # The call confirms the mic is on.

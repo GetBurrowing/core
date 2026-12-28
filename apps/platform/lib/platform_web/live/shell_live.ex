@@ -1563,10 +1563,18 @@ defmodule PlatformWeb.ShellLive do
   # it rides the same `:meeting_media_state` broadcast MeetingHooks sends, so
   # the bar, MeetingState and other tabs converge on the call's truth.
   defp shell_native_media(socket, params) do
-    native = shell_native_caps(params["caps"], socket.assigns[:shell_bar_native])
     mic = params["mic"]
     camera = params["camera"]
-    pending? = params["pending"] == true or not is_boolean(mic)
+    pending? = params["pending"] == true
+
+    # A mic the call has not reported cannot be shown or toggled: the strip
+    # says "Microphone status unavailable" and offers no Mute until it does
+    # (an unknown is not a mute in flight, so it is not `mic_pending`).
+    native =
+      case {shell_native_caps(params["caps"], socket.assigns[:shell_bar_native]), mic} do
+        {caps, m} when is_boolean(m) -> caps
+        {caps, _unknown} -> %{caps | mic: false}
+      end
 
     mic_on = if is_boolean(mic), do: mic, else: socket.assigns[:shell_bar_mic_on] != false
 
