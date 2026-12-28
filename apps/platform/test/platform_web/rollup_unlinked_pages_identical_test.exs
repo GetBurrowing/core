@@ -4,7 +4,8 @@ defmodule PlatformWeb.RollupUnlinkedPagesIdenticalTest do
   @moduledoc """
   The franchise rollup's never-linked guarantee (task 01a23287 stage 3,
   ADR 0062, Done-when 4): an install that was never rollup-linked renders
-  byte-for-byte what it rendered before any rollup code existed.
+  what it rendered before any rollup code existed: the same tags, the same
+  attributes with the same values, the same text.
 
   The goldens under `test/support/rollup_goldens/<config>/` were captured
   at the BASE sha (the merge-base with main before stage 1) by the
@@ -22,6 +23,16 @@ defmodule PlatformWeb.RollupUnlinkedPagesIdenticalTest do
 
   The mask is the CLOSED list in `capture.exs` (the csrf meta token,
   `data-phx-session`, `data-phx-static` and phx ids) and nothing else.
+
+  The ORDER of the attributes inside a start tag is not compared: both sides
+  go through `RollupGoldens.sort_attributes/1`. That order is not a property
+  of the page. A component's extra attributes reach the renderer as a map
+  with atom keys, and such a map iterates in the order its key atoms were
+  first created in the running VM, which follows module load order. Run
+  alone, this file used to fail on untouched code with every name and value
+  equal and two attributes swapped. The "attribute order" cases below pin
+  both halves: a swap alone is equal, and a changed value, an added
+  attribute or a removed one is not.
 
   POSITIVE CONTROL: an "Enterprise" teaser planted into the same render
   through a test-only session input (the flash the layout renders) makes
@@ -114,6 +125,50 @@ defmodule PlatformWeb.RollupUnlinkedPagesIdenticalTest do
       )
 
     assert rows == 0
+  end
+
+  describe "attribute order" do
+    @row ~s(<a href="/tasks" class="sidebar-row" data-destination="tasks" data-nav-label="Tasks">)
+
+    test "the same attributes in another order compare equal" do
+      swapped =
+        ~s(<a href="/tasks" data-nav-label="Tasks" data-destination="tasks" class="sidebar-row">)
+
+      refute swapped == @row
+      assert RollupGoldens.sort_attributes(swapped) == RollupGoldens.sort_attributes(@row)
+    end
+
+    test "a changed value, an added attribute and a removed one all differ" do
+      sorted = RollupGoldens.sort_attributes(@row)
+
+      for other <- [
+            String.replace(@row, ~s(data-nav-label="Tasks"), ~s(data-nav-label="Task")),
+            String.replace(@row, ~s( class="sidebar-row"), ~s( class="sidebar-row" hidden)),
+            String.replace(@row, ~s( data-destination="tasks"), "")
+          ] do
+        refute other == @row
+        refute RollupGoldens.sort_attributes(other) == sorted
+      end
+    end
+
+    test "only the order inside a start tag changes" do
+      page =
+        ~s(<div id="b" class="a">b a <!-- z y --> <b z="1" y>text z y</b></div>) <>
+          ~s|<script type="x" defer>if (a<b z y && c>d) {}</script>| <>
+          ~s(<p title='single "quoted"' class="k">kept</p>)
+
+      assert RollupGoldens.sort_attributes(page) ==
+               ~s(<div class="a" id="b">b a <!-- z y --> <b y z="1">text z y</b></div>) <>
+                 ~s|<script type="x" defer>if (a<b z y && c>d) {}</script>| <>
+                 ~s(<p title='single "quoted"' class="k">kept</p>)
+    end
+
+    test "a value holding > or a line break stays whole" do
+      tag = ~s(<div data-b="x > y\nz" class="[&>li]:p-1" aria-hidden>)
+
+      assert RollupGoldens.sort_attributes(tag) ==
+               ~s(<div aria-hidden class="[&>li]:p-1" data-b="x > y\nz">)
+    end
   end
 
   test "the goldens cover every route in both configurations" do

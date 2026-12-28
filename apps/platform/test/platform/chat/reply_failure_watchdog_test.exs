@@ -226,9 +226,10 @@ defmodule Platform.Chat.ReplyFailureWatchdogTest do
 
   # Both claim the same per-message key; the zero window here holds nothing.
   describe "a refused model call for the same message (task 01a29c15)" do
-    test "refused first: the watchdog's verdict adds no second line", ctx do
-      %{channel: channel, agent: agent, space: space} = ctx
+    test "refused first: the watch is dropped, the host never asked, no second line", ctx do
+      %{agent: agent, space: space} = ctx
       message = delivered!(ctx, "hello")
+      assert [_watch] = Watchdog.watches()
 
       assert [{:ok, _}] =
                ReplyFailure.notify_refused(
@@ -238,9 +239,10 @@ defmodule Platform.Chat.ReplyFailureWatchdogTest do
                  {:carried, [message.id]}
                )
 
-      # The verdict is reached: it asks the host, then settles the watch.
-      answer_auth!(channel, agent, "ok")
-      assert_eventually(fn -> Watchdog.watches() == [] end)
+      # Task 01a29c1b: a line ends the watch, so no verdict is ever reached.
+      assert Watchdog.watches() == []
+      agent_id = agent.id
+      refute_push "agent.check_auth", %{"agent_id" => ^agent_id}, @window_ms * 4
 
       assert [notice] = notices(space)
       assert notice.metadata["cause"] == "out_of_credits"
@@ -605,6 +607,237 @@ defmodule Platform.Chat.ReplyFailureWatchdogTest do
     end
   end
 
+  # Task 01a29c1b. The line went out and `busy: nil` with it, but the watch
+  # stayed armed: at every later check the message was still unanswered and
+  # the runtime alive, so the space was told "is busy" again, for up to 30
+  # minutes. The window here is far longer than a test, so no check fires by
+  # itself: each one is driven by hand (`check!/2`).
+  describe "a message that has its failure line is never busy again" do
+    setup %{agent: agent, space: space} do
+      Application.put_env(:platform, :native_reply_watchdog_ms, 60_000)
+
+      runtime = Platform.Federation.get_runtime_for_agent(agent)
+      RuntimePresence.track(runtime.runtime_id)
+
+      on_exit(fn ->
+        Watchdog.disarm(agent.id)
+        RuntimePresence.untrack(runtime.runtime_id)
+      end)
+
+      :ok = ChatPubSub.subscribe(space.id)
+      :ok
+    end
+
+    # Mutant M1: no `Watchdog.settle/2` in `notify/2` → the watch is still
+    # there right after the line.
+    test "a refused call's line drops the watch, and two more checks say nothing", ctx do
+      %{agent: agent, space: space} = ctx
+      message = busy!(ctx, "hello")
+
+      assert [{:ok, _}] = refuse!(agent, message)
+      assert Watchdog.watches() == []
+      assert_received {:agent_busy, %{busy: nil}}
+
+      for _ <- 1..2 do
+        check!(agent, message)
+        refute_receive {:agent_busy, %{busy: %{}}}, 300
+      end
+
+      assert Watchdog.watches() == []
+      assert Watchdog.busy_in_space(space.id) == %{}
+      assert [_one] = notices(space)
+    end
+
+    test "so does the line the agent host's report posts (notify_pending/1)", ctx do
+      %{agent: agent, space: space} = ctx
+      message = busy!(ctx, "hello")
+
+      report_crashed!(ctx)
+      assert [%{metadata: %{"cause" => "crashed"}}] = notices(space)
+      assert Watchdog.watches() == []
+      assert_received {:agent_busy, %{busy: nil}}
+
+      for _ <- 1..2 do
+        check!(agent, message)
+        refute_receive {:agent_busy, %{busy: %{}}}, 300
+      end
+
+      assert Watchdog.watches() == []
+      assert ReplyFailure.runtime_alive?(agent)
+    end
+
+    # Mutant M3: drop the second told read in `busy/3` → busy is the last
+    # broadcast.
+    test "the race: a line posted while a verdict runs still has the last word", ctx do
+      %{channel: channel, agent: agent} = ctx
+      message = delivered!(ctx, "hello")
+      check!(agent, message)
+
+      # The verdict asks the host only after its first told check, so it is
+      # past that check now, and it waits for as long as this test likes.
+      agent_id = agent.id
+      assert_push "agent.check_auth", %{"agent_id" => ^agent_id, "ref" => auth_ref}, 3_000
+
+      assert [{:ok, _}] = refuse!(agent, message)
+      assert_received {:agent_busy, %{busy: nil}}
+
+      ref =
+        push(channel, "agent.auth", %{
+          "ref" => auth_ref,
+          "agent_id" => agent_id,
+          "result" => "ok"
+        })
+
+      assert_reply ref, :ok
+
+      # The verdict does say busy, and takes it back.
+      assert_receive {:agent_busy, %{busy: %{state: "busy"}}}, 2_000
+      assert_receive {:agent_busy, %{busy: nil}}, 1_000
+      refute_receive {:agent_busy, _}, 300
+      assert Watchdog.watches() == []
+    end
+
+    # Mutant M4: let the cast put the entry back whatever the mark says.
+    test "a verdict's busy that arrives after the line keeps no entry", ctx do
+      %{agent: agent, space: space} = ctx
+      told = busy!(ctx, "first")
+      [entry] = Watchdog.watches()
+      assert [{:ok, _}] = refuse!(agent, told)
+      assert Watchdog.watches() == []
+
+      GenServer.cast(Watchdog, {:busy, entry, entry.busy})
+      assert Watchdog.watches() == []
+      assert Watchdog.busy_in_space(space.id) == %{}
+
+      # Positive control: the same cast for a message with no line does.
+      other = delivered!(ctx, "second")
+      GenServer.cast(Watchdog, {:busy, %{entry | message_id: other.id}, entry.busy})
+      assert [%{busy: %{state: "busy"}}] = Watchdog.watches()
+    end
+
+    # Mutant M2: drop the told check at the top of `no_response/1`. The
+    # second read in `busy/3` would still end in nil and `:none`, so what
+    # tells them apart is that busy is never said at all.
+    test "no_response/1 for a told message: :none, no busy, the host not asked", ctx do
+      %{agent: agent} = ctx
+      message = busy!(ctx, "hello")
+      [entry] = Watchdog.watches()
+      assert [{:ok, _}] = refuse!(agent, message)
+      assert_received {:agent_busy, %{busy: nil}}
+
+      assert ReplyFailure.no_response(entry) == :none
+
+      assert_received {:agent_busy, %{busy: nil}}
+      refute_received {:agent_busy, %{busy: %{}}}
+      agent_id = agent.id
+      refute_push "agent.check_auth", %{"agent_id" => ^agent_id}, 0
+    end
+
+    # Mutant M5: `settle/2` drops every watch of the agent.
+    test "two waiting messages, one told: the other still reads busy", ctx do
+      %{agent: agent, space: space, agent_p: agent_p} = ctx
+      told = busy!(ctx, "first")
+      waiting = busy!(ctx, "second")
+
+      assert [{:ok, _}] = refuse!(agent, told)
+      assert_received {:agent_busy, %{busy: nil}}
+
+      waiting_id = waiting.id
+      assert [%{message_id: ^waiting_id, busy: %{}}] = Watchdog.watches()
+
+      check!(agent, waiting)
+      assert_receive {:agent_busy, %{busy: %{state: "busy"}}}, 2_000
+      pid = agent_p.id
+      assert %{^pid => %{state: "busy"}} = Watchdog.busy_in_space(space.id)
+    end
+
+    # Mutant M6: read the CLAIM instead of the told mark → the second
+    # person's watch is dropped, and they see neither a line nor busy.
+    test "a line held back by the agent window: the second person still reads busy", ctx do
+      Application.put_env(:platform, :reply_failure_notice_dedupe_s, 300)
+      %{agent: agent, space: space, agent_p: agent_p} = ctx
+      first = busy!(ctx, "first")
+      report_crashed!(ctx)
+      assert [%{metadata: %{"message_id" => told_id}}] = notices(space)
+      assert told_id == first.id
+
+      {:ok, second_person} =
+        Chat.add_participant(space.id, %{
+          participant_type: "user",
+          participant_id: Ecto.UUID.generate(),
+          display_name: "Second",
+          joined_at: DateTime.utc_now()
+        })
+
+      second = busy!(%{ctx | user: second_person}, "second")
+      assert ReplyFailure.notify_pending(agent.id) == :deduped
+      assert_still_busy!(agent, space, agent_p, second)
+
+      # Claimed, and no line: exactly the state the mark tells apart.
+      assert Dedupe.claim_per_message(agent.id, second.id) == :duplicate
+      refute Dedupe.told?(agent.id, second.id)
+      assert [_one] = notices(space)
+    end
+
+    test "a line that could not be posted: the message still reads busy", ctx do
+      %{agent: agent, space: space, agent_p: agent_p} = ctx
+      message = busy!(ctx, "hello")
+
+      # Nothing can be posted in an archived space.
+      {:ok, archived} = Chat.archive_space(space)
+      assert [{:error, _}] = refuse!(agent, message)
+      {:ok, _} = Chat.unarchive_space(archived)
+
+      assert notices(space) == []
+      assert Dedupe.claim_per_message(agent.id, message.id) == :duplicate
+      assert_still_busy!(agent, space, agent_p, message)
+    end
+  end
+
+  # Run one check of `message`'s watch now, as its timer would.
+  defp check!(agent, message),
+    do: send(Process.whereis(Watchdog), {:check, {agent.id, message.id}})
+
+  # A delivered message whose first check found the agent busy: the space was
+  # told so (which every "no busy" assertion after it needs to mean anything)
+  # and its watch is a busy one.
+  defp busy!(%{channel: channel, agent: agent, agent_p: agent_p} = ctx, text) do
+    message = delivered!(ctx, text)
+    check!(agent, message)
+    answer_auth!(channel, agent, "ok")
+    pid = agent_p.id
+    assert_receive {:agent_busy, %{participant_id: ^pid, busy: %{state: "busy"}}}, 2_000
+
+    assert_eventually(fn ->
+      Enum.any?(Watchdog.watches(), &(&1.message_id == message.id and is_map(&1.busy)))
+    end)
+
+    message
+  end
+
+  defp assert_still_busy!(agent, space, agent_p, message) do
+    message_id = message.id
+    pid = agent_p.id
+    assert [%{message_id: ^message_id, busy: %{}}] = Watchdog.watches()
+
+    # The held-back or failed line cleared busy once; the next check says it
+    # again, and a page opened now shows it.
+    assert_received {:agent_busy, %{busy: nil}}
+    check!(agent, message)
+    assert_receive {:agent_busy, %{participant_id: ^pid, busy: %{state: "busy"}}}, 2_000
+    assert %{^pid => %{state: "busy"}} = Watchdog.busy_in_space(space.id)
+  end
+
+  defp refuse!(agent, message),
+    do: ReplyFailure.notify_refused(agent.id, :out_of_credits, %{}, {:carried, [message.id]})
+
+  # The host reports the agent crashed; core posts the line for its last
+  # delivery before it answers the push.
+  defp report_crashed!(%{channel: channel, agent: agent}) do
+    ref = push(channel, "agent.state", %{"agent_id" => agent.id, "state" => "crashed"})
+    assert_reply ref, :ok, _, 2_000
+  end
+
   describe "what is never watched" do
     test "a federated agent", ctx do
       %{space: space, user: user} = ctx
@@ -686,6 +919,23 @@ defmodule Platform.Chat.ReplyFailureWatchdogTest do
       assert Dedupe.claim(agent_id, "m1", 0, 11) == :duplicate
       # Positive control: another message of the same agent is not.
       assert Dedupe.claim(agent_id, "m2", 0, 12) == :ok
+    end
+  end
+
+  describe "Dedupe.told?/3: the message has its line" do
+    test "only a mark makes it true, for that agent and message, until it expires" do
+      agent_id = Ecto.UUID.generate()
+      day_ms = 24 * 60 * 60 * 1000
+
+      # A claim alone does not.
+      assert Dedupe.claim(agent_id, "m1", 0, 10) == :ok
+      refute Dedupe.told?(agent_id, "m1", 11)
+
+      assert Dedupe.mark_told(agent_id, "m1", 11) == :ok
+      assert Dedupe.told?(agent_id, "m1", 12)
+      refute Dedupe.told?(agent_id, "m2", 12)
+      refute Dedupe.told?(Ecto.UUID.generate(), "m1", 12)
+      refute Dedupe.told?(agent_id, "m1", 11 + day_ms)
     end
   end
 

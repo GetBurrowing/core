@@ -1,6 +1,6 @@
 defmodule Platform.Repo.Migrations.CreateAgentJobsTest do
   @moduledoc """
-  The tables of `20261224180000_create_agent_jobs`, as the suite's own
+  The tables of `20261226080000_create_agent_jobs`, as the suite's own
   migration run built them (task 01a2a5fc stage 1).
   """
   use Platform.DataCase, async: true

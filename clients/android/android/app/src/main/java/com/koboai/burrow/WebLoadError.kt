@@ -59,7 +59,8 @@ enum class RenderLossStep {
  * WebView, which reports every main-frame failure through `onReceivedError`.
  * A timer re-issuing loads would only repeat a failure the person can see and
  * cannot stop (and could repeat a one-time handoff or a sign-out), so Android
- * retries only when the person taps Retry. A lost renderer is recreated once
+ * retries a page only when the person taps Retry. Asking for the handoff is
+ * another matter: that is a request, not a load, and [InstallOpener] repeats it. A lost renderer is recreated once
  * on its own, then shown as this error: never a recreate loop.
  */
 class WebLoadError {
@@ -140,6 +141,12 @@ class WebLoadError {
 
         const val SIGN_OUT_PATH = "/auth/logout"
         const val HANDOFF_PATH = "/auth/app/handoff"
+
+        /** The install's one-time handoff URL: never loaded a second time. */
+        fun isHandoff(
+            url: String?,
+            installHost: String?,
+        ): Boolean = url != null && isInstallHost(url, installHost) && path(url) == HANDOFF_PATH
 
         private fun uri(url: String?): URI? =
             try {

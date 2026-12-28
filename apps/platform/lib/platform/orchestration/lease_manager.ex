@@ -417,6 +417,18 @@ defmodule Platform.Orchestration.LeaseManager do
   end
 
   @doc """
+  The database was away: nobody could acknowledge or report anything, so the
+  alarms that haven't been raised get a full new window from now (task 01a2aa81).
+  `lost` names an alarm whose check lost the database on the way (`:check_no_ack`
+  or `:check_safety_net`): it may be marked as fired, but it was never raised, so
+  it counts as not fired. `dispatched_at` stays: an alarm reports the real time.
+  """
+  @spec renew(binary(), :check_no_ack | :check_safety_net | nil) :: :ok | {:error, :not_found}
+  def renew(task_id, lost \\ nil) when is_binary(task_id) do
+    GenServer.call(__MODULE__, {:renew, task_id, lost})
+  end
+
+  @doc """
   Lock-free lookup — return the lease map for `task_id` or `nil`
   when no row exists. Hits ETS directly (bypasses the GenServer) so
   routers can consult the lease on hot paths without serialising
@@ -677,6 +689,26 @@ defmodule Platform.Orchestration.LeaseManager do
     {:reply, reply, state}
   end
 
+  def handle_call({:renew, task_id, lost}, _from, state) do
+    reply =
+      update_lease(task_id, fn lease ->
+        timeouts = timeouts_for(lease.stage_kind)
+        now = DateTime.utc_now()
+
+        lease
+        |> renew_alarm(:no_ack_at, :no_ack_fired?, lost == :check_no_ack, now, timeouts.ack_ms)
+        |> renew_alarm(
+          :safety_net_at,
+          :safety_net_fired?,
+          lost == :check_safety_net,
+          now,
+          timeouts.safety_net_ms
+        )
+      end)
+
+    {:reply, reply, state}
+  end
+
   def handle_call({:mark_no_ack_fired, task_id}, _from, state) do
     reply =
       case direct_get(task_id) do
@@ -722,6 +754,13 @@ defmodule Platform.Orchestration.LeaseManager do
   end
 
   # ── Internal ───────────────────────────────────────────────────────────────
+
+  # An alarm without a deadline has none to renew: acknowledged, or never armed.
+  defp renew_alarm(lease, at, fired, lost?, now, window_ms) do
+    if is_nil(lease[at]) or (lease[fired] and not lost?),
+      do: lease,
+      else: lease |> Map.put(fired, false) |> Map.put(at, maybe_add(now, window_ms))
+  end
 
   # A dispatch for a stage this task was not already leasing — first
   # dispatch, or a genuine stage transition. Zero-ack, zero-progress,

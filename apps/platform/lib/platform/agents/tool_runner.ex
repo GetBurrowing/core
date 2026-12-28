@@ -14,6 +14,7 @@ defmodule Platform.Agents.ToolRunner do
   alias Platform.Chat
   alias Platform.Chat.CanvasDocument
   alias Platform.Chat.Canvas.Kinds
+  alias Platform.LogShape
 
   @max_iterations 5
   @shell_timeout_ms 30_000
@@ -260,7 +261,7 @@ defmodule Platform.Agents.ToolRunner do
         {:error, _} -> %{}
       end
 
-    Logger.info("[ToolRunner] tool=#{name} args=#{inspect(args) |> String.slice(0, 500)}")
+    Logger.info("[ToolRunner] tool=#{name} args=#{LogShape.of(args)}")
 
     output = run_tool(name, args, context)
 
@@ -268,7 +269,7 @@ defmodule Platform.Agents.ToolRunner do
   end
 
   defp execute_tool_call(call, _context) do
-    Logger.warning("[ToolRunner] malformed tool call: #{inspect(call)}")
+    Logger.warning("[ToolRunner] malformed tool call: #{LogShape.of(call)}")
     %{call_id: Map.get(call, "call_id", "unknown"), output: "error: malformed tool call"}
   end
 
@@ -421,7 +422,7 @@ defmodule Platform.Agents.ToolRunner do
   end
 
   defp run_tool(name, args, _context) do
-    Logger.warning("[ToolRunner] unknown tool=#{name} args=#{inspect(args)}")
+    Logger.warning("[ToolRunner] unknown tool=#{name} args=#{LogShape.of(args)}")
     "error: unknown tool '#{name}'"
   end
 

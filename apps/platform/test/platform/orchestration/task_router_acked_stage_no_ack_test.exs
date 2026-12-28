@@ -679,6 +679,11 @@ defmodule Platform.Orchestration.TaskRouterAckedStageNoAckTest do
       assert %{ack_at: nil, no_ack_at: %DateTime{}, no_ack_fired?: false} = lease
       assert lease.stage_id == stage.id, "same stage — no boundary was crossed"
 
+      # The row shows up in the MIDDLE of the router's step: after writing it,
+      # the router renews the deadline (`LeaseManager.renew/2`). Setting the
+      # deadline back before the step is over loses against that renewal.
+      :ok = sync_router(task.id)
+
       # 5. THE RUNTIME IGNORES IT. No `task_ack`, no event of any kind. The
       #    durable ack on this stage is still the PRE-BLOCKER one.
       assert Orchestration.last_stage_ack_at(task.id, stage.id, assignee.id) == pre_blocker_ack_at
@@ -728,6 +733,9 @@ defmodule Platform.Orchestration.TaskRouterAckedStageNoAckTest do
           other -> other
         end
       end)
+
+      # As in 6a: the row shows up before the router's step is over.
+      :ok = sync_router(task.id)
 
       # THE ONE DIFFERENCE FROM 6a. The runtime took the re-dispatch.
       :ok = ack_via_tool!(task, stage, assignee)

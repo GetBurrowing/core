@@ -26,8 +26,8 @@
  *
  * The bridge (`burrow pi --no-session`, OUTSIDE) holds the runtime token and
  * the endpoint key and runs the engine through `--sandbox-exec <script>`. The
- * script is generated per start by the runner (pi_runner.ts) into the agent's
- * 0700 runtime dir, which the sandbox never sees.
+ * script is generated per start by the daemon, as root, into a directory the
+ * sandbox never sees and the agent's user cannot write (sandbox_exec.ts).
  *
  * FAIL CLOSED. Before the bridge starts, the runner runs {@link SELF_TEST} in
  * the same sandbox; if bwrap cannot start, or /etc/burrow-agents is visible,

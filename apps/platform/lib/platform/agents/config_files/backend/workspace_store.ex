@@ -10,13 +10,15 @@ defmodule Platform.Agents.ConfigFiles.Backend.WorkspaceStore do
   `expected_sha256` equals that disk hash: the owner has fetched the disk copy
   (`AgentHost.file_read/2`, Compare), applied their edit on top and saved. The
   save bumps the stored version, which is what puts the key in
-  `NativeAgents.force_keys/1` at the next start.
+  `NativeAgents.force_keys/1` at the next start. The disk copy also holds what
+  core added on the way out (`CreditsWeb.for_start/4`); a rule from there is not
+  stored (`CreditsWeb.for_storing/5`).
   """
   @behaviour Platform.Agents.ConfigFiles.Backend
 
   alias Platform.AgentHost
   alias Platform.Agents.ConfigFiles.Redaction
-  alias Platform.Agents.{MemoryContext, NativeAgents, WorkspaceFile}
+  alias Platform.Agents.{CreditsWeb, MemoryContext, NativeAgents, WorkspaceFile}
 
   @doc "Lowercase hex SHA-256."
   def sha256(content), do: :crypto.hash(:sha256, content) |> Base.encode16(case: :lower)
@@ -43,9 +45,10 @@ defmodule Platform.Agents.ConfigFiles.Backend.WorkspaceStore do
   def write(ctx, path, content, expected) do
     current = MemoryContext.get_workspace_file(ctx.agent.id, path)
 
-    with :ok <- check_precondition(ctx, path, current, expected),
-         {:ok, restored} <- Redaction.restore(path, content, current && current.content) do
-      save(ctx, path, restored, current)
+    with {:ok, disk} <- check_precondition(ctx, path, current, expected),
+         stored = current && current.content,
+         {:ok, restored} <- Redaction.restore(path, content, stored) do
+      save(ctx, path, CreditsWeb.for_storing(restored, ctx.agent, path, stored, disk), current)
     end
   end
 
@@ -53,7 +56,7 @@ defmodule Platform.Agents.ConfigFiles.Backend.WorkspaceStore do
   def set_secret(ctx, path, pointer, value) do
     current = MemoryContext.get_workspace_file(ctx.agent.id, path)
 
-    with :ok <- check_drift(ctx, path, current, :secret),
+    with {:ok, _disk} <- check_drift(ctx, path, :secret),
          {:ok, merged} <- Redaction.put_secret(path, current && current.content, pointer, value) do
       save(ctx, path, merged, current)
     end
@@ -66,13 +69,15 @@ defmodule Platform.Agents.ConfigFiles.Backend.WorkspaceStore do
 
   # ── preconditions ──────────────────────────────────────────────────
 
+  # `{:ok, disk}`: the save may go ahead, and `disk` is the copy the owner has
+  # seen of a drifted file, nil for any other.
   defp check_precondition(ctx, path, current, expected) do
     if path in NativeAgents.drifted_keys(ctx.agent) do
-      check_drift(ctx, path, current, expected)
+      check_drift(ctx, path, expected)
     else
       case {expected, current} do
         {nil, nil} ->
-          :ok
+          {:ok, nil}
 
         {nil, current} ->
           {:conflict, sha256(current.content)}
@@ -81,20 +86,23 @@ defmodule Platform.Agents.ConfigFiles.Backend.WorkspaceStore do
           {:conflict, nil}
 
         {exp, current} ->
-          if sha256(current.content) == exp, do: :ok, else: {:conflict, sha256(current.content)}
+          if sha256(current.content) == exp,
+            do: {:ok, nil},
+            else: {:conflict, sha256(current.content)}
       end
     end
   end
 
-  defp check_drift(ctx, path, current, expected) do
+  defp check_drift(ctx, path, expected) do
     if path in NativeAgents.drifted_keys(ctx.agent) do
       case AgentHost.file_read(ctx.agent, path) do
-        {:ok, %{sha256: disk}} -> if expected == disk, do: :ok, else: {:conflict, disk}
-        {:error, :not_found} -> if expected == nil, do: :ok, else: {:conflict, nil}
+        {:ok, %{sha256: ^expected, content: disk}} -> {:ok, disk}
+        {:ok, %{sha256: disk}} -> {:conflict, disk}
+        {:error, :not_found} -> if expected == nil, do: {:ok, nil}, else: {:conflict, nil}
         {:error, _} -> {:error, :agent_host_unavailable}
       end
     else
-      if current, do: :ok, else: :ok
+      {:ok, nil}
     end
   end
 

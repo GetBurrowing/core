@@ -60,9 +60,16 @@ defmodule Platform.Goals.BriefingTest do
     refute number_free?(snapshot["number"])
     text = Briefing.text(snapshot)
 
+    # The prompt carries the wake-up id, which is random and can contain
+    # "4242" by chance. Exactly that id is taken out before the check.
+    prompt = Briefing.wire_prompt(wake)
+    assert prompt =~ wake.id
+
     for secret <- ["ZEBRA-QUARTZ", "VIOLET-ANVIL", "florps", "4242"] do
       assert text =~ secret
-      refute Briefing.wire_prompt(wake) =~ secret
+      refute String.replace(prompt, wake.id, "") =~ secret
+      # control: the same cleaning still lets a real leak through to the check
+      assert String.replace(prompt <> secret, wake.id, "") =~ secret
     end
 
     assert Briefing.wire_prompt(wake) ==

@@ -30,7 +30,11 @@ final class MemorySearchableIndex: SearchableIndexStore {
         lock.withLock { deletedEntityIDs += ids }
     }
 
+    /// Runs before each `deleteAll` takes effect; throwing fails the delete.
+    var beforeDeleteAll: (() async throws -> Void)?
+
     func deleteAll() async throws {
+        try await beforeDeleteAll?()
         lock.withLock {
             deleteAllCount += 1
             items = [:]
@@ -71,6 +75,7 @@ final class PersonalIndexTests: XCTestCase {
     private var noDirectory: Set<String> = []
     private var defaultsName = ""
     private var memory = MemorySearchableIndex()
+    private var claim = RebuildClaim()
     private var updates = 0
     private var refresh: ShortcutParameterRefresh!
     private var saved: (IntentEnvironment, Bool, ((String, String, [String]) -> Void)?, SearchableIndexStore)!
@@ -998,7 +1003,7 @@ final class PersonalIndexTests: XCTestCase {
         let old = CSSearchableItem(uniqueIdentifier: "old-a", domainIdentifier: a, attributeSet: CSSearchableItemAttributeSet(contentType: .content))
         memory.seed(legacy)
         memory.seed(old)
-        let migration = SpotlightIndexMigration(env: IntentEnvironment.current, defaults: defaults, refresh: indexer())
+        let migration = self.migration()
         XCTAssertTrue(migration.isNeeded)
 
         _ = await IntentAppHooks.didBecomeActive(refresh: indexer(), migration: migration).value
@@ -1016,6 +1021,112 @@ final class PersonalIndexTests: XCTestCase {
         XCTAssertNil(again)
         XCTAssertEqual(memory.deleteAllCount, 1)
         XCTAssertEqual(StubURLProtocol.requests.count, before)
+    }
+
+    // MARK: One rebuild at a time (task 01a2ab9c)
+
+    private struct DeleteFailed: Error {}
+
+    private func migration() -> SpotlightIndexMigration {
+        SpotlightIndexMigration(env: IntentEnvironment.current, defaults: defaults, refresh: indexer(), claim: claim)
+    }
+
+    /// Two foregrounds in quick succession, as when "Allow" closes a system
+    /// prompt: the second finds the first at work and leaves it alone.
+    func testTwoRebuildsAtTheSameMomentDeleteAndIndexOnce() async throws {
+        let entered = expectation(description: "the first rebuild is deleting")
+        let release = AsyncStream<Void>.makeStream()
+        memory.beforeDeleteAll = { [unowned self] in
+            self.memory.beforeDeleteAll = nil
+            entered.fulfill()
+            for await _ in release.stream { break }
+        }
+        let first = Task { [migration = migration()] in await migration.runIfNeeded() }
+        await fulfillment(of: [entered], timeout: 10)
+
+        let second = await migration().runIfNeeded()
+        XCTAssertNil(second, "one is already running")
+        XCTAssertEqual(memory.deleteAllCount, 0, "and the second deleted nothing")
+        release.continuation.yield()
+
+        let done = await first.value
+        XCTAssertEqual(done, [a, b])
+        XCTAssertEqual(memory.deleteAllCount, 1)
+        for host in [a, b] {
+            XCTAssertEqual(requests(host: host, path: "/api/app/spaces").count, 1, "\(host) is indexed once")
+        }
+        let later = await migration().runIfNeeded()
+        XCTAssertNil(later, "done: nothing left to rebuild")
+        XCTAssertEqual(memory.deleteAllCount, 1)
+    }
+
+    func testARebuildWhoseDeleteFailedIsTriedAgain() async {
+        memory.beforeDeleteAll = { throw DeleteFailed() }
+        let failed = await migration().runIfNeeded()
+        XCTAssertNil(failed)
+        XCTAssertTrue(migration().isNeeded)
+
+        memory.beforeDeleteAll = nil
+        let again = await migration().runIfNeeded()
+        XCTAssertEqual(again, [a, b])
+        XCTAssertEqual(memory.deleteAllCount, 1)
+    }
+
+    /// The sign-in indexes its install while the rebuild is still deleting:
+    /// the delete takes those entries, and the rebuild puts them back.
+    func testAnInstallSignedInToDuringARebuildIsIndexedAtTheEnd() async throws {
+        guard #available(iOS 27, *) else { throw XCTSkip("iOS 27") }
+        memory.beforeDeleteAll = { [unowned self] in
+            self.memory.beforeDeleteAll = nil
+            await self.indexer().didSignIn(host: self.b)
+            XCTAssertTrue(self.memory.names(host: self.b).contains("Dalton B"), "the sign-in indexed it")
+        }
+        let hosts = await migration().runIfNeeded()
+        XCTAssertEqual(hosts, [a, b])
+        XCTAssertEqual(memory.deleteAllCount, 1)
+        XCTAssertTrue(memory.names(host: b).contains("Dalton B"), "the install signed in to is indexed at the end")
+        XCTAssertTrue(memory.names(host: a).contains("Dalton A"))
+    }
+
+    // MARK: The space table, used by many tasks at once (task 01a2ab9c)
+
+    /// Right after a sign-in the sign-in's own refresh, the foreground
+    /// refresh and the index rebuild load the same spaces side by side,
+    /// while the web view's page is looked up and an install may be signed
+    /// out. The app crashed in the table those loads fill. Goes through the
+    /// app's own entry points only; Thread Sanitizer names any access that is
+    /// not protected.
+    func testTheSpaceTableTakesLoadsLookupsAndSignOutsFromManyTasksAtOnce() async throws {
+        IntentHooks.indexesSpotlight = false
+        let catalog = EntityCatalog(env: IntentEnvironment.current)
+        let donations = Donations(
+            manager: FakeDonationManager(), ledger: DonationLedger(defaults: defaults), resolver: FakeDonationResolver(), isSaved: { _ in true })
+        let pages = [a, b].map { (host: $0, url: URL(string: "https://\($0)/chat/g")) }
+
+        await withTaskGroup(of: Void.self) { group in
+            for round in 0..<150 {
+                group.addTask { [a, b] in _ = await catalog.spaces(hosts: [a, b]) }
+                group.addTask { [a, b] in _ = await catalog.spaceRows(hosts: [b, a]) }
+                group.addTask {
+                    for page in pages {
+                        _ = EntityActivity.donationEvent(for: page.url, host: page.host)
+                        _ = EntityActivity.activity(for: page.url, host: page.host)
+                    }
+                }
+                if round.isMultiple(of: 5) {
+                    group.addTask { [b] in await IntentAppHooks.forget(host: b, donations: donations).value }
+                }
+            }
+        }
+
+        // And it still says what the last load and the last sign-out left.
+        let space = "5a000000-0000-4000-8000-000000000001"
+        _ = await catalog.spaceRows(hosts: [a, b])
+        XCTAssertEqual(EntityActivity.donationEvent(for: pages[0].url, host: a), .spaceOpened(host: a, spaceID: space))
+        XCTAssertEqual(EntityActivity.donationEvent(for: pages[1].url, host: b), .spaceOpened(host: b, spaceID: space))
+        await IntentAppHooks.forget(host: b, donations: donations).value
+        XCTAssertNil(EntityActivity.donationEvent(for: pages[1].url, host: b), "signed out: its table is gone")
+        XCTAssertEqual(EntityActivity.donationEvent(for: pages[0].url, host: a), .spaceOpened(host: a, spaceID: space), "the other install keeps its own")
     }
 
     // MARK: Round 2: an install whose server has no directory

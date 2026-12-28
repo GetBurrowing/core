@@ -42,7 +42,16 @@ defmodule Platform.PushRelayFixtures do
 
   @doc "Snapshot the app env and env vars a relay test touches; restore on exit."
   def isolate_push_env! do
-    keys = [:apns, :fcm, :push_relay, :push_relay_server, Platform.Push]
+    keys = [
+      :apns,
+      :fcm,
+      :push_relay,
+      :push_relay_server,
+      :push_relay_retry_schedule_ms,
+      :push_relay_in_caller,
+      :burrow_cloud_link,
+      Platform.Push
+    ]
 
     vars =
       ~w(APNS_KEY_ID APNS_TEAM_ID APNS_TOPIC APNS_AUTH_KEY FCM_SERVICE_ACCOUNT_JSON FCM_PROJECT_ID PUSH_RELAY_URL PUSH_RELAY_CREDENTIAL)
@@ -50,7 +59,10 @@ defmodule Platform.PushRelayFixtures do
     saved = Map.new(keys, &{&1, Application.get_env(:platform, &1)})
     saved_vars = Map.new(vars, &{&1, System.get_env(&1)})
 
-    Enum.each(keys, &Application.delete_env(:platform, &1))
+    # The two with a value in config/test.exs keep it.
+    for key <- keys -- [:push_relay_retry_schedule_ms, :push_relay_in_caller],
+        do: Application.delete_env(:platform, key)
+
     Enum.each(vars, &System.delete_env/1)
     erase_caches()
     Platform.Push.RelayRateLimit.reset()
@@ -73,6 +85,9 @@ defmodule Platform.PushRelayFixtures do
   end
 
   defp erase_caches do
+    Platform.Push.RelayRetry.reset()
+    Platform.Push.Relay.forget_refusal()
+    Platform.Hosting.PushRelay.reset_cache()
     :persistent_term.erase({Platform.Push.APNs, :provider_jwt})
     :persistent_term.erase({Platform.Push.FCM, :access_token})
   end

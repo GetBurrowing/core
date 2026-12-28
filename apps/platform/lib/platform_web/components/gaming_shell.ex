@@ -130,6 +130,7 @@ defmodule PlatformWeb.Components.GamingShell do
         project_id={@project_id}
         current_path="/play"
         access_scope={@workspace_nav.scope}
+        user={@user}
         more_href={@workspace_nav.more_href}
       />
     <% else %>
@@ -145,7 +146,7 @@ defmodule PlatformWeb.Components.GamingShell do
     scope = Platform.Access.Scope.for_user(user)
 
     nav =
-      case IconRail.tab_destinations(scope) do
+      case IconRail.tab_destinations(scope, user) do
         [first | _] -> %{scope: scope, more_href: first.path <> "?more=1"}
         [] -> nil
       end

@@ -20,6 +20,8 @@ defmodule PlatformWeb.RollupLiveTest do
   @c "0b7f1c4e-0000-4000-8000-00000000000c"
   @d "0b7f1c4e-0000-4000-8000-00000000000d"
   @e "0b7f1c4e-0000-4000-8000-00000000000e"
+  # The space that Location B's one limit names.
+  @limit_target "0b7f1c4e-0000-4000-8000-00000000beef"
 
   setup do
     Link.reset_cache()
@@ -77,7 +79,7 @@ defmodule PlatformWeb.RollupLiveTest do
     RollupFixtures.parent!(children(), opts)
     intake!(@a, ago(2 * 3600 - 60))
     intake!(@b, ago(3 * 60))
-    limit!(@b, "space", "0b7f1c4e-0000-4000-8000-00000000beef")
+    limit!(@b, "space", @limit_target)
     intake!(@c, ago(2 * 86_400))
     intake!(@d, ago(5 * 86_400), ["refused", "refused", "refused"])
     :ok
@@ -219,6 +221,19 @@ defmodule PlatformWeb.RollupLiveTest do
       assert e =~ "Unlinked by An Operator on Nov 30, 2026"
 
       # A limited space is never named: the row says "1 limit".
+      # The page also carries values made per request (the signed session
+      # tokens, the view's random id, the signed-in user's id) and one of them
+      # can contain "beef" by chance. Only those are taken out; the limited
+      # space's own id is kept.
+      clean = fn page ->
+        page
+        |> Platform.Regression.RenderedPageRedaction.redact()
+        |> Platform.UuidFreeText.strip(keep: [@limit_target])
+      end
+
+      # control: the same cleaning still lets a real leak through to the check
+      assert clean.(html <> @limit_target) =~ "beef"
+      html = clean.(html)
       refute html =~ "beef"
       # No colour per location: no inline colour anywhere in the list.
       refute view |> element(~s([data-role="locations"])) |> render() =~ "style="

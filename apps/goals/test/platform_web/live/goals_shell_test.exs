@@ -84,10 +84,21 @@ defmodule PlatformWeb.GoalsShellTest do
       assert tasks_html =~ ~s(href="/m/goals")
     end
 
-    test "Goals follows Inbox on desktop, and Voice and Tasks on phone", %{user: user} do
+    # The plan of task 01a2522a, stage 3, "nothing saved gives the default":
+    # "default order, as ONE data list in the new module: chat, calendar,
+    # inbox, tasks, then voice, every extension item in rail_items order,
+    # email, files, agents, skills, context (Org memory), locations,
+    # changelog." And "the first four are the bar": "the first four of the
+    # person's resulting list are the phone bar's link tabs and the desktop
+    # sidebar's top group; everything after is the rest (More on phone, below
+    # the group on desktop)." So with Goals as the only module its row
+    # follows Voice in both More lists. It used to follow Inbox on desktop
+    # and Voice and Tasks on phone; do not put that back.
+    test "Goals follows Voice, on desktop and on phone", %{user: user} do
       scope = Scope.for_user(user)
-      assert [:inbox, :goals | _] = keys(IconRail.desktop_more_rows(scope, false))
-      assert [:voice, :tasks, :goals | _] = keys(IconRail.more_sheet_rows(scope, false))
+      assert [:voice, :goals | _] = keys(IconRail.desktop_more_rows(scope, false))
+      assert [:voice, :goals | _] = keys(IconRail.more_sheet_rows(scope, false))
+      refute :goals in keys(IconRail.desktop_rail_destinations(scope))
     end
 
     test "lists the user's goals and opens one by ?goal=", %{

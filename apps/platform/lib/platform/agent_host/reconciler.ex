@@ -41,6 +41,36 @@ defmodule Platform.AgentHost.Reconciler do
   An install has one agent host. A second host joining while one is connected
   is refused.
 
+  ## Stopping a deleted agent (task 01a29e24)
+
+  `request_stop/1` pushes `agent.stop` by id alone, whatever state was
+  observed. `converge/1` cannot do it: it finds an agent through its row, and
+  a deleted agent has none. `Platform.AgentHost.DeletedAgents.delete/2` sends
+  it once the delete has committed. With no host connected it does nothing.
+
+  That stop can be lost, so it is retried: `stop_deleted/1` looks up which of
+  the agents a host reports as up were deleted, and pushes `agent.stop` for
+  those. It runs
+
+    * on every `host.inventory`: a host that was away, core or the host service
+      restarted, the machine rebooted;
+    * on every `agent.state` that is not `stopped`: a start that was already on
+      its way when the agent was deleted;
+    * every 30 s while a host is connected (`stop_deleted_observed/0`, from
+      `PlatformWeb.AgentHostChannel`): a steadily running agent reports nothing.
+
+  The lookup runs in the CALLER's process, so a slow query never holds this
+  server, and only its hits are sent here. An agent core does not know is never
+  stopped (`Platform.AgentHost.DeletedAgents.deleted_ids/1`).
+
+  The host reports again after a stop, so a unit it cannot stop would be
+  stopped again at every report. One agent therefore gets one retry per 10 s;
+  the delete's own stop is never skipped and does not count.
+
+  A stop cannot overtake a start of the same agent. Both are sent from this
+  process, the host runs one agent's commands in order, and a start needs the
+  agent's row, which is gone before the stop is asked for.
+
   ## Claude subscription login: one pending login per agent (task 01a1b365)
 
   `claude_login_start/4` records a pending login for the agent, bound to the
@@ -64,7 +94,7 @@ defmodule Platform.AgentHost.Reconciler do
 
   require Logger
 
-  alias Platform.AgentHost.{LoginCode, SignInNotices, State}
+  alias Platform.AgentHost.{DeletedAgents, LoginCode, SignInNotices, State}
   alias Platform.Agents.{Agent, AgentRuntime, NativeAgents, NativeLogin}
   alias Platform.Federation
   alias Platform.Role.Peer
@@ -72,6 +102,8 @@ defmodule Platform.AgentHost.Reconciler do
   @status_topic "agent_host:status"
   # The host ends a login nobody finished after 10 minutes (claude_login.ts IDLE_MS).
   @login_ttl_ms 10 * 60_000
+  # At most one retried stop per deleted agent in this time.
+  @stop_retry_ms 10_000
   # Both host-row writes (join and inventory) take these, so a field can't drift between them.
   @host_row_fields [:profile, :connected_at, :full_root, :build]
 
@@ -101,6 +133,8 @@ defmodule Platform.AgentHost.Reconciler do
     result = GenServer.call(server(), {:inventory, pid, payload})
 
     if result == :ok do
+      payload["agents"] |> List.wrap() |> Enum.flat_map(&up_id/1) |> stop_deleted()
+
       for %{"agent_id" => agent_id} = agent when is_binary(agent_id) <-
             List.wrap(payload["agents"]) do
         sign_in_notice(agent_id, nil, agent)
@@ -129,6 +163,7 @@ defmodule Platform.AgentHost.Reconciler do
   def agent_state(pid, payload) do
     before = previous_state(payload)
     result = GenServer.call(server(), {:agent_state, pid, payload})
+    if result == :ok, do: payload |> up_id() |> stop_deleted()
 
     with :ok <- result,
          %{"agent_id" => agent_id} <- payload,
@@ -144,6 +179,16 @@ defmodule Platform.AgentHost.Reconciler do
 
     result
   end
+
+  # The id a report names, as a list, unless it reports the agent stopped.
+  defp up_id(%{"agent_id" => agent_id, "state" => raw}) when is_binary(agent_id) do
+    case State.parse_state(raw) do
+      {:ok, state} when state != :stopped -> [agent_id]
+      _ -> []
+    end
+  end
+
+  defp up_id(_report), do: []
 
   # `before` is the state recorded before this report, or nil for an
   # inventory (which clears every observation, so cannot see a transition;
@@ -175,6 +220,54 @@ defmodule Platform.AgentHost.Reconciler do
   @doc "Converge one agent (by id), or every native agent (`:all`)."
   @spec converge(binary() | :all) :: :ok | {:error, :not_connected}
   def converge(target), do: GenServer.call(server(), {:converge, target})
+
+  @doc """
+  Ask for a deleted agent's `agent.stop`, by id, without waiting.
+
+  A plain message, on purpose. Not a call: a busy reconciler would hold the
+  delete a person clicked. Not a cast: during a rolling release the full node
+  may still run a reconciler with no clause for it, and an unknown cast
+  crashes that process, while its catch-all `handle_info/2` ignores this.
+  Never connects to a node or waits for one, so the message can be lost.
+  """
+  @spec request_stop(binary()) :: :ok
+  def request_stop(agent_id) when is_binary(agent_id), do: notify({:stop_requested, agent_id})
+
+  @doc """
+  Retry the stop of every deleted agent among `ids`, agents a host reported as
+  up. The lookup runs here, in the caller; ids that are not deleted agents, and
+  a lookup that fails, send nothing.
+  """
+  @spec stop_deleted([binary()]) :: :ok
+  def stop_deleted(ids) when is_list(ids) do
+    case DeletedAgents.deleted_ids(ids) do
+      {:ok, [_ | _] = deleted} -> notify({:stop_deleted, deleted})
+      _none_or_unavailable -> :ok
+    end
+  end
+
+  @doc """
+  `stop_deleted/1` for every agent last observed as anything but stopped. The
+  observations are the full node's: a web node with a peer reads them there,
+  and stops nothing while the peer is out of reach.
+  """
+  @spec stop_deleted_observed() :: :ok
+  def stop_deleted_observed do
+    observed = if Peer.remote?(), do: Peer.read(State, :all, [], %{}), else: State.all()
+    stop_deleted(for {agent_id, %{state: state}} <- observed, state != :stopped, do: agent_id)
+  end
+
+  defp notify(message) do
+    # Always `{name, node}`: sending to a bare name nobody holds raises.
+    dest =
+      case server() do
+        {_name, _node} = remote -> remote
+        name -> {name, node()}
+      end
+
+    _ = Process.send(dest, message, [:noconnect, :nosuspend])
+    :ok
+  end
 
   @doc """
   Restart an agent: stop it and start it again with a fresh token. With a
@@ -274,7 +367,7 @@ defmodule Platform.AgentHost.Reconciler do
   def init(_opts) do
     State.init_table()
     State.clear()
-    {:ok, %{host: nil, logins: %{}}}
+    {:ok, %{host: nil, logins: %{}, stop_retries: %{}}}
   end
 
   @impl true
@@ -502,6 +595,23 @@ defmodule Platform.AgentHost.Reconciler do
     end
   end
 
+  def handle_info({:stop_requested, _agent_id}, %{host: nil} = state), do: {:noreply, state}
+
+  def handle_info({:stop_requested, agent_id}, state) do
+    send_stop(state.host, agent_id)
+    {:noreply, state}
+  end
+
+  def handle_info({:stop_deleted, _ids}, %{host: nil} = state), do: {:noreply, state}
+
+  def handle_info({:stop_deleted, ids}, state) do
+    now = System.monotonic_time(:millisecond)
+    recent = Map.filter(state.stop_retries, fn {_id, at} -> now - at < @stop_retry_ms end)
+    due = Enum.reject(ids, &is_map_key(recent, &1))
+    for agent_id <- due, do: send_stop(state.host, agent_id)
+    {:noreply, %{state | stop_retries: Enum.into(due, recent, &{&1, now})}}
+  end
+
   def handle_info(_msg, state), do: {:noreply, state}
 
   # ── Internals ──────────────────────────────────────────────────────
@@ -527,7 +637,7 @@ defmodule Platform.AgentHost.Reconciler do
     State.clear()
     State.put_host(Map.take(host, @host_row_fields))
     broadcast(:host_connected)
-    {:reply, :ok, %{state | host: host}}
+    {:reply, :ok, %{state | host: host, stop_retries: %{}}}
   end
 
   defp features(list) when is_list(list),
@@ -548,7 +658,7 @@ defmodule Platform.AgentHost.Reconciler do
     broadcast(:host_disconnected)
     # A host that goes away takes its running logins with it.
     for {_agent_id, login} <- state.logins, do: Process.demonitor(login.monitor, [:flush])
-    %{state | host: nil, logins: %{}}
+    %{state | host: nil, logins: %{}, stop_retries: %{}}
   end
 
   # The pending login for `agent_id`, or nil when there is none or it outlived

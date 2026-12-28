@@ -116,14 +116,20 @@ struct SpotlightIndexMigration {
     var env: IntentEnvironment = .current
     var defaults: UserDefaults = .standard
     var refresh: PersonalIndexRefresh = PersonalIndexRefresh()
+    /// Shared by every call in the process; a test passes its own, because
+    /// the app hosting the tests runs its own rebuild.
+    var claim: RebuildClaim = .shared
 
     var isNeeded: Bool { defaults.integer(forKey: Self.versionKey) < Self.currentVersion }
 
-    /// Returns the hosts re-indexed, or nil when nothing was needed (or the
-    /// delete failed; the next launch tries again).
+    /// Returns the hosts re-indexed, or nil when nothing was needed, another
+    /// call is already at it (closing a system prompt makes the app active
+    /// again, and a second delete would take what the first one just
+    /// indexed), or the delete failed (the next foreground tries again).
     @discardableResult
     func runIfNeeded() async -> [String]? {
-        guard isNeeded else { return nil }
+        guard claim.take(if: { isNeeded }) else { return nil }
+        defer { claim.release() }
         do {
             try await SpotlightIndex.store.deleteAll()
         } catch {
@@ -140,6 +146,28 @@ struct SpotlightIndexMigration {
         }
         IntentLog.step("index.migrate", "version=\(Self.currentVersion) installs=\(hosts.count)")
         return hosts
+    }
+}
+
+/// Lets one rebuild run at a time (task 01a2ab9c). In memory only: a rebuild
+/// the app was killed in starts over at the next launch.
+final class RebuildClaim: @unchecked Sendable {
+    static let shared = RebuildClaim()
+    private let lock = NSLock()
+    private var isTaken = false
+
+    /// Takes the claim if nobody holds it and the work is still needed, in
+    /// one step: a caller that waited for the lock asks again.
+    func take(if isNeeded: () -> Bool) -> Bool {
+        lock.withLock {
+            guard !isTaken, isNeeded() else { return false }
+            isTaken = true
+            return true
+        }
+    }
+
+    func release() {
+        lock.withLock { isTaken = false }
     }
 }
 

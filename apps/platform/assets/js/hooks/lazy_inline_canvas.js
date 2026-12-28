@@ -184,6 +184,22 @@ const LazyInlineCanvas = {
     this._sync()
   },
 
+  // The server keeps its list of drawn canvases per connection, and the list
+  // starts empty after a reconnect: every canvas is a title again. A request
+  // made before the drop counts for nothing then (it may also have been lost
+  // with the connection), so the canvas may ask again. Measured: a chat page
+  // left open over a server restart kept its titles and lost every canvas
+  // until it was loaded afresh.
+  disconnected() {
+    this._requested = false
+  },
+
+  // The rejoin's patch calls updated() only where the element changed. A
+  // canvas that was still a title before the drop is looked at here.
+  reconnected() {
+    this._sync()
+  },
+
   destroyed() {
     this._unobserve()
     unobserveResize(this)

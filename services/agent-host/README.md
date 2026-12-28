@@ -157,8 +157,13 @@ endpoint the owner chose. It is the one native agent with a real boundary:
 - **Fail closed**: before the bridge starts, the runner runs a self-test in
   the same sandbox (bwrap starts, `/etc/burrow-agents` absent, only `lo`,
   no_new_privs set, a TCP connect to the endpoint's own address fails). A
-  failure is reported as `crashed` with detail `sandbox_unavailable: <why>`
-  and the agent is not started.
+  failure is reported as `crashed` with detail `sandbox_unavailable: <why>`,
+  also in the daemon's log, and the agent is not started.
+- **The sandbox script** (`src/sandbox_exec.ts`) is what the bridge executes to
+  start the engine: `/etc/burrow-agents/<id>.sandbox-exec`, `root:burrow-sandboxed`
+  0550, paths only. The daemon writes it at every start, and at boot for an
+  agent that is up; the agent's user can run it and not change it. It is not
+  under `/run`, because Ubuntu 24.04 mounts that `noexec`. A stop removes it.
 - Its env file holds only `BURROW_AGENT_ID`, `BURROW_AGENT_HARNESS`,
   `BURROW_MCP_URL` (this install's own), the endpoint's URL and model, and
   the key. `agent.check_auth` answers from the bridge's status file; "Recent
@@ -215,11 +220,14 @@ agent is root over the agent container (every agent's home), and not over the
 host or Postgres, because under rootless podman container root is not host
 root.
 
-The image is pushed by CI (`build-and-push-agent-host`) as
-`ghcr.io/getburrowing/burrow-agent-host:latest` and `:<sha>`, and under its
-pre-rename name `suite-agent-host` (GHCR and Docker Hub) for hosts installed
-before the rename, only when a push to main changes `services/agent-host/**`,
-because every push restarts every agent on an `AutoUpdate=registry` host.
+On a push to main, CI (`build-and-push-agent-host`) builds the image if there is
+none yet for this directory's git tree, and tags it
+`ghcr.io/getburrowing/burrow-agent-host:tree-<tree id>` and `:<sha>`. An image
+that exists is not pushed again, because every push restarts every agent on an
+`AutoUpdate=registry` host. `latest`, and `suite-agent-host:latest` for hosts
+installed before the rename, move with core's tags at the end of the run
+(`release-tags`, `deployment/release/release_tags.py`): so a restart comes after
+the tests, and not at all if anything in that run failed.
 
 ## Operator login
 

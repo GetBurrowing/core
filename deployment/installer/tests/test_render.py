@@ -24,6 +24,7 @@ import contextlib
 import copy
 import difflib
 import gzip
+import importlib.util
 import io
 import os
 import re
@@ -949,6 +950,14 @@ class HealthcheckPortTest(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+def _release_tags():
+    path = os.path.join(REPO, "deployment", "release", "release_tags.py")
+    spec = importlib.util.spec_from_file_location("release_tags", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _ci_main_build_steps():
     """The steps of ci.yml that publish tags on main, as text.
 
@@ -971,12 +980,6 @@ def _ci_main_build_steps():
 # are under images.registry (01a14dd8); its legacy refs under
 # images.image_namespace still render the old Docker Hub names, images that
 # are frozen at their last Docker Hub push.
-
-
-def _published_tags(step):
-    """Image refs a step tags: `tags:` list lines and `-t <ref> \\` arguments."""
-    refs = re.findall(r"^\s+(?:-t )?((?:docker|ghcr)\.io/\S+?)(?: \\)?$", step, flags=re.MULTILINE)
-    return set(refs)
 
 
 def _ci_publish_refs(text):
@@ -1079,8 +1082,12 @@ class ModuleFlavourTest(PositiveControlMixin, unittest.TestCase):
         # play build step, and each of them yields at least one tag.
         self.assertEqual(len(steps), 2, "expected the core manifest and play main build steps")
         for step in steps:
-            self.assertTrue(_published_tags(step), step.splitlines()[0])
-        published = set().union(*map(_published_tags, steps))
+            self.assertTrue(_ci_publish_refs(step), step.splitlines()[0])
+        # The tags installs follow move in release_tags.py, once every image
+        # exists (task 01a2accc); its images default to this registry.
+        tags = _release_tags()
+        self.assertEqual(tags.images(), "ghcr.io/getburrowing")
+        published = {f"{tags.images()}/{tag}" for tag, _ in tags.MOVES}
         for module_set, tag in registry.IMAGE_FLAVOURS.items():
             with self.subTest(modules=sorted(module_set)):
                 # The registry default CI publishes. The legacy Docker Hub
@@ -1088,21 +1095,18 @@ class ModuleFlavourTest(PositiveControlMixin, unittest.TestCase):
                 ghcr = f"ghcr.io/getburrowing/{registry.REGISTRY_IMAGES['core']}:{tag}"
                 self.assertIn(ghcr, published)
         # `:latest` is the play image (ci.yml's play main step), not a
-        # flavour, so the loop above never asks for it. Pin the play main
-        # step's whole GHCR tag set as raw literals, mirroring
-        # ci_build_identity_test.exs's @ghcr_play_main_tags (task 01a14afe
-        # stage 4: deleting `:latest` used to leave this test green).
+        # flavour, so the loop above never asks for it (task 01a14afe stage
+        # 4: deleting `:latest` used to leave this test green). Pin the play
+        # main step's whole GHCR tag set as raw literals too, mirroring
+        # ci_build_identity_test.exs's @ghcr_play_main_tags.
         play = [s for s in steps if s.startswith("      - name: Tag verified Play (main)")]
         self.assertEqual(len(play), 1, "expected exactly one play main build step")
-        self.assertIn("ghcr.io/getburrowing/core:latest", _ci_publish_refs(play[0]))
+        self.assertEqual(tags.MOVES[-1], ("core:latest", "play"))
         self.assertEqual(
             _ci_publish_refs(play[0]),
             [
-                "ghcr.io/getburrowing/core:play",
-                "ghcr.io/getburrowing/core:play-edge",
                 "ghcr.io/getburrowing/core:play-${{ github.sha }}",
                 "ghcr.io/getburrowing/core:play-${{ steps.vars.outputs.short_sha }}",
-                "ghcr.io/getburrowing/core:latest",
                 "ghcr.io/getburrowing/core:${{ github.sha }}",
                 "ghcr.io/getburrowing/core:${{ steps.vars.outputs.short_sha }}",
             ],

@@ -33,12 +33,15 @@ defmodule Platform.Access.RegistryTest do
   end
 
   defp rail_keys, do: Enum.map(IconRail.destinations(root_user: true), & &1.key)
-  # `:activity` is the one registry rail entry with no destination, on
+  # `:activity` is a registry rail entry with no destination, on
   # purpose: the Activity page was retired (task 01a1557a-7a71 stage 4) but
   # ModuleGate still resolves ChangelogLive through `rail_entry(:activity)`
-  # (see registry.ex), so it gates /changelog. Every other entry still pairs
-  # one-to-one.
-  @destinationless_entries [:activity]
+  # (see registry.ex), so it gates /changelog. `:experiments` joined it in
+  # task 01a2522a stage 2: the Experiments page became a row of Settings >
+  # Admin, with no navigation row, and ModuleGate still resolves
+  # ExperimentsLive through `rail_entry(:experiments)`. Every other entry
+  # still pairs one-to-one.
+  @destinationless_entries [:activity, :experiments]
 
   defp entry_keys,
     do:

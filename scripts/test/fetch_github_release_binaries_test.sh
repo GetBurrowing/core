@@ -611,7 +611,7 @@ action_key_violations() { # action_key_violations <action.yml>
 repo_root=$(dirname "$scripts_dir")
 CI_YML="$repo_root/.github/workflows/ci.yml"
 ACTION_YML="$repo_root/.github/actions/nif-tarball-cache/action.yml"
-WIRED_JOBS="test-checks test-shard test-with-play test-with-social test-with-goals "
+WIRED_JOBS="test-checks test-shard test-with-play test-with-social-checks test-with-social-shard test-with-goals "
 
 begin ci_every_nifs_call_is_behind_the_cache_action
 out='' status=0

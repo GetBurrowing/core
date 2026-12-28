@@ -14,15 +14,25 @@
 # ── Stage 1: Build ────────────────────────────────────────────
 FROM ghcr.io/getburrowing/elixir:1.20.4-otp-28-slim@sha256:a61672ebbafaf93ec6baeee14657fa73407e4f7fe57e92b2e3f063d25d0d3244 AS build
 
+# One failed download must not end a release (task 01a2accc): see the script.
+# npm and apt try their own downloads again.
+COPY scripts/retry-download.sh /usr/local/bin/
+
+# To a file, not into a pipe: the pipe hid a failed download, and Debian's
+# own nodejs went in instead.
 RUN apt-get update -y \
  && apt-get install -y build-essential git curl ca-certificates \
- && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+ && retry-download.sh "nodesource setup" \
+      curl -fsSL -o /tmp/nodesource.sh https://deb.nodesource.com/setup_20.x \
+ && bash /tmp/nodesource.sh \
+ && rm -f /tmp/nodesource.sh \
  && apt-get install -y nodejs \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app/apps
 
-RUN mix local.hex --force && mix local.rebar --force
+RUN retry-download.sh "hex" mix local.hex --force \
+ && retry-download.sh "rebar" mix local.rebar --force
 
 ENV MIX_ENV=prod
 
@@ -46,7 +56,7 @@ COPY apps/burrow_release/mix.exs apps/burrow_release/mix.lock burrow_release/
 COPY scripts/fetch-github-release-binaries.sh /usr/local/bin/
 
 WORKDIR /app/apps/burrow_release
-RUN mix deps.get --only $MIX_ENV
+RUN retry-download.sh "mix deps" mix deps.get --only $MIX_ENV
 # Hex deps only: the path deps (core and the module) have no source yet.
 RUN sh /usr/local/bin/fetch-github-release-binaries.sh nifs . && mix deps.compile --skip-local-deps
 
@@ -131,6 +141,7 @@ ARG FFMPEG_SHA256_ARM64=f4149bb2b0784e30e99bdda85471c9b5930d3402014e934a5098b41d
 ARG FFMPEG_ASSET_ID_AMD64=679857169
 ARG FFMPEG_ASSET_ID_ARM64=679857160
 ARG FFMPEG_FALLBACK_BASE=https://johnvansickle.com/ffmpeg/releases
+COPY scripts/retry-download.sh /usr/local/bin/
 RUN --mount=type=secret,id=gh_token,required=false \
     apt-get update -y \
  && apt-get install -y --no-install-recommends curl ca-certificates xz-utils \
@@ -142,14 +153,14 @@ RUN --mount=type=secret,id=gh_token,required=false \
       *) echo "no pinned ffmpeg build for $arch" >&2; exit 1 ;; \
     esac \
  && if [ -s /run/secrets/gh_token ] \
-      && curl -fsSL -o /tmp/ffmpeg.tar.xz \
+      && retry-download.sh "ffmpeg mirror" curl -fsSL -o /tmp/ffmpeg.tar.xz \
            -H "Authorization: Bearer $(cat /run/secrets/gh_token)" \
            -H 'Accept: application/octet-stream' \
            "https://api.github.com/repos/GetBurrowing/core/releases/assets/${asset}"; then \
       echo 'ffmpeg source: release'; \
     else \
       rm -f /tmp/ffmpeg.tar.xz \
-      && curl -fsSL -o /tmp/ffmpeg.tar.xz \
+      && retry-download.sh "ffmpeg fallback" curl -fsSL -o /tmp/ffmpeg.tar.xz \
            "${FFMPEG_FALLBACK_BASE}/ffmpeg-${FFMPEG_VERSION}-${arch}-static.tar.xz" \
       && echo 'ffmpeg source: fallback'; \
     fi \
@@ -167,30 +178,6 @@ RUN --mount=type=secret,id=gh_token,required=false \
 # ── Stage 2: Runtime ──────────────────────────────────────────
 FROM ghcr.io/getburrowing/elixir:1.20.4-otp-28-slim@sha256:a61672ebbafaf93ec6baeee14657fa73407e4f7fe57e92b2e3f063d25d0d3244 AS app
 
-# Same build arg re-declared for this stage (ARGs do not cross stages) so the
-# image carries its commit as an OCI label:
-#   podman inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'
-# answers without dumping the environment.
-ARG GIT_SHA
-LABEL org.opencontainers.image.revision="${GIT_SHA:-unknown}"
-# The release's irreversible-migrations list as a label, "v1:<versions>"
-# (deployment/release/release_labels.py in CI). The host updater reads it
-# from the image config over the registry API and decides a hold without
-# pulling the image. Built without the arg it is empty, which the updater
-# treats as absent: it pulls and reads /app/release/irreversible-migrations.txt.
-ARG BURROW_IRREVERSIBLE_MIGRATIONS
-LABEL burrow.release.irreversible-migrations="${BURROW_IRREVERSIBLE_MIGRATIONS}"
-# The sha256 of deployment/installer/updater/burrow_update.py at this commit
-# (release_labels.py in CI): the host updater replaces itself only with that
-# file, fetched from this image's revision. Empty: no self-update from it.
-ARG BURROW_UPDATER_SHA256
-LABEL burrow.updater.sha256="${BURROW_UPDATER_SHA256}"
-# The git tree id of services/agent-host at this commit (release_labels.py in
-# CI): the host updater refreshes a full_machine install's agent-host files
-# from the agent-host image tagged tree-<this id>. `unknown` without the arg.
-ARG AGENT_HOST_TREE
-LABEL burrow.agent-host.tree="${AGENT_HOST_TREE:-unknown}"
-
 # ffmpeg: clip rendering (9:16 crop, burned-in captions, end card) shells
 # out to ffmpeg/ffprobe at runtime. The static build from the `ffmpeg` stage
 # is built with libass, so the `subtitles` and `ass` filters the captions need
@@ -199,6 +186,16 @@ LABEL burrow.agent-host.tree="${AGENT_HOST_TREE:-unknown}"
 # because image_flavours_test requires the runtime stages to be identical.
 COPY --from=ffmpeg /out/ffmpeg /out/ffprobe /usr/local/bin/
 
+# System packages, about 94 MB with the GitHub CLI below. Two releases of one
+# week share these layers, so a server that updates doesn't load them again
+# (task 01a2adf9). What keeps them shared: nothing above this line changes with
+# a commit, and CI takes them from the last release's image.
+#
+# RUNTIME_PACKAGES is the ISO week (UTC) plus a counter, from
+# deployment/release/release_labels.py. A new value installs the packages
+# afresh, which is how they get their security updates. An urgent one can't
+# wait for Monday: raise the counter in deployment/release/runtime-packages.txt.
+ARG RUNTIME_PACKAGES=local
 RUN apt-get update -y \
  && apt-get install -y --no-install-recommends \
       git libstdc++6 openssl libncurses6 locales ca-certificates wget curl python3 \
@@ -217,8 +214,10 @@ RUN apt-get update -y \
 #
 # Installed from the official apt repo rather than a pinned tarball so the
 # arch is derived from the build platform (`dpkg --print-architecture`).
-RUN mkdir -p -m 755 /etc/apt/keyrings \
- && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+RUN --mount=type=bind,source=scripts/retry-download.sh,target=/tmp/retry-download.sh \
+    mkdir -p -m 755 /etc/apt/keyrings \
+ && sh /tmp/retry-download.sh "GitHub CLI key" \
+      curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
       -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
  && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
@@ -265,6 +264,34 @@ COPY deployment/release/irreversible-migrations.txt /app/release/irreversible-mi
 # /app/updater/bootstrap.sh | sudo sh`. Core's repository is private and the
 # image is public, so the script ships here. Identical in every image.
 COPY deployment/installer/updater/bootstrap.sh /app/updater/bootstrap.sh
+
+# The four labels that change with every commit. They stand after every step
+# that makes a layer: above one, they would rebuild it with every commit, and
+# every server would load it again (task 01a2adf9; test_release_labels.py).
+#
+# Same build arg re-declared for this stage (ARGs do not cross stages) so the
+# image carries its commit as an OCI label:
+#   podman inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'
+# answers without dumping the environment.
+ARG GIT_SHA
+LABEL org.opencontainers.image.revision="${GIT_SHA:-unknown}"
+# The release's irreversible-migrations list as a label, "v1:<versions>"
+# (deployment/release/release_labels.py in CI). The host updater reads it
+# from the image config over the registry API and decides a hold without
+# pulling the image. Built without the arg it is empty, which the updater
+# treats as absent: it pulls and reads /app/release/irreversible-migrations.txt.
+ARG BURROW_IRREVERSIBLE_MIGRATIONS
+LABEL burrow.release.irreversible-migrations="${BURROW_IRREVERSIBLE_MIGRATIONS}"
+# The sha256 of deployment/installer/updater/burrow_update.py at this commit
+# (release_labels.py in CI): the host updater replaces itself only with that
+# file, fetched from this image's revision. Empty: no self-update from it.
+ARG BURROW_UPDATER_SHA256
+LABEL burrow.updater.sha256="${BURROW_UPDATER_SHA256}"
+# The git tree id of services/agent-host at this commit (release_labels.py in
+# CI): the host updater refreshes a full_machine install's agent-host files
+# from the agent-host image tagged tree-<this id>. `unknown` without the arg.
+ARG AGENT_HOST_TREE
+LABEL burrow.agent-host.tree="${AGENT_HOST_TREE:-unknown}"
 
 EXPOSE 4000
 

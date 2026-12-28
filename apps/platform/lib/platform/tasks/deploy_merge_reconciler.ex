@@ -196,6 +196,7 @@ defmodule Platform.Tasks.DeployMergeReconciler do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Platform.BackgroundSweep
   alias Platform.Repo
   alias Platform.Tasks
   alias Platform.Tasks.DeployMergeReconciler.GhMergeRunner
@@ -413,27 +414,30 @@ defmodule Platform.Tasks.DeployMergeReconciler do
 
   @impl true
   def init(_opts) do
-    schedule_next_tick()
+    schedule_next_tick(BackgroundSweep.first_delay(@tick_interval_ms))
     {:ok, %{}}
   end
 
   @impl true
   def handle_info(:tick, state) do
-    count = sweep()
+    BackgroundSweep.turn(__MODULE__, fn ->
+      count = sweep()
 
-    if count > 0 do
-      Logger.info("[deploy_merge_reconciler] passed #{count} pr_merged gate(s) by polling")
-    end
+      if count > 0 do
+        Logger.info("[deploy_merge_reconciler] passed #{count} pr_merged gate(s) by polling")
+      end
 
-    # ONE line per sweep, not one per gate, and only while the transitional
-    # population is non-empty.
-    report_unrecorded_branch_gates(unrecorded_branch_gates())
+      # ONE line per sweep, not one per gate, and only while the transitional
+      # population is non-empty.
+      report_unrecorded_branch_gates(unrecorded_branch_gates())
+    end)
 
     schedule_next_tick()
     {:noreply, state}
   end
 
-  defp schedule_next_tick, do: Process.send_after(self(), :tick, @tick_interval_ms)
+  defp schedule_next_tick(delay \\ @tick_interval_ms),
+    do: Process.send_after(self(), :tick, delay)
 
   defp do_sweep(runner) do
     candidates()

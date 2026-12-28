@@ -11,11 +11,12 @@ defmodule PlatformWeb.SettingsLiveTest do
   use PlatformWeb.ConnCase, async: false
 
   import Ecto.Query
+  import Phoenix.Component, only: [sigil_H: 2]
   import Phoenix.LiveViewTest
   import Platform.MaskAssertions
   import Platform.TenancyFixtures
 
-  alias Platform.Access.{Grants, Scope}
+  alias Platform.Access.{Grant, Grants, Scope}
   alias Platform.Accounts
   alias Platform.Accounts.User
   alias Platform.{Repo, Tasks, Tenancy}
@@ -50,6 +51,21 @@ defmodule PlatformWeb.SettingsLiveTest do
   defp member!, do: user!("member", acme_org_id())
   defp root!, do: user!("admin", acme_org_id())
   defp guest!, do: user!("member", tenant_org_id("settings-guest"), true)
+
+  # A member whose org has the experiments module locked for them: the
+  # nearest thing to "a member without experiments.read".
+  defp without_experiments! do
+    user = member!()
+
+    {:ok, _} =
+      Grants.deny(%{
+        principal: {:user, user.id},
+        permission: "experiments",
+        resource: {:module, acme_org_id()}
+      })
+
+    user
+  end
 
   # A child-org member holding a project-scoped prompts.manage grant: the
   # nearest thing to a "prompts module admin" short of root.
@@ -122,6 +138,24 @@ defmodule PlatformWeb.SettingsLiveTest do
   end
 
   defp open_admin(view), do: view |> element("[data-role=settings-admin]") |> render_click()
+
+  # The admin pages Settings offers a person, however it offers them: the
+  # sheet's rows behind "Admin", or the one page named directly (task
+  # 01a2522a stage 4: with exactly one visible page there is no "Admin").
+  defp offered_admin_labels(view) do
+    cond do
+      has_element?(view, "[data-role=settings-admin]") ->
+        view |> open_admin() |> admin_labels()
+
+      has_element?(view, "[data-role=settings-admin-page]") ->
+        [view |> element("[data-role=settings-admin-page]") |> render() |> text_of()]
+
+      true ->
+        []
+    end
+  end
+
+  defp text_of(html), do: html |> LazyHTML.from_fragment() |> LazyHTML.text() |> String.trim()
 
   describe "layout" do
     test "#settings is on base-200 with one h1 'Settings', a back button and an xl avatar" do
@@ -432,6 +466,67 @@ defmodule PlatformWeb.SettingsLiveTest do
     end
   end
 
+  describe "chat: suggest what I'll say next (task 01a2b499)" do
+    setup do
+      prev = Application.get_env(:platform, :chat_composer_suggest)
+
+      on_exit(fn ->
+        if prev,
+          do: Application.put_env(:platform, :chat_composer_suggest, prev),
+          else: Application.delete_env(:platform, :chat_composer_suggest)
+      end)
+
+      :ok
+    end
+
+    test "absent while no suggestion provider is configured" do
+      Application.delete_env(:platform, :chat_composer_suggest)
+      {:ok, view, _html} = live(authed(member!()), "/settings")
+
+      # Positive control: the Chat section itself renders.
+      assert has_element?(view, "[data-role=settings-float-new-messages]")
+      refute has_element?(view, "[data-role=settings-composer-suggestions]")
+    end
+
+    test "anthropic with no key is the same as not configured: absent" do
+      Application.put_env(:platform, :chat_composer_suggest, %{
+        provider: :anthropic,
+        api_key_env: "COMPOSER_SUGGEST_SETTINGS_UNSET"
+      })
+
+      {:ok, view, _html} = live(authed(member!()), "/settings")
+      assert has_element?(view, "[data-role=settings-float-new-messages]")
+      refute has_element?(view, "[data-role=settings-composer-suggestions]")
+    end
+
+    test "configured: on by default; a click stores false, reads back off, and survives a remount" do
+      System.put_env("COMPOSER_SUGGEST_SETTINGS_KEY", "test-key-not-real")
+      on_exit(fn -> System.delete_env("COMPOSER_SUGGEST_SETTINGS_KEY") end)
+
+      Application.put_env(:platform, :chat_composer_suggest, %{
+        provider: :anthropic,
+        api_key_env: "COMPOSER_SUGGEST_SETTINGS_KEY"
+      })
+
+      member = member!()
+      {:ok, view, _html} = live(authed(member), "/settings")
+
+      assert has_element?(view, "[data-role=settings-composer-suggestions][aria-checked=true]")
+
+      view |> element("[data-role=settings-composer-suggestions]") |> render_click()
+
+      assert Accounts.get_user(member.id).preferences["chat_composer_suggestions"] == false
+      refute Accounts.composer_suggestions?(member.id)
+      assert has_element?(view, "[data-role=settings-composer-suggestions][aria-checked=false]")
+
+      {:ok, fresh, _} = live(authed(member), "/settings")
+      assert has_element?(fresh, "[data-role=settings-composer-suggestions][aria-checked=false]")
+
+      fresh |> element("[data-role=settings-composer-suggestions]") |> render_click()
+      assert Accounts.composer_suggestions?(member.id)
+    end
+  end
+
   describe "mask names" do
     test "aria-checked follows the stored state, and a click writes it and flips" do
       member = member!()
@@ -553,10 +648,7 @@ defmodule PlatformWeb.SettingsLiveTest do
           {:ok, view, html} = settings(user)
           usage? = "settings-usage" in roles(html)
 
-          labels =
-            if has_element?(view, "[data-role=settings-admin]"),
-              do: view |> open_admin() |> admin_labels(),
-              else: []
+          labels = offered_admin_labels(view)
 
           for {label, path} <- checked do
             shown? = if label == "Usage", do: usage?, else: label in labels
@@ -614,9 +706,10 @@ defmodule PlatformWeb.SettingsLiveTest do
       {:ok, view, _html} = live(authed(root), "/settings")
       assert "Users" in (view |> open_admin() |> admin_labels())
 
+      # A member is offered only the page a member may read.
       member = member!()
       {:ok, mview, _} = live(authed(member), "/settings")
-      refute has_element?(mview, "[data-role=settings-admin]")
+      assert offered_admin_labels(mview) == ["Experiments"]
     end
 
     test "Themes is a desktop-only admin row for a root admin and absent for a member" do
@@ -648,11 +741,129 @@ defmodule PlatformWeb.SettingsLiveTest do
     end
 
     test "the Admin row is absent when no admin page mounts" do
-      member = member!()
+      # A member may read Experiments (task 01a2522a stage 2), so the actor
+      # with no row at all is a member locked out of that module.
+      member = without_experiments!()
       assert SettingsLive.visible_admin_rows(scope(member)) == []
       {:ok, _view, html} = live(authed(member), "/settings")
       refute "settings-admin" in roles(html)
+      refute "settings-admin-page" in roles(html)
       refute mounts?(member, "/admin/orgs")
+    end
+
+    # Task 01a2522a stage 2: Experiments left the navigation lists for
+    # Settings. The page is member-readable, so the row follows the page's
+    # own gate, never an admin check. Stage 4: what the entry is called
+    # follows the NUMBER of pages the person may open there. A member has
+    # exactly one, so Settings names it and opens it directly.
+    test "a member who may read experiments finds the row in Settings" do
+      member = member!()
+      refute Tenancy.root_admin?(Accounts.get_user(member.id))
+      assert ModuleGate.mounts?(scope(member), PlatformWeb.ExperimentsLive)
+      assert [%{label: "Experiments"}] = SettingsLive.visible_admin_rows(scope(member))
+
+      {:ok, view, html} = live(authed(member), "/settings")
+      assert "settings-admin-page" in roles(html)
+      assert offered_admin_labels(view) == ["Experiments"]
+
+      # The row leads somewhere: following it mounts the page.
+      assert {:ok, _experiments, _} =
+               view
+               |> element(~s([data-role=settings-admin-page][data-path="/control/experiments"]))
+               |> render_click()
+               |> follow_redirect(authed(member), "/control/experiments")
+    end
+
+    test ~s(a member sees "Experiments" and no "Admin") do
+      {:ok, view, html} = live(authed(member!()), "/settings")
+
+      assert view |> element("[data-role=settings-admin-page]") |> render() |> text_of() ==
+               "Experiments"
+
+      assert html
+             |> query(~s(a[data-role=settings-admin-page][href="/control/experiments"]))
+             |> Enum.count() == 1
+
+      # No "Admin" entry, and nothing on the page's rows reads "Admin".
+      refute "settings-admin" in roles(html)
+      refute has_element?(view, "#settings button", "Admin")
+    end
+
+    test ~s(an admin sees "Admin") do
+      root = root!()
+      assert length(SettingsLive.visible_admin_rows(scope(root))) >= 2
+
+      {:ok, view, html} = live(authed(root), "/settings")
+      assert "settings-admin" in roles(html)
+      refute "settings-admin-page" in roles(html)
+      assert view |> element("[data-role=settings-admin]") |> render() =~ "Admin"
+      # The sheet, as before, with Experiments among its rows.
+      assert "Experiments" in (view |> open_admin() |> admin_labels())
+    end
+
+    test "a member without that permission sees neither" do
+      member = without_experiments!()
+      assert SettingsLive.visible_admin_rows(scope(member)) == []
+
+      {:ok, view, html} = live(authed(member), "/settings")
+      refute "settings-admin" in roles(html)
+      refute "settings-admin-page" in roles(html)
+      refute html =~ ~s(href="/control/experiments")
+      refute has_element?(view, "#settings button", "Admin")
+    end
+
+    test "the entry is decided by the number of visible rows, not by who the person is" do
+      one = [%{label: "Experiments", path: "/control/experiments"}]
+      two = one ++ [%{label: "Orgs", path: "/admin/orgs"}]
+
+      render = fn rows ->
+        assigns = %{rows: rows}
+
+        Phoenix.LiveViewTest.rendered_to_string(~H"""
+        <PlatformWeb.SettingsLive.AdminEntry.row
+          rows={@rows}
+          summary="s"
+          class="c"
+          value_class="v"
+        />
+        """)
+      end
+
+      assert render.([]) |> String.trim() == ""
+      assert render.(one) =~ ~s(data-role="settings-admin-page")
+      refute render.(one) =~ "Admin"
+      assert render.(two) =~ ~s(data-role="settings-admin")
+      refute render.(two) =~ ~s(data-role="settings-admin-page")
+      assert render.(two) =~ "Admin"
+    end
+
+    test "a person without experiments.read sees no Experiments row" do
+      for {who, user} <- [{"locked member", without_experiments!()}, {"guest", guest!()}] do
+        s = scope(user)
+        refute ModuleGate.mounts?(s, PlatformWeb.ExperimentsLive), who
+        labels = Enum.map(SettingsLive.visible_admin_rows(s), & &1.label)
+        refute "Experiments" in labels, who
+
+        {:ok, _view, html} = settings(user)
+        refute html =~ ~s(href="/control/experiments"), who
+        refute "Experiments" in admin_labels(html), who
+        # And the page itself refuses them, as it did before the move.
+        refute mounts?(user, "/control/experiments"), who
+      end
+
+      # Positive control: the same checks find the row for a root admin.
+      {:ok, view, _} = live(authed(root!()), "/settings")
+      assert "Experiments" in (view |> open_admin() |> admin_labels())
+    end
+
+    test "the address /control/experiments still opens for a member" do
+      member = member!()
+      assert mounts?(member, "/control/experiments")
+
+      {:ok, view, _html} = live(authed(member), "/control/experiments")
+      assert render(view) =~ "Experiments"
+      # No navigation row leads there; the address and the Settings row do.
+      refute has_element?(view, ~s(#sidebar [data-destination="experiments"]))
     end
 
     test "a guest Scope passes the page gate and is shown no gated row" do
@@ -764,7 +975,6 @@ defmodule PlatformWeb.SettingsLiveTest do
       assert has_element?(view, "#settings-delete-account-sheet[data-open=true]")
 
       removed = view |> element("[data-role=settings-delete-account-removed]") |> render()
-      assert removed =~ "name, email address and photo are removed"
       assert removed =~ "signed out everywhere"
 
       assert has_element?(
@@ -774,6 +984,19 @@ defmodule PlatformWeb.SettingsLiveTest do
              )
 
       refute has_element?(view, "[data-role=settings-delete-account-sole-admin]")
+    end
+
+    test "the sheet says what is removed, what stays, and that copies can stay elsewhere" do
+      _admin = root!()
+      {:ok, view, _html} = live(authed(member!()), "/settings?sheet=delete_account")
+
+      for sentence <- [
+            "Your name, email address and photo are removed from your account.",
+            ~s(Messages you sent stay, shown as from "Deleted user". This includes direct messages.),
+            "Copies of your name, email or photo can stay in other places, such as reactions, meeting invites and emails."
+          ] do
+        assert has_element?(view, "[data-role=settings-delete-account-removed] li", sentence)
+      end
     end
 
     test "confirm stays disabled until DELETE is typed" do
@@ -1481,6 +1704,106 @@ defmodule PlatformWeb.SettingsLiveTest do
     {:ok, view, _html} = live(authed(member!()), "/settings")
     assert :sys.get_state(view.pid).socket.assigns.active_module == "Settings"
     assert page_title(view) =~ "Settings"
+  end
+
+  # Task 01a2ab82: both app stores ask for this link inside the app, so it
+  # hangs on nothing: not on a role, and not on feedback being enabled.
+  describe "Privacy policy" do
+    setup do
+      for key <- [:feedback_policy, :privacy_policy_url] do
+        saved = Application.fetch_env(:platform, key)
+
+        on_exit(fn ->
+          case saved do
+            {:ok, value} -> Application.put_env(:platform, key, value)
+            :error -> Application.delete_env(:platform, key)
+          end
+        end)
+      end
+
+      Application.delete_env(:platform, :privacy_policy_url)
+    end
+
+    defp privacy_links(user) do
+      {:ok, view, _html} = live(authed(user), "/settings")
+      view |> render() |> query("a[data-role=settings-privacy-policy]") |> Enum.to_list()
+    end
+
+    test "the row is there for a member and an admin, with feedback on and off" do
+      for policy <- ["disabled", "quarantined"], user <- [member!(), root!()] do
+        Application.put_env(:platform, :feedback_policy, policy)
+
+        assert [link] = privacy_links(user), policy
+        assert LazyHTML.text(link) =~ "Privacy policy"
+        assert LazyHTML.attribute(link, "href") == ["https://getburrow.ing/privacy/"]
+        # A new window: the phone apps hand it to the browser, and on the web
+        # Settings stays open behind it.
+        assert LazyHTML.attribute(link, "target") == ["_blank"]
+        assert LazyHTML.attribute(link, "rel") == ["noopener"]
+        assert LazyHTML.attribute(link, "phx-click") == []
+      end
+    end
+
+    test "the row is there for a guest, who reaches Settings from chat" do
+      {:ok, chat, _} = live(authed(guest!()), "/chat")
+      {:ok, _view, html} = live_redirect(chat, to: "/settings")
+      assert "settings-privacy-policy" in roles(html)
+    end
+
+    # A member whose every lockable area is locked, a superset of any set of
+    # locks an install puts on an account.
+    test "the row is there for an ordinary member with every lockable area locked" do
+      user = member!()
+
+      for module <- Grant.lockable_modules() do
+        {:ok, _} =
+          Grants.deny(%{
+            principal: {:user, user.id},
+            permission: module,
+            resource: {:module, acme_org_id()}
+          })
+      end
+
+      # The locks are in force.
+      for view <- [PlatformWeb.TasksLive, PlatformWeb.FilesLive, PlatformWeb.CalendarLive] do
+        assert ModuleGate.mounts?(scope(member!()), view), inspect(view)
+        refute ModuleGate.mounts?(scope(user), view), inspect(view)
+      end
+
+      for policy <- ["disabled", "quarantined"] do
+        Application.put_env(:platform, :feedback_policy, policy)
+        assert [link] = privacy_links(user), policy
+        assert LazyHTML.attribute(link, "href") == ["https://getburrow.ing/privacy/"]
+      end
+    end
+
+    test "a configured http or https address is used" do
+      for url <- ["https://example.com/privacy", "http://intranet.example.com/policy?lang=en"] do
+        Application.put_env(:platform, :privacy_policy_url, " #{url} ")
+        assert [link] = privacy_links(member!())
+        assert LazyHTML.attribute(link, "href") == [url]
+      end
+    end
+
+    test "an address that is not http or https is ignored" do
+      for bad <- [
+            "",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "ftp://example.com/p",
+            "/privacy",
+            "example.com/privacy",
+            "https://",
+            "https://exa mple.com/"
+          ] do
+        Application.put_env(:platform, :privacy_policy_url, bad)
+        assert Platform.PrivacyPolicy.url() == "https://getburrow.ing/privacy/", inspect(bad)
+      end
+
+      Application.put_env(:platform, :privacy_policy_url, "javascript:alert(1)")
+      assert [link] = privacy_links(member!())
+      assert LazyHTML.attribute(link, "href") == ["https://getburrow.ing/privacy/"]
+    end
   end
 
   describe "Send feedback (task 01a1a6a5 stage 5)" do

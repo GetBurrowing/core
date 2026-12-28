@@ -310,6 +310,9 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     # soft-deleted platform_files (bytes + row) once the 30-day restore
     # window elapses. Tests call `Platform.Files.Purger.sweep/1` directly.
     :start_file_purger,
+    # Task 01a2b09a: repeats sign-in identity deletions every ten minutes.
+    # Tests call `IdentityDeletion.retry_pending/0` directly.
+    :start_identity_deletion_sweeper,
     # Task 01a1316b-4e46 stage 1 — prototype version retention. Same shape as
     # the file purger. Tests call `Platform.Prototypes.Purger.sweep/1` directly.
     :start_prototype_purger,

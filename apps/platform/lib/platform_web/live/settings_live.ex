@@ -23,7 +23,7 @@ defmodule PlatformWeb.SettingsLive do
       also opened by `?sheet=learned_defaults`, where every ✦ "Why this?"
       line links), Usage, Admin.
     * Help: Send feedback (task 01a1a6a5 stage 5), only while feedback is
-      enabled (see Gating). Then Sign out, last.
+      enabled (see Gating). Then Privacy policy, always there, and Sign out.
 
   ## Send feedback
 
@@ -70,6 +70,16 @@ defmodule PlatformWeb.SettingsLive do
   every open chat session re-reads it. Same read-back as Email: the switch
   shows what is STORED, and a failed write reverts it and says so.
 
+  ## Chat: Suggest what I'll say next (task 01a2b499)
+
+  One `role="switch"` row, rendered only when the install has a suggestion
+  provider and its key configured (`Platform.Chat.ComposerSuggest.enabled?/0`); with none
+  the feature is off for everyone and a switch would do nothing. Its state is
+  `Accounts.composer_suggestions?/1` (default on), read by
+  `PlatformWeb.ChatLive.ComposerSuggestionHooks` on every refresh.
+  `set_composer_suggestions` writes it through
+  `Accounts.put_composer_suggestions/2`, with the same read-back.
+
   ## Gating
 
   The page itself is ungated (`PlatformWeb.ModuleGate`'s `@ungated` says
@@ -84,7 +94,9 @@ defmodule PlatformWeb.SettingsLive do
   `submit_feedback` handler asks the policy again, so a forged event on a
   disabled install does nothing. Users also needs the sign-in admin
   switch (`Platform.SignInAdmin.Config.enabled?/0`), without which its route
-  answers 404. The Admin row is absent when no sheet row is visible.
+  answers 404. The Admin row follows the NUMBER of visible sheet rows
+  (`PlatformWeb.SettingsLive.AdminEntry`): none, no row; one, that page's own
+  name, opening it directly; two or more, "Admin" and the sheet.
 
   ## Sign out
 
@@ -116,9 +128,9 @@ defmodule PlatformWeb.SettingsLive do
 
   One `@sheet` assign (`nil | :notifications | :admin | :sign_out |
   :feedback`), set to nil in `mount/3` unless `?sheet=notifications`,
-  `?sheet=admin` or (while feedback is enabled) `?sheet=feedback` names one;
-  `?sheet=appearance` opens the theme picker instead. Any other value is
-  ignored.
+  `?sheet=admin`, `?sheet=navigation` (`PlatformWeb.SettingsLive.Navigation`)
+  or (while feedback is enabled) `?sheet=feedback` names one;
+  `?sheet=appearance` opens the theme picker instead. Others are ignored.
   Every link here carries NO phx-click (a bare-string phx-click on a
   `navigate` link throws in LiveView, and a `JS.push` on a redirect link never
   arrives), so navigating away remounts and that is what closes a sheet.
@@ -135,9 +147,8 @@ defmodule PlatformWeb.SettingsLive do
   alias PlatformWeb.Components.NotificationState
   alias PlatformWeb.MeetingLive.CalendarWindow
   alias PlatformWeb.ModuleGate
-  alias PlatformWeb.SettingsLive.FeedbackSend
-  alias PlatformWeb.SettingsLive.MeetingRing
-  alias PlatformWeb.SettingsLive.Support
+  alias PlatformWeb.SettingsLive.{AdminEntry, DeleteAccountSheet, FeedbackSend}
+  alias PlatformWeb.SettingsLive.{MeetingRing, Navigation, Support}
 
   @usage_row %{
     role: "settings-usage",
@@ -150,6 +161,8 @@ defmodule PlatformWeb.SettingsLive do
   # tile titles in sentence case, so the hub and Settings agree. `:sign_in`
   # marks the row that also needs the sign-in admin switch. `:desktop_only`
   # marks a row hidden below lg (the theme editor is desktop only).
+  # Why Experiments is a row here although a member may read it: see
+  # `PlatformWeb.SettingsLive.AdminEntry`.
   @admin_rows [
     %{label: "Access", path: "/access", view: PlatformWeb.AccessLive},
     %{
@@ -165,6 +178,7 @@ defmodule PlatformWeb.SettingsLive do
     %{label: "Branding", path: "/admin/branding", view: PlatformWeb.AdminBrandingLive},
     %{label: "Cohost", path: "/admin/meeting-cohost", view: PlatformWeb.AdminMeetingCohostLive},
     %{label: "Custom roles", path: "/access/roles", view: PlatformWeb.AccessRolesLive},
+    %{label: "Experiments", path: "/control/experiments", view: PlatformWeb.ExperimentsLive},
     %{
       label: "External logins",
       path: "/admin/external-logins",
@@ -237,6 +251,12 @@ defmodule PlatformWeb.SettingsLive do
        :float_new_messages?,
        Accounts.float_new_messages?(socket.assigns[:current_user_record])
      )
+     |> assign(:suggest_error, nil)
+     |> assign(:composer_suggest_available?, Platform.Chat.ComposerSuggest.enabled?())
+     |> assign(
+       :composer_suggestions?,
+       Accounts.composer_suggestions?(socket.assigns[:current_user_record])
+     )
      |> assign(
        :email_notifications?,
        Accounts.email_notifications?(socket.assigns[:current_user_record])
@@ -286,6 +306,9 @@ defmodule PlatformWeb.SettingsLive do
     do: assign(socket, :sheet, :notifications)
 
   defp open_from_params(socket, %{"sheet" => "admin"}), do: assign(socket, :sheet, :admin)
+
+  defp open_from_params(socket, %{"sheet" => "navigation"}),
+    do: assign(socket, :sheet, :navigation)
 
   defp open_from_params(socket, %{"sheet" => "learned_defaults"}),
     do: assign(socket, :sheet, :learned_defaults)
@@ -451,6 +474,24 @@ defmodule PlatformWeb.SettingsLive do
     end
   end
 
+  # Chat: suggest what I'll say next (task 01a2b499). Same read-back: the
+  # switch shows what is STORED.
+  def handle_event("set_composer_suggestions", params, socket) do
+    enabled? = params["enabled"] in ["true", true]
+
+    with %Accounts.User{id: user_id} <- socket.assigns[:current_user_record],
+         {:ok, user} <- Accounts.put_composer_suggestions(user_id, enabled?) do
+      {:noreply,
+       socket
+       |> assign(:current_user_record, user)
+       |> assign(:composer_suggestions?, Accounts.composer_suggestions?(user))
+       |> assign(:suggest_error, nil)}
+    else
+      _ ->
+        {:noreply, assign(socket, :suggest_error, "Couldn't save. Your setting hasn't changed.")}
+    end
+  end
+
   def handle_event("set_notification_level", %{"level" => level}, socket) do
     case Accounts.put_notification_level(socket.assigns[:current_user_record], level) do
       {:ok, %Accounts.User{} = updated} ->
@@ -468,6 +509,12 @@ defmodule PlatformWeb.SettingsLive do
   def handle_event(event, params, socket)
       when event in ~w(set_support_access end_support_session open_support_activity),
       do: Support.handle_event(event, params, socket)
+
+  def handle_event("nav_" <> _ = event, params, socket),
+    do: Navigation.handle_event(event, params, socket)
+
+  def handle_event("open_navigation_sheet", params, socket),
+    do: Navigation.handle_event("open_navigation_sheet", params, socket)
 
   def handle_event("open_notifications_sheet", _params, socket),
     do: {:noreply, assign(socket, :sheet, :notifications)}
@@ -497,7 +544,7 @@ defmodule PlatformWeb.SettingsLive do
     do: {:noreply, assign(socket, :delete_confirm, to_string(params["confirm"] || ""))}
 
   def handle_event("close_settings_sheet", _params, socket),
-    do: {:noreply, assign(socket, :sheet, nil)}
+    do: {:noreply, assign(socket, sheet: nil, nav_focus: nil)}
 
   def handle_event(
         "open_feedback_sheet",
@@ -639,6 +686,12 @@ defmodule PlatformWeb.SettingsLive do
             <span class="hero-chevron-right size-4 shrink-0 text-subtle" aria-hidden="true"></span>
           </span>
         </button>
+        <Navigation.row
+          access_scope={assigns[:access_scope]}
+          user={assigns[:current_user_record]}
+          class={row_class()}
+          value_class={value_class()}
+        />
 
         <p class={section_label_class()} data-role="settings-chat-label">Chat</p>
         <button
@@ -664,6 +717,33 @@ defmodule PlatformWeb.SettingsLive do
           class="px-[18px] pb-2 text-xs text-subtle"
         >
           {@float_error}
+        </p>
+        <button
+          :if={@composer_suggest_available?}
+          type="button"
+          role="switch"
+          aria-checked={to_string(@composer_suggestions?)}
+          phx-click="set_composer_suggestions"
+          phx-value-enabled={to_string(!@composer_suggestions?)}
+          data-role="settings-composer-suggestions"
+          class={row_class()}
+        >
+          <span class="min-w-0">
+            <span class="block">Suggest what I'll say next</span>
+            <span class="block text-xs text-subtle">
+              Tab or a tap puts it in the box to edit.
+            </span>
+          </span>
+          <span class={track_class(@composer_suggestions?)} aria-hidden="true">
+            <span class={knob_class(@composer_suggestions?)}></span>
+          </span>
+        </button>
+        <p
+          :if={@suggest_error}
+          data-role="settings-composer-suggestions-error"
+          class="px-[18px] pb-2 text-xs text-subtle"
+        >
+          {@suggest_error}
         </p>
 
         <p class={section_label_class()}>Account</p>
@@ -757,19 +837,12 @@ defmodule PlatformWeb.SettingsLive do
           <span class="hero-chevron-right size-4 shrink-0 text-subtle" aria-hidden="true"></span>
         </.link>
 
-        <button
-          :if={@admin_rows != []}
-          type="button"
-          phx-click="open_admin_sheet"
-          data-role="settings-admin"
+        <AdminEntry.row
+          rows={@admin_rows}
+          summary={admin_summary(@admin_rows)}
           class={row_class()}
-        >
-          <span class="shrink-0">Admin</span>
-          <span class="flex min-w-0 items-center gap-1">
-            <span class={value_class()}>{admin_summary(@admin_rows)}</span>
-            <span class="hero-chevron-right size-4 shrink-0 text-subtle" aria-hidden="true"></span>
-          </span>
-        </button>
+          value_class={value_class()}
+        />
 
         <Support.support_card
           :if={@support_admin?}
@@ -868,6 +941,17 @@ defmodule PlatformWeb.SettingsLive do
           </span>
           <span class="hero-chevron-right size-4 shrink-0 text-subtle" aria-hidden="true"></span>
         </button>
+
+        <a
+          href={Platform.PrivacyPolicy.url()}
+          target="_blank"
+          rel="noopener"
+          data-role="settings-privacy-policy"
+          class={["mt-4", row_class()]}
+        >
+          <span class="shrink-0">Privacy policy</span>
+          <.icon name="hero-arrow-top-right-on-square" class="size-4 shrink-0 text-subtle" />
+        </a>
 
         <button
           type="button"
@@ -972,29 +1056,19 @@ defmodule PlatformWeb.SettingsLive do
         />
       </.sheet>
 
-      <.sheet
-        id="settings-admin-sheet"
+      <AdminEntry.panel
+        rows={@admin_rows}
         open={@sheet == :admin}
-        placement={:bottom}
-        on_close="close_settings_sheet"
-        swipe_dismiss
-        handle_close
-      >
-        <:title>Admin</:title>
-        <p class={sheet_title_class()} aria-hidden="true">Admin</p>
-        <nav aria-label="Admin pages">
-          <.link
-            :for={row <- @admin_rows}
-            navigate={row.path}
-            data-role="settings-admin-row"
-            data-path={row.path}
-            class={[sheet_row_class(), Map.get(row, :desktop_only, false) && "max-lg:hidden"]}
-          >
-            <span class="min-w-0 truncate">{row.label}</span>
-            <span class="hero-chevron-right size-4 shrink-0 text-subtle" aria-hidden="true"></span>
-          </.link>
-        </nav>
-      </.sheet>
+        row_class={sheet_row_class()}
+        title_class={sheet_title_class()}
+      />
+      <Navigation.panel
+        open={@sheet == :navigation}
+        access_scope={assigns[:access_scope]}
+        user={assigns[:current_user_record]}
+        focus={assigns[:nav_focus]}
+        title_class={sheet_title_class()}
+      />
 
       <.sheet
         :if={@feedback_enabled}
@@ -1156,95 +1230,15 @@ defmodule PlatformWeb.SettingsLive do
         user_id={@viewer_user_id}
       />
 
-      <.sheet
-        id="settings-delete-account-sheet"
+      <DeleteAccountSheet.sheet
         open={@sheet == :delete_account}
-        placement={:bottom}
-        on_close="close_settings_sheet"
-        swipe_dismiss
-        handle_close
-      >
-        <:title>Delete your {@app_name} account?</:title>
-        <p
-          class={sheet_title_class()}
-          aria-hidden="true"
-          data-role="settings-delete-account-title"
-        >
-          Delete your {@app_name} account?
-        </p>
-        <div class="flex flex-col gap-3 px-[18px] pb-2 text-[15px] text-base-content">
-          <ul class="flex list-disc flex-col gap-1 pl-5" data-role="settings-delete-account-removed">
-            <li>Your name, email address and photo are removed.</li>
-            <li>You're signed out everywhere, and push notifications to your devices stop.</li>
-            <li>
-              Messages you sent stay in their spaces, shown as from "{Accounts.deleted_name()}".
-            </li>
-          </ul>
-          <p class="font-semibold" data-role="settings-delete-account-irreversible">
-            This can't be undone.
-          </p>
-          <p
-            :if={@delete_sole_admin?}
-            data-role="settings-delete-account-sole-admin"
-            role="alert"
-            class="flex items-start gap-2 text-[13px] text-base-content"
-          >
-            <span class="hero-exclamation-circle size-4 mt-0.5 shrink-0" aria-hidden="true"></span>
-            <span>
-              You're the only admin of this {@app_name}. Make someone else an admin before you delete your account.
-            </span>
-          </p>
-          <p
-            :if={@delete_failed?}
-            data-role="settings-delete-account-failed"
-            role="alert"
-            class="flex items-start gap-2 text-[13px] text-base-content"
-          >
-            <span class="hero-exclamation-circle size-4 mt-0.5 shrink-0" aria-hidden="true"></span>
-            <span>Couldn't delete your account. Nothing was changed. Try again later.</span>
-          </p>
-          <.form
-            for={%{}}
-            id="settings-delete-account-form"
-            action={~p"/account/delete"}
-            method="post"
-            phx-change="delete_account_typed"
-            class="flex flex-col gap-2"
-          >
-            <label for="settings-delete-account-confirm" class="text-[13px] font-semibold">
-              Type DELETE to confirm
-            </label>
-            <input
-              id="settings-delete-account-confirm"
-              type="text"
-              name="confirm"
-              value={@delete_confirm}
-              autocomplete="off"
-              autocapitalize="characters"
-              spellcheck="false"
-              disabled={@delete_sole_admin?}
-              data-role="settings-delete-account-input"
-              class="input w-full rounded-[var(--radius-field)] bg-base-100 text-[15px] text-base-content focus-visible-ring"
-            />
-            <button
-              type="submit"
-              data-role="settings-delete-account-confirm"
-              disabled={@delete_sole_admin? or not delete_confirmed?(@delete_confirm)}
-              class="btn btn-error min-h-[52px] w-full rounded-[var(--radius-field)] text-[15px] font-semibold"
-            >
-              Delete account
-            </button>
-          </.form>
-        </div>
-        <button
-          type="button"
-          phx-click="close_settings_sheet"
-          data-role="settings-delete-account-cancel"
-          class={[sheet_row_class(), "min-h-[52px]"]}
-        >
-          Cancel
-        </button>
-      </.sheet>
+        app_name={@app_name}
+        typed={@delete_confirm}
+        sole_admin?={@delete_sole_admin?}
+        failed?={@delete_failed?}
+        title_class={sheet_title_class()}
+        row_class={sheet_row_class()}
+      />
     </div>
     """
   end
@@ -1408,8 +1402,6 @@ defmodule PlatformWeb.SettingsLive do
     |> assign(:delete_sole_admin?, sole_admin?)
     |> assign(:delete_failed?, false)
   end
-
-  defp delete_confirmed?(typed), do: typed == PlatformWeb.AccountDeletionController.confirm_word()
 
   defp row_class do
     "flex w-full min-h-[52px] items-center justify-between gap-3 px-[18px] py-3.5 " <>

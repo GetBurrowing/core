@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Image label values for a release build (stdlib only).
 
-Prints three lines for $GITHUB_OUTPUT.
+Prints four lines for $GITHUB_OUTPUT.
 
 ``irreversible=v1:<comma-joined versions>``: the
 irreversible-migrations list (irreversible-migrations.txt beside this file),
@@ -25,8 +25,15 @@ same content is tagged ``tree-<id>`` and carries the id in its BUILD_TREE
 file, so the id names that image whatever core commit is being built. No git,
 or no such tree, fails the script: a release must never be labelled with a
 tree it was not cut from.
+
+``runtime_packages=<ISO year>-W<ISO week>-<counter>``: not a label. CI passes it
+as RUNTIME_PACKAGES, which stands in front of the images' system packages: a new
+value installs them afresh, so they get their security updates once a week, and
+releases of one week share those layers (task 01a2adf9). The week is UTC; the
+counter in runtime-packages.txt forces it in between.
 """
 
+import datetime
 import hashlib
 import os
 import re
@@ -35,6 +42,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 IRREVERSIBLE_PATH = os.path.join(HERE, "irreversible-migrations.txt")
+PACKAGES_PATH = os.path.join(HERE, "runtime-packages.txt")
 LABEL_VERSION = "v1"
 REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
 UPDATER_PATH = os.path.join(REPO_ROOT, "deployment", "installer", "updater", "burrow_update.py")
@@ -66,6 +74,16 @@ def agent_host_tree(repo=REPO_ROOT):
     return out
 
 
+def runtime_packages(now=None, path=PACKAGES_PATH):
+    """`2026-W52-1`: the ISO year (not the calendar year), its week, the counter."""
+    with open(path, encoding="utf-8") as handle:
+        counter = "".join(ln for ln in handle.read().splitlines() if not ln.startswith("#"))
+    if not re.fullmatch(r"[0-9]+", counter):
+        raise ValueError(f"{path} holds {counter!r}, not one number")
+    year, week, _ = (now or datetime.datetime.now(datetime.timezone.utc)).isocalendar()
+    return f"{year}-W{week:02d}-{counter}"
+
+
 def lines(path=IRREVERSIBLE_PATH, updater=UPDATER_PATH, repo=REPO_ROOT):
     with open(path, encoding="utf-8") as handle:
         irreversible = irreversible_value(handle.read())
@@ -73,6 +91,7 @@ def lines(path=IRREVERSIBLE_PATH, updater=UPDATER_PATH, repo=REPO_ROOT):
         f"irreversible={irreversible}",
         f"updater_sha256={updater_sha256(updater)}",
         f"agent_host_tree={agent_host_tree(repo)}",
+        f"runtime_packages={runtime_packages()}",
     ]
 
 

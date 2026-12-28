@@ -15,7 +15,12 @@ defmodule Platform.Push.Relay do
   | `:url`        | `PUSH_RELAY_URL`        | `:url`                  | `push-relay-url`        |
   | `:credential` | `PUSH_RELAY_CREDENTIAL` | `:credential`           | `push-relay-credential` |
 
-  A half configuration logs WHICH key is missing, never a value.
+  Address and credential always come from the same column (task 01a2b0fc): both from the
+  environment, else both from app env, else both from the vault, else both from the
+  Burrow Cloud link (`Platform.Hosting.PushRelay`), which is how a hosted server gets
+  them. So a credential never goes to an address it wasn't made for. A source with only
+  one of the two is skipped, and logs WHICH is missing, never a value. The link's row is
+  read only on a server that has a link: a copied database gives nobody a credential.
 
   ## What leaves the install
 
@@ -27,53 +32,88 @@ defmodule Platform.Push.Relay do
   NEVER plaintext. `collapse_id` is `sha256(install_host <> "|" <> id)` in
   hex, so the relay cannot read an inbox or ring id out of it either.
 
-  Batches of at most 100 go to `<url>/api/push-relay/v1/notifications`
-  through Req (`config :platform, :push_relay_req_options` is merged in;
-  tests route it to `Req.Test`), retrying a transport error on the APNs
-  schedule (`config :platform, :push_relay_retry_backoff_ms`). Device rows
-  the relay reports `unregistered` are deleted here. Nothing logs a token,
-  a blob, the credential or the url.
+  Batches of at most 100 go to `<url>/api/push-relay/v1/notifications` through Req
+  (`config :platform, :push_relay_req_options` is merged in; tests route it to
+  `Req.Test`), a few at a time (`@at_once`), and in a task of their own: neither the
+  message nor web push waits for the relay. Device rows the relay reports `unregistered`
+  are deleted here. Nothing logs a token, a blob, the credential or the url.
+
+  ## When the relay doesn't take them (task 01a2b0fc)
+
+    * Away or busy (a broken connection, 429, 502, 503, 504): `Platform.Push.RelayRetry`
+      tries again for about two minutes. A later try goes only to devices that are still
+      registered with the same token, and uses the credential held then.
+    * 401: this server's credential isn't valid. 409 `host_mismatch`: the relay knows this
+      server under another address. Neither is tried again. `refusal/0` remembers it, on
+      this node and until the next success, and `Platform.Hosting.CloudLink` reports it.
+      Until a new credential has come, up to five minutes of notifications are lost.
+    * Anything else: one log line.
   """
 
   import Ecto.Query
 
   require Logger
 
+  alias Platform.Hosting.CloudLink
+  alias Platform.Hosting.PushRelay
   alias Platform.Mobile.ApnsDevice
   alias Platform.Mobile.FcmDevice
   alias Platform.Push.APNs
   alias Platform.Push.FCM
   alias Platform.Push.Notification
+  alias Platform.Push.RelayRateLimit
+  alias Platform.Push.RelayRetry
   alias Platform.Push.Seal
   alias Platform.Repo
 
   @path "/api/push-relay/v1/notifications"
   @batch 100
 
+  # The relay allows one install four requests at once. One less, so that a few more
+  # notifications than usual wait here for their turn and not for a retry.
+  @at_once 3
+  @turn_ms 15_000
+  @retried [429, 502, 503, 504]
+  @refusal_key {__MODULE__, :refusal}
+
   @keys [
     url: {"PUSH_RELAY_URL", "push-relay-url"},
     credential: {"PUSH_RELAY_CREDENTIAL", "push-relay-credential"}
   ]
 
-  @doc "The relay url and credential, or nil when either is missing."
+  @doc "The relay url and credential, from the first source that holds both, or nil."
   @spec relay_config() :: keyword() | nil
   def relay_config do
-    resolved = resolve_all()
+    app_env = Application.get_env(:platform, :push_relay, [])
 
-    case for {k, nil} <- resolved, do: k do
+    whole(:environment, fn _key, {env_var, _slug} -> System.get_env(env_var) end) ||
+      whole(:settings, fn key, _names -> app_env[key] end) ||
+      whole(:vault, fn _key, {_env_var, slug} -> vault_get(slug) end) ||
+      from_link()
+  end
+
+  defp whole(source, read) do
+    found = Enum.map(@keys, fn {key, names} -> {key, presence(read.(key, names))} end)
+
+    case for {key, nil} <- found, do: key do
       [] ->
-        resolved
+        found
 
-      missing when length(missing) < length(resolved) ->
-        Logger.error(
-          "[PushRelay] half-configured: missing #{Enum.map_join(missing, ", ", &Atom.to_string/1)}; " <>
-            "relay transport off"
-        )
-
+      [missing] ->
+        Logger.error("[PushRelay] half-configured: missing #{missing} (#{source}), skipped")
         nil
 
-      _ ->
+      _both ->
         nil
+    end
+  end
+
+  defp from_link do
+    with true <- CloudLink.configured?(),
+         %{url: url, credential: credential} <- PushRelay.config() do
+      [url: url, credential: credential]
+    else
+      _ -> nil
     end
   end
 
@@ -98,7 +138,7 @@ defmodule Platform.Push.Relay do
           nil ->
             {:error, :not_configured}
 
-          config ->
+          _config ->
             # The sealed inner map carries the category id for the scheme
             # each device registered (task 01a14ba1); built once per scheme.
             data = %{
@@ -109,11 +149,75 @@ defmodule Platform.Push.Relay do
             devices
             |> Enum.map(&{&1, item(&1, notification, data)})
             |> Enum.chunk_every(@batch)
-            |> Enum.each(&post_batch(&1, config))
+            |> Enum.each(&start(%{user_id: user_id, platform: platform, pairs: &1, tries: 0}))
 
             :ok
         end
     end
+  end
+
+  @doc """
+  Send a waiting request again (`Platform.Push.RelayRetry`), in the background, to those
+  of its devices that are still there. Who has signed out in the meantime gets nothing.
+  """
+  @spec try_again(RelayRetry.job()) :: :ok
+  def try_again(job), do: in_background(fn -> send_again(job) end)
+
+  defp send_again(%{user_id: user_id, platform: platform} = job) do
+    there = MapSet.new(devices(user_id, platform), &{&1.id, &1.token})
+
+    case Enum.filter(job.pairs, fn {device, _item} -> {device.id, device.token} in there end) do
+      [] -> :ok
+      pairs -> attempt(%{job | pairs: pairs})
+    end
+  rescue
+    # A test ended while this waited.
+    DBConnection.OwnershipError ->
+      :ok
+
+    error ->
+      # The database is away: not known who is still there, so nobody yet.
+      not_now(%{job | tries: job.tries + 1}, "not sent (#{inspect(error.__struct__)})")
+  end
+
+  @doc """
+  Why the relay refused this server last, or nil: `:credential` (401) or `:address`
+  (409 `host_mismatch`). Only while the credential it was about is still the one in use.
+  On this node, and forgotten by a restart until the next notification.
+  """
+  @spec refusal() :: :credential | :address | nil
+  def refusal do
+    with %{reason: reason, credential: prefix} <- :persistent_term.get(@refusal_key, nil),
+         [_ | _] = config <- relay_config(),
+         ^prefix <- PushRelay.fingerprint(config[:credential]) do
+      reason
+    else
+      _ -> nil
+    end
+  end
+
+  @doc "Whether the last refusal is about the credential with this prefix, and its reason."
+  @spec refusal_of(String.t()) :: %{reason: :credential | :address, reported?: boolean()} | nil
+  def refusal_of(prefix) do
+    case :persistent_term.get(@refusal_key, nil) do
+      %{credential: ^prefix} = refusal -> Map.take(refusal, [:reason, :reported?])
+      _ -> nil
+    end
+  end
+
+  @doc "Burrow Cloud knows of the refusal. The next one is reported anew."
+  @spec refusal_reported() :: :ok
+  def refusal_reported do
+    case :persistent_term.get(@refusal_key, nil) do
+      %{} = refusal -> :persistent_term.put(@refusal_key, %{refusal | reported?: true})
+      nil -> :ok
+    end
+  end
+
+  @doc false
+  def forget_refusal do
+    _ = :persistent_term.erase(@refusal_key)
+    :ok
   end
 
   @doc """
@@ -162,61 +266,126 @@ defmodule Platform.Push.Relay do
 
   defp sealed(_key, _data, _host), do: nil
 
-  defp post_batch(pairs, config) do
+  # `config :platform, :push_relay_in_caller, true` in tests, where the caller owns the
+  # database connection and the stubs.
+  defp start(job) do
+    if Application.get_env(:platform, :push_relay_in_caller, false),
+      do: attempt(job),
+      else: in_background(fn -> attempt(job) end)
+  end
+
+  defp in_background(fun) do
+    Task.Supervisor.start_child(Platform.TaskSupervisor, fn ->
+      try do
+        fun.()
+      rescue
+        # A test's sandbox owner can be gone by now.
+        DBConnection.OwnershipError -> :ok
+      end
+    end)
+
+    :ok
+  end
+
+  defp attempt(%{pairs: pairs} = job) do
+    job = %{job | tries: job.tries + 1}
     {devices, items} = Enum.unzip(pairs)
 
-    case request(%{"notifications" => items}, config) do
-      {:ok, %{status: 200, body: %{"results" => results}}}
-      when length(results) == length(devices) ->
-        devices
-        |> Enum.zip(results)
-        |> Enum.each(fn
-          {device, %{"status" => "unregistered"}} -> prune(device)
-          _ -> :ok
-        end)
+    # Read for every try: a new credential may have come since the last one.
+    with [_ | _] = config <- relay_config() do
+      case in_turn(fn -> request(%{"notifications" => items}, config) end) do
+        {:ok, %{status: 200, body: %{"results" => results}}}
+        when length(results) == length(devices) ->
+          forget_refusal()
 
-      {:ok, %{status: status}} ->
-        Logger.warning("[PushRelay] relay answered #{status} for a batch of #{length(items)}")
+          devices
+          |> Enum.zip(results)
+          |> Enum.each(fn
+            {device, %{"status" => "unregistered"}} -> prune(device)
+            _ -> :ok
+          end)
 
-      {:error, error} ->
-        Logger.warning(
-          "[PushRelay] relay request failed: transport_error (#{error_kind(error)}) " <>
-            "for a batch of #{length(items)}"
-        )
+        {:ok, %{status: status}} when status in @retried ->
+          not_now(job, "relay answered #{status}")
+
+        {:ok, %{status: 401}} ->
+          refused(:credential, config)
+
+        {:ok, %{status: 409, body: %{"error" => "host_mismatch"}}} ->
+          # One made before this server got its present address says nothing about it.
+          if hd(items)["install_host"] == Notification.install_host(),
+            do: refused(:address, config)
+
+        {:ok, %{status: status}} ->
+          Logger.warning("[PushRelay] relay answered #{status} for a batch of #{length(items)}")
+
+        {:error, error} ->
+          not_now(job, "relay request failed: transport_error (#{error_kind(error)})")
+      end
+    end
+
+    :ok
+  end
+
+  defp not_now(job, what) do
+    if RelayRetry.later(job) == :last do
+      Logger.warning(
+        "[PushRelay] #{what} for a batch of #{length(job.pairs)}, " <>
+          "given up after #{job.tries} tries"
+      )
+    end
+
+    :ok
+  end
+
+  # One line when it starts, not one for every notification.
+  defp refused(reason, config) do
+    prefix = PushRelay.fingerprint(config[:credential])
+    refusal = %{reason: reason, credential: prefix, reported?: false}
+    before = :persistent_term.get(@refusal_key, nil)
+
+    if before != refusal, do: :persistent_term.put(@refusal_key, refusal)
+
+    if is_nil(before) or before.reason != reason or before.credential != prefix do
+      why = if reason == :credential, do: "credential not valid", else: "address not registered"
+      Logger.warning("[PushRelay] relay refused this server: #{why}")
+    end
+
+    :ok
+  end
+
+  # Waits for one of the few places, and counts as a busy relay when none gets free.
+  defp in_turn(fun, waited \\ 0) do
+    case RelayRateLimit.at_once(:to_relay, @at_once, fun) do
+      {:ok, answer} ->
+        answer
+
+      :full when waited < @turn_ms ->
+        Process.sleep(50)
+        in_turn(fun, waited + 50)
+
+      :full ->
+        {:error, :no_turn}
     end
   end
 
+  # `redirect: false`: the credential goes to the configured address and no other.
+  # The relay sends a batch one by one, so a large one takes a while.
   defp request(body, config) do
-    attempt = fn -> do_request(body, config) end
-    retry(attempt.(), attempt, retry_backoff_ms())
-  end
-
-  defp do_request(body, config) do
     [
       method: :post,
       url: String.trim_trailing(config[:url], "/") <> @path,
       headers: [{"authorization", "Bearer " <> config[:credential]}],
       json: body,
-      retry: false
+      retry: false,
+      redirect: false,
+      connect_options: [timeout: 5_000],
+      receive_timeout: 30_000
     ]
     |> Keyword.merge(Application.get_env(:platform, :push_relay_req_options, []))
     |> Req.request()
   rescue
     _ -> {:error, :request_failed}
-  end
-
-  defp retry({:error, _}, again, [delay | rest]) do
-    if delay > 0, do: Process.sleep(delay)
-    retry(again.(), again, rest)
-  end
-
-  defp retry(response, _again, _schedule), do: response
-
-  defp retry_backoff_ms do
-    case Application.get_env(:platform, :push_relay_retry_backoff_ms) do
-      list when is_list(list) -> Enum.filter(list, &(is_integer(&1) and &1 >= 0))
-      _ -> APNs.default_retry_backoff_ms()
-    end
   end
 
   defp error_kind(%{__struct__: struct, reason: reason})
@@ -226,17 +395,10 @@ defmodule Platform.Push.Relay do
   defp error_kind(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp error_kind(_), do: "unknown"
 
-  defp prune(%schema{id: id}) when schema in [ApnsDevice, FcmDevice] do
-    from(d in schema, where: d.id == ^id) |> Repo.delete_all()
+  # Not the row that has a new token by now.
+  defp prune(%schema{id: id, token: token}) when schema in [ApnsDevice, FcmDevice] do
+    from(d in schema, where: d.id == ^id and d.token == ^token) |> Repo.delete_all()
     Logger.info("[PushRelay] device #{id} removed: unregistered")
-  end
-
-  defp resolve_all do
-    app_env = Application.get_env(:platform, :push_relay, [])
-
-    Enum.map(@keys, fn {key, {env_var, slug}} ->
-      {key, presence(System.get_env(env_var)) || presence(app_env[key]) || vault_get(slug)}
-    end)
   end
 
   defp vault_get(slug) do

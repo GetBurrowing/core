@@ -46,7 +46,9 @@ defmodule PlatformWeb.Components.PhoneReachabilityTest do
     files: {:tab_or_row, :files},
     context: {:tab_or_row, :context},
     prompts: {:settings, "/admin/prompts"},
-    experiments: {:tab_or_row, :experiments},
+    # Task 01a2522a stage 2: a row of Settings > Admin, shown by the page's
+    # own gate, so a member who may read it still reaches it.
+    experiments: {:settings, "/control/experiments"},
     # The Meetings listing was retired into Calendar (task 01a1b8a5 stage
     # 4); a call room is reached from its Calendar event.
     meetings: {:successor, :calendar},

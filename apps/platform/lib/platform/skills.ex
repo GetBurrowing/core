@@ -492,7 +492,7 @@ defmodule Platform.Skills do
         description: Platform.Plugins.PrototypeSkill.description(),
         content: Platform.Plugins.PrototypeSkill.body()
       },
-      # Task 01a2a5fc stage 2: seeded by migration 20261224190000; the body is
+      # Task 01a2a5fc stage 2: seeded by migration 20261226090000; the body is
       # a module so its contract test can read it.
       %{
         name: Platform.AgentJobs.Skill.name(),

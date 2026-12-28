@@ -61,6 +61,11 @@ export function envFile(agentId: string): string {
   return `${ENV_DIR}/${agentId}.env`;
 }
 
+/** The script a sandboxed agent's bridge runs its engine through (sandbox_exec.ts). Root's; never under /run. */
+export function sandboxExecFile(agentId: string): string {
+  return `${ENV_DIR}/${agentId}.sandbox-exec`;
+}
+
 /** The agent's private runtime dir, 0700: its tmux server's socket lives under it. */
 export function runDir(agentId: string): string {
   return `${RUN_DIR}/${agentId}`;

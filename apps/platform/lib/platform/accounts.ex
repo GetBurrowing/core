@@ -6,7 +6,9 @@ defmodule Platform.Accounts do
   alias Ecto.Multi
   alias Platform.Accounts.ThemePreference
   alias Platform.Accounts.User
+  alias Platform.BackgroundSweep
   alias Platform.Repo
+  alias Platform.SignInAdmin.IdentityDeletion
   alias Platform.Tenancy
 
   @doc """
@@ -241,17 +243,24 @@ defmodule Platform.Accounts do
     * revokes every app session, deletes every push device row and every
       unconsumed app login code (`Platform.Mobile.revoke_all_for_user/1`);
     * renames the user's chat participant rows and the author snapshot on
-      their messages to "Deleted user" with no avatar. Content stays.
+      their messages to "Deleted user" with no avatar. Content stays;
+    * removes their email, name, IP address and session id from the audit
+      trail (`Platform.Audit.clear_personal_details/2`). When that fails,
+      nothing is deleted and the answer is `{:error, :audit_not_cleared}`, so
+      the person can try again.
 
   After the commit, and only when this install manages the bundled
   pocket-id (`Platform.SignInAdmin.Config.enabled?/0`), the identity under
-  the OLD sub is deleted (`Platform.SignInAdmin.delete_identity_of_deleted_account/1`).
-  A failure there is logged and does not undo the deletion.
+  the OLD sub is deleted (`Platform.SignInAdmin.IdentityDeletion`). A failure
+  there does not undo the deletion: the request was stored in the transaction,
+  and is repeated until it succeeds.
 
   `opts` is reserved; nothing reads it yet.
   """
   @spec delete_own_account(User.t(), keyword()) ::
-          {:ok, User.t()} | {:error, :sole_admin | :deleted | :not_found | Ecto.Changeset.t()}
+          {:ok, User.t()}
+          | {:error,
+             :sole_admin | :deleted | :not_found | :audit_not_cleared | Ecto.Changeset.t()}
   def delete_own_account(user, opts \\ [])
 
   def delete_own_account(%User{id: id}, _opts) do
@@ -266,12 +275,16 @@ defmodule Platform.Accounts do
         is_nil(locked) -> Repo.rollback(:not_found)
         locked.deleted_at -> Repo.rollback(:deleted)
         sole_admin?(locked) -> Repo.rollback(:sole_admin)
-        true -> {scrub_and_revoke!(locked), locked.oidc_sub}
+        true -> delete_locked!(locked)
       end
     end)
     |> case do
-      {:ok, {deleted, old_sub}} ->
-        delete_pocket_id_identity(deleted, old_sub)
+      {:ok, {deleted, identity_deletion}} ->
+        # The account is gone whatever happens here; the sweeper repeats it.
+        if identity_deletion == :pending do
+          BackgroundSweep.run(IdentityDeletion, fn -> IdentityDeletion.attempt(deleted.id) end)
+        end
+
         {:ok, deleted}
 
       {:error, reason} ->
@@ -285,6 +298,28 @@ defmodule Platform.Accounts do
   """
   @spec sole_admin?(User.t()) :: boolean()
   def sole_admin?(%User{id: id}), do: match?([%{id: ^id}], install_admins())
+
+  # The audit trail comes first: it reads the whole table, and the person's
+  # messages should not stay locked meanwhile.
+  defp delete_locked!(%User{} = user) do
+    clear_audit_trail!(user)
+    identity_deletion = IdentityDeletion.request!(user.id, user.oidc_sub)
+    {scrub_and_revoke!(user), identity_deletion}
+  end
+
+  defp clear_audit_trail!(%User{id: id, email: email, name: name}) do
+    {:ok, _counts} = Platform.Audit.clear_personal_details(id, emails: [email], names: [name])
+    :ok
+  rescue
+    # The name only: a database error's message can carry row values.
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      Logger.error(
+        "accounts.delete_own_account.audit_not_cleared suite_user_id=#{id} " <>
+          "error=#{inspect(error.__struct__)}"
+      )
+
+      Repo.rollback(:audit_not_cleared)
+  end
 
   defp scrub_and_revoke!(%User{id: id} = user) do
     now = DateTime.utc_now()
@@ -320,16 +355,6 @@ defmodule Platform.Accounts do
     |> Repo.update_all(set: [display_name: @deleted_name, avatar_url: nil])
 
     deleted
-  end
-
-  defp delete_pocket_id_identity(%User{id: id}, old_sub) do
-    case Platform.SignInAdmin.delete_identity_of_deleted_account(old_sub) do
-      result when result in [:ok, :skipped] ->
-        :ok
-
-      {:error, _} ->
-        Logger.warning("accounts.delete_own_account.identity_delete_failed suite_user_id=#{id}")
-    end
   end
 
   @doc """
@@ -935,6 +960,120 @@ defmodule Platform.Accounts do
   def put_meeting_ring(user_id, _enabled) when is_binary(user_id), do: {:error, :invalid}
 
   def put_meeting_ring(_user_id, _enabled), do: {:error, :not_found}
+
+  # ── Chat: suggest what I'll say next (task 01a2b499) ───────────────────
+
+  @composer_suggestions_key "chat_composer_suggestions"
+
+  @doc """
+  The `users.preferences` key the composer's next-message suggestion setting
+  lives under (`Platform.Chat.ComposerSuggest`).
+  """
+  @spec composer_suggestions_key() :: String.t()
+  def composer_suggestions_key, do: @composer_suggestions_key
+
+  @doc """
+  True unless the person has turned composer suggestions off. Default ON:
+  only a stored literal `false` is off; a missing key, an unknown user and
+  any non-boolean value read as `true`. A `%User{}` is read with no query.
+  """
+  @spec composer_suggestions?(User.t() | binary() | nil) :: boolean()
+  def composer_suggestions?(%User{preferences: prefs}),
+    do: Map.get(prefs || %{}, @composer_suggestions_key) != false
+
+  def composer_suggestions?(user_id) when is_binary(user_id),
+    do: Map.get(get_user_preferences(user_id), @composer_suggestions_key) != false
+
+  def composer_suggestions?(_user), do: true
+
+  @doc """
+  Turn composer suggestions on (`true`) or off (`false`) for `user_id`,
+  through `update_user_preference/3`. Returns `{:ok, user}` or
+  `{:error, :not_found}`.
+  """
+  @spec put_composer_suggestions(binary(), boolean()) ::
+          {:ok, User.t()} | {:error, :not_found | Ecto.Changeset.t()}
+  def put_composer_suggestions(user_id, enabled)
+      when is_binary(user_id) and is_boolean(enabled) do
+    update_user_preference(user_id, @composer_suggestions_key, enabled)
+  end
+
+  # ── Navigation order (`Platform.Navigation`) ───────────────────────────
+
+  @doc """
+  Change a person's stored navigation order (`preferences["nav"]`) with
+  their row locked.
+
+  `fun` receives the value stored at this moment (nil when none) and
+  returns `{:ok, map}` to store or `{:error, reason}` to store nothing. The
+  row is locked for the read and the write (`FOR NO KEY UPDATE`: the lock an
+  ordinary update takes, so a new row that references this person, a
+  message for example, is not held up), so two calls at the same moment
+  run one after the other and the second sees the first's result. Only the
+  one key is written (`jsonb_set`), never the whole map, so a sibling key
+  written by another session survives.
+
+  Returns `{:ok, user}` with the updated row, `{:error, reason}` from `fun`,
+  or `{:error, :not_found}` when no user has that id (or the id is not a
+  UUID). Validation of the map's shape is `Platform.Navigation`'s job;
+  call this through it.
+  """
+  @spec update_nav_preference(term(), (term() -> {:ok, map()} | {:error, term()})) ::
+          {:ok, User.t()} | {:error, term()}
+  def update_nav_preference(user_id, fun) when is_binary(user_id) and is_function(fun, 1) do
+    if Platform.UUID.valid?(user_id) do
+      Repo.transaction(fn ->
+        stored =
+          Repo.one(
+            from(u in User,
+              where: u.id == ^user_id,
+              lock: "FOR NO KEY UPDATE",
+              select: {u.id, fragment("?->'nav'", u.preferences)}
+            )
+          )
+
+        case stored do
+          nil ->
+            Repo.rollback(:not_found)
+
+          {_id, current} ->
+            case fun.(current) do
+              {:ok, %{} = next} -> write_nav_preference!(user_id, next)
+              {:error, reason} -> Repo.rollback(reason)
+              _ -> Repo.rollback(:invalid)
+            end
+        end
+      end)
+    else
+      {:error, :not_found}
+    end
+  end
+
+  def update_nav_preference(_user_id, _fun), do: {:error, :not_found}
+
+  defp write_nav_preference!(user_id, nav) do
+    now = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_naive()
+
+    query =
+      from(u in User,
+        where: u.id == ^user_id,
+        select: u,
+        update: [
+          set: [
+            preferences:
+              fragment(
+                "jsonb_set(coalesce(?, '{}'::jsonb), '{nav}', ?::jsonb)",
+                u.preferences,
+                type(^nav, :map)
+              ),
+            updated_at: ^now
+          ]
+        ]
+      )
+
+    {1, [user]} = Repo.update_all(query, [])
+    user
+  end
 
   # ── Tasks project and epic (task 01a161fd stage 2) ─────────────────────
   #

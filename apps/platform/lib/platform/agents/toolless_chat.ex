@@ -45,6 +45,8 @@ defmodule Platform.Agents.ToollessChat do
   01a0d415) and are candidates for moving onto this module.
   """
 
+  alias Platform.LogShape
+
   require Logger
 
   @allowed_opts [:temperature, :max_tokens]
@@ -74,25 +76,25 @@ defmodule Platform.Agents.ToollessChat do
 
         {:ok, other} ->
           Logger.warning(
-            "#{tag} provider returned unexpected shape #{context} shape=#{inspect(other)}"
+            "#{tag} provider returned unexpected shape #{context} shape=#{LogShape.of(other)}"
           )
 
           :error
 
         {:error, reason} ->
-          Logger.warning("#{tag} provider call failed #{context} reason=#{inspect(reason)}")
+          Logger.warning("#{tag} provider call failed #{context} reason=#{LogShape.of(reason)}")
 
           :error
       end
     rescue
       exception ->
-        Logger.warning("#{tag} provider raised #{context} — #{Exception.message(exception)}")
+        Logger.warning("#{tag} provider raised #{context} — #{LogShape.of(exception)}")
 
         :error
     catch
       kind, reason ->
         Logger.warning(
-          "#{tag} provider caught #{context} kind=#{inspect(kind)} reason=#{inspect(reason)}"
+          "#{tag} provider caught #{context} kind=#{inspect(kind)} reason=#{LogShape.of(reason)}"
         )
 
         :error

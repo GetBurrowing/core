@@ -3304,6 +3304,39 @@ body, .font-suite {
   pointer-events: none;
 }
 
+/* The next-message suggestion (task 01a2b499), painted in place of the
+   placeholder while the field is empty AND focused. Same --color-subtle ink
+   as the placeholder, so it reads as not-yet-typed; it may wrap, and ends
+   in a Tab hint. Set by the ComposeSuggestion hook, never by the server. */
+.compose-field[data-suggestion]:empty:focus::before {
+  content: attr(data-suggestion) "\00a0\00a0Tab \21E5";
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+/* The touch form of the suggestion: a chip above the pill, one line,
+   tappable. Only the hook creates it, and only on a coarse pointer. */
+.compose-suggestion-chip {
+  display: block;
+  max-width: 100%;
+  align-self: flex-start;
+  margin: 0 4px;
+  padding: 8px 14px;
+  min-height: 44px;
+  border-radius: 9999px;
+  background: var(--color-base-200);
+  color: var(--color-base-content);
+  font-size: 0.875rem;
+  line-height: 1.75rem;
+  text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 1px solid var(--color-base-300);
+  cursor: pointer;
+}
+
 /* A picked name: base-300 fill, base-content medium text. Inline, so it
    wraps with the text around it and never truncates; a long name breaks
    across lines with its fill on each fragment. */
@@ -5312,6 +5345,22 @@ body, .font-suite {
    the clearance to 0 again. */
 :root[data-native-tab-bar] .bottom-nav:not([data-web-tabs]) {
   display: none;
+}
+
+/* A bar item the app's native bar cannot draw (task 01a2522a stage 3). The
+   web sends the person's four keys; an app build whose catalog lacks one
+   drops it, so the More lists render that item again as a row carrying
+   the data-native-fallback attribute. Hidden everywhere, and shown only inside an
+   app with the native bar that has not announced the wider catalog
+   (data-native-tab-catalog~="2", set by a build that can draw any key).
+   !important because the row's own display rule is a class of the same
+   weight declared later in this file. */
+[data-native-fallback] {
+  display: none !important;
+}
+
+html[data-native-tab-bar]:not([data-native-tab-catalog~="2"]) [data-native-fallback] {
+  display: flex !important;
 }
 
 @media (max-width: 1023.98px) {

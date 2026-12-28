@@ -36,6 +36,10 @@ defmodule Platform.Federation.Peers.EnvelopeTest do
 
   defp verify({raw, headers}, now), do: Envelope.verify(raw, headers, now)
 
+  # Plain words with spaces: no id, nonce, key id, timestamp or header value
+  # can contain this, so the flipped byte is always the one in the payload.
+  @tamper_marker "tamper marker here"
+
   # Replace one byte inside the body without changing its length or shape.
   defp flip_one_byte(raw, marker) do
     [before, rest] = String.split(raw, marker, parts: 2)
@@ -77,8 +81,50 @@ defmodule Platform.Federation.Peers.EnvelopeTest do
     end
 
     test "a body tampered by one byte after signing", %{remote: remote, now: now} do
-      {raw, headers} = envelope(remote, "test.ping", %{"note" => "aaaa"}, ts: now)
-      tampered = flip_one_byte(raw, "aaaa")
+      {raw, headers} = envelope(remote, "test.ping", %{"note" => @tamper_marker}, ts: now)
+      # The flip changes the FIRST occurrence, so the marker must occur once.
+      assert length(String.split(raw, @tamper_marker)) == 2
+      tampered = flip_one_byte(raw, @tamper_marker)
+
+      assert byte_size(tampered) == byte_size(raw)
+      assert tampered != raw
+      assert Envelope.verify(tampered, headers, now) == {:error, :bad_signature}
+      # control: the untampered original still verifies
+      assert {:ok, _} = Envelope.verify(raw, headers, now)
+    end
+
+    test "a tampered body is refused for its signature when every id contains the old marker",
+         %{now: now} do
+      # The old marker was "aaaa", which a random id can contain. Here every
+      # id, the key id and the nonce contain it on purpose, ahead of the
+      # payload, and the tampered byte is still the one in the payload.
+      old_marker = "aaaa"
+
+      remote =
+        remote_install(%{
+          install_id: "0190aaaa-0000-7000-8000-000000000001",
+          kid: "remote-aaaa0001"
+        })
+
+      peer_for!(remote)
+      envelope_id = "0190aaaa-0000-7000-8000-0000000000e1"
+      nonce = Base.url_encode64(<<0x69, 0xA6, 0x9A>> <> :binary.copy(<<1>>, 13), padding: false)
+
+      for value <- [remote.install_id, remote.kid, envelope_id, nonce] do
+        assert value =~ old_marker
+      end
+
+      {raw, headers} =
+        envelope(remote, "test.ping", %{"note" => @tamper_marker},
+          ts: now,
+          id: envelope_id,
+          nonce: nonce
+        )
+
+      assert [before_marker, _after] = String.split(raw, @tamper_marker)
+      assert length(String.split(before_marker, old_marker)) >= 5
+
+      tampered = flip_one_byte(raw, @tamper_marker)
 
       assert byte_size(tampered) == byte_size(raw)
       assert tampered != raw

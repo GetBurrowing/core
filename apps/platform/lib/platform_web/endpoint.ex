@@ -12,6 +12,8 @@ defmodule PlatformWeb.Endpoint do
     http_only: true
   ]
 
+  @longest_logged_segment 64
+
   socket("/runtime/ws", PlatformWeb.RuntimeSocket,
     websocket: [timeout: 120_000, check_origin: false],
     longpoll: false
@@ -36,7 +38,19 @@ defmodule PlatformWeb.Endpoint do
   # dead render reads the header off the conn either way; without this the
   # CONNECTED mount would read nil and quietly replace the browser-specific
   # instruction with the generic one a moment after the page settles.
+  #
+  # `max_channels_per_transport`: Phoenix lets one connection hold 100
+  # channels unless the socket says otherwise, and refuses a join past that.
+  # On `/live` every LiveView on the page is one channel (nested views too),
+  # and so is every upload entry in flight. Counted on 25 Dec 2026 (task
+  # 01a2abf4): a plugin page holds one channel per canvas block plus two
+  # (120 blocks = 122 channels) and core does not cap the blocks; every other
+  # page counted holds 11 or fewer. 250 gives that page room. The option
+  # covers both transports of this socket. The other three sockets hold three
+  # channels at most and keep Phoenix's default;
+  # `test/platform_web/channels/socket_limits_test.exs` pins all four.
   socket("/live", Phoenix.LiveView.Socket,
+    max_channels_per_transport: 250,
     # `compress: true` lets Bandit negotiate permessage-deflate (Phoenix's
     # default is false). Join replies for chat/tasks are 190-433 KiB of JSON
     # (docs/perf/tab-switch-baseline.md). Do not strip it from /live.
@@ -71,14 +85,18 @@ defmodule PlatformWeb.Endpoint do
   plug(Plug.RequestId)
   plug(PlatformWeb.Plugs.RewriteRemoteIp)
   # `log:` keeps Phoenix's per-request "GET /path" line, at its default
-  # :info, for every path except the single-use vault fetch: that line prints
-  # the RAW request path, and `:filter_parameters` only filters the params
-  # map, so the ticket token would otherwise reach the log while it is still
-  # redeemable (task 01a131c5).
+  # :info, for every path except those that belong to one person: that line
+  # prints the RAW request path, and `:filter_parameters` only filters the
+  # params map (task 01a131c5 for the vault fetch, 01a2b092 for the others).
+  # `test/platform_web/request_log_test.exs` walks the router: a new route
+  # with such a segment needs a clause in `request_log_level/1`.
   plug(Plug.Telemetry,
     event_prefix: [:phoenix, :endpoint],
     log: {__MODULE__, :request_log_level, []}
   )
+
+  # The route's pattern for the requests that line leaves out.
+  plug(PlatformWeb.Plugs.RoutePatternLog)
 
   # `RawBodyPaths` delegates to `Plug.Parsers` for everything except the
   # routes that stream their own request body (the presigned attachment
@@ -110,5 +128,20 @@ defmodule PlatformWeb.Endpoint do
   # but links emailed earlier still point here, and the 404 they now get would
   # otherwise print the raw token in the request line. Keep this clause.
   def request_log_level(%Plug.Conn{path_info: ["install-status" | _]}), do: false
-  def request_log_level(_conn), do: :info
+  # Task 01a2b092: addresses that belong to one person.
+  def request_log_level(%Plug.Conn{path_info: ["files", "signed" | _]}), do: false
+
+  def request_log_level(%Plug.Conn{path_info: ["chat", "attachments", "upload" | _]}),
+    do: false
+
+  def request_log_level(%Plug.Conn{path_info: ["book" | _]}), do: false
+  def request_log_level(%Plug.Conn{path_info: ["g" | _]}), do: false
+  def request_log_level(%Plug.Conn{path_info: ["proto", _id, _version, "g" | _]}), do: false
+
+  # A guest's meeting address is `/<slug>/<signed token>`: no fixed word to match,
+  # so the length decides, on every host. An id is 36 characters, a signed token
+  # is longer than this in every form we make.
+  def request_log_level(%Plug.Conn{path_info: segments}) do
+    if Enum.any?(segments, &(byte_size(&1) > @longest_logged_segment)), do: false, else: :info
+  end
 end

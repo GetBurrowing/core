@@ -174,7 +174,7 @@ defmodule Platform.MixProject do
   # Type `mix help deps` for examples and options.
   defp deps do
     [
-      {:phoenix, "~> 1.8.4"},
+      {:phoenix, "~> 1.8.19"},
       {:phoenix_html, "~> 4.1"},
       {:phoenix_ecto, "~> 4.6"},
       {:phoenix_live_reload, "~> 1.2", only: :dev},
@@ -315,6 +315,7 @@ defmodule Platform.MixProject do
         "esbuild terminal",
         "esbuild cohost_face",
         "esbuild meeting_audio",
+        "esbuild compose_suggestion",
         "esbuild voice_native",
         "esbuild calendar_mobile",
         "cmd --cd assets node scripts/copy_excalidraw_assets.mjs"
@@ -332,6 +333,7 @@ defmodule Platform.MixProject do
         "esbuild terminal --minify",
         "esbuild cohost_face --minify",
         "esbuild meeting_audio --minify",
+        "esbuild compose_suggestion --minify",
         "esbuild voice_native --minify",
         "esbuild calendar_mobile --minify",
         "cmd --cd assets node scripts/copy_excalidraw_assets.mjs",

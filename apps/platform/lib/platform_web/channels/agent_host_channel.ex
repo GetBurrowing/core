@@ -10,17 +10,27 @@ defmodule PlatformWeb.AgentHostChannel do
   01a1b365). Payloads that carry a runtime token or a login code are never
   logged here, and incoming events are not logged at all (`log_handle_in:
   false`): the `agent.claude_login` reply carries the sign-in URL.
+
+  Every 30 s it also asks for the stop of deleted agents this host still runs
+  (task 01a29e24): a steadily running agent reports nothing, so without this a
+  stop lost while the host stays connected would never be sent again.
   """
   use Phoenix.Channel, log_handle_in: false
 
   alias Platform.AgentHost
   alias Platform.AgentHost.{LoginCode, Reconciler}
 
+  @stop_deleted_ms 30_000
+
   @impl true
   def join("agent_host:control", payload, socket) do
     case Reconciler.host_joined(self(), payload || %{}) do
-      :ok -> {:ok, socket}
-      {:error, :already_connected} -> {:error, %{reason: "already_connected"}}
+      :ok ->
+        arm_stop_deleted()
+        {:ok, socket}
+
+      {:error, :already_connected} ->
+        {:error, %{reason: "already_connected"}}
     end
   end
 
@@ -139,7 +149,19 @@ defmodule PlatformWeb.AgentHostChannel do
     {:noreply, socket}
   end
 
+  def handle_info(:stop_deleted, socket) do
+    Reconciler.stop_deleted_observed()
+    arm_stop_deleted()
+    {:noreply, socket}
+  end
+
   def handle_info(_msg, socket), do: {:noreply, socket}
+
+  # The interval is configurable for tests only.
+  defp arm_stop_deleted do
+    ms = Application.get_env(:platform, :agent_host_stop_deleted_ms, @stop_deleted_ms)
+    Process.send_after(self(), :stop_deleted, ms)
+  end
 
   # The one place a login code becomes a string again: the push to the host.
   defp unwrap_login_code(%{"code" => %LoginCode{} = code} = payload),

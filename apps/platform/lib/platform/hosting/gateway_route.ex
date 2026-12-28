@@ -42,6 +42,7 @@ defmodule Platform.Hosting.GatewayRoute do
 
   require Logger
 
+  alias Platform.DatabaseAway
   alias Platform.Vault
 
   @vault_key "hosting.gateway_route"
@@ -166,9 +167,12 @@ defmodule Platform.Hosting.GatewayRoute do
     * `{:ok, {:stored, fingerprint}}` - credits on and a token held;
     * `{:ok, :token_missing}` - credits on, no token sent and none held;
     * `{:ok, :off}` - credits off: the token and the gateway route dropped.
+
+  An error changed nothing and must not be acknowledged: `:database_away`,
+  `:unreadable` (the stored row couldn't be read or decrypted) or `:persist_failed`.
   """
   @spec apply_link(map()) ::
-          {:ok, {:stored, String.t()} | :token_missing | :off} | {:error, term()}
+          {:ok, {:stored, String.t()} | :token_missing | :off} | {:error, atom()}
   def apply_link(link) when is_map(link) do
     agent? = link_value(link, :agent_credits) == true
     gateway = link_value(link, :gateway) || %{}
@@ -238,12 +242,13 @@ defmodule Platform.Hosting.GatewayRoute do
           "mode" => refusal_mode(code, link_value(details, :mode))
         })
 
-      _ =
+      note_refusal(
         update(fn state ->
           if same_refusal?(state["refusal"], refusal),
             do: {state, :ok},
             else: {%{state | "refusal" => Map.put(refusal, "at", now_iso())}, :ok}
         end)
+      )
     end
 
     :ok
@@ -277,7 +282,7 @@ defmodule Platform.Hosting.GatewayRoute do
   @spec clear_refusal() :: :ok
   def clear_refusal do
     if state()["refusal"] != nil do
-      _ = update(fn state -> {%{state | "refusal" => nil}, :ok} end)
+      note_refusal(update(fn state -> {%{state | "refusal" => nil}, :ok} end))
     end
 
     :ok
@@ -341,55 +346,89 @@ defmodule Platform.Hosting.GatewayRoute do
     end
   end
 
+  # For those who only read: a row that couldn't be read answers like none, and is
+  # never cached, so the next read tries again.
   defp load do
-    state =
-      case Vault.get(@vault_key) do
-        {:ok, json} ->
-          case Jason.decode(json) do
-            {:ok, %{} = decoded} -> Map.merge(@empty, Map.take(decoded, Map.keys(@empty)))
-            _ -> @empty
-          end
+    case read() do
+      {:ok, state} ->
+        cache(state)
 
-        {:error, _} ->
-          @empty
-      end
-
-    cache(state)
-  rescue
-    error ->
-      # The database is unreachable: answer from nothing held, cache nothing,
-      # so the next read retries.
-      Logger.warning("[hosting] gateway_route load_failed #{inspect(error.__struct__)}")
-      @empty
+      {:error, _code, why} ->
+        Logger.warning("[hosting] gateway_route load_failed #{why}")
+        @empty
+    end
   end
 
+  # The vault row: `{:ok, state}`, `@empty` when nothing is stored; or
+  # `{:error, code, why}` when it couldn't be read, with `:database_away`, or
+  # `:unreadable` for a value that couldn't be decrypted and anything else. `why` never
+  # carries a value.
+  defp read do
+    case Vault.get(@vault_key) do
+      {:ok, json} ->
+        case Jason.decode(json) do
+          {:ok, %{} = held} -> {:ok, Map.merge(@empty, Map.take(held, Map.keys(@empty)))}
+          _ -> {:error, :unreadable, "not_json"}
+        end
+
+      {:error, :not_found} ->
+        {:ok, @empty}
+
+      {:error, code} ->
+        {:error, :unreadable, Atom.to_string(code)}
+    end
+  catch
+    kind, reason ->
+      cond do
+        DatabaseAway.away?(kind, reason) -> {:error, :database_away, "database_away"}
+        kind == :error -> {:error, :unreadable, error_name(reason)}
+        true -> :erlang.raise(kind, reason, __STACKTRACE__)
+      end
+  end
+
+  defp error_name(%name{}), do: inspect(name)
+  defp error_name(_reason), do: "error"
+
+  # Writes start from the vault row, never from a cache another node may have moved
+  # past. A row that couldn't be read is left alone: a change made to an empty state
+  # would replace the token and the refusal that are stored.
   defp update(fun) do
     :global.trans(@lock, fn ->
-      current = load_fresh()
-      {next, result} = fun.(current)
-
-      if next == current do
-        {:ok, result}
-      else
-        case Vault.put_inline(@vault_key, Jason.encode!(next)) do
-          {:ok, _} ->
-            _ = cache(next)
-            {:ok, result}
-
-          {:error, _changeset} ->
-            Logger.warning("[hosting] gateway_route persist_failed")
-            {:error, :persist_failed}
-        end
+      case read() do
+        {:ok, current} -> store(current, fun.(current))
+        {:error, code, _why} -> {:error, code}
       end
     end)
   end
 
-  # Writes start from the vault row, never a cache another node may have
-  # moved past.
-  defp load_fresh do
-    _ = reset_cache()
-    state()
+  defp store(current, {current, result}) do
+    _ = cache(current)
+    {:ok, result}
   end
+
+  defp store(_current, {next, result}) do
+    case Vault.put_inline(@vault_key, Jason.encode!(next)) do
+      {:ok, _} ->
+        _ = cache(next)
+        {:ok, result}
+
+      {:error, _changeset} ->
+        Logger.warning("[hosting] gateway_route persist_failed")
+        {:error, :persist_failed}
+    end
+  catch
+    kind, reason ->
+      if DatabaseAway.away?(kind, reason),
+        do: {:error, :database_away},
+        else: :erlang.raise(kind, reason, __STACKTRACE__)
+  end
+
+  # A refusal that couldn't be recorded or cleared: the next call of the gateway does
+  # it again.
+  defp note_refusal({:ok, _result}), do: :ok
+
+  defp note_refusal({:error, code}),
+    do: Logger.warning("[hosting] gateway_route refusal_not_stored #{code}")
 
   defp cache(state) do
     :persistent_term.put(@cache_key, {System.monotonic_time(:millisecond), state})

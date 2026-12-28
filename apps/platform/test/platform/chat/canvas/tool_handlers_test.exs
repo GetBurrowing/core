@@ -1,6 +1,8 @@
 defmodule Platform.Chat.Canvas.ToolHandlersTest do
   use Platform.DataCase, async: false
 
+  import ExUnit.CaptureLog
+
   alias Platform.Chat
   alias Platform.Chat.Canvas.Links
   alias Platform.Chat.Canvas.ToolHandlers
@@ -49,6 +51,23 @@ defmodule Platform.Chat.Canvas.ToolHandlersTest do
   end
 
   describe "canvas_create" do
+    test "a rejected document leaves its shape in the log, not its contents" do
+      %{space: space, participant: participant} = setup_space()
+      sentence = "Granny's pie recipe is under the blue stone"
+      args = %{"space_id" => space.id, "title" => sentence, "document" => "{" <> sentence}
+
+      log =
+        capture_log(fn ->
+          assert {:error, %{got_type: "string"}} =
+                   ToolHandlers.create(args, %{agent_participant_id: participant.id})
+        end)
+
+      refute log =~ sentence
+      assert log =~ "[Canvas.ToolHandlers] canvas_create rejected: document unusable. "
+      assert log =~ "document=string(44 bytes)"
+      assert log =~ "raw_type=string"
+    end
+
     test "creates a canvas from a valid document" do
       %{space: space, participant: participant} = setup_space()
 

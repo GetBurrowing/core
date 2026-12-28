@@ -293,15 +293,12 @@ defmodule Platform.Access.Registry do
       %{
         module: "files",
         permissions: ~w(files.read files.write),
-        # `:canvases` (task 01a1557a-b5f9 stage 3) is the More sheet's
-        # Canvases row, which opens the Files browser filtered to canvases
-        # (`/files?tab=browse&type=canvas`, FilesLive). Same permission as the
+        # `:games` (task 01a1557a-efdd stage 1) is the More sheet's Games
+        # row, which opens the Files browser filtered to games
+        # (`/files?tab=browse&type=game`, FilesLive). Same permission as the
         # page it opens, so the row shows exactly when /files mounts.
-        # `:games` (task 01a1557a-efdd stage 1) is the same browser filtered
-        # to games (`/files?tab=browse&type=game`).
         rail: [
           %{key: :files, permission: "files.read"},
-          %{key: :canvases, permission: "files.read"},
           %{key: :games, permission: "files.read"}
         ]
       },
@@ -339,6 +336,11 @@ defmodule Platform.Access.Registry do
         rail: [%{key: :email, permission: "mail.use"}]
       },
       %{module: "prototypes", permissions: ~w(prototypes.read prototypes.publish)},
+      # The Experiments page has no navigation row (it is a row of Settings
+      # > Admin), so this rail entry has no destination, like `:activity`.
+      # It stays because `PlatformWeb.ModuleGate` maps ExperimentsLive to
+      # {:experiments, nil} and `Access.module_access?/3` resolves that
+      # through `rail_entry(:experiments)`, failing CLOSED without it.
       %{
         module: "experiments",
         permissions: ~w(experiments.read experiments.propose),

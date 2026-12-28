@@ -174,10 +174,15 @@ struct BurrowAPIClient {
         }
     }
 
-    func postJSON(host: String, path: String, json: [String: Any], completion: @escaping (Result<Data, Error>) -> Void) {
+    /// `timeout` nil is the session's own.
+    func postJSON(
+        host: String, path: String, json: [String: Any], timeout: TimeInterval? = nil,
+        completion: @escaping (Result<Data, Error>) -> Void
+    ) {
         do {
             var request = try authorizedRequest(host: host, path: path)
             request.httpMethod = "POST"
+            if let timeout { request.timeoutInterval = timeout }
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: json)
             run(
@@ -189,6 +194,9 @@ struct BurrowAPIClient {
         }
     }
 
+    /// How long a handoff may take. The person is looking at an empty screen.
+    static let handoffTimeout: TimeInterval = 15
+
     /// `POST /api/app/handoff`: a fresh one-time URL that signs the web view
     /// in as the bearer's user (WKWebView's session cookie does not outlive
     /// the app process). `path` is where it lands; the server keeps only a
@@ -196,7 +204,7 @@ struct BurrowAPIClient {
     func handoff(host: String, path: String?, completion: @escaping (Result<URL, Error>) -> Void) {
         var json: [String: Any] = [:]
         if let path { json["path"] = path }
-        postJSON(host: host, path: "/api/app/handoff", json: json) { result in
+        postJSON(host: host, path: "/api/app/handoff", json: json, timeout: Self.handoffTimeout) { result in
             completion(
                 result.flatMap { data in
                     guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

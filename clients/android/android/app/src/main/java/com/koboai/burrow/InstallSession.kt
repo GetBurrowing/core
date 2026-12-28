@@ -16,19 +16,31 @@ sealed class LaunchStep {
     object SignIn : LaunchStep() {
         override fun toString(): String = "SignIn"
     }
+
+    /**
+     * The install did not answer the way it should: offline, a timeout, a
+     * 5xx. The bearer is still good as far as anyone knows, so it stays and
+     * nobody is asked to sign in; [InstallOpener] tries again.
+     */
+    object CantReach : LaunchStep() {
+        override fun toString(): String = "CantReach"
+    }
 }
 
 /**
  * Opens an install on its stored bearer instead of a new sign-in. Mirrors
  * iOS `InstallLauncher`.
  *
- * The install's `_platform_session` cookie has no max_age, so it dies with
- * the app process: on a cold start or an install switch the WebView is
- * signed out even though the Keystore holds a bearer. With a bearer,
- * `POST /api/app/handoff` returns a one-time URL that signs the WebView back
- * in, so there is no passkey ceremony per cold start. A 401 means the bearer
- * was revoked: it is removed and the native sign-in runs. Any other failure
- * (offline, a 5xx) loads the page itself.
+ * The install's `_platform_session` cookie has no max_age. Chromium's Android
+ * WebView keeps such a cookie on disk and restores it (its CookieManager sets
+ * `restore_old_session_cookies` and `persist_session_cookies`), so unlike on
+ * iOS it may well survive the app process. Nothing here counts on that: on a
+ * cold start or an install switch, `POST /api/app/handoff` with the bearer
+ * returns a one-time URL that signs the WebView in, so there is no passkey
+ * ceremony per cold start. ONLY a 401 means the bearer was revoked: it is
+ * removed and the native sign-in runs. Any other failure is
+ * [LaunchStep.CantReach] and the bearer stays (task 01a2acb1): loading the
+ * page without a cookie sent a signed-in person to the sign-in window.
  *
  * Blocks: run off the main thread.
  */
@@ -52,7 +64,7 @@ class InstallLauncher(
                 removeShortcuts(install.host)
                 LaunchStep.SignIn
             } else {
-                LaunchStep.Load(destination ?: install.baseUrl)
+                LaunchStep.CantReach
             }
         }
     }
@@ -75,6 +87,198 @@ class InstallLauncher(
             val local = uri.rawQuery?.let { "$path?$it" } ?: path
             return if (local == "/") null else local
         }
+    }
+}
+
+/**
+ * Opens an install and keeps at it while the install can't be reached (task
+ * 01a2acb1): the same page is asked for again with growing pauses, until it
+ * opens, the server says 401, or something else is opened. The first failure
+ * is quiet when it came quickly, so one lost request shows nothing. Mirrors
+ * iOS `InstallOpener`.
+ *
+ * Main thread only: [start] must answer there. The clock and the timer are
+ * passed in for the tests.
+ */
+class InstallOpener(
+    private val start: (Install, String?, (LaunchStep) -> Unit) -> Unit,
+    private val schedule: (Long, () -> Unit) -> Unit,
+    private val now: () -> Long,
+    private val shell: Shell,
+) {
+    interface Shell {
+        /** Load this URL in the WebView. */
+        fun load(url: String)
+
+        /** The bearer is not valid (401), or there is none. */
+        fun signIn(
+            install: Install,
+            destination: String?,
+        )
+
+        /** Show that the install can't be reached. May be called again. */
+        fun cantReach(install: Install)
+    }
+
+    private class Target(
+        val install: Install,
+        val destination: String?,
+    )
+
+    /** What is being opened, until a page of the install has finished. */
+    private var target: Target? = null
+    private var failures = 0
+    private var asking = false
+
+    /** The one-time URL was handed to the WebView and no page finished yet. */
+    private var loading = false
+
+    /** The install redeemed the one-time URL and is redirecting to the page. */
+    private var redeemed = false
+
+    /** Invalidates the answer and the timer of every earlier try. */
+    private var turn = 0
+
+    fun open(
+        install: Install,
+        destination: String?,
+    ) {
+        target = Target(install, destination)
+        failures = 0
+        ask()
+    }
+
+    /**
+     * "Try again", or the app came back to the front: do not wait for the
+     * pause to end. Does nothing while a try is running or none is needed.
+     */
+    fun retryNow() {
+        if (target == null || asking || loading) return
+        ask()
+    }
+
+    /** Something else took over (the picker, a sign-in, a sign-out). */
+    fun cancel() {
+        turn += 1
+        target = null
+        asking = false
+        loading = false
+    }
+
+    /**
+     * The one-time URL itself did not load, or was answered with an error:
+     * ask for a fresh one. False when nothing was being opened.
+     */
+    fun handoffFailed(): Boolean {
+        if (target == null || !loading) return false
+        loading = false
+        failed(0)
+        return true
+    }
+
+    /** The WebView was redirected on from the one-time URL. */
+    fun handoffRedeemed() {
+        if (loading) redeemed = true
+    }
+
+    /** A page of the install finished loading: the WebView is signed in. */
+    fun pageFinished() {
+        if (loading) cancel()
+    }
+
+    /**
+     * The WebView was sent to `/auth/login`: its cookie is gone, so open
+     * [page] again. When that already is the answer to a handoff, the page
+     * asked for may be one that never lets this person in: try the start
+     * page, and only if that is refused too, sign in.
+     */
+    fun signInRequested(
+        install: Install,
+        page: String?,
+    ) {
+        val target = target
+        if (target == null || target.install.host != install.host) {
+            open(install, page)
+            return
+        }
+        // A try is under way or waits for its turn; or the page on its way
+        // out asks, before the new one has a cookie.
+        if (!loading || !redeemed) return
+        if (target.destination != null) {
+            open(install, null)
+        } else {
+            cancel()
+            shell.signIn(install, null)
+        }
+    }
+
+    private fun ask() {
+        val target = target ?: return
+        turn += 1
+        val turn = turn
+        val began = now()
+        asking = true
+        loading = false
+        start(target.install, target.destination) { step ->
+            if (this.turn != turn) return@start
+            asking = false
+            when (step) {
+                is LaunchStep.Load -> {
+                    loading = true
+                    redeemed = false
+                    shell.load(step.url)
+                }
+                LaunchStep.SignIn -> {
+                    cancel()
+                    shell.signIn(target.install, target.destination)
+                }
+                LaunchStep.CantReach -> failed(now() - began)
+            }
+        }
+    }
+
+    private fun failed(afterMillis: Long) {
+        val target = target ?: return
+        failures += 1
+        turn += 1
+        val turn = turn
+        if (failures > 1 || afterMillis >= SLOW_MS) shell.cantReach(target.install)
+        schedule(PAUSES_MS[minOf(failures, PAUSES_MS.size) - 1]) { if (this.turn == turn) ask() }
+    }
+
+    companion object {
+        /** Milliseconds before try 2, 3, 4...; the last entry repeats. */
+        val PAUSES_MS = listOf(1_000L, 2_000L, 4_000L, 8_000L, 15_000L, 30_000L)
+
+        /** A try that took this long without an answer says so at once. */
+        const val SLOW_MS = 3_000L
+    }
+}
+
+/**
+ * The page to come back to when the WebView has to be signed in again: the
+ * last page of the install it showed or was on its way to.
+ */
+object WantedPage {
+    fun next(
+        current: String?,
+        seen: String?,
+        host: String?,
+    ): String? = if (isPage(seen, host)) seen else current
+
+    /** A page of [host]'s install, not a step of signing in or out. */
+    fun isPage(
+        url: String?,
+        host: String?,
+    ): Boolean {
+        if (url == null || host == null) return false
+        val uri =
+            try {
+                URI(url)
+            } catch (_: Exception) {
+                return false
+            }
+        return uri.scheme == "https" && host.equals(uri.host, ignoreCase = true) && !uri.path.orEmpty().startsWith("/auth/")
     }
 }
 

@@ -70,7 +70,14 @@ class MainActivity :
     private var policy: NavigationPolicy? = null
     private var auth: AuthSession? = null
     private var authTabShown = false
-    private var lastHandoffAt = 0L
+
+    /** The page the running sign-in should end on; null for the start page. */
+    private var signInDestination: String? = null
+
+    /** The page to return to after the WebView had to be signed in again. */
+    private var wantedPage: String? = null
+    private lateinit var opener: InstallOpener
+    private var cantReachView: CantReachView? = null
     private var signingOutHost: String? = null
     private var clearHistoryOnFinish = false
     private var started = false
@@ -89,6 +96,7 @@ class MainActivity :
         pickerReturn = PickerReturn(store)
         tokens = KeystoreTokenStore(SharedPreferencesStore(this, KeystoreTokenStore.PREFS_FILE), AndroidKeyStoreCipher())
         client = AppApiClient(tokens)
+        opener = makeOpener()
         registerPlugin(BurrowNativePlugin::class.java)
         // The Voice tab's on-device speech (task 01a21e4a); exposed by NativeBridgeExposure.PLUGIN_IDS.
         registerPlugin(BurrowVoicePlugin::class.java)
@@ -164,7 +172,14 @@ class MainActivity :
             main.post {
                 if (currentInstall?.host != session.install.host) return@post
                 if (handoff != null) {
-                    bridge.webView.loadUrl(handoff)
+                    val destination = signInDestination
+                    if (destination != null && handoff.toUri().getQueryParameter("to") == null) {
+                        // This handoff lands on the start page; ask for one
+                        // that lands on the page the person wanted.
+                        opener.open(session.install, destination)
+                    } else {
+                        bridge.webView.loadUrl(handoff)
+                    }
                     // Signed in: the widgets can go live.
                     WidgetRefresh.now(this)
                 } else {
@@ -197,9 +212,11 @@ class MainActivity :
             authTabShown = false
             abandonInstall()
         }
+        if (started) opener.retryNow()
     }
 
     override fun onDestroy() {
+        if (::opener.isInitialized) opener.cancel()
         io.shutdown()
         reconcile.shutdown()
         super.onDestroy()
@@ -270,7 +287,7 @@ class MainActivity :
         val install = host?.let { h -> store.installs.firstOrNull { it.host == h } }
         when {
             install == null -> if (currentInstall == null) startWithSelection()
-            install.host == currentInstall?.host && picker == null -> bridge.webView.loadUrl("https://${install.host}$path")
+            install.host == currentInstall?.host && picker == null -> openPage(install, "https://${install.host}$path")
             else -> {
                 val banner = SwitchBanner.shouldShow(currentInstall?.host, install.host)
                 open(install, "https://${install.host}$path")
@@ -314,28 +331,94 @@ class MainActivity :
         exposure.expose(install.host)
         store.select(install.host)
         store.confirmSelection()
-        launch(install, destination)
+        wantedPage = destination
+        opener.open(install, destination)
     }
 
-    private fun launch(
+    /** A page of the install that is already open. */
+    private fun openPage(
+        install: Install,
+        url: String,
+    ) {
+        wantedPage = url
+        // Still can't be reached: that page is what the retries now ask for.
+        if (cantReachView != null) opener.open(install, url) else bridge.webView.loadUrl(url)
+    }
+
+    private fun makeOpener(): InstallOpener {
+        val launcher = InstallLauncher(client, tokens, ::removeShortcuts)
+        return InstallOpener(
+            start = { install, destination, answer ->
+                io.execute {
+                    val step = launcher.start(install, destination)
+                    main.post { answer(step) }
+                }
+            },
+            schedule = { delay, block -> main.postDelayed(block, delay) },
+            now = SystemClock::elapsedRealtime,
+            shell =
+                object : InstallOpener.Shell {
+                    override fun load(url: String) = bridge.webView.loadUrl(url)
+
+                    override fun signIn(
+                        install: Install,
+                        destination: String?,
+                    ) {
+                        removeCantReach()
+                        this@MainActivity.signIn(install, destination)
+                    }
+
+                    override fun cantReach(install: Install) = showCantReach(install)
+                },
+        )
+    }
+
+    /** The one-time URL was refused or never loaded: never show that page. */
+    private fun handoffDidNotLoad() {
+        cover.visibility = View.VISIBLE
+        val install = currentInstall ?: return
+        if (!opener.handoffFailed()) opener.open(install, wantedPage)
+    }
+
+    /**
+     * The picker's "can't reach" screen over the WebView, while the opener
+     * keeps trying. The bearer stays: only "Sign in again" asks to sign in.
+     */
+    private fun showCantReach(install: Install) {
+        if (cantReachView != null) return
+        dismissLoadError()
+        val view =
+            CantReachView(
+                this,
+                install.host,
+                tryAgain = { opener.retryNow() },
+                chooseAnother = {
+                    opener.cancel()
+                    presentPicker()
+                },
+                signInAgain = {
+                    opener.cancel()
+                    signIn(install, wantedPage)
+                },
+            )
+        (bridge.webView.parent as ViewGroup).addView(view, ViewGroup.LayoutParams(MATCH, MATCH))
+        cantReachView = view
+        // The picker (Switch install) stays above it.
+        picker?.bringToFront()
+        updateBackState()
+    }
+
+    private fun removeCantReach() {
+        val view = cantReachView ?: return
+        (view.parent as? ViewGroup)?.removeView(view)
+        cantReachView = null
+    }
+
+    private fun signIn(
         install: Install,
         destination: String?,
     ) {
-        lastHandoffAt = SystemClock.elapsedRealtime()
-        val launcher = InstallLauncher(client, tokens, ::removeShortcuts)
-        io.execute {
-            val step = launcher.start(install, destination)
-            main.post {
-                if (currentInstall?.host != install.host) return@post
-                when (step) {
-                    is LaunchStep.Load -> bridge.webView.loadUrl(step.url)
-                    LaunchStep.SignIn -> signIn(install)
-                }
-            }
-        }
-    }
-
-    private fun signIn(install: Install) {
+        signInDestination = destination
         val session = AuthSession(install)
         auth = session
         authTabShown = false
@@ -358,6 +441,9 @@ class MainActivity :
      * onto an empty page).
      */
     private fun abandonInstall() {
+        opener.cancel()
+        removeCantReach()
+        wantedPage = null
         currentInstall = null
         policy = null
         presentPicker()
@@ -371,6 +457,9 @@ class MainActivity :
      */
     private fun signOut(install: Install) {
         signingOutHost = install.host
+        opener.cancel()
+        removeCantReach()
+        wantedPage = null
         cover.visibility = View.VISIBLE
         val pushKeys = BurrowPush.pushKeys(applicationContext)
         val signOut = NativeSignOut(client, tokens, store.appInstallId, pushKeys::remove, ::removeShortcuts)
@@ -443,6 +532,7 @@ class MainActivity :
         val policy = policy ?: return null
         val install = currentInstall ?: return null
         val decision = policy.decide(url, isMainFrame, isNewWindow)
+        if (isMainFrame && WantedPage.isPage(url, install.host)) opener.handoffRedeemed()
         if (signingOutHost == install.host) {
             return when (decision) {
                 // The shell's own load of /auth/logout, after NativeSignOut.
@@ -471,14 +561,7 @@ class MainActivity :
                 true
             }
             NavigationDecision.START_NATIVE_LOGIN -> {
-                main.post {
-                    // A handoff that did not take lands here; do not loop on it.
-                    if (SystemClock.elapsedRealtime() - lastHandoffAt < HANDOFF_GRACE_MS) {
-                        signIn(install)
-                    } else {
-                        launch(install, null)
-                    }
-                }
+                main.post { if (auth == null) opener.signInRequested(install, wantedPage) }
                 true
             }
             NavigationDecision.SIGN_OUT -> {
@@ -503,6 +586,11 @@ class MainActivity :
             updateBackState()
             return
         }
+        if (WebLoadError.isHandoff(url, currentInstall?.host)) return
+        if (WantedPage.isPage(url, currentInstall?.host)) {
+            opener.pageFinished()
+            removeCantReach()
+        }
         val host = url?.toUri()?.host?.lowercase()
         if (host != null && host == currentInstall?.host?.lowercase()) {
             renderLosses = 0
@@ -525,8 +613,25 @@ class MainActivity :
         isMainFrame: Boolean,
         errorCode: Int,
     ) {
+        if (isMainFrame && WebLoadError.isHandoff(url, currentInstall?.host)) {
+            handoffDidNotLoad()
+            return
+        }
         val action = loadError.failed(url, isMainFrame, currentInstall?.host, errorCode) ?: return
         showLoadError(action)
+    }
+
+    /** `onReceivedHttpError`: an error answer to the one-time URL is asked for again. */
+    fun answeredWithError(
+        url: String?,
+        isMainFrame: Boolean,
+    ) {
+        if (isMainFrame && WebLoadError.isHandoff(url, currentInstall?.host)) handoffDidNotLoad()
+    }
+
+    /** The WebView moved to [url] (a load, or the web UI's own navigation). */
+    fun pageSeen(url: String?) {
+        wantedPage = WantedPage.next(wantedPage, url, currentInstall?.host)
     }
 
     /**
@@ -578,7 +683,7 @@ class MainActivity :
             startWithSelection()
         } else {
             cover.visibility = View.VISIBLE
-            launch(install, null)
+            opener.open(install, wantedPage)
         }
     }
 
@@ -609,6 +714,8 @@ class MainActivity :
                     // A row tap selected another install; it was not picked.
                     pickerReturn.restoreSelection()
                     dismissPicker()
+                    // "Choose another install" had ended the retries.
+                    if (cantReachView != null) currentInstall?.let { opener.open(it, wantedPage) }
                 }
                 PickerBack.OPEN_RESTORED -> pickerReturn.restoreSelection()?.let { open(it, null) }
                 PickerBack.SYSTEM -> Unit
@@ -647,7 +754,6 @@ class MainActivity :
 
     companion object {
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
-        private const val HANDOFF_GRACE_MS = 15_000L
 
         /**
          * Renderer losses since a page of the install last finished. In the

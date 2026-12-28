@@ -58,6 +58,176 @@ defmodule PlatformWeb.MoreLiveTest do
     end
   end
 
+  # Task 01a2522a stage 1: the Canvases entry is gone from every navigation
+  # list. The canvases themselves stay reachable through the Files browser's
+  # Canvases filter (files_browser_test.exs).
+  test "no navigation list has a Canvases row" do
+    # The source of the lists: the order every list is built from, and the
+    # destinations it draws on.
+    refute :canvases in PlatformWeb.Components.IconRail.more_sheet_order()
+
+    for role <- ["admin", "member"] do
+      {:ok, view, _html} = live(authed(user!(role)), "/more")
+      html = render(view)
+
+      lists = [
+        {"desktop sidebar", "#sidebar"},
+        {"phone More sheet", "#more-sheet"},
+        {"/more page", "#more-page"}
+      ]
+
+      for {name, root} <- lists do
+        rows = query(html, root <> " [data-destination]")
+        row_keys = LazyHTML.attribute(rows, "data-destination")
+
+        # Positive control: the list rendered, and Files is one of its rows.
+        assert "files" in row_keys, "#{role}: the #{name} rendered no Files row"
+
+        refute "canvases" in row_keys, "#{role}: the #{name} has a Canvases row"
+
+        labels = Enum.map(rows, &(&1 |> LazyHTML.text() |> String.trim()))
+        refute "Canvases" in labels, "#{role}: the #{name} has a row labelled Canvases"
+
+        hrefs = LazyHTML.attribute(rows, "href")
+
+        refute Enum.any?(hrefs, &(&1 =~ "type=canvas")),
+               "#{role}: a row of the #{name} opens the canvases filter"
+      end
+    end
+  end
+
+  # Task 01a2522a stage 2: Experiments is no navigation row any more (it is
+  # a row of Settings > Admin). Skills comes directly after Agents and is a
+  # row like every other.
+  @nav_lists [
+    {"desktop sidebar", "#sidebar"},
+    {"phone More sheet", "#more-sheet"},
+    {"/more page", "#more-page"}
+  ]
+
+  test "no Experiments row in the lists" do
+    for role <- ["admin", "member"] do
+      {:ok, view, _html} = live(authed(user!(role)), "/more")
+      html = render(view)
+
+      for {name, root} <- @nav_lists do
+        rows = query(html, root <> " [data-destination]")
+        row_keys = LazyHTML.attribute(rows, "data-destination")
+
+        # Positive control: the list rendered, and Changelog is one of its rows.
+        assert "changelog" in row_keys, "#{role}: the #{name} rendered no Changelog row"
+
+        refute "experiments" in row_keys, "#{role}: the #{name} has an Experiments row"
+
+        labels = Enum.map(rows, &(&1 |> LazyHTML.text() |> String.trim()))
+        refute "Experiments" in labels, "#{role}: the #{name} has a row labelled Experiments"
+
+        refute Enum.any?(LazyHTML.attribute(rows, "href"), &(&1 =~ "/control/experiments")),
+               "#{role}: a row of the #{name} opens the experiments page"
+      end
+    end
+
+    # The source of the lists, last, so a row that is drawn fails above first.
+    refute :experiments in PlatformWeb.Components.IconRail.more_sheet_order()
+  end
+
+  test "Settings is current on the experiments page, Agents is not" do
+    for path <- ["/control/experiments", "/control"] do
+      {:ok, view, _html} = live(authed(user!("member")), path)
+      html = render(view)
+
+      expected = if path == "/control", do: ["agents"], else: ["settings"]
+
+      for root <- ["#sidebar", "#more-sheet"] do
+        current =
+          html
+          |> query(root <> ~s( [data-destination][aria-current="page"]))
+          |> LazyHTML.attribute("data-destination")
+
+        assert current == expected, "#{root} on #{path}: #{inspect(current)}"
+      end
+    end
+  end
+
+  # The owner's report: "Skills is adjusted out of line with the rest of the
+  # icons". It was indented with a smaller icon when it followed Agents.
+  test "Skills is an ordinary row directly after Agents" do
+    for role <- ["admin", "member"] do
+      {:ok, view, _html} = live(authed(user!(role)), "/more")
+      html = render(view)
+
+      for {name, root} <- @nav_lists do
+        rows = query(html, root <> " [data-destination]")
+        keys = LazyHTML.attribute(rows, "data-destination")
+        where = "#{role}, #{name}"
+
+        # The order is kept: Skills is its own row, directly after Agents.
+        assert Enum.take(Enum.drop_while(keys, &(&1 != "agents")), 2) == ["agents", "skills"],
+               "#{where}: #{inspect(keys)}"
+
+        # No row is marked or classed as a child.
+        assert Enum.count(query(html, root <> " [data-nav-child]")) == 0, where
+        assert Enum.count(query(html, root <> ~s( [class*="--child"]))) == 0, where
+
+        # Skills carries exactly its neighbour's classes, row and icon box.
+        row_class = fn key ->
+          html
+          |> query(~s(#{root} [data-destination="#{key}"]))
+          |> LazyHTML.attribute("class")
+          |> Enum.map(&String.split/1)
+        end
+
+        icon_box = fn key ->
+          html
+          |> query(~s(#{root} [data-destination="#{key}"] span[class*="size-"]))
+          |> LazyHTML.attribute("class")
+          |> Enum.map(fn class ->
+            class |> String.split() |> Enum.reject(&String.starts_with?(&1, "hero-"))
+          end)
+        end
+
+        assert [[_ | _]] = row_class.("agents"), where
+        assert row_class.("skills") == row_class.("agents"), where
+        assert [[_ | _]] = icon_box.("agents"), where
+        assert icon_box.("skills") == icon_box.("agents"), where
+
+        assert LazyHTML.attribute(query(html, ~s(#{root} [data-destination="skills"])), "href") ==
+                 ["/skills"],
+               where
+      end
+    end
+  end
+
+  test "Skills is current on /skills, Agents on /control" do
+    for {path, expected} <- [{"/skills", "skills"}, {"/control", "agents"}] do
+      {:ok, view, _html} = live(authed(user!("member")), path)
+      html = render(view)
+
+      for root <- ["#sidebar", "#more-sheet"] do
+        current =
+          html
+          |> query(root <> ~s( [data-destination][aria-current="page"]))
+          |> LazyHTML.attribute("data-destination")
+
+        assert current == [expected], "#{root} on #{path}: #{inspect(current)}"
+      end
+    end
+
+    # The Skills row takes the row's own current paint on the sidebar.
+    {:ok, view, _html} = live(authed(user!("member")), "/skills")
+
+    [class] =
+      view
+      |> render()
+      |> query(~s(#sidebar [data-destination="skills"]))
+      |> LazyHTML.attribute("class")
+
+    for token <- ~w(sidebar-row--current bg-base-300 text-base-content),
+        do: assert(token in String.split(class), token)
+
+    refute "sidebar-row--child" in String.split(class)
+  end
+
   test "the admin sees more rows than the member, and the page follows the scope" do
     {:ok, admin_view, _} = live(authed(user!("admin")), "/more")
     {:ok, member_view, _} = live(authed(user!("member")), "/more")

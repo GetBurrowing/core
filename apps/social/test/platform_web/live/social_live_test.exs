@@ -73,10 +73,16 @@ defmodule PlatformWeb.SocialLiveTest do
       refute bar =~ "/m/social"
     end
 
-    # Task 01a18d9f stage 5: Voice and Tasks lead the sheet now.
-    test "is the More sheet's row right after Voice and Tasks, for a member", %{j: j} do
+    # The plan of task 01a2522a, stage 3, "nothing saved gives the default":
+    # "default order, as ONE data list in the new module: chat, calendar,
+    # inbox, tasks, then voice, every extension item in rail_items order,
+    # email, files, agents, skills, context (Org memory), locations,
+    # changelog." The first four are the bar, so Tasks left the sheet, and
+    # with Social as the only module its row follows Voice. It used to follow
+    # Voice and Tasks (task 01a18d9f stage 5); do not put that back.
+    test "is the More sheet's row right after Voice, for a member", %{j: j} do
       rows = j |> Platform.Access.Scope.for_user() |> IconRail.more_sheet_rows(false)
-      assert [:voice, :tasks, :social | _] = Enum.map(rows, & &1.key)
+      assert [:voice, :social | _] = Enum.map(rows, & &1.key)
     end
 
     test "is on the page's desktop rail", %{conn: conn, j: j} do

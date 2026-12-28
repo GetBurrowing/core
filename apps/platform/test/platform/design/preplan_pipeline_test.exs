@@ -28,9 +28,10 @@ defmodule Platform.Design.PreplanPipelineTest do
   cannot be read mid-flight, so "probe_after had not run yet" is not
   observable from here. What IS observable is TIME: if the pipeline had not
   blocked at the design step, the edge would have returned before the closing
-  signal was sent. So each hold case measures elapsed wall time against the
-  moment the release was scheduled, and asserts the edge outcome could only
-  have been produced by a run that waited.
+  signal was sent. So each hold case starts a stopwatch, THEN arms the release
+  timer, then runs the edge, and asserts that the elapsed wall time is at least
+  the timer's delay: only a run that waited for the release can measure that.
+  `run_held/2` owns that order, so a case cannot get it wrong.
 
   ## Positive controls
 
@@ -70,6 +71,13 @@ defmodule Platform.Design.PreplanPipelineTest do
   # this stack is written against.
   @step_budget_ms 400
   @edge_budget_ms 8_000
+
+  # For the two hold cases, whose subject is the hold and not the budget. Under
+  # `@step_budget_ms` a machine stall of about 250 ms on top of the release
+  # delay expires the budget and fails a pipeline that held correctly. Kept
+  # below `@edge_budget_ms`, so the edge's own budget is never the one to end
+  # the wait.
+  @hold_step_budget_ms 5_000
 
   # Long enough that a pipeline which did NOT block would certainly have
   # returned first; short enough to keep the case fast.
@@ -198,6 +206,12 @@ defmodule Platform.Design.PreplanPipelineTest do
   # Runs the full three-step pipeline with the design step at POSITION 1 and
   # returns `{outcome, summary, elapsed_ms}`. The fire is chatty; the log is
   # not the subject.
+  #
+  # `:release` is an optional function that closes the hold. It is armed HERE,
+  # after `started` is read, and never by the test itself. The order matters:
+  # with the timer armed first, whatever passes before the stopwatch starts is
+  # missing from `elapsed_ms`, and a pipeline that held correctly can measure
+  # shorter than `@release_after_ms`.
   defp run_held(task, opts \\ []) do
     steps =
       Keyword.get(opts, :steps, [probe("probe_before"), design_step(), probe("probe_after")])
@@ -205,6 +219,8 @@ defmodule Platform.Design.PreplanPipelineTest do
     {result, _log} =
       ExUnit.CaptureLog.with_log([level: :debug], fn ->
         started = System.monotonic_time(:millisecond)
+
+        if release = Keyword.get(opts, :release), do: release_after(release)
 
         {outcome, summary} =
           Executor.run_edge(task, Edges.designer_edge(),
@@ -221,7 +237,8 @@ defmodule Platform.Design.PreplanPipelineTest do
 
   # Schedules a closing signal `@release_after_ms` into the future, so the
   # elapsed-time assertion has something to compare against. The closer runs
-  # in its own process against the shared sandbox connection.
+  # in its own process against the shared sandbox connection. Only `run_held/2`
+  # calls this, because the stopwatch must already be running (see there).
   defp release_after(fun) do
     parent = self()
 
@@ -236,6 +253,13 @@ defmodule Platform.Design.PreplanPipelineTest do
 
   defp design_row(summary),
     do: Enum.find(summary.steps, &(&1.step == Edges.designer_step_name()))
+
+  # Says WHY an edge did not complete: an expired budget (`timed_out`) and a step
+  # that errored (`failed`) both give the outcome `:failed`.
+  defp not_complete(outcome, summary) do
+    rows = Enum.map(summary.steps, &Map.take(&1, [:step, :status, :reason]))
+    "expected the edge outcome :complete, got #{inspect(outcome)}; steps: #{inspect(rows)}"
+  end
 
   describe "the fixture actually opens a design step" do
     # ANTI-VACUITY PRECONDITION for every hold case below. If the heuristic
@@ -271,9 +295,11 @@ defmodule Platform.Design.PreplanPipelineTest do
          %{project: project} do
       task = ui_task(project)
 
-      release_after(fn -> PreplanStep.settle(task.id) end)
-
-      {outcome, summary, elapsed_ms} = run_held(task)
+      {outcome, summary, elapsed_ms} =
+        run_held(task,
+          step_timeout_ms: @hold_step_budget_ms,
+          release: fn -> PreplanStep.settle(task.id) end
+        )
 
       # POSITIVE CONTROL, deliberately weak (membership): without it, the
       # order assertion below is also satisfied by a pipeline that never
@@ -290,7 +316,7 @@ defmodule Platform.Design.PreplanPipelineTest do
 
       # THE RELEASE, as an explicit ORDER LIST. Set membership would be
       # satisfied by any sequence.
-      assert outcome == :complete
+      assert outcome == :complete, not_complete(outcome, summary)
       assert ran() == ["probe_before", "probe_after"]
       assert summary.not_run == []
 
@@ -309,14 +335,16 @@ defmodule Platform.Design.PreplanPipelineTest do
          %{project: project} do
       task = ui_task(project)
 
-      release_after(fn -> PreplanStep.decline(task.id, "no design needed for this one") end)
-
-      {outcome, summary, elapsed_ms} = run_held(task)
+      {outcome, summary, elapsed_ms} =
+        run_held(task,
+          step_timeout_ms: @hold_step_budget_ms,
+          release: fn -> PreplanStep.decline(task.id, "no design needed for this one") end
+        )
 
       assert "probe_before" in ran()
       assert elapsed_ms >= @release_after_ms
 
-      assert outcome == :complete
+      assert outcome == :complete, not_complete(outcome, summary)
       assert ran() == ["probe_before", "probe_after"]
 
       row = design_row(summary)
@@ -375,11 +403,10 @@ defmodule Platform.Design.PreplanPipelineTest do
       # variable but the closing signal is identical.
       task = ui_task(project)
 
-      release_after(fn -> PreplanStep.settle(task.id) end)
+      {outcome, summary, _elapsed} =
+        run_held(task, release: fn -> PreplanStep.settle(task.id) end)
 
-      {outcome, summary, _elapsed} = run_held(task)
-
-      assert outcome == :complete
+      assert outcome == :complete, not_complete(outcome, summary)
       assert design_row(summary).status == "completed"
       assert design_row(summary).reason == nil
     end
@@ -431,8 +458,8 @@ defmodule Platform.Design.PreplanPipelineTest do
     test "the edge writes a row naming the dispatch-tick edge", %{project: project} do
       task = ui_task(project)
 
-      release_after(fn -> PreplanStep.settle(task.id) end)
-      {_outcome, _summary, _elapsed} = run_held(task)
+      {_outcome, _summary, _elapsed} =
+        run_held(task, release: fn -> PreplanStep.settle(task.id) end)
 
       rows = Runs.for_edge(task.id, Edges.designer_edge())
       row = Enum.find(rows, &(&1.step_name == Edges.designer_step_name()))

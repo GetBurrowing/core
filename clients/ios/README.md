@@ -659,6 +659,15 @@ So the shell signs in natively:
 A main-frame load of the install's own `/auth/login` (the web app asking for a
 sign-in) is cancelled by `NavigationPolicy` and runs the native flow instead.
 
+**Opening again.** WKWebView drops the session cookie with the app process, so
+every cold start asks `POST /api/app/handoff` with the bearer for a new one-time
+URL. ONLY a 401 forgets the bearer and signs in. Anything else (offline, a
+timeout after 15 s, a 5xx, an error answer to the one-time URL) keeps it:
+`InstallOpener` asks again after 1, 2, 4, 8, 15 and then every 30 s, at once
+when the app comes back to the front, and shows "Can't reach ..." from the
+second failure on. It asks for the same page each time, a notification's too,
+and after a lost cookie for the page that was showing.
+
 **Emailed code, end to end.** On an install with the bundled sign-in service
 the sheet's `/auth/login?app_challenge=` shows the emailed-code page; the
 person asks for a code, reads it in Mail and submits it, and

@@ -13,6 +13,7 @@ defmodule Platform.Chat.AttachmentReaper do
 
   require Logger
 
+  alias Platform.BackgroundSweep
   alias Platform.Chat.Attachment
   alias Platform.Chat.AttachmentStorage
   alias Platform.Repo
@@ -31,23 +32,26 @@ defmodule Platform.Chat.AttachmentReaper do
 
   @impl true
   def init(_opts) do
-    schedule_next_tick()
+    schedule_next_tick(BackgroundSweep.first_delay(@tick_interval_ms))
     {:ok, %{}}
   end
 
   @impl true
   def handle_info(:tick, state) do
-    count = do_sweep()
+    BackgroundSweep.turn(__MODULE__, fn ->
+      count = do_sweep()
 
-    if count > 0 do
-      Logger.info("[attachment_reaper] swept #{count} expired pending row(s)")
-    end
+      if count > 0 do
+        Logger.info("[attachment_reaper] swept #{count} expired pending row(s)")
+      end
+    end)
 
     schedule_next_tick()
     {:noreply, state}
   end
 
-  defp schedule_next_tick, do: Process.send_after(self(), :tick, @tick_interval_ms)
+  defp schedule_next_tick(delay \\ @tick_interval_ms),
+    do: Process.send_after(self(), :tick, delay)
 
   defp do_sweep do
     now = DateTime.utc_now()

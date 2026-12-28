@@ -703,6 +703,11 @@ defmodule PlatformWeb.ShellLive do
 
           {:halt, socket}
 
+        # The person saved their navigation in another window (`Platform.Navigation`).
+        {:navigation_changed, _user_id}, socket ->
+          user = Accounts.get_user(socket.assigns.current_user_id)
+          {:halt, assign(socket, :current_user_record, user)}
+
         _msg, socket ->
           {:cont, socket}
       end)

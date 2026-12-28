@@ -53,6 +53,15 @@ defmodule Platform.Chat.ReplyFailure.Watchdog do
   posted. A runtime that loses its heartbeat meanwhile gets the notice at the
   next check.
 
+  A message that HAS its failure line is never busy again (task 01a29c1b),
+  whichever path posted the line: a refused model call, the agent host's
+  report, or this watchdog. `ReplyFailure.notify/2` drops that one watch
+  (`settle/2`), and a verdict that was already running cannot bring it back:
+  `{:busy, ...}` keeps no entry for a told message (`Dedupe.told?/3`). The
+  agent's other waiting messages keep their watches. So does a message whose
+  line was held back by the dedupe window, or could not be posted: its sender
+  saw no line, and busy is all they have.
+
   Busy stays the reading only while no auth failure is observed (task
   01a27560 stage 2): once the agent host observes the agent `needs_login`,
   the next check posts the `needs_login` notice whatever the heartbeat says;
@@ -86,6 +95,7 @@ defmodule Platform.Chat.ReplyFailure.Watchdog do
 
   alias Platform.Agents.{Agent, NativeAgents}
   alias Platform.Chat.Message
+  alias Platform.Chat.ReplyFailure.Dedupe
 
   @default_window_ms 45_000
   @default_max_ms 600_000
@@ -201,6 +211,20 @@ defmodule Platform.Chat.ReplyFailure.Watchdog do
   end
 
   def activity(_agent_id, _detail), do: :ok
+
+  @doc """
+  `message_id` has its failure line from `agent_id`: stop watching it. Drops
+  that one watch and no other of the agent's. A cast; never raises.
+  """
+  @spec settle(binary(), binary()) :: :ok
+  def settle(agent_id, message_id) when is_binary(agent_id) and is_binary(message_id) do
+    case Process.whereis(__MODULE__) do
+      pid when is_pid(pid) -> GenServer.cast(pid, {:settle, {agent_id, message_id}})
+      _ -> :ok
+    end
+  end
+
+  def settle(_agent_id, _message_id), do: :ok
 
   @doc """
   What `agent_id` was last seen doing, if within the last 30 minutes:
@@ -341,12 +365,21 @@ defmodule Platform.Chat.ReplyFailure.Watchdog do
 
   # `ReplyFailure.no_response/1` found the agent busy: keep watching, a
   # window at a time, until it answers, loses its heartbeat, or the busy cap.
+  # Unless the message got its failure line while the verdict ran: `settle/2`
+  # may have come and gone already, so putting the entry back would undo it.
   def handle_cast({:busy, entry, busy}, state) do
     key = {entry.agent_id, entry.message_id}
-    window = window_ms() || @default_window_ms
-    Process.send_after(self(), {:check, key}, window)
-    {:noreply, Map.put(state, key, %{entry | busy: busy, activity_at: nil})}
+
+    if Dedupe.told?(entry.agent_id, entry.message_id) do
+      {:noreply, Map.delete(state, key)}
+    else
+      window = window_ms() || @default_window_ms
+      Process.send_after(self(), {:check, key}, window)
+      {:noreply, Map.put(state, key, %{entry | busy: busy, activity_at: nil})}
+    end
   end
+
+  def handle_cast({:settle, key}, state), do: {:noreply, Map.delete(state, key)}
 
   # Only the watch the verdict was about: a re-arm meanwhile (a redelivery)
   # is a new watch and stays.

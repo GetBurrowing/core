@@ -133,14 +133,15 @@ defmodule PlatformWeb.VoiceLiveTest do
     end
 
     # Task 01a18d9f stage 5: Voice is a More-sheet row, so /voice lights More.
-    test "is Chat, Calendar, Meetings, Inbox, More, and More is current", %{conn: conn} do
+    # Task 01a2522a stage 3: Tasks is the fourth tab with nothing saved.
+    test "is Chat, Calendar, Inbox, Tasks, More, and More is current", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/voice")
       d = doc(view)
 
       keys =
         d |> q("[data-bottom-rail] [data-destination]") |> LazyHTML.attribute("data-destination")
 
-      assert keys == ["chat", "calendar", "inbox", "more"]
+      assert keys == ["chat", "calendar", "inbox", "tasks", "more"]
 
       # More is a sheet trigger, never aria-current; it carries the active class.
       assert attr(d, "[data-bottom-rail] [aria-current=page]", "data-destination") == []

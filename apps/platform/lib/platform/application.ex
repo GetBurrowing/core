@@ -47,6 +47,12 @@ defmodule Platform.Application do
     # event as a habit signal. See
     # 0061-learned-defaults.md § 7. One emission seam: a telemetry event per interaction
     Platform.Habits.TelemetryHandler.attach()
+    # Task 01a2ad34 stage 1: one info line per successful connect of the LiveView
+    # socket (`page_connect transport=... client=...`), for counting by transport.
+    Platform.Telemetry.PageConnectLog.attach()
+    # Task 01a2ab9f stage 1: one info line per mount of the chat page (the
+    # first HTML and the connected mount), with database time and query count.
+    PlatformWeb.MountTiming.attach()
 
     # ADR 0055: refuse to boot when a build-time module reuses a name core
     # (or another module) already owns, rather than letting one silently
@@ -208,6 +214,8 @@ defmodule Platform.Application do
          # lifecycle owner (NonceCache shape); must exist before the
          # Endpoint takes a relay POST. Idle on installs not in relay mode.
          Platform.Push.RelayRateLimit,
+         # Notifications the push relay could not take just now (task 01a2b0fc).
+         Platform.Push.RelayRetry,
          Platform.Calendar.BookingRateLimit,
          # Per-runtime single-flight gate for RuntimeChannel joins (task
          # 01a2522c). Pure ETS owner; must exist before the Endpoint accepts
@@ -237,10 +245,18 @@ defmodule Platform.Application do
          # owns the :chat_context_summary_cache ETS table. No Repo, no
          # PubSub: a lifecycle owner only, lost on restart by design.
          Platform.Chat.ContextSummaryCache,
+         # Composer suggestion per-user throttle (task 01a2b499) — owns the
+         # :chat_composer_suggest_throttle ETS table. Lifecycle owner only;
+         # lost on restart by design.
+         Platform.Chat.ComposerSuggest.Throttle,
          # Reply-failure notice dedupe (task 01a10322 stage 1) — owns the
          # :chat_reply_failure_notices table. ETS lifecycle owner only
          # (NonceCache shape); lost on restart by design.
          Platform.Chat.ReplyFailure.Dedupe,
+         # When a failed model call becomes a chat line (task 01a29c1b):
+         # state and timers only, lost on restart by design. Its posts run
+         # under Platform.TaskSupervisor.
+         Platform.Chat.ReplyFailure.FailedCalls,
          # No-reply watchdog for native agents (task 01a10322 stage 7) —
          # timers only; its verdicts run under Platform.TaskSupervisor.
          # Off in the test env (`:native_reply_watchdog_ms` false).
@@ -416,6 +432,7 @@ defmodule Platform.Application do
     |> maybe_add_module_app_watch(flag)
     |> maybe_add_container_purger(flag)
     |> maybe_add_file_purger(flag)
+    |> maybe_add_identity_deletion_sweeper(flag)
     |> maybe_add_prototype_purger(flag)
     |> maybe_add_insight_purger(flag)
     |> maybe_add_habits_pruner(flag)
@@ -851,6 +868,18 @@ defmodule Platform.Application do
     if flag.(:platform, :start_file_purger, true) do
       idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
       List.insert_at(children, idx, Platform.Files.Purger)
+    else
+      children
+    end
+  end
+
+  # IdentityDeletion.Sweeper (task 01a2b09a): repeats the deletion of a
+  # deleted account's sign-in identity until pocket-id confirms it. Needs
+  # Repo. Disabled in config/test.exs: tests call `retry_pending/0`.
+  defp maybe_add_identity_deletion_sweeper(children, flag) do
+    if flag.(:platform, :start_identity_deletion_sweeper, true) do
+      idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
+      List.insert_at(children, idx, Platform.SignInAdmin.IdentityDeletion.Sweeper)
     else
       children
     end

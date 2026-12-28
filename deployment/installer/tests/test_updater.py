@@ -153,6 +153,27 @@ if argv[:2] == ["exec", "core-platform"]:
     if not cur or not cur.get("health_ok", True):
         out("", 1)
     out(json.dumps({"status": "ok", "commit": cur.get("health_commit", cur.get("revision"))}))
+if argv[0] == "exec" and "caddy" in argv[1:3]:
+    # The proxy. "caddy": "down" (no container), "stale" (reads another file);
+    # "validate_fails", "reload_fails": rc 1. It logs what it was given to load.
+    mode = world.get("caddy")
+    host = root + "/opt/burrow/Caddyfile"
+    if mode == "down":
+        out("Error response from daemon: container is not running\n", 1)
+    if argv[1:] == ["caddy", "cat", "/etc/caddy/Caddyfile"]:
+        with open(host, newline="") as h:
+            out("another file\n" if mode == "stale" else h.read())
+    if argv[1:] == ["-i", "caddy", "caddy", "validate", "--config", "-", "--adapter", "caddyfile"]:
+        with open(log_path + ".validated", "w", newline="") as h:
+            h.write(sys.stdin.buffer.read().decode())
+        out("", 1 if world.get("validate_fails") else 0)
+    if argv[1:] == ["caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile",
+                    "--adapter", "caddyfile"]:
+        with open(host, newline="") as h, open(log_path + ".loaded", "w", newline="") as o:
+            o.write(h.read())
+        if world.get("caddy_kills_updater"):
+            os.kill(os.getppid(), 9)
+        out("", 1 if world.get("reload_fails") else 0)
 if argv[:3] == ["exec", "core-postgres", "psql"]:
     answers = world.setdefault("psql", [])
     answer = answers.pop(0) if len(answers) > 1 else (answers[0] if answers else [0, "0"])
@@ -2215,10 +2236,225 @@ class DiskFloorTest(UpdaterCase):
         self.assertFalse(status["disk"]["low"])
 
 
+CADDYFILE = "/opt/burrow/Caddyfile"
+SITE = "burrow.example.test {\n\treverse_proxy core-platform:4000\n}\n"
+GLOBAL = "# Generated. Do not edit; re-render.\n{\n\temail a@example.test\n}\n\n"
+NIGHT = 1_000_000 - 1_000_000 % 86_400 + 5 * 3600  # 05:00 UTC, inside [4, 7)
+DAY = NIGHT + 7 * 3600
+
+
+class ProxyLogTextTest(unittest.TestCase):
+    """with_proxy_log: only adds, and only where it can tell where to add."""
+
+    def added(self, text):
+        new, reason = upd.with_proxy_log(text)
+        self.assertEqual(reason, "add")
+        self.assertEqual(new.count(upd.PROXY_LOG), 1)
+        # Every line that was there is still there, in order.
+        rest = iter(new.splitlines())
+        self.assertTrue(all(line in rest for line in text.splitlines()), new)
+        self.assertEqual(upd.with_proxy_log(new), (None, "current"))
+        return new
+
+    def test_into_the_global_options(self):
+        new = self.added(GLOBAL + SITE)
+        self.assertEqual(new, GLOBAL.replace("{\n", "{\n" + upd.PROXY_LOG, 1) + SITE)
+
+    def test_an_older_render_becomes_todays(self):
+        golden = os.path.join(HERE, "golden")
+        seen = 0
+        for case in sorted(os.listdir(golden)):
+            path = os.path.join(golden, case, "Caddyfile")
+            if not os.path.exists(path):
+                continue
+            with self.subTest(case=case), open(path) as handle:
+                today = handle.read()
+                self.assertEqual(upd.with_proxy_log(today), (None, "current"))
+                self.assertEqual(today.count(upd.PROXY_LOG), 1)
+                self.assertEqual(self.added(today.replace(upd.PROXY_LOG, "")), today)
+                seen += 1
+        self.assertGreaterEqual(seen, 12)
+
+    def test_a_file_without_global_options_gets_them_first(self):
+        for text in (SITE, "# mine\n" + SITE, "{$SITE_ADDRESS} {\n\trespond ok\n}\n"):
+            with self.subTest(text=text):
+                new = self.added(text)
+                body = [ln for ln in new.splitlines() if ln and not ln.startswith("#")]
+                self.assertEqual(body[0], "{")
+                self.assertTrue(new.endswith("\n}\n\n" + text.removeprefix("# mine\n")))
+
+    def test_a_log_of_a_site_or_of_another_logger_does_not_count(self):
+        self.added(GLOBAL + SITE.replace("\treverse", "\tlog\n\treverse"))
+        self.added("{\n\tlog mine {\n\t\tinclude http.log.access\n\t}\n}\n" + SITE)
+
+    def test_the_owners_own_default_log_is_left_alone(self):
+        for own in ("\tlog {\n\t\tlevel ERROR\n\t}\n", "\tlog default {\n\t}\n", "\tlog\n"):
+            with self.subTest(own=own):
+                text = GLOBAL.replace("{\n", "{\n" + own, 1) + SITE
+                self.assertEqual(upd.with_proxy_log(text), (None, "own_log"))
+        # Ours, changed by the owner: theirs now.
+        text = (GLOBAL.replace("{\n", "{\n" + upd.PROXY_LOG, 1) + SITE).replace(
+            "wrap json", "wrap console"
+        )
+        self.assertEqual(upd.with_proxy_log(text), (None, "own_log"))
+
+    def test_nested_blocks_and_comments_do_not_confuse_the_depth(self):
+        text = "{\n\t# log {\n\tservers {\n\t\tlog x\n\t}\n} # end\n" + SITE
+        self.added(text)
+        text = "{\n\tservers {\n\t}\n\tlog {\n\t}\n}\n" + SITE
+        self.assertEqual(upd.with_proxy_log(text), (None, "own_log"))
+
+    def test_not_understood_changes_nothing(self):
+        for text in ("", "# only a comment\n", "{\n\temail x\n", "{ email x }\n" + SITE):
+            with self.subTest(text=text):
+                self.assertEqual(upd.with_proxy_log(text), (None, "not_understood"))
+
+    def test_windows_line_ends_stay(self):
+        new, _ = upd.with_proxy_log((GLOBAL + SITE).replace("\n", "\r\n"))
+        self.assertNotRegex(new, r"[^\r]\n")
+
+
+class ProxyLogTest(UpdaterCase):
+    """The updater brings the proxy's log settings to an install set up without them."""
+
+    def setUp(self):
+        super().setUp()
+        self.old = GLOBAL + SITE
+        self.write(self.p(CADDYFILE), self.old)
+        os.chmod(self.p(CADDYFILE), 0o640)
+        self.inode = os.stat(self.p(CADDYFILE)).st_ino
+        self.new = upd.with_proxy_log(self.old)[0]
+        self.registry.tags = {"core-stable": D_OLD}  # nothing to switch to
+
+    def log_of(self, status):
+        return (status.get("proxy_log") or {}).get("result")
+
+    def reloads(self):
+        return [c for c in self.calls() if "reload" in c["argv"]]
+
+    def assert_unchanged(self):
+        self.assertEqual(self.read(self.p(CADDYFILE)), self.old)
+        self.assertIsNone(self.state("Caddyfile.before"))
+
+    def test_at_night_adds_validates_reloads_once(self):
+        status = self.run_updater(now=NIGHT)
+        self.assertEqual((status["last_result"], self.log_of(status)), ("up_to_date", "updated"))
+        self.assertEqual(self.read(self.p(CADDYFILE)), self.new)
+        self.assertEqual(self.read(self.log_path + ".validated"), self.new)
+        self.assertEqual(self.read(self.log_path + ".loaded"), self.new)
+        stat_ = os.stat(self.p(CADDYFILE))
+        # The container's mount follows the inode: written in place, not renamed.
+        self.assertEqual((stat_.st_ino, stat_.st_mode & 0o777), (self.inode, 0o640))
+        self.assertIsNone(self.state("Caddyfile.before"))
+        # A second run: nothing, not even a question to the proxy.
+        before = len(self.calls(["exec"]))
+        status = self.run_updater(now=NIGHT + 3600)
+        self.assertEqual(self.log_of(status), "current")
+        self.assertEqual(len(self.reloads()), 1)
+        self.assertEqual([c for c in self.calls(["exec"])[before:] if "caddy" in c["argv"]], [])
+        self.assertEqual(self.read(self.p(CADDYFILE)), self.new)
+
+    def test_by_day_it_waits_unless_core_is_being_replaced(self):
+        status = self.run_updater(now=DAY)
+        self.assertEqual(self.log_of(status), "waiting")
+        self.assert_unchanged()
+        self.registry.tags = {"core-stable": D_NEW}
+        status = self.run_updater(now=DAY + 3600)
+        self.assertEqual((status["last_result"], self.log_of(status)), ("ok", "updated"))
+        order = [c["argv"] for c in self.calls() if "reload" in c["argv"] or "up" in c["argv"]]
+        self.assertIn("reload", order[0])
+        self.assertEqual(order[1][:2], ["compose", "up"])
+
+    def test_never_during_a_meeting(self):
+        for answer in ([0, "1"], [1, ""]):  # one, and a database that does not answer
+            self.world["psql"] = [answer]
+            self.save_world()
+            self.assertEqual(self.log_of(self.run_updater(now=NIGHT)), "waiting")
+        self.registry.tags = {"core-stable": D_NEW}
+        status = self.run_updater(now=NIGHT + 3600)
+        self.assertEqual(status["last_result"], "deferred_meeting_live")
+        self.assertEqual(self.reloads(), [])
+        self.assert_unchanged()
+
+    def test_a_file_the_proxy_refuses_changes_nothing_and_core_still_updates(self):
+        for fails, result in (
+            ("validate_fails", "invalid"),
+            ("reload_fails", "reload_failed"),
+        ):
+            with self.subTest(fails):
+                self.world = dict(self.load_world(), running="id-old", validate_fails=False)
+                self.world[fails] = True
+                self.save_world()
+                self.registry.tags = {"core-stable": D_NEW}
+                status = self.run_updater(now=DAY)
+                self.assertEqual((status["last_result"], self.log_of(status)), ("ok", result))
+                self.assert_unchanged()
+                self.assertEqual(os.stat(self.p(CADDYFILE)).st_ino, self.inode)
+                if fails == "validate_fails":
+                    self.assertEqual(self.reloads(), [])
+
+    def test_no_proxy_another_file_or_no_file(self):
+        for mode, result in (("down", "not_running"), ("stale", "other_file")):
+            with self.subTest(mode):
+                self.world["caddy"] = mode
+                self.save_world()
+                self.assertEqual(self.log_of(self.run_updater(now=NIGHT)), result)
+                self.assertEqual(self.reloads(), [])
+                self.assert_unchanged()
+        os.unlink(self.p(CADDYFILE))
+        status = self.run_updater(now=NIGHT)
+        self.assertEqual((status["last_result"], self.log_of(status)), ("up_to_date", "no_file"))
+
+    def test_unreadable_text_or_a_link_fails_quietly(self):
+        with open(self.p(CADDYFILE), "wb") as handle:
+            handle.write(b"\xff\xfe")
+        status = self.run_updater(now=NIGHT)
+        self.assertEqual((status["last_result"], self.log_of(status)), ("up_to_date", "failed"))
+        os.unlink(self.p(CADDYFILE))
+        self.write(self.p("/opt/burrow/real"), self.old)
+        os.symlink("real", self.p(CADDYFILE))
+        status = self.run_updater(now=NIGHT)
+        self.assertEqual((status["last_result"], self.log_of(status)), ("up_to_date", "failed"))
+        self.assertEqual([c for c in self.calls(["exec"]) if "caddy" in c["argv"]], [])
+        self.assertIsNone(self.state("Caddyfile.before"))
+        # Nor is a link written through when a run cut short is put back.
+        self.write(self.p(f"{upd.STATE}/Caddyfile.before"), "older\n")
+        self.assertEqual(self.log_of(self.run_updater(now=NIGHT)), "failed")
+        self.assertEqual(self.read(self.p("/opt/burrow/real")), self.old)
+
+    def test_a_run_killed_midway_is_put_back_first(self):
+        self.world["caddy_kills_updater"] = True
+        self.save_world()
+        self.run_killed(NIGHT)
+        self.assertEqual(self.read(self.p(f"{upd.STATE}/Caddyfile.before")), self.old)
+        # Killed while writing: half a file. By day too, it is put back at once.
+        with open(self.p(CADDYFILE), "r+") as handle:
+            handle.truncate(20)
+        self.world["caddy_kills_updater"] = False
+        self.save_world()
+        self.assertEqual(self.log_of(self.run_updater(now=DAY)), "waiting")
+        self.assert_unchanged()
+        self.assertEqual(self.log_of(self.run_updater(now=NIGHT)), "updated")
+
+    def run_killed(self, now):
+        try:
+            self.run_updater(now=now, killed=True)
+        except TypeError:  # no status was written
+            pass
+
+    def test_nothing_of_the_file_reaches_the_status(self):
+        self.write(self.p(CADDYFILE), self.old.replace("a@example.test", "distinct-owner-value"))
+        self.world["validate_fails"] = True
+        self.save_world()
+        status = self.run_updater(now=NIGHT)
+        self.assertEqual(set(status["proxy_log"]), {"result", "at"})
+        self.assertNotIn("distinct-owner-value", json.dumps(status))
+
+
 # (UPDATER_VERSION, sha256 of burrow_update.py). An edit to the updater
 # without a version bump fails test_updater_version_is_bumped_with_every_change:
 # bump UPDATER_VERSION, then put the new pair here.
-UPDATER_PIN = (4, "e26afbe20e77522e3f8b059193a5fcfe0a733c6986a8b853f8089a6bac974c34")
+UPDATER_PIN = (5, "aba8f0c18b4caa07ddb016360a0997879558fcab5dad3cdf94647ad8e7f1ee78")
 
 
 class SelfUpdateTest(UpdaterCase):

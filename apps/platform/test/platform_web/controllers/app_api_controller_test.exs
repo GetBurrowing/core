@@ -232,6 +232,42 @@ defmodule PlatformWeb.AppApiControllerTest do
     end
   end
 
+  # The apps sign a person out on a 401 and on nothing else, so a database that
+  # is away must never look like a bearer that is not valid (task 01a2acb1).
+  describe "while the database is away" do
+    setup do
+      # A repo of its own that finds nothing listening.
+      name = :app_api_database_away
+
+      start_supervised!(
+        {Repo,
+         name: name,
+         hostname: "127.0.0.1",
+         port: 1,
+         pool: DBConnection.ConnectionPool,
+         pool_size: 1,
+         queue_target: 20,
+         queue_interval: 20,
+         log: false}
+      )
+
+      %{previous: Repo.put_dynamic_repo(name)}
+    end
+
+    @tag :capture_log
+    test "a good bearer gets a server error, never a 401, and is good again after", %{
+      conn: conn,
+      token: token,
+      previous: previous
+    } do
+      assert_error_sent(500, fn -> conn |> bearer(token) |> post("/api/app/handoff") end)
+
+      Repo.put_dynamic_repo(previous)
+      conn = conn |> bearer(token) |> post("/api/app/handoff")
+      assert %{"handoff_url" => _} = json_response(conn, 200)
+    end
+  end
+
   describe "POST /api/app/handoff" do
     defp handoff_path(handoff_url) do
       %URI{path: path, query: query} = URI.parse(handoff_url)

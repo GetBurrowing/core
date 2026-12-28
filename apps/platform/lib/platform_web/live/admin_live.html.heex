@@ -353,6 +353,29 @@
           </div>
         </.link>
 
+        <%!-- Experiments has no navigation row of its own: this card and the
+             Settings > Admin row are the ways in. The gate is the page's own
+             module check, the one its mount applies. --%>
+        <.link
+          :if={Platform.Access.module_access?(@access_scope, :experiments)}
+          navigate="/control/experiments"
+          class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"
+          data-admin-card="experiments"
+        >
+          <h3 class="text-base font-semibold text-base-content">Experiments</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            See what was tried and what it showed.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span
+              class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content"
+              data-role="admin-card-open"
+            >
+              Open
+            </span>
+          </div>
+        </.link>
+
         <.link
           navigate="/admin/agents-settings"
           class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring"

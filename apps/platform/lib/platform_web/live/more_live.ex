@@ -53,6 +53,7 @@ defmodule PlatformWeb.MoreLive do
             gaming={assigns[:gaming_experience?] == true}
             current_user={assigns[:current_user]}
             user={assigns[:current_user_record]}
+            inbox_unread_count={assigns[:inbox_unread_count] || 0}
             current_path={assigns[:current_path]}
             root_user={assigns[:root_user] == true}
             access_scope={assigns[:access_scope]}

@@ -16,6 +16,13 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
     * `{:message, agent_id, message_id}` expires after `@message_ttl_ms`, so a
       re-dispatch of the same message after the window still posts nothing.
 
+  `{:told, agent_id, message_id}` says the message HAS its failure line
+  (task 01a29c1b). It is not the claim: `claim/4` also claims a message whose
+  line the agent window held back, and a post that fails leaves its claim
+  behind. In both cases the person sees no line, so nothing may treat the
+  message as told. `mark_told/3` writes it once the post has succeeded,
+  `told?/3` reads it, and it lives as long as the message claim.
+
   `{:auth_check, agent_id}` throttles the busy re-check's sign-in question
   to the agent host (`claim_auth_check/3`).
 
@@ -97,6 +104,31 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
   end
 
   @doc """
+  Note that `message_id` has its failure line from `agent_id`: the notice was
+  posted. Only `ReplyFailure.notify/2` calls it, after a successful post.
+  """
+  @spec mark_told(binary(), binary(), integer()) :: :ok
+  def mark_told(agent_id, message_id, now_ms \\ System.monotonic_time(:millisecond)) do
+    :ets.insert(@table, {{:told, agent_id, message_id}, now_ms + @message_ttl_ms})
+    :ok
+  end
+
+  @doc """
+  Whether `message_id` has its failure line from `agent_id` (`mark_told/3`).
+  Read-only, and live rows only. False rather than a raise when the table is
+  gone (its owner is restarting), because the watchdog reads it in its server.
+  """
+  @spec told?(binary(), binary(), integer()) :: boolean()
+  def told?(agent_id, message_id, now_ms \\ System.monotonic_time(:millisecond)) do
+    case :ets.lookup(@table, {:told, agent_id, message_id}) do
+      [{_key, expires_at}] -> expires_at > now_ms
+      [] -> false
+    end
+  rescue
+    ArgumentError -> false
+  end
+
+  @doc """
   Claim the right to post one declined-chat notice for `agent_id` about
   `message_id` (task 01a1b20f). Per message only: no agent window, and a
   key of its own, so it neither holds nor is held by a failure notice's
@@ -125,13 +157,17 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
 
   @typedoc """
   One waiting message. `reason` is the routing reason it was delivered with;
-  `seen_at` is when a model call first carried it, nil until then.
+  `seen_at` is when a model call first carried it, nil until then. The last two
+  are what the agent's newest call says of its turn (`note_turn/5`): since when
+  the rest of an answer is owed, and whether a post was the last thing it did.
   """
   @type waiting :: %{
           message_id: binary(),
           agent_participant_id: binary() | nil,
           reason: atom() | nil,
-          seen_at: DateTime.t() | nil
+          seen_at: DateTime.t() | nil,
+          owed_since: DateTime.t() | nil,
+          after_last_post?: boolean()
         }
 
   @doc """
@@ -161,7 +197,9 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
       message_id: message_id,
       agent_participant_id: info[:agent_participant_id],
       reason: info[:reason],
-      seen_at: nil
+      seen_at: nil,
+      owed_since: nil,
+      after_last_post?: false
     }
 
     row = {key, now_ms + waiting_ttl_ms(), info}
@@ -198,6 +236,50 @@ defmodule Platform.Chat.ReplyFailure.Dedupe do
     end
 
     :ok
+  end
+
+  @doc """
+  Note what a model call that carries `message_ids` says of its turn
+  (`Platform.Chat.ReplyFailure.UnfinishedTurn`): the messages in `owed` are owed
+  the rest of their answer from now on, `last` had a post as the agent's last act.
+  For the others both end. The newest call decides, so a record that changes at
+  the same moment keeps what the other call wrote.
+  """
+  @spec note_turn(binary(), [binary()], [binary()], binary() | nil, integer()) :: :ok
+  def note_turn(agent_id, message_ids, owed, last, now_ms \\ System.monotonic_time(:millisecond)) do
+    now = DateTime.utc_now()
+
+    for message_id <- message_ids do
+      case :ets.lookup(@table, {:waiting, agent_id, message_id}) do
+        [{key, expires_at, info} = row] when expires_at > now_ms ->
+          noted = %{
+            info
+            | owed_since: if(message_id in owed, do: now),
+              after_last_post?: message_id == last
+          }
+
+          # As in `mark_seen/3`: a record taken since the lookup stays gone.
+          :ets.select_replace(@table, [{row, [], [{:const, {key, expires_at, noted}}]}])
+
+        _ ->
+          0
+      end
+    end
+
+    :ok
+  end
+
+  @doc """
+  `agent_id`'s live waiting records among `message_ids`, left where they are.
+  One keyed lookup per id, like `mark_seen/3`: it runs on every model call.
+  """
+  @spec waiting(binary(), [binary()], integer()) :: [waiting()]
+  def waiting(agent_id, message_ids, now_ms \\ System.monotonic_time(:millisecond))
+      when is_binary(agent_id) and is_list(message_ids) do
+    for message_id <- message_ids,
+        {_key, expires_at, info} <- :ets.lookup(@table, {:waiting, agent_id, message_id}),
+        expires_at > now_ms,
+        do: info
   end
 
   @doc """

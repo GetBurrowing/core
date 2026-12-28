@@ -38,13 +38,38 @@ class InstallSessionTest {
     }
 
     @Test
-    fun `offline or a 5xx loads the page itself and keeps the bearer`() {
+    fun `every failure but a 401 keeps the bearer and neither signs in nor loads the page`() {
+        // Task 01a2acb1: loading the page without a cookie sent a signed-in
+        // person to the sign-in window.
         tokens.store(install.host, "b1")
         val offline = RecordingTransport(failing = setOf("POST /api/app/handoff"))
-        assertEquals(LaunchStep.Load(install.baseUrl), launcher(offline).start(install, null))
-        val broken = RecordingTransport(mapOf("POST /api/app/handoff" to HttpResponse(502, "")))
-        assertEquals(LaunchStep.Load("https://burrow.example.com/x"), launcher(broken).start(install, "https://burrow.example.com/x"))
+        assertEquals(LaunchStep.CantReach, launcher(offline).start(install, null))
+        for (status in listOf(302, 400, 403, 404, 429, 500, 502, 503, 504)) {
+            val broken = RecordingTransport(mapOf("POST /api/app/handoff" to HttpResponse(status, "")))
+            assertEquals("$status", LaunchStep.CantReach, launcher(broken).start(install, "https://burrow.example.com/x"))
+            assertEquals("$status", "b1", tokens.token(install.host))
+        }
+        val foreign = HttpResponse(200, """{"handoff_url":"https://evil.example/x"}""")
+        assertEquals(LaunchStep.CantReach, launcher(RecordingTransport(mapOf("POST /api/app/handoff" to foreign))).start(install, null))
         assertEquals("b1", tokens.token(install.host))
+    }
+
+    @Test
+    fun `the wanted page is the last page of the install, never a sign-in page`() {
+        val h = "burrow.example.com"
+        val page = "https://burrow.example.com/chat/s1?message=m1"
+        assertEquals(page, WantedPage.next(null, page, h))
+        val others =
+            listOf(
+                "https://$h/auth/login",
+                "https://$h/auth/app/handoff?code=c",
+                "https://other.example/x",
+                "http://$h/x",
+                "about:blank",
+                null,
+            )
+        for (other in others) assertEquals(page, WantedPage.next(page, other, h))
+        assertNull(WantedPage.next(null, page, null))
     }
 
     @Test

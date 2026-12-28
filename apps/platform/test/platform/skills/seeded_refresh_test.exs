@@ -152,11 +152,11 @@ defmodule Platform.Skills.SeededRefreshTest do
     "meeting-triage-officer" =>
       {"fe67fdc8e257c506dd39d54b1ee7a5e782cbc3d901b489008d5e6ffdb4cd9b42", "20261205210000"},
     "writing-a-runtime-plugin" =>
-      {"0c64f32bc01c1c783442178bf7c84c843c8c9aded3302d180228664eae309bf3", "20261212070000"},
+      {"ac6a6fc667211bb2d5a6e2c1f565d1a812ef546a49e762d9e1cb31dba8259179", "20261225100000"},
     "turning-a-prototype-into-a-plugin" =>
       {"b340eb329efb2d4c5f0f4f21f363719fc7a33d47dead5661548547092a9e49bb", "20261212070000"},
     "working-on-a-schedule" =>
-      {"0c339a713545228dbdb66459557442ef36b9679821f11515f2a7a4864e3440be", "20261224190000"}
+      {"0c339a713545228dbdb66459557442ef36b9679821f11515f2a7a4864e3440be", "20261226090000"}
   }
 
   @migrations_dir Path.expand("../../../priv/repo/migrations", __DIR__)

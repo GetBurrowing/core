@@ -10,7 +10,8 @@
  *      the token refreshed in the burrow MCP entries `~/.claude.json` already
  *      holds for the work dir (see {@link writeConnection});
  *   3. the agent's env file, /etc/burrow-agents/<id>.env, 0600, owned by the
- *      agent, holding only that agent's values;
+ *      agent, holding only that agent's values (and, for the sandboxed
+ *      harness, its root-owned sandbox script, sandbox_exec.ts);
  *   4. the unit drop-in;
  *   5. AS THAT UID: the agent's own files (CLAUDE.md, .claude/settings.json,
  *      ...) into its work dir, and a root-owned record of their versions;
@@ -40,10 +41,12 @@ import {
   isRuntimeId,
   piStatusFile,
   statusFile,
+  runDir,
   unitName,
   userName,
   workDir,
 } from "./ids.ts";
+import { installSandboxExec, liveExecFs, removeSandboxExec, type ExecFs } from "./sandbox_exec.ts";
 import { dropIn, templateUnit } from "./units.ts";
 import { ensureAgentUser, type AgentUser } from "./users.ts";
 import {
@@ -155,6 +158,8 @@ export interface AgentsDeps {
    * full_machine host only; absent, nothing is touched.
    */
   bwrapProfile?: () => Promise<unknown>;
+  /** Test seam for sandbox_exec.ts's writes. */
+  execFs?: ExecFs;
 }
 
 /** Harnesses this host can run. Codex logs in with its own device login (runner.ts, codex_login.ts). */
@@ -446,20 +451,24 @@ export async function prepareAgent(deps: AgentsDeps, cmd: StartCommand): Promise
   const user = await ensureAgentUser(deps.runner, cmd.agent_id);
   await writeConnection(deps, user, cmd);
   writeEnvFile(user, cmd.agent_id, renderEnvFile(cmd.agent_id, cmd.env, cmd.harness));
+  removeSandboxExec(cmd.agent_id, deps.execFs);
   await installUnits(deps, cmd.agent_id);
   return user;
 }
 
 /**
  * {@link prepareAgent} for `openai_compatible` (core task 01a2337d stage 3):
- * the user in {@link SANDBOX_GROUP}, the env file from the allow-list, and the
- * sandboxed drop-in. The connection record is the same one burrow-cli reads.
+ * the user in {@link SANDBOX_GROUP}, the env file from the allow-list, the
+ * sandbox script, and the sandboxed drop-in. The connection record is the same one burrow-cli reads.
  */
 async function prepareSandboxedAgent(deps: AgentsDeps, cmd: StartCommand): Promise<AgentUser> {
   if (cmd.endpoint === null) throw new Error(`${SANDBOXED_HARNESS} start without an endpoint`);
   const user = await ensureAgentUser(deps.runner, cmd.agent_id, SANDBOX_GROUP);
   await writeConnection(deps, user, cmd);
   writeEnvFile(user, cmd.agent_id, renderPiEnvFile({ ...cmd, endpoint: cmd.endpoint }));
+  installSandboxExec(cmd.agent_id, user.gid, deps.execFs);
+  // An older host's script, which /run may not let anybody execute.
+  (deps.execFs ?? liveExecFs).remove(`${runDir(cmd.agent_id)}/sandbox-exec`);
   await installUnits(deps, cmd.agent_id, cmd.harness);
   return user;
 }
@@ -519,6 +528,44 @@ export async function stopAgent(deps: AgentsDeps, agentId: string): Promise<void
   await deps.runner.run(["systemctl", "stop", unitName(agentId)]);
   // A failed unit stays "failed" after a stop; clear it so it reads stopped.
   await deps.runner.run(["systemctl", "reset-failed", unitName(agentId)]);
+  // Core tells this host about a stop, never about a delete, so the script
+  // goes with every stop. The next start writes it again.
+  removeSandboxExec(agentId, deps.execFs);
+}
+
+/**
+ * The sandboxed agents of `ids` whose unit is up, or that systemd is about to
+ * restart by itself. One whose state cannot be read counts as up.
+ */
+export async function sandboxedAgentsUp(runner: Runner, ids: string[], readEnv: (id: string) => Record<string, string> | null): Promise<string[]> {
+  const up: string[] = [];
+  for (const id of ids) {
+    if (readEnv(id)?.BURROW_AGENT_HARNESS !== SANDBOXED_HARNESS) continue;
+    const r = await runner.run(["systemctl", "show", unitName(id), "--property=ActiveState,SubState"]);
+    if (!["inactive", "failed"].includes(parseShow(r.stdout).active)) up.push(id);
+  }
+  return up;
+}
+
+/**
+ * At boot: the script of every sandboxed agent that is up. One an older host
+ * started has none, and systemd restarts its unit without asking this daemon.
+ * A stopped, failed or deleted agent gets none: only a start brings it back.
+ */
+export async function refreshSandboxExecs(
+  deps: Pick<AgentsDeps, "runner" | "log" | "execFs">,
+  ids: string[] = knownAgents(),
+  readEnv: (id: string) => Record<string, string> | null = readAgentEnv,
+): Promise<void> {
+  for (const id of await sandboxedAgentsUp(deps.runner, ids, readEnv)) {
+    const r = await deps.runner.run(["id", "-g", userName(id)]);
+    const gid = Number.parseInt(r.stdout.trim(), 10);
+    if (r.exitCode !== 0 || !Number.isInteger(gid)) {
+      deps.log(`agent ${id}: its sandbox script was not refreshed: its user has no group`);
+      continue;
+    }
+    installSandboxExec(id, gid, deps.execFs);
+  }
 }
 
 export async function agentLogs(deps: AgentsDeps, agentId: string, lines: number): Promise<string[]> {

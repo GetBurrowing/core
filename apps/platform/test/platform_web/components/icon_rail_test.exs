@@ -49,7 +49,7 @@ defmodule PlatformWeb.Components.IconRailTest do
       assert :changelog in Enum.map(more_sheet_rows(nil, true), & &1.key)
     end
 
-    test "returns 13 destinations for a non-Acme user (Admin + Prompts filtered out)" do
+    test "returns 11 destinations for a non-Acme user (Admin + Prompts filtered out)" do
       # Count bumped from 7 → 8 when ADR-0042 stage 5 added the Files
       # destination (working cluster, root_only?: false), 8 → 9 when
       # task 019fe6ba added Experiments, 9 → 10 when task 019fea0d added
@@ -58,10 +58,12 @@ defmodule PlatformWeb.Components.IconRailTest do
       # task 01a1557a-7a71 stage 4 retired Activity, and 9 -> 10 when task
       # 01a1557a-807f stage 2 added the More-sheet-only Changelog, and 10 -> 11
       # when task 01a1557a-b5f9 stage 3 added the More-sheet-only Canvases,
-      # and 11 -> 12 when task 01a1557a-eab7 stage 2 added Voice.
+      # and 11 -> 12 when task 01a1557a-eab7 stage 2 added Voice, and 13 -> 12
+      # when task 01a2522a stage 1 removed Canvases again, and 12 -> 11 when
+      # its stage 2 moved Experiments into Settings > Admin.
       # Any future destination addition should bump the matching guard below.
       list = destinations(root_user: false)
-      assert length(list) == 13
+      assert length(list) == 11
       refute Enum.any?(list, &(&1.key == :admin))
       # Prompts is also root_only?: true as of 2026-05-20 (admin-only access
       # at the route level; previously rendered for members but redirected
@@ -71,48 +73,67 @@ defmodule PlatformWeb.Components.IconRailTest do
       assert Enum.any?(list, &(&1.key == :files))
     end
 
-    test "returns all 15 destinations for an Acme user (Admin + Prompts included)" do
-      # 13 -> 14 when task 01a1557a-eab7 stage 2 added Voice.
+    test "returns all 13 destinations for an Acme user (Admin + Prompts included)" do
+      # 13 -> 14 when task 01a1557a-eab7 stage 2 added Voice; 15 -> 14 when
+      # task 01a2522a stage 1 removed Canvases; 14 -> 13 when its stage 2
+      # moved Experiments into Settings > Admin.
       list = destinations(root_user: true)
-      assert length(list) == 15
+      assert length(list) == 13
       assert Enum.any?(list, &(&1.key == :admin))
       assert Enum.any?(list, &(&1.key == :prompts))
       assert Enum.any?(list, &(&1.key == :files))
     end
 
-    test "Canvases is a More-sheet-only destination: sheet cluster, the filtered browser" do
-      dest = destinations(root_user: false) |> Enum.find(&(&1.key == :canvases))
+    test "Canvases is not a destination (task 01a2522a stage 1)" do
+      for root_user <- [false, true] do
+        list = destinations(root_user: root_user)
+        refute Enum.any?(list, &(&1.key == :canvases))
+        refute Enum.any?(list, &(&1.label == "Canvases"))
+        refute Enum.any?(list, &(&1.path == "/files?tab=browse&type=canvas"))
+      end
 
-      assert %{cluster: :sheet, path: "/files?tab=browse&type=canvas", label: "Canvases"} = dest
-      refute dest.root_only?
-      # Games still has no destination (rung 21).
+      refute :canvases in more_sheet_order()
+      # Games has no destination while no game_stream kind is registered.
       refute Enum.any?(destinations(root_user: true), &(&1.key == :games))
     end
 
-    test "the matcher: Canvases only on its exact URL, Files on every other /files URL" do
+    test "the matcher: Files on every /files URL, the canvases filter included" do
       list = destinations(root_user: true)
 
-      assert active_destination_key(list, "/files?tab=browse&type=canvas") == :canvases
+      assert active_destination_key(list, "/files?tab=browse&type=canvas") == :files
       assert active_destination_key(list, "/files?tab=browse") == :files
       assert active_destination_key(list, "/files") == :files
       assert active_destination_key(list, "/files/abc") == :files
       assert active_destination_key(list, "/filesystem") == nil
     end
 
-    test "Experiments is a member-visible destination pointing at /control/experiments" do
-      # Reachability guard for task 019fe6ba: `/control/experiments` sits in
-      # `live_session :authenticated`, so a NON-admin member must see the nav
-      # entry. Asserting against the root_user: false list is the whole
-      # point — a root_only? regression here restores the original defect
-      # (the page reachable only by typing the URL).
-      dest =
-        destinations(root_user: false)
-        |> Enum.find(&(&1.key == :experiments))
+    test "Experiments is no destination; its address belongs to the Settings row" do
+      # Task 01a2522a stage 2: Experiments moved into Settings > Admin. The
+      # reachability guard of task 019fe6ba (a member who may read the page
+      # must have a way in) now lives in settings_live_test.exs: `a member
+      # who may read experiments finds the row in Settings`.
+      for opts <- [[root_user: false], [root_user: true]] do
+        refute Enum.any?(destinations(opts), &(&1.key == :experiments))
+        refute Enum.any?(destinations(opts), &(&1.path == "/control/experiments"))
+      end
 
-      assert dest, "Experiments must appear for a non-Acme member"
-      assert dest.path == "/control/experiments"
-      assert dest.cluster == :working
-      refute dest.root_only?
+      assert "/control/experiments" in settings_paths()
+      rows = more_sheet_rows(nil, true)
+      # Positive control: Agents' /control is a row and wins its own page.
+      assert more_sheet_current_key(rows, "/control") == :agents
+      assert more_sheet_current_key(rows, "/control/some-agent") == :agents
+      assert more_sheet_current_key(rows, "/control/experiments") == :settings
+      assert more_sheet_current_key(rows, "/control/experiments/some-slug") == :settings
+      assert more_sheet_current_key(rows, "/control/usage") == :settings
+    end
+
+    test "Skills comes directly after Agents in the More rows, and no row is a child" do
+      # The order is kept; the indented child drawing is gone (the owner:
+      # "Skills is adjusted out of line with the rest of the icons").
+      keys = Enum.map(more_sheet_rows(nil, true), & &1.key)
+      assert Enum.take(Enum.drop_while(keys, &(&1 != :agents)), 2) == [:agents, :skills]
+
+      refute function_exported?(PlatformWeb.Components.IconRail, :child_keys, 1)
     end
 
     test "the rail offers no Pipeline destination at all" do
@@ -220,26 +241,29 @@ defmodule PlatformWeb.Components.IconRailTest do
     end
 
     # Task 01a18d9f stage 5 (the product lead, 2026-10-30): at most four link tabs on the
-    # phone; Tasks and Voice move to More. Task 01a1b8a5 stage 4 retired Meetings
-    # (calls are Calendar events), leaving Chat, Calendar and Inbox.
-    test "mobile_tab_keys/0 is exactly Chat, Calendar, Inbox" do
-      assert mobile_tab_keys() == [:chat, :calendar, :inbox]
+    # phone. Task 01a2522a stage 3: with nothing saved they are the default's
+    # first four, Chat, Calendar, Inbox, Tasks, and the desktop sidebar's top
+    # group is the same four.
+    test "mobile_tab_keys/0 is the default's first four: Chat, Calendar, Inbox, Tasks" do
+      assert mobile_tab_keys() == [:chat, :calendar, :inbox, :tasks]
+      assert mobile_tab_keys() == Platform.Navigation.default_four()
+      assert desktop_rail_keys() == mobile_tab_keys()
     end
 
-    test "renders exactly three link tabs plus More, in order: Chat, Calendar, Inbox, More" do
+    test "renders exactly four link tabs plus More, in order: Chat, Calendar, Inbox, Tasks, More" do
       html = render_bottom_rail(%{})
-      assert bar_keys(html) == ["chat", "calendar", "inbox", "more"]
+      assert bar_keys(html) == ["chat", "calendar", "inbox", "tasks", "more"]
       doc = LazyHTML.from_fragment(html)
-      assert doc |> LazyHTML.query("[data-bottom-rail] a.bottom-nav-tab") |> Enum.count() == 3
+      assert doc |> LazyHTML.query("[data-bottom-rail] a.bottom-nav-tab") |> Enum.count() == 4
 
       assert doc |> LazyHTML.query("[data-bottom-rail] button.bottom-nav-tab") |> Enum.count() ==
                1
     end
 
-    test "Voice, Tasks and Activity are not in the bar" do
+    test "Voice and Activity are not in the bar" do
       doc = LazyHTML.from_fragment(render_bottom_rail(%{}))
 
-      for key <- ["voice", "tasks", "activity"] do
+      for key <- ["voice", "activity"] do
         assert doc
                |> LazyHTML.query(~s([data-bottom-rail] [data-destination="#{key}"]))
                |> Enum.count() == 0
@@ -259,8 +283,8 @@ defmodule PlatformWeb.Components.IconRailTest do
       acme = render_bottom_rail(%{root_user: true})
       non_acme = render_bottom_rail(%{root_user: false})
 
-      assert count_data_destination_matches(acme) == 4
-      assert count_data_destination_matches(non_acme) == 4
+      assert count_data_destination_matches(acme) == 5
+      assert count_data_destination_matches(non_acme) == 5
     end
   end
 
@@ -300,10 +324,12 @@ defmodule PlatformWeb.Components.IconRailTest do
       end
     end
 
-    test "/tasks and /voice, now More-sheet rows, light More" do
-      for path <- ["/tasks", "/tasks/123", "/voice"] do
-        assert active_keys(render_bottom_rail(%{current_path: path})) == ["more"], path
+    test "/tasks lights its own tab; /voice, a More row, lights More" do
+      for path <- ["/tasks", "/tasks/123"] do
+        assert active_keys(render_bottom_rail(%{current_path: path})) == ["tasks"], path
       end
+
+      assert active_keys(render_bottom_rail(%{current_path: "/voice"})) == ["more"]
     end
 
     test "active mobile tile carries aria-current=page" do
@@ -372,9 +398,9 @@ defmodule PlatformWeb.Components.IconRailTest do
       end
     end
 
-    test "/tasks/pipeline, linked from the Settings Admin sheet, stays under Tasks (in More)" do
+    test "/tasks/pipeline, linked from the Settings Admin sheet, stays under Tasks" do
       assert active_keys(render_bottom_rail(%{current_path: "/tasks/pipeline", root_user: true})) ==
-               ["more"]
+               ["tasks"]
     end
 
     # Task 01a1fc7f stage 2: /more is the More tab's page (the open iPhone

@@ -15,9 +15,9 @@
 # agent's home) and not over the host or Postgres. An install is one trust
 # group; per-agent users stop accidental crossing, not malicious crossing.
 #
-# Built by .github/workflows/ci.yml (build-and-push-agent-host) only when
-# services/agent-host/** changes, because every push restarts every agent on an
-# AutoUpdate host. Context: services/agent-host.
+# Built by .github/workflows/ci.yml (build-and-push-agent-host) only when no
+# image of this services/agent-host tree exists, because every push restarts
+# every agent on an AutoUpdate host. Context: services/agent-host.
 FROM ghcr.io/getburrowing/debian:bookworm-slim@sha256:7ff6ba31527b9e336162fa061746c366c4b2032f4d2cff2078bea43f78efe3f8
 
 RUN apt-get update \

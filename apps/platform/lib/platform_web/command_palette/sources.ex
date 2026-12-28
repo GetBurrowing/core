@@ -46,7 +46,6 @@ defmodule PlatformWeb.CommandPalette.Sources do
   alias PlatformWeb.ChatLive.ChatListData
   alias PlatformWeb.ChatLive.ReadScope
   alias PlatformWeb.Components.IconRail
-  alias PlatformWeb.Components.Sidebar
 
   @canvas_limit 50
 
@@ -80,10 +79,17 @@ defmodule PlatformWeb.CommandPalette.Sources do
       Enum.map(archived, &channel_item(&1, "archived", "hero-archive-box", mask))
   end
 
-  defp modules(access_scope, root_user) do
-    {tabs, more} = Sidebar.rows(access_scope, root_user)
+  defp modules(access_scope, _root_user) do
+    # Every destination the viewer may open, in the default order, whatever
+    # they hid or left off in their own navigation: hiding is not a
+    # permission, and the palette is the way back to a hidden page.
+    {tabs, more} =
+      access_scope
+      |> IconRail.navigation(nil)
+      |> Map.fetch!(:available)
+      |> Enum.split(Platform.Navigation.bar_size())
 
-    Enum.map(tabs, &module_item(&1, IconRail.tab_icon(&1.key, false))) ++
+    Enum.map(tabs, &module_item(&1, IconRail.tab_icon(&1, false))) ++
       Enum.map(more, &module_item(&1, IconRail.dest_hero_icon(&1))) ++
       [module_item(%{key: :settings, label: "Settings", path: "/settings"}, "hero-cog-6-tooth")]
   end

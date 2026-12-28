@@ -61,7 +61,7 @@ defmodule PlatformWeb.NativeTabBridgeTest do
 
     expected = Enum.map_join(IconRail.mobile_tab_keys(), ",", &to_string/1) <> ",more"
     assert items_attr(html) == [expected]
-    assert expected == "chat,calendar,inbox,more"
+    assert expected == "chat,calendar,inbox,tasks,more"
   end
 
   test "/chat selects chat, More closed, no unread", %{conn: conn} do
@@ -71,7 +71,7 @@ defmodule PlatformWeb.NativeTabBridgeTest do
 
     assert has_element?(
              view,
-             "#native-tab-bridge[data-items='chat,calendar,inbox,more']"
+             "#native-tab-bridge[data-items='chat,calendar,inbox,tasks,more']"
            )
 
     assert has_element?(view, "#native-tab-bridge[data-active-key='chat']")
@@ -149,10 +149,16 @@ defmodule PlatformWeb.NativeTabBridgeTest do
     assert probes == ["selected", "unselected"]
   end
 
-  # Task 01a18d9f stage 5: Tasks is a More-sheet row, so /tasks selects More.
-  test "/tasks selects more", %{conn: conn} do
+  # Task 01a2522a stage 3: Tasks is one of the default four, but an app build
+  # with the first catalog cannot draw or select it and reaches it through
+  # More, so the bridge still tells it More; the real key rides
+  # data-active-key-any for a build that can draw any item. The web bar
+  # itself lights Tasks.
+  test "/tasks selects more for the first native catalog, and says tasks beside it", %{conn: conn} do
     {:ok, view, _html} = live(authenticated_conn(conn), ~p"/tasks")
     assert has_element?(view, "#native-tab-bridge[data-active-key='more']")
+    assert has_element?(view, "#native-tab-bridge[data-active-key-any='tasks']")
+    assert has_element?(view, "#bottom-nav a.bottom-nav-tab--active[data-destination='tasks']")
   end
 
   test "/inbox selects inbox", %{conn: conn} do
@@ -193,5 +199,131 @@ defmodule PlatformWeb.NativeTabBridgeTest do
              view,
              "#bottom-nav a[data-destination='inbox'] [data-role='inbox-badge']"
            )
+  end
+
+  # ── Task 01a2522a stage 3: the person's own four ─────────────────────────
+
+  defp saved(nav), do: %User{preferences: %{"nav" => nav}}
+
+  defp sheet_doc(assigns) do
+    assigns = Map.merge(%{user: nil}, assigns)
+
+    rendered_to_string(~H"""
+    <PlatformWeb.Components.MoreSheet.more_sheet open={true} user={@user} />
+    """)
+    |> LazyHTML.from_fragment()
+  end
+
+  test "the bridge sends the person's four" do
+    assigns = %{user: saved(%{"order" => ["files", "tasks", "chat", "inbox"]})}
+
+    html =
+      rendered_to_string(~H"""
+      <IconRail.bottom_rail current_path="/files" user={@user} />
+      """)
+
+    assert items_attr(html) == ["files,tasks,chat,inbox,more"]
+
+    # What the bridge sends is what the web bar draws, in the same order.
+    bar =
+      html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("[data-bottom-rail] .bottom-nav-tab")
+      |> LazyHTML.attribute("data-destination")
+
+    assert Enum.join(bar, ",") == "files,tasks,chat,inbox,more"
+
+    # Files is selected on the web bar. An app with the first catalog cannot
+    # select it, so it is told More; the real key rides beside it.
+    bridge = html |> LazyHTML.from_fragment() |> LazyHTML.query("#native-tab-bridge")
+    assert LazyHTML.attribute(bridge, "data-active-key") == ["more"]
+    assert LazyHTML.attribute(bridge, "data-active-key-any") == ["files"]
+
+    # A key the first catalog can draw is sent as itself.
+    assigns = %{user: assigns.user}
+
+    html =
+      rendered_to_string(~H"""
+      <IconRail.bottom_rail current_path="/inbox" user={@user} />
+      """)
+
+    bridge = html |> LazyHTML.from_fragment() |> LazyHTML.query("#native-tab-bridge")
+    assert LazyHTML.attribute(bridge, "data-active-key") == ["inbox"]
+    assert LazyHTML.attribute(bridge, "data-active-key-any") == ["inbox"]
+
+    # Hidden items and a fifth item are not sent.
+    assigns = %{user: saved(%{"order" => ["files", "tasks"], "hidden" => ["chat", "tasks"]})}
+
+    html =
+      rendered_to_string(~H"""
+      <IconRail.bottom_rail current_path="/files" user={@user} />
+      """)
+
+    assert items_attr(html) == ["files,calendar,inbox,voice,more"]
+  end
+
+  test "a bar item the app cannot draw stays reachable in More inside the app" do
+    fallback = ".more-sheet-list a.more-sheet-row[data-native-fallback]"
+
+    # Nothing saved: Tasks is in the four and outside the first native
+    # catalog (Chat, Calendar, Inbox), so More lists it for such an app.
+    doc = sheet_doc(%{})
+    assert doc |> LazyHTML.query(fallback) |> LazyHTML.attribute("data-destination") == ["tasks"]
+    assert doc |> LazyHTML.query(fallback) |> LazyHTML.attribute("href") == ["/tasks"]
+    assert IconRail.native_catalog_keys() == [:chat, :calendar, :inbox]
+
+    # A person's own four, with an extension's item among them: every one
+    # the app cannot draw is listed, in bar order, and none it can.
+    Platform.FixtureExtension.register()
+    doc = sheet_doc(%{user: saved(%{"order" => ["fixture", "chat", "files", "inbox"]})})
+
+    assert doc |> LazyHTML.query(fallback) |> LazyHTML.attribute("data-destination") ==
+             ["fixture", "files"]
+
+    # The four are only fallback rows there, never ordinary More rows.
+    ordinary =
+      doc
+      |> LazyHTML.query(".more-sheet-list .more-sheet-row:not([data-native-fallback])")
+      |> LazyHTML.attribute("data-destination")
+
+    assert ordinary -- ["fixture", "chat", "files", "inbox"] == ordinary
+
+    # A bar of only Chat, Calendar and Inbox: nothing to fall back to.
+    others =
+      for dest <- IconRail.navigable(nil),
+          dest.key not in IconRail.native_catalog_keys(),
+          do: to_string(dest.key)
+
+    only_three = saved(%{"hidden" => others})
+
+    assert Enum.map(IconRail.tab_destinations(nil, only_three), & &1.key) ==
+             [:chat, :calendar, :inbox]
+
+    assert sheet_doc(%{user: only_three}) |> LazyHTML.query(fallback) |> Enum.count() == 0
+
+    # The `/more` page renders the same fallback rows.
+    assigns = %{}
+
+    page =
+      rendered_to_string(~H"""
+      <PlatformWeb.Components.MoreSheet.more_entries />
+      """)
+
+    assert page
+           |> LazyHTML.from_fragment()
+           |> LazyHTML.query("a.more-sheet-row[data-native-fallback]")
+           |> LazyHTML.attribute("data-destination") == ["tasks"]
+
+    # app.css: hidden everywhere, shown only inside an app with the native
+    # bar that has not announced the wider catalog.
+    css = File.read!("assets/css/app.css")
+
+    assert css =~ ~r/\n\[data-native-fallback\] \{\s*display: none !important;\s*\}/
+
+    assert css =~
+             ~r/html\[data-native-tab-bar\]:not\(\[data-native-tab-catalog~="2"\]\) \[data-native-fallback\] \{\s*display: flex !important;\s*\}/
+
+    # Positive control for the two patterns: no other rule un-hides the rows.
+    assert css |> String.split("[data-native-fallback]") |> length() == 3
   end
 end

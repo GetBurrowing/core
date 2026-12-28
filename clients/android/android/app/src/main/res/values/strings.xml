@@ -12,6 +12,7 @@
     <string name="cant_reach">Can\'t reach %1$s</string>
     <string name="try_again">Try again</string>
     <string name="choose_another">Choose another install</string>
+    <string name="sign_in_again">Sign in again</string>
     <string name="remove">Remove</string>
     <string name="remove_confirm">Remove %1$s from this phone?</string>
     <string name="cancel">Cancel</string>

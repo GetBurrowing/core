@@ -33,10 +33,26 @@ defmodule Platform.Hosting.CloudLink do
   hex>}`, never the password. `system_mail: null` changes nothing, and a
   failure there never changes the gateway or rollup outcome.
 
+  And `push_relay` (task 01a2b0fc), the push relay's address and this server's
+  credential for it, applied by `Platform.Hosting.PushRelay.apply_link/1`, with these
+  acknowledgements:
+
+    * `{"status": "push_relay_applied", "credential_sha256_prefix": <12 hex>}` once it is
+      stored;
+    * `{"status": "push_relay_missing"}` when none that matches is held, or the relay
+      refused it with 401. Burrow Cloud then makes a new one. At most once an hour. Until
+      the next poll has brought it, up to five minutes of notifications are lost;
+    * `{"status": "push_relay_host_mismatch"}` when the relay knows this server under
+      another address (409). At most once every five minutes. The credential stays.
+
+  `push_relay: null` changes nothing, and a failure there changes no other outcome.
+
   Polled every `config :platform, :burrow_cloud_link_poll_ms` (default
   300_000) and on demand (`refresh/0`, the admin panel). A 404, a timeout or
   any other failure keeps the last applied state (GatewayRoute caches it in
-  the vault, so it also survives a restart) and logs a code. Requests are
+  the vault, so it also survives a restart) and logs a code. So does an answer
+  that can't be stored because the database is away: it is not acknowledged,
+  and the next poll asks again. Requests are
   bounded at 10 s. Nothing on a request path calls this module.
   """
 
@@ -44,12 +60,17 @@ defmodule Platform.Hosting.CloudLink do
 
   require Logger
 
+  alias Platform.DatabaseAway
   alias Platform.Hosting.GatewayRoute
+  alias Platform.Hosting.PushRelay
   alias Platform.Hosting.SystemMail
+  alias Platform.Push.Relay
   alias Platform.Rollup.Link
 
   @default_poll_ms 300_000
   @timeout_ms 10_000
+  @push_relay_missing_ms 60 * 60 * 1000
+  @push_relay_mismatch_ms 5 * 60 * 1000
 
   # ── Client API ────────────────────────────────────────────────────────
 
@@ -91,6 +112,9 @@ defmodule Platform.Hosting.CloudLink do
       |> Map.put(:acked, nil)
       |> Map.put(:rollup_acked, nil)
       |> Map.put(:system_mail_acked, nil)
+      |> Map.put(:push_relay_acked, nil)
+      # status => when it was last reported
+      |> Map.put(:push_relay_reported, %{})
 
     {:ok, state}
   end
@@ -115,17 +139,29 @@ defmodule Platform.Hosting.CloudLink do
   defp poll(state) do
     case fetch(state) do
       {:ok, link} ->
-        {reply, state} = apply_gateway(state, link)
-        # The rollup rides the same answer (task 01a23287 stage 3) and is
-        # applied AFTER the gateway, in its own step: whatever it does, the
-        # gateway's outcome above is the reply.
-        # The sender rides it too (task 01a284fb stage 3), last and
-        # isolated the same way.
-        {reply, state |> apply_rollup(link) |> apply_system_mail(link)}
+        apply_answer(state, link)
 
       {:error, code} ->
         log(code)
         {{:error, code}, state}
+    end
+  end
+
+  # With the database away the whole answer is dropped, unacknowledged, and the next
+  # regular poll asks again. Ending here instead would restart this process, which polls
+  # at once and ends again, until the application's supervisor gives up.
+  defp apply_answer(state, link) do
+    case apply_gateway(state, link) do
+      {{:error, :database_away}, _state} = dropped ->
+        dropped
+
+      # The rollup rides the same answer (task 01a23287 stage 3) and is
+      # applied AFTER the gateway, in its own step: whatever it does, the
+      # gateway's outcome above is the reply.
+      # The sender rides it too (task 01a284fb stage 3), last and
+      # isolated the same way.
+      {reply, state} ->
+        {reply, state |> apply_rollup(link) |> apply_system_mail(link) |> apply_push_relay(link)}
     end
   end
 
@@ -171,6 +207,13 @@ defmodule Platform.Hosting.CloudLink do
     _ ->
       log("rollup_failed")
       state
+  catch
+    kind, reason ->
+      if DatabaseAway.away?(kind, reason),
+        do: log("rollup_failed"),
+        else: :erlang.raise(kind, reason, __STACKTRACE__)
+
+      state
   end
 
   # `system_mail: null` (or an older cloud) changes nothing and sends
@@ -196,6 +239,86 @@ defmodule Platform.Hosting.CloudLink do
     _ ->
       log("system_mail_failed")
       state
+  catch
+    kind, reason ->
+      if DatabaseAway.away?(kind, reason),
+        do: log("system_mail_failed"),
+        else: :erlang.raise(kind, reason, __STACKTRACE__)
+
+      state
+  end
+
+  defp apply_push_relay(state, link) do
+    case PushRelay.apply_link(link) do
+      {:ok, {held, prefix}} when held in [:stored, :held] ->
+        state |> ack_push_relay(prefix) |> report_push_relay(prefix)
+
+      {:ok, :unchanged} ->
+        state
+
+      {:ok, :missing} ->
+        push_relay_missing(state)
+
+      {:error, code} ->
+        log("push_relay_#{code}")
+        state
+    end
+  rescue
+    _ ->
+      log("push_relay_failed")
+      state
+  catch
+    kind, reason ->
+      if DatabaseAway.away?(kind, reason),
+        do: log("push_relay_failed"),
+        else: :erlang.raise(kind, reason, __STACKTRACE__)
+
+      state
+  end
+
+  defp ack_push_relay(%{push_relay_acked: prefix} = state, prefix), do: state
+
+  defp ack_push_relay(state, prefix) do
+    case ack(state, %{status: "push_relay_applied", credential_sha256_prefix: prefix}) do
+      :ok -> %{state | push_relay_acked: prefix}
+      :error -> state
+    end
+  end
+
+  # What the relay said of the credential in use, since the last report.
+  defp report_push_relay(state, prefix) do
+    case Relay.refusal_of(prefix) do
+      %{reason: :credential} ->
+        push_relay_missing(state)
+
+      %{reason: :address, reported?: false} ->
+        report_push_relay(state, "push_relay_host_mismatch", @push_relay_mismatch_ms, fn ->
+          Relay.refusal_reported()
+        end)
+
+      _ ->
+        state
+    end
+  end
+
+  defp push_relay_missing(state),
+    do: report_push_relay(state, "push_relay_missing", @push_relay_missing_ms, fn -> :ok end)
+
+  defp report_push_relay(%{push_relay_reported: reported} = state, status, every_ms, then) do
+    now = System.monotonic_time(:millisecond)
+
+    if is_nil(reported[status]) or now - reported[status] >= every_ms do
+      case ack(state, %{status: status}) do
+        :ok ->
+          then.()
+          %{state | push_relay_reported: Map.put(reported, status, now)}
+
+        :error ->
+          state
+      end
+    else
+      state
+    end
   end
 
   defp ack_system_mail(%{system_mail_acked: fp} = state, fp), do: state

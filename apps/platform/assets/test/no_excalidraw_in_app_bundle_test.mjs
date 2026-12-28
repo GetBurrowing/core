@@ -217,7 +217,26 @@ const ASSETS = resolve(HERE, "..");
 // First-party code, no new dependency. One 1 KB step covers the overage;
 // one more leaves room for main's next merge. 1169 KB still catches the
 // ~8.2 MB leak.
-const MAX_BYTES = 1169 * 1024;
+//
+// Raised from 1169 KB to 1173 KB by task 01a2abf4 (Phoenix 1.8.5 to the
+// current 1.8 maintenance release): the newer client library is larger.
+// Measured in CI, the with-Play bundle went from 1,195,381 bytes on main to
+// 1,199,137, +3,756, which is 2,081 over 1169 KB; without modules it went
+// from 1,130,020 to 1,133,776, the same +3,756. No new dependency and no
+// island in the bundle: the growth is the library's own client code. Three
+// 1 KB steps cover the overage; one more leaves room for main's next merge.
+// 1173 KB still catches the ~8.2 MB leak.
+//
+// Raised from 1173 KB to 1189 KB (1,217,536 bytes) on 25 Dec 2026 by task
+// 01a2ab9f (back in the app faster: one quiet reconnect, on the websocket):
+// measured in CI, the with-Play bundle was 1,214,425 bytes on head a2fac1d4
+// (run 51832877639), 13,273 over 1173 KB. First-party reconnect code (the
+// way back from long polling, the wake timing readout), no new dependency
+// and no island in the bundle. Sixteen 1 KB steps cover the overage and
+// leave about 3 KB. Ticket 01a2ae93-d8e8-7000-bcd0-33b7bf9c96c1 trims the
+// bundle; the ceiling is to be lowered again there. 1189 KB still catches
+// the ~8.2 MB leak.
+const MAX_BYTES = 1189 * 1024;
 
 // The profile also sets `env: %{"NODE_PATH" => [.../deps, build_path]}`, and
 // that half was missing here until this commit. js/app.js has exactly three
