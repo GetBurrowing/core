@@ -340,6 +340,115 @@ describe("SuggestionController (touch)", () => {
   })
 })
 
+// Task 01a2bd72: the server now sends up to 280 characters of whole
+// sentences. The client must insert exactly that text, never a shortened
+// copy of what the chip or the ghost happens to paint.
+function longSuggestion() {
+  const sentence = "Sounds good, I will pull the numbers together and send them over. "
+  let s = ""
+  while (s.length < 280) s += sentence
+  s = s.slice(0, 279).trimEnd()
+  s = s.padEnd(279, "x") + "."
+  return s
+}
+
+describe("long suggestions are inserted whole", () => {
+  const LONG = longSuggestion()
+
+  it("the fixture is 280 characters and has no ellipsis of its own", () => {
+    expect(LONG.length).toBe(280)
+    expect(LONG.includes("…")).toBe(false)
+  })
+
+  it("(a) coarse: a chip tap hydrates the full 280 characters, even if the chip's text were shortened", () => {
+    const { field, host, hydrate, ctl } = setup({ coarse: true })
+    ctl.set(LONG, "m1")
+    const chip = host.children[0]
+    expect(chip.textContent).toBe(LONG)
+
+    // What the chip paints is not what gets inserted.
+    chip.textContent = LONG.slice(0, 40) + "…"
+    chip.click()
+
+    expect(hydrate).toHaveBeenCalledTimes(1)
+    expect(hydrate.mock.calls[0][1]).toBe(LONG)
+    expect(field.text).toBe(LONG)
+    expect(field.text.length).toBe(280)
+  })
+
+  it("(b) fine: Tab inserts the full 280 characters", () => {
+    const { field, hydrate, ctl } = setup()
+    ctl.set(LONG, "m1")
+    expect(field.getAttribute("data-suggestion")).toBe(LONG)
+
+    const e = press(field, key("Tab"))
+    expect(e.defaultPrevented).toBe(true)
+    expect(hydrate).toHaveBeenCalledTimes(1)
+    expect(hydrate.mock.calls[0][1]).toBe(LONG)
+    expect(field.text).toBe(LONG)
+  })
+
+  it("(c) neither path ends the text in a '…' the suggestion did not contain", () => {
+    const fine = setup()
+    fine.ctl.set(LONG, "m1")
+    press(fine.field, key("Tab"))
+
+    const coarse = setup({ coarse: true })
+    coarse.ctl.set(LONG, "m1")
+    coarse.host.children[0].click()
+
+    for (const { field, hydrate } of [fine, coarse]) {
+      for (const [, text] of hydrate.mock.calls) {
+        expect(text.endsWith("…")).toBe(false)
+        expect(text).toBe(LONG)
+      }
+      expect(field.text.endsWith("…")).toBe(false)
+    }
+  })
+
+  for (const coarse of [false, true]) {
+    const label = coarse ? "coarse" : "fine"
+
+    it(`(d) ${label}: a paste while the suggestion shows dismisses it at the paste and keeps only the pasted text`, () => {
+      const { field, host, hydrate, ctl } = setup({ coarse })
+      ctl.set(LONG, "m1")
+
+      // The browser fires `paste` before it inserts anything; the
+      // suggestion must already be gone at that point.
+      field.dispatchEvent({ type: "paste" })
+      expect(field.hasAttribute("data-suggestion")).toBe(false)
+      expect(host.children.length).toBe(0)
+
+      field.text = "pasted words"
+      field.dispatchEvent({ type: "input" })
+
+      expect(hydrate).not.toHaveBeenCalled()
+      expect(field.text).toBe("pasted words")
+      expect(field.hasAttribute("data-suggestion")).toBe(false)
+      expect(host.children.length).toBe(0)
+    })
+
+    it(`(e) ${label}: a suggestion arriving while the field holds text leaves the text unchanged`, () => {
+      const { field, host, hydrate, ctl } = setup({ coarse })
+      field.text = "already typed"
+
+      ctl.set(LONG, "m2")
+
+      expect(hydrate).not.toHaveBeenCalled()
+      expect(field.text).toBe("already typed")
+      expect(field.dispatched).not.toContain("input")
+      // No chip on touch. (On a fine pointer `data-suggestion` may be set,
+      // but CSS paints it only on `:empty`, so nothing shows.)
+      expect(host.children.length).toBe(0)
+
+      // Tab does nothing to the field either.
+      const e = press(field, key("Tab"))
+      expect(e.defaultPrevented).toBe(false)
+      expect(field.text).toBe("already typed")
+    })
+  }
+})
+
 describe("the island", () => {
   it("exports the controller and publishes it on window for the loader", () => {
     expect(island.SuggestionController).toBe(SuggestionController)
