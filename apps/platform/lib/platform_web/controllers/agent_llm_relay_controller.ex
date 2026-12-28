@@ -117,9 +117,36 @@ defmodule PlatformWeb.AgentLlmRelayController do
   groups, else as `unknown`. The provider's text never leaves the answer to the
   engine. Status and body are otherwise what they were.
 
+  A 200 that ENDED can leave a person without an answer too: cut off at the
+  output limit or for lack of context, with no tool call in it
+  (`Platform.Chat.ReplyFailure.CutAnswer`, task 01a29e0c). Claude Code tries a
+  few times and stops without a word. Such a call gets the verdict `:cut_off`,
+  and `FailedCalls` has the rest. The answer goes to the engine unchanged, and it
+  counts for the guard: it was charged.
+
   A person whose answer was only begun ("I'll read it", then a tool, then this) is
   told as well, that it couldn't finish: every main call notes what it says of its
   turn (`ReplyFailure.note_turn/3`, task 01a29e21).
+
+  ## Turns of cut-off answers (task 01a29e24)
+
+  A cut answer is charged, and the engine tries again.
+  `Platform.Hosting.CutAnswerLimit` bounds that: it counts the cut answers
+  of each main call here and says when to end the turn: after 6 in a row, or 20
+  for one message, for a request in the tool loop. It is asked after the guard and
+  before anything is sent, so the call that is ended is free for the guard too
+  (`AgentGuard.failed/2`). Whoever waits reads the line for `:answer_cut_off`.
+
+  Core then answers the call ITSELF: a 200 in Anthropic's shape, streamed or not
+  as asked, with one short text and `end_turn`. Measured on Claude Code 2.1.354:
+  an error would end the turn too, but is not kept in the conversation, whose last
+  words would stay "Retry with valid JSON". This text is kept, as the agent's own
+  last words. It never reaches the chat, which only `burrow_reply` writes to.
+  A compaction never gets it, as Claude Code would take it for the summary. A row
+  twice as long ends any request, with a 503 and `x-should-retry: false`.
+
+  `count_tokens` and side requests without tools are neither counted nor ended.
+  Codex: see "A cut answer on Codex".
 
   CODEX GETS NO LINE FROM HERE. burrow-cli (0.33.0) posts one itself, as the
   agent, when a Codex turn fails; core's would be the second.
@@ -156,11 +183,22 @@ defmodule PlatformWeb.AgentLlmRelayController do
   `response.completed` as `{id, usage?, end_turn?}`; with no output item
   and no `end_turn: false` the turn ends with nothing to say
   (codex-rs/core/src/session/turn.rs), and the bridge posts only for a
-  `failed` turn. `response.incomplete` is not used: Codex treats any reason
-  but `interrupted` as a stream error. Codex 0.162.0 makes no `/models` call (measured, agent-host
+  `failed` turn. Codex 0.162.0 makes no `/models` call (measured, agent-host
   test/fixtures/codex-relay-0.162.0.txt), so none is served; its
   WebSocket upgrade try (GET `/responses`) gets the router's 404 and Codex
   falls back to HTTPS POST.
+
+  ### A cut answer on Codex (task 01a2ad97-697c)
+
+  Codex treats `response.incomplete` as a stream error and sends the same request
+  again: six charged calls, and a finished tool call in the answer runs six times.
+  For the reason `max_output_tokens`, and no other, `Platform.Hosting.CodexAnswer`
+  gives the answer a proper end instead. When the turn is over with it, whoever waits
+  reads the line for `:answer_cut_off`, as on the Claude route. When Codex goes on
+  after a whole tool call, `CutAnswerLimit` counts it, per `thread-id`.
+
+  Only for requests that say `"request_kind": "turn"` in `x-codex-turn-metadata`. Of a
+  compaction Codex would take our note for the summary.
 
   A gateway refusal that names the provider (`provider_label`, burrow-cloud
   task 01a22e45 stage 1) stores it on the chat notice's details, so the
@@ -179,8 +217,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
   require Logger
 
   alias Platform.Chat.ReplyFailure
-  alias Platform.Chat.ReplyFailure.FailedCalls
-  alias Platform.Hosting.{AgentGuard, AgentUsage, UsageNotices}
+  alias Platform.Chat.ReplyFailure.{CutAnswer, FailedCalls}
+  alias Platform.Hosting.{AgentGuard, AgentUsage, CodexAnswer, CutAnswerLimit, UsageNotices}
   alias Platform.Hosting.AgentUsage.{Gateway, RelayKey}
 
   @max_body 32 * 1024 * 1024
@@ -215,10 +253,21 @@ defmodule PlatformWeb.AgentLlmRelayController do
   }
 
   # conn.private keys: the key check's result, the ids of the chat messages the
-  # request body carried, and the call as `FailedCalls` knows it, if it does.
+  # request body carried, the call as `FailedCalls` knows it, if it does, and the
+  # thread whose cut answers are counted, for a main call on the Claude route, and
+  # for a turn's call on Codex's, whose turn goes with it (`remember_turn/1`).
   @agent :agent_llm_relay_agent
   @carried :agent_llm_relay_carried
   @tracked :agent_llm_relay_tracked
+  @thread :agent_llm_relay_thread
+  @codex_thread :agent_llm_relay_codex_thread
+  @codex_turn :agent_llm_relay_codex_turn
+
+  # The answer that ends a turn of cut answers: what the agent reads as its own
+  # last words. Never in chat.
+  @stopped_text "My last answers were each cut off at the output limit, so I stopped here. " <>
+                  "I will not send the same long call again. " <>
+                  "Long content goes in several smaller parts, one call each."
 
   plug(:verify_key)
 
@@ -290,10 +339,19 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # gives it one verdict (see the moduledoc).
   defp relay_admitted(conn, agent, call, path, kind) do
     with {:ok, raw, conn} <- read_all(conn, []),
-         {:ok, body, main?} <- pin_model(raw, agent, conn),
+         {:ok, body, main} <- pin_model(raw, agent, conn),
          {:gateway, base_url, token} <- route() do
-      conn = if main? and kind == :messages, do: track(conn, agent), else: conn
-      forward(conn, agent, call, kind, String.trim_trailing(base_url, "/") <> path, token, body)
+      conn = if main && kind == :messages, do: track(conn, agent), else: conn
+
+      case cut_limit(conn, main) do
+        :ok ->
+          url = String.trim_trailing(base_url, "/") <> path
+          forward(conn, agent, call, kind, url, token, body)
+
+        ending ->
+          AgentGuard.failed(call)
+          end_cut_turn(conn, agent, main, ending)
+      end
     else
       not_sent ->
         AgentGuard.failed(call)
@@ -301,8 +359,79 @@ defmodule PlatformWeb.AgentLlmRelayController do
     end
   end
 
-  defp track(conn, agent),
-    do: put_private(conn, @tracked, FailedCalls.started(agent.id, conn.private[@carried] || []))
+  defp track(conn, agent) do
+    conn
+    |> put_private(@tracked, FailedCalls.started(agent.id, conn.private[@carried] || []))
+    |> put_private(@thread, {agent.id, header(conn, "x-claude-code-agent-id") || :main})
+  end
+
+  # Only a tracked call has a thread.
+  defp cut_limit(%{private: %{@thread => {agent_id, thread}}} = conn, main),
+    do: CutAnswerLimit.check(agent_id, thread, conn.private[@carried] || [], main.last_message)
+
+  defp cut_limit(_conn, _main), do: :ok
+
+  # See the moduledoc, "Turns of cut-off answers". Nothing was sent.
+  defp end_cut_turn(conn, agent, main, {how, counts}) do
+    FailedCalls.ended(conn.private[@tracked])
+    # The ids the limit remembers, as this request may have lost its tag.
+    told = ReplyFailure.notify_failed_call(agent.id, :answer_cut_off, %{}, counts.ids)
+
+    Logger.info(
+      "[agent_llm_relay] cut answers ended a turn how=#{how} agent=#{agent.id} " <>
+        "row=#{counts.row} total=#{counts.total} " <>
+        "lines=#{Enum.count(told, &match?({:ok, _}, &1))}"
+    )
+
+    case how do
+      :end_turn -> stopped_answer(conn, get_in(agent.metadata, ["usage", "model"]), main.stream?)
+      :stop -> conn |> no_retry() |> anthropic_error(503, "api_error", @stopped_text)
+    end
+  end
+
+  # A whole, normal answer with `@stopped_text`, in the shape that was asked for.
+  defp stopped_answer(conn, model, stream?) do
+    message = %{
+      id: "msg_" <> String.replace(Ecto.UUID.generate(), "-", ""),
+      type: "message",
+      role: "assistant",
+      model: model,
+      content: [%{type: "text", text: @stopped_text}],
+      stop_reason: "end_turn",
+      stop_sequence: nil,
+      usage: %{input_tokens: 0, output_tokens: 0}
+    }
+
+    if stream? do
+      conn
+      |> put_resp_content_type("text/event-stream", nil)
+      |> put_resp_header("cache-control", "no-cache")
+      |> send_resp(200, stopped_events(message))
+    else
+      json(conn, message)
+    end
+  end
+
+  defp stopped_events(message) do
+    for event <- [
+          %{type: "message_start", message: %{message | content: [], stop_reason: nil}},
+          %{type: "content_block_start", index: 0, content_block: %{type: "text", text: ""}},
+          %{
+            type: "content_block_delta",
+            index: 0,
+            delta: %{type: "text_delta", text: @stopped_text}
+          },
+          %{type: "content_block_stop", index: 0},
+          %{
+            type: "message_delta",
+            delta: %{stop_reason: "end_turn", stop_sequence: nil},
+            usage: %{output_tokens: 0}
+          },
+          %{type: "message_stop"}
+        ],
+        into: "",
+        do: sse(event.type, event)
+  end
 
   defp relay_not_sent(conn, agent, {:refuse, code}), do: refuse(conn, agent, code)
 
@@ -343,15 +472,74 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   defp responses_admitted(conn, agent, call) do
     with {:ok, raw, conn} <- read_all(conn, []),
-         {:ok, body} <- pin_responses(raw, agent, conn),
+         {:ok, body, last_item} <- pin_responses(raw, agent, conn),
          {:gateway, base_url, token} <- route() do
-      url = String.trim_trailing(base_url, "/") <> "/openai/v1/responses"
-      forward(conn, agent, call, :responses, url, token, body)
+      conn = track_codex(conn, agent)
+
+      case codex_limit(conn, last_item) do
+        :ok ->
+          url = String.trim_trailing(base_url, "/") <> "/openai/v1/responses"
+          forward(remember_turn(conn), agent, call, :responses, url, token, body)
+
+        {_how, counts} ->
+          AgentGuard.failed(call)
+          tell_cut_off(agent.id, counts.ids, %{}, "row=#{counts.row} total=#{counts.total}")
+          sse_answer(conn, CodexAnswer.ended_turn())
+      end
     else
       not_sent ->
         AgentGuard.failed(call)
         responses_not_sent(conn, agent, not_sent)
     end
+  end
+
+  # Which conversation a turn's call belongs to. Nil for any other call, such as a
+  # compaction: its end is Codex's business.
+  defp track_codex(conn, agent) do
+    with metadata when is_binary(metadata) <- header(conn, "x-codex-turn-metadata"),
+         {:ok, %{"request_kind" => "turn"}} <- Jason.decode(metadata) do
+      id = header(conn, "thread-id")
+      sub_agent? = header(conn, "x-codex-parent-thread-id") != nil
+      thread = if sub_agent?, do: "codex #{id}", else: {:codex, id}
+      put_private(conn, @codex_thread, {agent.id, thread})
+    else
+      _ -> conn
+    end
+  end
+
+  defp codex_limit(%{private: %{@codex_thread => {agent_id, thread}}} = conn, last_item),
+    do: CutAnswerLimit.check(agent_id, thread, conn.private[@carried] || [], last_item)
+
+  defp codex_limit(_conn, _last_item), do: :ok
+
+  # Whom this turn is for, and what this request said of it: when the answer is
+  # over, somebody else's request may have written over both.
+  defp remember_turn(%{private: %{@codex_thread => {agent_id, _thread} = key}} = conn) do
+    ids = CutAnswerLimit.turn_ids(key, conn.private[@carried] || [])
+    put_private(conn, @codex_turn, {ids, ReplyFailure.said(agent_id, ids)})
+  end
+
+  defp remember_turn(conn), do: conn
+
+  # How an answer to Codex ended (`CodexAnswer.feed/2`).
+  defp codex_ended(conn, :end_turn) do
+    {agent_id, _thread} = key = conn.private[@codex_thread]
+    {ids, said} = conn.private[@codex_turn]
+    tell_cut_off(agent_id, CutAnswerLimit.finish(key, ids), said, "how=codex")
+  end
+
+  defp codex_ended(conn, verdict) when verdict in [:cut, :tool_use],
+    do: CutAnswerLimit.ended(conn.private[@codex_thread], verdict)
+
+  defp codex_ended(_conn, _verdict), do: :ok
+
+  defp tell_cut_off(agent_id, ids, said, what) do
+    told = ReplyFailure.notify_failed_call(agent_id, :answer_cut_off, %{}, ids, said)
+
+    Logger.info(
+      "[agent_llm_relay] cut answers ended a turn agent=#{agent_id} #{what} " <>
+        "lines=#{Enum.count(told, &match?({:ok, _}, &1))}"
+    )
   end
 
   defp responses_not_sent(conn, agent, {:refuse, code}), do: refuse(conn, agent, code, :openai)
@@ -403,8 +591,9 @@ defmodule PlatformWeb.AgentLlmRelayController do
     end
   end
 
-  # The agent's model, `store: false`; a `previous_response_id` is refused
-  # (the gateway keeps no response state).
+  # The agent's model, `store: false`, no reasoning that lost its item; and the last
+  # item, for `codex_limit/2`. A `previous_response_id` is refused (the gateway keeps
+  # no response state).
   defp pin_responses(raw, agent, conn) do
     model = get_in(agent.metadata, ["usage", "model"])
 
@@ -414,7 +603,7 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
       {:ok, %{} = body} ->
         note_turn(conn, agent, body)
-        {:ok, body |> Map.put("model", model) |> Map.put("store", false) |> Jason.encode!()}
+        {:ok, CodexAnswer.request(body, model), CutAnswerLimit.last_message(body["input"])}
 
       _ ->
         {:error, :invalid_json}
@@ -521,6 +710,10 @@ defmodule PlatformWeb.AgentLlmRelayController do
       sse("response.created", %{"type" => "response.created", "response" => created}) <>
         sse("response.completed", %{"type" => "response.completed", "response" => response})
 
+    sse_answer(conn, body)
+  end
+
+  defp sse_answer(conn, body) do
     conn
     |> put_resp_content_type("text/event-stream", nil)
     |> put_resp_header("cache-control", "no-cache")
@@ -559,20 +752,29 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
   defp notice_details(code), do: %{"code" => Atom.to_string(code)}
 
-  # Also whether this is a main call: Claude Code's side requests (such as
-  # session titles) carry the same messages, but no tools.
+  # Also what `cut_limit/2` needs of a main call, else nil: Claude Code's side
+  # requests (such as session titles) carry the same messages, but no tools.
   defp pin_model(raw, agent, conn) do
     model = get_in(agent.metadata, ["usage", "model"])
 
     case Jason.decode(raw) do
       {:ok, %{} = body} ->
         if main?(body), do: note_turn(conn, agent, body)
-        {:ok, Jason.encode!(Map.put(body, "model", model)), main?(body)}
+        {:ok, Jason.encode!(Map.put(body, "model", model)), main_call(body)}
 
       _ ->
         {:error, :invalid_json}
     end
   end
+
+  defp main_call(%{"tools" => [_ | _]} = body) do
+    %{
+      last_message: CutAnswerLimit.last_message(body["messages"]),
+      stream?: body["stream"] == true
+    }
+  end
+
+  defp main_call(_body), do: nil
 
   defp main?(body), do: match?(%{"tools" => [_ | _]}, body)
 
@@ -603,15 +805,18 @@ defmodule PlatformWeb.AgentLlmRelayController do
       conn: conn,
       call: call,
       tracked: tracked,
+      thread: conn.private[@thread],
       streaming: streaming,
       ended: false,
+      answer: CutAnswer.new(),
       started: false,
       tap: "",
       raw: [],
       raw_size: 0,
       start: %{},
       delta: %{},
-      responses: nil
+      responses: nil,
+      codex: if(conn.private[@codex_thread], do: CodexAnswer.new())
     }
 
     into = fn {:data, data}, {req, resp} ->
@@ -655,6 +860,8 @@ defmodule PlatformWeb.AgentLlmRelayController do
       {:error, _exception} ->
         AgentGuard.failed(call)
         Logger.warning("[agent_llm_relay] stream broke agent=#{agent.id}")
+        # Nil when the answer's end was seen and counted before it broke.
+        CutAnswerLimit.ended(streamed_to.private[@thread], :broken)
         _ = FailedCalls.failed(tracked, :broken, :unknown, %{})
         break_off(streamed_to)
     end
@@ -664,10 +871,28 @@ defmodule PlatformWeb.AgentLlmRelayController do
   defp track_end(%{ended: true}, _resp), do: :ok
 
   defp track_end(state, resp) do
-    if state.started and json?(resp),
-      do: FailedCalls.succeeded(state.tracked),
-      else: FailedCalls.failed(state.tracked, :broken, :unknown, %{})
+    if state.started and json?(resp) do
+      track_whole(read_answer(state, Jason.decode(state.tap)))
+    else
+      if state.started, do: CutAnswerLimit.ended(state.thread, :broken)
+      FailedCalls.failed(state.tracked, :broken, :unknown, %{})
+    end
   end
+
+  # The verdict on an answer that came whole. The limit first: the engine has the
+  # answer already, and its next request asks.
+  defp track_whole(%{answer: answer, tracked: tracked} = state) do
+    CutAnswerLimit.ended(state.thread, CutAnswer.outcome(answer))
+
+    if CutAnswer.cut?(answer),
+      do: FailedCalls.failed(tracked, :cut_off, :answer_cut_off, %{}),
+      else: FailedCalls.succeeded(tracked)
+  end
+
+  defp read_answer(state, {:ok, event}),
+    do: %{state | answer: CutAnswer.read(state.answer, event)}
+
+  defp read_answer(state, _not_json), do: state
 
   # The verdict on a failed call whose answer is still to be written: with the
   # header when the engine is to stop.
@@ -724,21 +949,38 @@ defmodule PlatformWeb.AgentLlmRelayController do
   # be read as a refusal.
   defp on_data(state, %Req.Response{status: status} = resp, data) when status in 200..299 do
     state = if state.started, do: state, else: start_stream(state, resp)
-
-    conn =
-      case Plug.Conn.chunk(state.conn, data) do
-        {:ok, conn} -> conn
-        # The agent went away: keep draining so the usage is still tapped.
-        {:error, _} -> state.conn
-      end
-
-    tap_usage(%{state | conn: conn}, data)
+    {out, state} = for_codex(state, resp, data)
+    tap_usage(%{state | conn: hand_on(state.conn, out)}, data)
   end
 
   defp on_data(state, _resp, data) do
     if state.raw_size < @max_tap,
       do: %{state | raw: [state.raw, data], raw_size: state.raw_size + byte_size(data)},
       else: state
+  end
+
+  # The tap reads what the gateway sent, Codex gets what `CodexAnswer` makes of it.
+  defp for_codex(%{codex: nil} = state, _resp, data), do: {data, state}
+
+  defp for_codex(state, resp, data) do
+    if sse?(resp) do
+      {out, codex, verdict} = CodexAnswer.feed(state.codex, data)
+      codex_ended(state.conn, verdict)
+      {out, %{state | codex: codex}}
+    else
+      {data, state}
+    end
+  end
+
+  # An empty chunk would end the answer.
+  defp hand_on(conn, out) do
+    with true <- IO.iodata_length(out) > 0,
+         {:ok, conn} <- Plug.Conn.chunk(conn, out) do
+      conn
+    else
+      # Nothing yet, or the agent went away: keep draining so the usage is still tapped.
+      _ -> conn
+    end
   end
 
   defp start_stream(state, resp) do
@@ -762,7 +1004,10 @@ defmodule PlatformWeb.AgentLlmRelayController do
     |> Enum.any?(&(&1 |> String.downcase() |> String.starts_with?(type)))
   end
 
-  defp finish_ok(%{started: true, conn: conn}, _resp), do: conn
+  defp finish_ok(%{started: true, conn: conn, codex: nil}, _resp), do: conn
+
+  defp finish_ok(%{started: true} = state, _resp),
+    do: hand_on(state.conn, CodexAnswer.close(state.codex))
 
   defp finish_ok(%{conn: conn}, resp) do
     # An empty 2xx body: nothing was streamed.
@@ -788,7 +1033,10 @@ defmodule PlatformWeb.AgentLlmRelayController do
   end
 
   defp tap_line("data:" <> json, state) do
-    case Jason.decode(String.trim(json)) do
+    decoded = Jason.decode(String.trim(json))
+    state = read_answer(state, decoded)
+
+    case decoded do
       {:ok, %{"type" => "message_start", "message" => %{"usage" => %{} = usage}}} ->
         AgentGuard.counted(state.call)
         %{state | start: usage}
@@ -799,8 +1047,10 @@ defmodule PlatformWeb.AgentLlmRelayController do
 
       {:ok, %{"type" => "message_stop"}} ->
         AgentGuard.counted(state.call)
-        FailedCalls.succeeded(state.tracked)
-        %{state | ended: true}
+        track_whole(state)
+        # Counted: a connection that breaks from here on is no broken answer.
+        Process.put(state.streaming, put_private(state.conn, @thread, nil))
+        %{state | ended: true, thread: nil}
 
       # OpenAI Responses: usage only on the terminal event.
       {:ok, %{"type" => type} = event} when type in ["response.completed", "response.incomplete"] ->

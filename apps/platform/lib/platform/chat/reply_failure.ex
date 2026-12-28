@@ -9,7 +9,7 @@ defmodule Platform.Chat.ReplyFailure do
   into the space, authored by the space's system participant, with metadata
 
       %{"kind" => "reply_failure", "agent_id" => ..., "message_id" => ...,
-        "cause" => "needs_login" | "stopped" | "crashed" | "unknown"}
+        "cause" => "needs_login" | "stopped" | "crashed" | "unknown" | ...}
 
   and the two lines of copy from the design canvas
   (01a10325-8f2d-7001-b858-b92639451ceb), verbatim:
@@ -144,6 +144,19 @@ defmodule Platform.Chat.ReplyFailure do
   the model service is at fault, else `unknown`. The provider's own text never
   gets here.
 
+  ## An answer that was cut off (task 01a29e0c)
+
+  The model ran out of room before it finished, several times, and Claude Code
+  gave up. `FailedCalls` finds that out too. The cause is `answer_cut_off` and
+  the notice is ONE line, `answer_cut_off_line/1`, without the headline: nothing
+  is broken, and "couldn't reply, something went wrong" makes people send the
+  same message again, at the same cost. It is not one of `usage_causes/0`.
+
+  Known and accepted: ANSWERED is the rule above here too. An agent that first
+  posts "On it" and then runs out of room has replied, so there is no line. If it
+  used a tool after that post, the answer was only begun, and the line is the one
+  about room: one line per message, and the most precise reason wins.
+
   ## Declined chat (task 01a1b20f)
 
   An agent with `accepts_chat: false` is single-purpose: it answers
@@ -220,7 +233,7 @@ defmodule Platform.Chat.ReplyFailure do
   # read as `agent_usage_off`.
   @usage_causes ~w(monthly_cap_reached out_of_credits price_not_configured
                    gateway_provider_unavailable agent_paused agent_usage_off)a
-  @causes ~w(needs_login stopped crashed unknown)a ++ @usage_causes
+  @causes ~w(needs_login stopped crashed unknown answer_cut_off)a ++ @usage_causes
   @default_dedupe_s 300
   @default_auth_recheck_s 300
 
@@ -229,6 +242,7 @@ defmodule Platform.Chat.ReplyFailure do
           | :stopped
           | :crashed
           | :unknown
+          | :answer_cut_off
           | :monthly_cap_reached
           | :out_of_credits
           | :price_not_configured
@@ -359,6 +373,11 @@ defmodule Platform.Chat.ReplyFailure do
   @doc "The text of the declined-chat notice."
   @spec chat_declined_line(String.t()) :: String.t()
   def chat_declined_line(name), do: "#{name} doesn't take chat messages."
+
+  @doc "The whole text of the notice for an answer that was cut off."
+  @spec answer_cut_off_line(String.t()) :: String.t()
+  def answer_cut_off_line(name),
+    do: "#{name} ran out of room before finishing an answer. Try asking for one part at a time."
 
   @doc "True for a declined-chat notice (see `chat_declined/1`)."
   @spec chat_declined?(Message.t() | map()) :: boolean()
@@ -504,13 +523,34 @@ defmodule Platform.Chat.ReplyFailure do
       :ok
   end
 
+  @typedoc "What one call's request said of its messages' turn (`note_turn/3`), by id."
+  @type said :: %{
+          binary() => %{owed_since: DateTime.t() | nil, after_last_post?: boolean()}
+        }
+
+  @doc """
+  What the newest call said of those of `message_ids` that wait, for a caller that
+  judges its own call once the answer is over: by then a newer call may have spoken.
+  """
+  @spec said(binary(), [binary()]) :: said()
+  def said(agent_id, message_ids) do
+    for %{message_id: id} = record <- Dedupe.waiting(agent_id, message_ids),
+        into: %{},
+        do: {id, Map.take(record, [:owed_since, :after_last_post?])}
+  rescue
+    # The table is gone while its owner restarts.
+    ArgumentError -> %{}
+  end
+
   @doc """
   Whether one of `message_ids` had a post as the last thing the agent did before
-  its newest call. A turn that ends there is only logged.
+  its newest call, or the call that `said` so. A turn that ends there is only logged.
   """
-  @spec after_last_post?(binary(), [binary()]) :: boolean()
-  def after_last_post?(agent_id, message_ids) do
-    agent_id |> Dedupe.waiting(message_ids) |> Enum.any?(& &1.after_last_post?)
+  @spec after_last_post?(binary(), [binary()], said()) :: boolean()
+  def after_last_post?(agent_id, message_ids, said \\ %{}) do
+    agent_id
+    |> Dedupe.waiting(message_ids)
+    |> Enum.any?(&as_said(&1, said).after_last_post?)
   rescue
     # The table is gone while its owner restarts.
     ArgumentError -> false
@@ -569,11 +609,11 @@ defmodule Platform.Chat.ReplyFailure do
   Consumes the records, as `notify_refused/4` does. `details` holds our own code
   and the provider's name, never the provider's text. Never raises.
   """
-  @spec notify_failed_call(binary(), cause(), map(), [binary()]) ::
+  @spec notify_failed_call(binary(), cause(), map(), [binary()], said()) ::
           [{:ok, Message.t()} | :deduped | :skipped | {:error, term()}]
-  def notify_failed_call(agent_id, cause, details, message_ids)
+  def notify_failed_call(agent_id, cause, details, message_ids, said \\ %{})
       when is_binary(agent_id) and cause in @causes and is_map(details) and is_list(message_ids) do
-    for context <- take_unanswered(agent_id, {:carried, message_ids}, cause),
+    for context <- take_unanswered(agent_id, {:carried, message_ids}, cause, said),
         do: notify(context, {:failed_call, cause, details})
   rescue
     error ->
@@ -588,10 +628,10 @@ defmodule Platform.Chat.ReplyFailure do
   Those of `message_ids` that wait for `agent_id` and that it has not answered,
   by the rule for model calls (see the moduledoc). Consumes nothing, never raises.
   """
-  @spec still_waiting_ids(binary(), [binary()]) :: [binary()]
-  def still_waiting_ids(agent_id, message_ids) when is_binary(agent_id) do
+  @spec still_waiting_ids(binary(), [binary()], said()) :: [binary()]
+  def still_waiting_ids(agent_id, message_ids, said \\ %{}) when is_binary(agent_id) do
     for record <- Dedupe.waiting(agent_id, message_ids),
-        still_waiting(agent_id, record) != :none,
+        still_waiting(agent_id, as_said(record, said)) != :none,
         do: record.message_id
   rescue
     # The table is gone while its owner restarts.
@@ -601,8 +641,9 @@ defmodule Platform.Chat.ReplyFailure do
   # The contexts for `notify/2`. The records are consumed, answered or not.
   # With `:all` the refused request was not read: an answer that an earlier one
   # showed as only begun is still owed, but no turn is known to end after a post.
-  defp take_unanswered(agent_id, scope, cause) do
+  defp take_unanswered(agent_id, scope, cause, said \\ %{}) do
     for record <- Dedupe.take_waiting(agent_id, scope),
+        record = as_said(record, said),
         record = if(scope == :all, do: %{record | after_last_post?: false}, else: record),
         {agent, message, unfinished?} <- [last_look(agent_id, record, cause)] do
       %{
@@ -614,6 +655,9 @@ defmodule Platform.Chat.ReplyFailure do
       }
     end
   end
+
+  # The record as one call's request described it, not the newest one's.
+  defp as_said(%{message_id: id} = record, said), do: Map.merge(record, said[id] || %{})
 
   # The one place that sees how often a turn ends right after a post. It may have
   # been the whole answer or only a first word, so nobody is told.
@@ -1070,6 +1114,7 @@ defmodule Platform.Chat.ReplyFailure do
   def cause_line(:needs_login, name), do: "#{name}'s Claude login has expired."
   def cause_line(:stopped, name), do: "#{name} is stopped."
   def cause_line(:crashed, name), do: "#{name} stopped unexpectedly while replying."
+  def cause_line(:answer_cut_off, name), do: answer_cut_off_line(name)
 
   # Metered usage (task 01a22e24 stage 3). Role-neutral lines, no amounts;
   # stage 4 renders the canvas's role-split copy.
@@ -1159,11 +1204,13 @@ defmodule Platform.Chat.ReplyFailure do
 
   defp post(%Agent{} = agent, %Message{} = message, cause, reason, unfinished?) do
     usage = usage_details(reason)
+    # A cut-off answer has one line, which says more than "couldn't finish".
+    unfinished? = unfinished? and cause != :answer_cut_off
 
     lines =
       if unfinished?,
         do: unfinished_lines(cause, agent.name, usage),
-        else: headline(agent.name) <> "\n" <> cause_line(cause, agent.name, usage)
+        else: notice_text(cause, agent.name, usage)
 
     post_system_line(
       message,
@@ -1179,6 +1226,11 @@ defmodule Platform.Chat.ReplyFailure do
       |> maybe_put("usage", usage)
     )
   end
+
+  defp notice_text(:answer_cut_off, name, _usage), do: answer_cut_off_line(name)
+
+  defp notice_text(cause, name, usage),
+    do: headline(name) <> "\n" <> cause_line(cause, name, usage)
 
   # Every notice is a `system` message from the space's system participant,
   # in the thread of the message it answers.
