@@ -93,9 +93,9 @@ defmodule Platform.Federation.ListEnvelopeContractTest do
     # dispatch_metrics_list (01a114a8 stage 1), code_mode_report (stage 4)
     # vault_list (01a131c5 stage 1) and mail_inbound_list (01a13ba5 stage 2).
     # plugin_list (01a241aa stage 4).
-    test "the registry covers the 32 registered tools, each with an atom rows key" do
+    test "the registry covers the 33 registered tools, each with an atom rows key" do
       tools = ToolSurface.list_envelope_tools()
-      assert map_size(tools) == 32
+      assert map_size(tools) == 33
       assert Enum.all?(tools, fn {_name, key} -> is_atom(key) and not is_nil(key) end)
     end
 
@@ -1449,6 +1449,19 @@ defmodule Platform.Federation.ListEnvelopeContractTest do
       assert env.total == 3
       assert env.has_more == false
       assert length(env.events) == 1
+    end
+  end
+
+  describe "runtime conformance: timed_job_list" do
+    test "every job of the agent, never truncated, and nobody else's" do
+      mine = Platform.AgentJobFixtures.agent_with_space!()
+      theirs = Platform.AgentJobFixtures.agent_with_space!()
+
+      for ctx <- [mine, mine, mine, theirs],
+          do: Platform.AgentJobFixtures.job!(ctx, %{}, DateTime.utc_now())
+
+      env = call("timed_job_list", %{}, Platform.AgentJobFixtures.tool_context(mine))
+      assert_unbounded("timed_job_list", env, 3)
     end
   end
 

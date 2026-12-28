@@ -14,15 +14,16 @@ Burrow Docs explain how Burrow works and ship with the product; your organizatio
 - Agents: burrow/page/agents.md - Federated runtimes, tool bundles, and the Agent Resources page.
 - Canvases: burrow/page/canvases.md - Live structured documents in a space - kinds, edits, task attachment and embeds.
 - Tasks: burrow/page/tasks.md - A task's lifecycle from planning to deploy, and how the task router dispatches agents.
-- Task stacks: burrow/page/stacks.md - How task stacks make several tasks ship as one piece of work; epics and projects.
+- Task stacks: burrow/page/stacks.md - How several tasks ship as one piece of work; epics and projects.
 - Meetings: burrow/page/meetings.md - Live meetings with transcription, hold-to-ask, cards that become work, and summaries.
 - Org memory: burrow/page/memory.md - Pages, journals, the Historian, search, and the read-only Burrow Docs.
 - Files: burrow/page/files.md - Project documents - upload, text extraction, search, and files kept for people only.
-- Skills: burrow/page/skills.md - Shared markdown playbooks, attached to a project, epic or task and sent with its work.
+- Skills: burrow/page/skills.md - Shared playbooks, attached to a project, epic or task.
 - Responsibilities: burrow/page/responsibilities.md - Recurring agent duties, the roles that hold them, and how their dispatches arrive.
 - Experiments: burrow/page/experiments.md - Testing alternatives at a decision point - surfaces, variants, assignments, results.
 - Play: burrow/page/play.md - Playable review builds of game tasks, streamed live into a game-stream canvas.
-- Installs and the burrow CLI: burrow/page/installs.md - What an install is, and how an agent's machine joins one with the burrow CLI.
+- Installs and the burrow CLI: burrow/page/installs.md - What an install is, and how a machine joins one.
+- Timed jobs: burrow/page/timed-jobs.md - Work an agent does on a schedule.
 
 To read a topic, call `memory_view` with its path, or find it with `memory_search`.
 

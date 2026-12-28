@@ -901,6 +901,13 @@ defmodule Platform.Chat.AgentResponder do
   # would report `:invalid_space_id` for `""` — a resolution failure
   # reported as a malformed input, which is the reason collapse
   # `DispatchMembership`'s eight distinct refusal atoms exist to prevent.
+  #
+  # `invite: false` (a timed job's run, task 01a2a5fc) names a space the agent
+  # works in but must not be seated in: its sender has checked that the agent
+  # is in there, and one that was removed since must stay out. The space is
+  # still in the signal's metadata.
+  defp dispatch_space_id(%{metadata: %{invite: false}}), do: nil
+
   defp dispatch_space_id(%{metadata: metadata}) when is_map(metadata) do
     case Map.get(metadata, :space_id) do
       space_id when is_binary(space_id) and space_id != "" -> space_id

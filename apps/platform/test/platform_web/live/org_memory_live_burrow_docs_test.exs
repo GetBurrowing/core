@@ -121,6 +121,27 @@ defmodule PlatformWeb.OrgMemoryLiveBurrowDocsTest do
     |> Enum.sort_by(fn {_, _, order} -> order end)
   end
 
+  defp row_shas(html) do
+    html
+    |> Floki.parse_fragment!()
+    |> Floki.find(~s([data-role="burrow-row-sha"]))
+    |> Enum.map(&(&1 |> Floki.text() |> String.split() |> List.last()))
+  end
+
+  # The shas of the topics, in product order, that differ from the most
+  # common one.
+  defp own_shas do
+    shas =
+      for {key, _title, _order} <- expected_topics() do
+        %{content: content} = Enum.find(BurrowDocs.docs(), &(&1.file_key == key))
+        {fm, _body} = Wiki.parse_frontmatter(content)
+        fm["verified_at"]
+      end
+
+    {set, _count} = shas |> Enum.frequencies() |> Enum.max_by(&elem(&1, 1))
+    Enum.reject(shas, &(&1 == set))
+  end
+
   defp product_owned_message(file_key) do
     "#{file_key} is Burrow product documentation and is read-only. It is updated on deploy."
   end
@@ -157,7 +178,7 @@ defmodule PlatformWeb.OrgMemoryLiveBurrowDocsTest do
       titles = Enum.map(expected_topics(), &elem(&1, 1))
 
       assert keys == ["burrow/page/index.md" | topic_keys]
-      assert length(topic_keys) == 13
+      assert length(topic_keys) == 14
 
       labels =
         view
@@ -280,8 +301,8 @@ defmodule PlatformWeb.OrgMemoryLiveBurrowDocsTest do
       topic_keys = Enum.map(expected_topics(), &elem(&1, 0))
       assert desktop_attrs(view, "[data-burrow-topic]", "data-burrow-topic") == topic_keys
 
-      # Every topic shares one sha here, so no row repeats it.
-      refute has_element?(view, ~s([data-role="burrow-row-sha"]))
+      # Only a page verified at another commit than the set names its own.
+      assert row_shas(overview) == own_shas()
 
       view
       |> element(~s([data-view-mode] [data-burrow-topic="burrow/page/tasks.md"]))

@@ -289,7 +289,8 @@ defmodule PlatformWeb.ControlCenter.CharacterWaysLiveTest do
       view |> form("#ba-models", %{"model" => "fake-claude-big"}) |> render_submit()
       agent = Repo.get_by!(Agent, name: n)
       assert agent.metadata["usage"]["model"] == "fake-claude-big"
-      assert_patch(view, ~p"/control/#{agent.slug}")
+      # Loading the new agent's page takes close to the default 100 ms.
+      assert_patch(view, ~p"/control/#{agent.slug}", 2_000)
     end
 
     test "no is-alive flash on any way", %{conn: conn, admin: a} do

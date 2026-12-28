@@ -25,6 +25,7 @@ defmodule PlatformWeb.Components.ChatMessage do
   alias PlatformWeb.ChatLive.PresenceHooks
   alias PlatformWeb.ChatLive.CanvasHooks
   alias PlatformWeb.Components.ReplyFailureRow
+  alias PlatformWeb.Components.TimedJobRow
   alias PlatformWeb.Components.VoiceSessionBlock
 
   attr(:dom_id, :string, required: true)
@@ -82,6 +83,19 @@ defmodule PlatformWeb.Components.ChatMessage do
     <div id={@dom_id} data-message-id={@msg.id} data-participant-id={@msg.participant_id}>
       <.day_separator :if={Map.get(@msg, :day_label)} day_label={@msg.day_label} />
       <ReplyFailureRow.row msg={@msg} viewer_user_id={@viewer_user_id} />
+    </div>
+    """
+  end
+
+  # The report of a timed job's run (task 01a2a5fc stage 3), a system row like
+  # the one above.
+  def chat_message(
+        %{msg: %{content_type: "system", metadata: %{"kind" => "timed_job_report"}}} = assigns
+      ) do
+    ~H"""
+    <div id={@dom_id} data-message-id={@msg.id} data-participant-id={@msg.participant_id}>
+      <.day_separator :if={Map.get(@msg, :day_label)} day_label={@msg.day_label} />
+      <TimedJobRow.row msg={@msg} />
     </div>
     """
   end
