@@ -262,7 +262,8 @@ defmodule PlatformWeb.MeetingBarLive do
                 do: "Reconnection available",
                 else: "Reconnection unavailable while offline"}
             </span>
-            <span :if={@conn == "lost"} aria-hidden="true">·</span>
+            <%!-- A phone stacks the two facts; the dot only joins them inline. --%>
+            <span :if={@conn == "lost"} aria-hidden="true" class="hidden sm:inline">·</span>
             <span
               data-role="meeting-mic-state"
               data-mic={@mic_state}
@@ -335,13 +336,15 @@ defmodule PlatformWeb.MeetingBarLive do
 
           <%!-- Lost (the island's report): Reconnect is the reconnect
                contract's `data-bar-rejoin` (meeting_presence.js), offered
-               only while reconnecting is possible. --%>
+               only while reconnecting is possible. A raised neutral well, as
+               the contract's Rejoin was: a primary fill would barely part
+               from the warning surface. --%>
           <button
             :if={@conn == "lost" && @reconnect}
             type="button"
             data-bar-rejoin
             data-role="meeting-reconnect"
-            class={[action_class(), "bg-primary text-primary-content"]}
+            class={[action_class(), neutral_class()]}
           >
             Reconnect
           </button>
@@ -441,7 +444,7 @@ defmodule PlatformWeb.MeetingBarLive do
             <button
               type="button"
               data-bar-rejoin
-              class={[action_class(), "bg-primary text-primary-content"]}
+              class={[action_class(), neutral_class()]}
             >
               Reconnect
             </button>
