@@ -32,7 +32,9 @@ defmodule Platform.CodeMode.Runtime do
   The permit gate prepares the shared artifact during startup, before it
   admits calls, so ordinary requests use the cached compilation.
 
-  Wasmex interrupts through its epoch ticker but sends no timeout reply.
+  Wasmex interrupts through its epoch ticker, which has a thread of its own
+  since 0.16.0 (before that, looping guests could starve it: task 01a299ec),
+  but sends no timeout reply.
   At the deadline we queue a Store idle probe and return timeout as soon as
   it answers, retaining 500 ms as an outer cap rather than a blind wait.
   The cap includes scheduling and interruption latency; a host callback
@@ -40,8 +42,9 @@ defmodule Platform.CodeMode.Runtime do
   Slots and permits are released only after the Store is idle, even when
   the caller reaches that cap first.
 
-  Native work holds one of the node's Platform.CodeMode.Permits, reserving
-  a tokio worker for the epoch ticker. One key cannot take every permit.
+  Native work holds one of the node's Platform.CodeMode.Permits, which keep
+  a tokio worker free for everything that is not a guest. One key cannot
+  take every permit.
 
   Host callbacks execute in the process calling run/3, which services the
   same invoke_callback messages as Wasmex's GenServer.
@@ -330,7 +333,10 @@ defmodule Platform.CodeMode.Runtime do
     end
   end
 
-  # Mirrors `Wasmex.handle_info({:invoke_callback, ...})` (wasmex 0.15.1).
+  # Mirrors `Wasmex.handle_info({:invoke_callback, ...})` (wasmex 0.18.1).
+  # That clause, both `__wrap_resource__/1` and
+  # `Native.instance_receive_callback_result/3` are private to wasmex: compare
+  # all of them on every version change.
   defp invoke_callback(imports, namespace, name, context, params, token) do
     context = %{
       memory: Wasmex.Memory.__wrap_resource__(Map.get(context, :memory)),
@@ -410,13 +416,14 @@ defmodule Platform.CodeMode.Runtime do
     cap = limits.max_result_bytes + limits.log_bytes * 2 + 4_096
 
     with true <- ptr > 0,
-         <<len::little-unsigned-32>> <- Wasmex.Memory.read_binary(store, memory, ptr, 4) do
-      if len > cap do
-        {:error, "output_limit", output_limit_message(limits)}
-      else
-        store |> Wasmex.Memory.read_binary(memory, ptr + 4, len) |> decode_result(limits)
-      end
+         <<len::little-unsigned-32>> <- Wasmex.Memory.read_binary(store, memory, ptr, 4),
+         {:len, true} <- {:len, len <= cap},
+         json when is_binary(json) <- Wasmex.Memory.read_binary(store, memory, ptr + 4, len) do
+      decode_result(json, limits)
     else
+      {:len, false} -> {:error, "output_limit", output_limit_message(limits)}
+      # No result pointer, or one whose length or bytes lie outside the
+      # guest's memory (`read_binary/4` then returns `{:error, _}`).
       _ -> {:error, "memory", "the sandbox ran out of memory"}
     end
   end
@@ -449,7 +456,7 @@ defmodule Platform.CodeMode.Runtime do
   defp timeout(wall_ms),
     do: {:error, "timeout", "the script exceeded its #{wall_ms} ms wall limit"}
 
-  # A trap, in wasmtime 47's wording ("wasm trap: all fuel consumed by
+  # A trap, in wasmtime 51's wording ("wasm trap: all fuel consumed by
   # WebAssembly", "wasm trap: interrupt", "wasm trap: call stack
   # exhausted"; the adversarial tests pin each). Anything else
   # (unreachable, stack exhaustion, a failed allocation that aborted) is a

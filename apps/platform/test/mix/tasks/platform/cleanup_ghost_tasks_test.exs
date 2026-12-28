@@ -170,7 +170,7 @@ defmodule Mix.Tasks.Platform.CleanupGhostTasksTest do
 
       after_cleanup = DateTime.utc_now()
 
-      assert TaskRouterWatcher.router_running?(task.id) == false
+      assert_router_stopped(router_pid, task.id)
       assert RuntimeSupervision.current_lease_for_task_runtime(task.id, runtime_id) == nil
 
       reloaded = Tasks.get_task_record(task.id)

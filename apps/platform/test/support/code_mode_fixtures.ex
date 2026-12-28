@@ -2,6 +2,7 @@ defmodule Platform.CodeModeFixtures do
   @moduledoc """
   Rows the code mode tests (task 01a114a8 stage 2) need: an agent, an
   active runtime with an explicit bundle list, and a `POST /mcp` helper.
+  Also `await_free_permits!/2`, for tests that occupy the node's guest gate.
   """
 
   import Ecto.Query, only: [from: 2]
@@ -9,10 +10,45 @@ defmodule Platform.CodeModeFixtures do
   alias Platform.Agents.Agent
   alias Platform.Agents.AgentRuntime
   alias Platform.Access.RuntimeProfiles
+  alias Platform.CodeMode.Permits
   alias Platform.Federation.ToolCallRecord
   alias Platform.Repo
 
+  # Below ExUnit's 60 s limit on `on_exit`, which would otherwise end the wait
+  # without saying what it was waiting for.
+  @free_permits_ms 45_000
+
   def u, do: System.unique_integer([:positive])
+
+  @doc """
+  Wait until no guest holds a permit of `gate`, for an `on_exit` of a test
+  whose guests loop (task 01a299ec stage 2).
+
+  A guest that is not stopped at its limit keeps its permit until its fuel
+  runs out. Without this wait the next tests' scripts then queue for a permit
+  and time out, so one fault reads as a dozen. Fails with the gate's status
+  if a permit is still held after `bound_ms`.
+  """
+  def await_free_permits!(gate \\ Permits, bound_ms \\ @free_permits_ms),
+    do: await_free_permits!(gate, bound_ms, System.monotonic_time(:millisecond) + bound_ms)
+
+  defp await_free_permits!(gate, bound_ms, deadline) do
+    status = Permits.status(gate)
+
+    cond do
+      status.held == 0 ->
+        :ok
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        ExUnit.Assertions.flunk(
+          "code mode guests still held permits after #{bound_ms} ms: #{inspect(status)}"
+        )
+
+      true ->
+        Process.sleep(20)
+        await_free_permits!(gate, bound_ms, deadline)
+    end
+  end
 
   def insert_agent! do
     %Agent{}

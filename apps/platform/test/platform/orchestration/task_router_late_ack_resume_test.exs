@@ -288,8 +288,13 @@ defmodule Platform.Orchestration.TaskRouterLateAckResumeTest do
 
   # ── drivers ────────────────────────────────────────────────────────────
 
-  defp fire_no_ack!(task) do
+  defp router_pid!(task) do
     [{pid, _}] = Registry.lookup(Platform.Orchestration.Registry, task.id)
+    pid
+  end
+
+  defp fire_no_ack!(task) do
+    pid = router_pid!(task)
     lease = LeaseManager.get(task.id)
     assert lease, "expected a lease from the watcher-started router's dispatch"
     assert lease.no_ack_at, "expected an armed no-ack deadline"
@@ -326,10 +331,12 @@ defmodule Platform.Orchestration.TaskRouterLateAckResumeTest do
       assert [_] = collect_dispatches(f.stage1, 2_000),
              "anti-vacuity: the watcher-started router must dispatch stage 1 exactly once"
 
+      router = router_pid!(f.task)
       lease = fire_no_ack!(f.task)
       assert lease.owner_runtime_id == ctx.runtime_id
       assert status(f.task) == "blocked"
-      refute TaskRouterWatcher.router_running?(f.task.id), "the watcher stops a blocked task"
+      # the watcher stops a blocked task
+      assert_router_stopped(router, f.task.id)
       assert LeaseManager.get(f.task.id) == nil
       drain_attention()
 
@@ -443,10 +450,12 @@ defmodule Platform.Orchestration.TaskRouterLateAckResumeTest do
       f = build!(ctx, :coding)
       assert [_] = collect_dispatches(f.stage1, 2_000)
 
+      router = router_pid!(f.task)
       fire_no_ack!(f.task)
 
       assert status(f.task) == "blocked"
-      refute TaskRouterWatcher.router_running?(f.task.id)
+      # the watcher stops a blocked task
+      assert_router_stopped(router, f.task.id)
       assert reconciled(f.task) == []
       assert collect_dispatches(f.stage1, 1_000) == []
     end

@@ -2,10 +2,15 @@ defmodule Platform.CodeMode.RuntimeDeadlineTest do
   use ExUnit.Case, async: false
 
   alias Platform.CodeMode.{Limits, Permits, Runtime}
+  alias Platform.CodeModeFixtures
 
   setup_all do
     {:ok, _} = Runtime.compiled()
     :ok
+  end
+
+  setup do
+    on_exit(fn -> CodeModeFixtures.await_free_permits!() end)
   end
 
   test "a cold gate prepares the artifact before admitting requests" do

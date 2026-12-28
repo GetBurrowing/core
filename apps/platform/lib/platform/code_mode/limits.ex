@@ -12,8 +12,8 @@ defmodule Platform.CodeMode.Limits do
       deadline through wasmtime epoch interruption. The budget runs from the
       moment the run is called and includes any wait for a native guest
       permit (`Platform.CodeMode.Permits`, at most one fewer concurrent guest
-      per node than wasmex has tokio workers, so the epoch ticker always gets
-      a worker); a run still waiting at its deadline ends in `timeout`.
+      per node than wasmex has tokio workers, so deadlines are noticed on
+      time); a run still waiting at its deadline ends in `timeout`.
     * `:fuel_per_ms`: wasm fuel granted per millisecond of wall budget. Fuel
       counts executed wasm instructions, so it bounds CPU independently of
       the wall clock (a run that waits in host calls burns no fuel). Sized
@@ -22,7 +22,9 @@ defmodule Platform.CodeMode.Limits do
       `:speed`): 1e10 fuel in about 430 ms, i.e. about 2.3e7 per ms, and an
       empty JS `for` iteration costs about 510 fuel. 1.5e7 per ms puts a
       10 s budget's fuel at about 6.5 to 7.5 s of CPU there; a slower host reaches
-      the wall limit first, which is also a bound.
+      the wall limit first, which is also a bound. Wasmex 0.18.1 (wasmtime 51)
+      burns fuel at about the same rate: on a slower x86_64 host, 1e10 fuel took
+      1.5 to 1.9 s with 0.15.1 and 1.5 to 1.8 s with 0.18.1 (10 runs each).
     * `:memory_bytes` (64 MB): `Wasmex.StoreLimits{memory_size}`, the cap on
       the instance's linear memory. QuickJS gets no internal limit of its
       own, so this is the single memory bound (and is mutation-tested).

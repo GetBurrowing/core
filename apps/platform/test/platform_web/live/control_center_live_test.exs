@@ -3,6 +3,7 @@ defmodule PlatformWeb.ControlCenterLiveTest do
 
   import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
+  import Platform.AsyncAssertions, only: [assert_eventually: 1]
 
   alias Platform.Accounts.User
   alias Platform.Agents.{Agent, AgentRuntime, AgentServer, MemoryContext}
@@ -127,12 +128,15 @@ defmodule PlatformWeb.ControlCenterLiveTest do
     {:ok, view, _html} = live(conn, ~p"/control/#{agent.slug}")
 
     html = render_click(view, "start_runtime", %{})
-    assert is_pid(AgentServer.whereis(agent.id))
+    runtime = AgentServer.whereis(agent.id)
+    assert is_pid(runtime)
     assert html =~ "Started runtime"
     assert render(view) =~ "Runtime Idle"
 
     html = render_click(view, "stop_runtime", %{})
-    assert AgentServer.whereis(agent.id) == nil
+    refute Process.alive?(runtime)
+    # `whereis/1` is a bare Registry lookup: the entry outlives the process.
+    assert_eventually(fn -> AgentServer.whereis(agent.id) == nil end)
     assert html =~ "Stopped runtime"
   end
 

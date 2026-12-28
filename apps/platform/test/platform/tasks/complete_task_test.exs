@@ -314,7 +314,7 @@ defmodule Platform.Tasks.CompleteTaskTest do
       end
 
       refute Process.alive?(router)
-      assert Registry.lookup(Platform.Orchestration.Registry, task.id) == []
+      assert_router_stopped(router, task.id)
     end
   end
 

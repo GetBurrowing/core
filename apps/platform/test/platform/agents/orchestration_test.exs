@@ -182,7 +182,9 @@ defmodule Platform.Agents.OrchestrationTest do
       assert refreshed_parent_context.local["summary"] == "done"
       refute Map.has_key?(refreshed_parent_context.local, "stale")
 
-      assert AgentServer.whereis(child_agent.id) == nil
+      refute Process.alive?(spawned.pid)
+      # `whereis/1` is a bare Registry lookup: the entry outlives the process.
+      assert_eventually(fn -> AgentServer.whereis(child_agent.id) == nil end)
 
       assert_receive {[:platform, :agent, :child_completed], ^ref, measurements, meta}
       assert measurements.promoted_memories == 1

@@ -40,7 +40,9 @@ defmodule Platform.AsyncAssertions do
   up. `Registry` unregisters off its own independent monitor, so a registry
   entry routinely outlives the `:DOWN` you received by a scheduler hop.
   Asserting on derived state immediately after a death is itself a race — that
-  one needs a poll, and no barrier substitutes for it.
+  one needs a poll, and no barrier substitutes for it. For a task router use
+  `assert_router_stopped/3`; to provoke the late entry use
+  `hold_registry_cleanup!/1`.
 
   ## The failure message reports the last observed value
 
@@ -107,6 +109,10 @@ defmodule Platform.AsyncAssertions do
   """
 
   import ExUnit.Assertions, only: [flunk: 1]
+
+  alias Platform.Orchestration.TaskRouterWatcher
+
+  @router_registry Platform.Orchestration.Registry
 
   @default_timeout 2_000
   @default_interval 10
@@ -321,6 +327,132 @@ defmodule Platform.AsyncAssertions do
       {:ok, value} -> {:ok, value}
       {:timeout, last, _attempts} -> {:timeout, last}
     end
+  end
+
+  @doc """
+  Wait until router `pid` of `task_id` has died AND its Registry entry is gone.
+
+  Shared from `task_router_watcher_test.exs` (tasks 019fa06a, 019fa003) since
+  task 01a299ec, where a test that looked once failed in CI on a dead router
+  whose entry was still there.
+
+  Two halves, and both are load-bearing:
+
+    1. A monitor + `:DOWN`. This pins actual process death. It is exact, there
+       is no timing guess in it, and it still fails loudly if the router never
+       stops at all. A stop is legitimately slow: `TaskRouter` traps exits and
+       its `terminate/2` does real DB work. `Process.monitor/1` on an already
+       dead pid delivers `:DOWN` with reason `:noproc` immediately, so this is
+       safe to call after the router has gone.
+    2. A poll on `TaskRouterWatcher.router_running?/1`. No barrier replaces it:
+       `Registry.lookup/2` does not check that the process lives, and the
+       entry is removed by a separate partition process when that gets round
+       to the `:EXIT`. `TaskRouterSupervisor.stop_assignment/1` has returned by
+       then, so an entry routinely outlives its router by a scheduler hop.
+
+  The generalisation: a `:DOWN` means the process died, NOT that every
+  registry, ETS table or supervisor bookkeeping keyed on it has caught up.
+  Anything reading derived state after a death must poll.
+  """
+  @spec assert_router_stopped(pid(), String.t(), pos_integer()) :: :ok
+  def assert_router_stopped(pid, task_id, timeout \\ 5_000) when is_pid(pid) do
+    ref = Process.monitor(pid)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
+    after
+      timeout ->
+        Process.demonitor(ref, [:flush])
+
+        flunk("""
+        Router #{inspect(pid)} for task #{task_id} was still alive after #{timeout}ms.
+
+        #{router_facts(task_id)}
+        """)
+    end
+
+    case eventually(fn -> TaskRouterWatcher.router_running?(task_id) == false end, timeout) do
+      {:ok, _} ->
+        :ok
+
+      {:timeout, _} ->
+        flunk("""
+        Router #{inspect(pid)} for task #{task_id} exited, but a Registry entry for the task \
+        was still there after #{timeout}ms: its own, or that of a new router.
+
+        #{router_facts(task_id)}
+        """)
+    end
+  end
+
+  # Read only once a check has failed, the shortest-lived facts first.
+  defp router_facts(task_id) do
+    watcher =
+      with pid when is_pid(pid) <- Process.whereis(TaskRouterWatcher),
+           do: Process.info(pid, [:message_queue_len, :current_function])
+
+    registered = for {pid, _} <- Registry.lookup(@router_registry, task_id), do: pid
+    routers = for pid <- registered, do: {pid, alive: Process.alive?(pid)}
+
+    """
+    What was there:
+      registered routers: #{inspect(routers)}
+      router state: #{inspect(Enum.map(registered, &router_status/1), pretty: true)}
+      task: #{inspect(task_block(task_id), pretty: true)}
+      watcher: #{inspect(watcher)}\
+    """
+  end
+
+  defp router_status(pid) do
+    GenServer.call(pid, :current_status, 1_000)
+  catch
+    :exit, reason -> {:no_answer, reason}
+  end
+
+  # A diagnosis must not replace the failure it explains: a stand-in router
+  # has no task row, and a test without a database cannot read one.
+  defp task_block(task_id) do
+    case Platform.Tasks.get_task_record(task_id) do
+      nil -> :no_such_task
+      task -> %{status: task.status, blocked_cause: (task.metadata || %{})["blocked_cause"]}
+    end
+  rescue
+    error -> {:unreadable, error.__struct__}
+  end
+
+  @doc """
+  Make `registry` forget dead processes LATE, on purpose (task 01a299ec).
+
+  A `Registry` removes a dead process's entry only when its partition process
+  handles the `:EXIT`. This suspends the partitions, so from now on every entry
+  outlives its process: the race a test normally loses once in thousands of
+  runs happens every time. Processes can still register, look up and stop.
+
+  Returns a function that lets the partitions catch up; it may be called from
+  any process, and more than once. They are always released when the test ends.
+
+      release = hold_registry_cleanup!(Platform.Orchestration.Registry)
+      :ok = TaskRouterSupervisor.stop_assignment(task.id)
+      # the router is dead here, and still registered
+      release.()
+
+  Only in an `async: false` test when the registry is shared.
+  """
+  @spec hold_registry_cleanup!(atom()) :: (-> :ok)
+  def hold_registry_cleanup!(registry) do
+    partitions = for {_id, pid, _type, _mods} <- Supervisor.which_children(registry), do: pid
+    if partitions == [], do: flunk("#{inspect(registry)} has no partitions to hold")
+
+    release = fn -> Enum.each(partitions, &resume/1) end
+    ExUnit.Callbacks.on_exit(release)
+    Enum.each(partitions, &:sys.suspend/1)
+    release
+  end
+
+  defp resume(pid) do
+    :sys.resume(pid)
+  catch
+    :exit, _reason -> :ok
   end
 
   defp poll(fun, deadline, interval, attempts) do
