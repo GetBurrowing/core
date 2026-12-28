@@ -39,6 +39,11 @@ COPY package.json bun.lock tsconfig.json ./
 RUN bun install --frozen-lockfile --production
 COPY src ./src
 COPY packaging ./packaging
+# OpenAI's own description of the models on credits, for the pinned Codex, with
+# its licence and notice (src/codex_models.ts). Fetched by commit and checked;
+# the build fails if the result is not the one expected.
+RUN bun run src/codex_models.ts --build /opt/burrow/agent-host/codex-models \
+    && bun run packaging/check-codex-models.ts /opt/burrow/agent-host/codex-models/codex-models.json
 # Every agent's ~/.claude/CLAUDE.md carries suite-cli's own conventions
 # (src/conventions.ts); fail here if the pinned suite-cli no longer exports them.
 RUN bun run src/conventions.ts --check
