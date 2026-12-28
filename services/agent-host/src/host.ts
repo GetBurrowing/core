@@ -75,7 +75,7 @@ import {
   type Observation,
   type StartCommand,
 } from "./agents.ts";
-import { authHeaders, checkApiKey, paneAuthFailure, PANE_AUTH_LINES, piAuthResult, readAgentEnv, type AuthResult, type Fetch } from "./auth.ts";
+import { authHeaders, checkApiKey, paneAuthFailure, paneChannelsBlocked, PANE_AUTH_LINES, piAuthResult, readAgentEnv, type AuthResult, type Fetch } from "./auth.ts";
 import { isFileKey, readAgentFileRaw, redactForRead, sha256Hex } from "./files.ts";
 import { SANDBOXED_HARNESS, homeDir, isAgentId, userName, workDir } from "./ids.ts";
 import { snapshotTools, type ProbeUser, type ToolSnapshot } from "./tools.ts";
@@ -110,6 +110,12 @@ export class Host {
   private readonly queues = new Map<string, Promise<void>>();
   /** Agents whose API key a check found rejected since their last start. */
   private readonly authRejected = new Set<string>();
+  /**
+   * Agents whose pane a check found showing Claude Code's "channels blocked
+   * by org policy" notice (auth.ts `paneChannelsBlocked`). Like
+   * {@link paneRejected}, not sticky: {@link observe} re-reads the pane.
+   */
+  private readonly paneBlocked = new Set<string>();
   /**
    * Subscription-login agents whose pane a check found showing an auth error.
    * Not sticky: {@link observe} re-reads the pane and drops the agent once
@@ -194,12 +200,40 @@ export class Host {
   async observe(agentId: string): Promise<Observation> {
     const o = await observeAgent(this.deps, agentId);
     if (this.paneRejected.has(agentId) && (await this.paneFailure(agentId)) === null) this.paneRejected.delete(agentId);
-    return withAuth(o, this.authRejected.has(agentId) || this.paneRejected.has(agentId));
+    const authed = withAuth(o, this.authRejected.has(agentId) || this.paneRejected.has(agentId));
+    return this.withChannels(agentId, authed);
+  }
+
+  /**
+   * An org policy that blocks channels outranks whatever login step the pane
+   * otherwise reads: the agent IS signed in, and no login fixes it. The pane
+   * is read for a `needs_login` observation (Codex's device login aside) and
+   * for an agent a check already found blocked, so a running agent costs no
+   * capture; the check_auth path catches a blocked agent that reads running.
+   */
+  private async withChannels(agentId: string, o: Observation): Promise<Observation> {
+    const look = o.state === "needs_login" ? o.login?.step !== "device_code" : this.paneBlocked.has(agentId);
+    if (!look) return o;
+    const blocked = await this.channelsBlocked(agentId);
+    if (blocked) this.paneBlocked.add(agentId);
+    else this.paneBlocked.delete(agentId);
+    return withChannelsBlocked(o, blocked);
+  }
+
+  /** Whether the agent's pane shows the channels-blocked notice (false when it cannot be read). */
+  private async channelsBlocked(agentId: string): Promise<boolean> {
+    const pane = await this.readPane(agentId);
+    return pane !== null && paneChannelsBlocked(pane);
+  }
+
+  /** The agent's pane text through the test seam or a live capture; null when it cannot be read. */
+  private readPane(agentId: string): Promise<string | null> {
+    return this.auth.readPane ? this.auth.readPane(agentId) : capturePane(this.deps.runner, agentId);
   }
 
   /** The auth error the agent's pane shows, or null (also when it cannot be read). Pane text stays here. */
   private async paneFailure(agentId: string): Promise<string | null> {
-    const pane = this.auth.readPane ? await this.auth.readPane(agentId) : await capturePane(this.deps.runner, agentId);
+    const pane = await this.readPane(agentId);
     return pane === null ? null : paneAuthFailure(pane);
   }
 
@@ -401,20 +435,29 @@ export class Host {
       const env = this.auth.readEnv(agentId);
       let result: AuthResult;
       let paneError: string | null = null;
+      let blocked = false;
       if (env?.BURROW_AGENT_HARNESS === SANDBOXED_HARNESS) {
         result = piAuthResult((this.auth.readPiStatus ?? readPiStatus)(agentId));
       } else {
         result = await checkApiKey(env, this.auth.fetch);
         if (result === "unknown" && subscriptionClaude(env)) {
-          paneError = await this.paneFailure(agentId);
+          // The org-policy notice first: the auth error under a dropped turn
+          // is its symptom, and "rejected" would send the owner to a login.
+          const pane = await this.readPane(agentId);
+          blocked = pane !== null && paneChannelsBlocked(pane);
+          if (!blocked && pane !== null) paneError = paneAuthFailure(pane);
           if (paneError !== null) result = "rejected";
         }
       }
-      if (paneError !== null) this.deps.log(`agent ${agentId}: sign-in check: rejected (${paneError})`);
+      if (blocked) this.deps.log(`agent ${agentId}: sign-in check: channels blocked by org policy`);
+      else if (paneError !== null) this.deps.log(`agent ${agentId}: sign-in check: rejected (${paneError})`);
       else if (subscriptionClaude(env)) this.deps.log(`agent ${agentId}: sign-in check: ${result}`);
       else this.deps.log(`agent ${agentId}: API key check: ${result}`);
       await this.transport.push("agent.auth", { ref, agent_id: agentId, result });
-      if (result === "rejected") {
+      if (blocked) {
+        this.paneBlocked.add(agentId);
+        await this.report(await this.observe(agentId));
+      } else if (result === "rejected") {
         if (paneError !== null) this.paneRejected.add(agentId);
         else this.authRejected.add(agentId);
         await this.report(await this.observe(agentId));
@@ -537,6 +580,16 @@ export const liveAuthDeps: AuthDeps = {
 export function withAuth(o: Observation, rejected: boolean): Observation {
   if (!rejected || (o.state !== "running" && o.state !== "starting")) return o;
   return { ...o, state: "needs_login", detail: "auth_error", login: { step: "auth_error" } };
+}
+
+/**
+ * Channels blocked by org policy override a live observation AND a login
+ * step read off the pane: the agent is up and signed in, and the person to
+ * act is the org owner. Step `channels_blocked`; core words it. Pure.
+ */
+export function withChannelsBlocked(o: Observation, blocked: boolean): Observation {
+  if (!blocked || (o.state !== "running" && o.state !== "starting" && o.state !== "needs_login")) return o;
+  return { ...o, state: "needs_login", detail: "channels_blocked", login: { step: "channels_blocked" } };
 }
 
 export type { AuthResult };
