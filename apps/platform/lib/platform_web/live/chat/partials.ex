@@ -862,7 +862,7 @@ defmodule PlatformWeb.ChatLive.Partials do
         <div class="min-w-0 flex flex-1 items-center gap-2 pl-2">
           <div class="min-w-0">
             <p class="text-sm font-semibold">Live Canvas</p>
-            <p class="truncate text-xs text-subtle">
+            <p class="truncate text-xs font-semibold text-subtle">
               {@canvas.title || CanvasHooks.humanize_kind(@canvas)}
             </p>
           </div>

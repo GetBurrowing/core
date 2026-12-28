@@ -1053,6 +1053,25 @@ defmodule PlatformWeb.ChatLiveTest do
       refute "btn-xs" in cls
     end
 
+    test "the phone title is semibold and truncates; Close keeps its size", %{conn: conn} do
+      {_view, doc} = open_panel_canvas(conn)
+
+      title = LazyHTML.query(doc, "#canvas-mobile-overlay > header p.truncate")
+      assert LazyHTML.text(title) |> String.trim() == "Phone panel canvas"
+
+      cls = classes_of(doc, "#canvas-mobile-overlay > header p.truncate")
+
+      assert "font-semibold" in cls,
+             "expected font-semibold on the phone title, got #{inspect(cls)}"
+
+      assert "truncate" in cls
+
+      close = classes_of(doc, ~s(#canvas-mobile-overlay header [data-role="canvas-panel-close"]))
+      assert "overlay-close-control" in close and "shrink-0" in close
+
+      refute "font-semibold" in classes_of(doc, "#canvas-sidebar p.truncate")
+    end
+
     test "the panel scroller clears the bottom bar", %{conn: conn} do
       {_view, doc} = open_panel_canvas(conn)
       assert "clears-tab-bar" in classes_of(doc, "#canvas-mobile-overlay > div.overflow-y-auto")
