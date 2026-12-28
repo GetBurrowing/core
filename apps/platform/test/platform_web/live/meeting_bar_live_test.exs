@@ -24,6 +24,9 @@ defmodule PlatformWeb.MeetingBarLiveTest do
       %{id: "p2", name: "Sam", initials: "S"}
     ],
     meeting_here_count: 2,
+    # A strip whose page has reported the microphone (stage 3: before any
+    # report it says "Microphone status unavailable").
+    mic_on: true,
     id: "meeting-bar"
   }
 
@@ -68,7 +71,7 @@ defmodule PlatformWeb.MeetingBarLiveTest do
       # The reconnecting / lost spans and Rejoin are in the markup but hidden
       # while connected; see "reconnecting and lost" below.
       assert bar =~
-               ~r/^In call · Weekly sync · Microphone on 0:00 (Reconnecting… 0:00 Connection lost )?RP S 2 here Return to call Mute Cam off (Rejoin )?Leave$/
+               ~r/^In call · Weekly sync · Microphone on 0:00 (Reconnecting… 0:00 Disconnected · Reconnection available )?RP S 2 here Return to call Mute Cam off (Reconnect )?Leave$/
 
       assert text(d, "[data-role=meeting-title]") |> String.replace(~r/\s+/, " ") ==
                "In call · Weekly sync"
@@ -122,7 +125,7 @@ defmodule PlatformWeb.MeetingBarLiveTest do
     # (and data-lost=true after 30s); these variants and slots are what it
     # repaints. Leave no longer needs a lost-only phone copy: it is always
     # there.
-    test "reconnecting and lost: the clock gives way and Rejoin appears" do
+    test "reconnecting and lost: the clock gives way and Reconnect appears" do
       d = doc(@meeting_assigns)
 
       assert attr(d, "#meeting-top-bar [data-timer]", "class") =~
@@ -131,10 +134,13 @@ defmodule PlatformWeb.MeetingBarLiveTest do
       status = "#meeting-top-bar [data-role=meeting-conn-status]"
       assert attr(d, status, "class") =~ "group-data-[state=reconnecting]:inline"
       assert text(d, status) |> String.replace(~r/\s+/, " ") =~ "Reconnecting… 0:00"
-      assert text(d, status) =~ "Connection lost"
+
+      assert text(d, status) |> String.replace(~r/\s+/, " ") =~
+               "Disconnected · Reconnection available"
+
       assert present?(d, "#{status} [data-conn-timer]")
 
-      assert text(d, "#meeting-top-bar [data-bar-rejoin]") == "Rejoin"
+      assert text(d, "#meeting-top-bar [data-bar-rejoin]") == "Reconnect"
       assert present?(d, ".group-data-\\[lost\\=true\\]\\:contents > [data-bar-rejoin]")
       refute present?(d, "[data-meeting-leave-sheet]")
       assert attr(d, "#meeting-top-bar", "class") =~ "data-[state=reconnecting]:bg-warning"
@@ -280,6 +286,128 @@ defmodule PlatformWeb.MeetingBarLiveTest do
 
   # Task 01a2ba9f stage 1: the target follows the call KIND. Both links (the
   # phone strip and desktop "Return to call") carry the same href.
+  # Task 01a2ba9f stage 3 (direction canvas 01a2baa1, node `body`): the
+  # strip says only what the page can see. The island's reports and the
+  # shell's View call / ended paths are driven end to end in
+  # `PlatformWeb.ShellLiveTest`; this pins the markup per state.
+  describe "when the call ends or drops (task 01a2ba9f stage 3)" do
+    defp squish(doc, selector), do: text(doc, selector) |> String.replace(~r/\s+/, " ")
+
+    test "a fresh strip claims no microphone until one is reported" do
+      d = doc(Map.delete(@meeting_assigns, :mic_on))
+
+      assert text(d, "[data-role=meeting-mic-state]") == "Microphone status unavailable"
+      assert attr(d, "[data-role=meeting-mic-state]", "data-mic") == "unknown"
+      refute squish(d, "#meeting-top-bar") =~ "Microphone on"
+      # Mute keeps its place but cannot act on a microphone nobody reported.
+      assert present?(d, "[data-bar-mic][disabled]")
+      assert text(d, "[data-bar-mic]") == "Mute"
+    end
+
+    test "connected is the default, and the strip carries its state" do
+      d = doc(@meeting_assigns)
+
+      assert attr(d, "#meeting-top-bar", "data-conn") == "connected"
+      assert squish(d, "[data-role=meeting-title]") =~ "In call · Weekly sync"
+      refute present?(d, "[data-role=meeting-view-call]")
+      refute present?(d, "[data-role=meeting-close]")
+    end
+
+    test "unknown: call and microphone unavailable, View call and Leave, never Microphone on" do
+      d = doc(Map.put(@meeting_assigns, :conn, "unknown"))
+
+      assert squish(d, "[data-role=meeting-title]") =~ "Call status unavailable · Weekly sync"
+      assert text(d, "[data-role=meeting-mic-state]") == "Microphone status unavailable"
+      refute squish(d, "#meeting-top-bar") =~ "Microphone on"
+      assert text(d, "[data-role=meeting-view-call]") == "View call"
+      assert attr(d, "[data-role=meeting-view-call]", "phx-click") == "view_call"
+      assert text(d, "#meeting-top-bar [data-bar-leave]") == "Leave"
+      refute present?(d, "[data-role=meeting-return]")
+      refute present?(d, "[data-bar-mic]")
+      refute present?(d, "[data-bar-end-ask]")
+      # Status is the info token; the dot is still (no pulse) here.
+      dot = classes(d, "[data-role=meeting-title] ~ span, p > span[aria-hidden=true]")
+      assert "bg-info" in dot
+      refute "motion-safe:animate-pulse" in dot
+    end
+
+    test "lost: Disconnected, Reconnection available, Reconnect and Leave, on warning" do
+      d = doc(Map.merge(@meeting_assigns, %{conn: "lost", reconnect: true}))
+
+      assert squish(d, "[data-role=meeting-title]") =~ "Disconnected · Weekly sync"
+      assert text(d, "[data-role=meeting-reconnect-state]") == "Reconnection available"
+      assert text(d, "[data-role=meeting-reconnect]") == "Reconnect"
+      assert present?(d, "[data-role=meeting-reconnect][data-bar-rejoin]")
+      assert text(d, "#meeting-top-bar [data-bar-leave]") == "Leave"
+      refute present?(d, "[data-role=meeting-return]")
+      refute present?(d, "[data-bar-mic]")
+      assert text(d, "[data-role=meeting-mic-state]") == "Microphone status unavailable"
+
+      bar = classes(d, "#meeting-top-bar")
+      assert "data-[conn=lost]:bg-warning" in bar
+      assert "data-[conn=lost]:text-warning-content" in bar
+    end
+
+    test "lost while offline says reconnecting is unavailable and offers only Leave" do
+      d = doc(Map.merge(@meeting_assigns, %{conn: "lost", reconnect: false}))
+
+      assert text(d, "[data-role=meeting-reconnect-state]") ==
+               "Reconnection unavailable while offline"
+
+      refute present?(d, "[data-role=meeting-reconnect]")
+      assert present?(d, "#meeting-top-bar [data-bar-leave]")
+    end
+
+    test "unavailable: Call unavailable with Close, never a dead end" do
+      d = doc(Map.put(@meeting_assigns, :conn, "unavailable"))
+
+      assert squish(d, "[data-role=meeting-title]") =~ "Call unavailable · Weekly sync"
+      assert text(d, "[data-role=meeting-close]") == "Close"
+      assert attr(d, "[data-role=meeting-close]", "phx-click") == "dismiss_unavailable"
+      refute present?(d, "[data-role=meeting-mic-state]")
+      refute present?(d, "[data-role=meeting-view-call]")
+      refute present?(d, "[data-bar-leave]")
+      refute present?(d, "[data-role=meeting-return]")
+    end
+
+    test "ended: Call ended with the name, no hook and no actions" do
+      d =
+        doc(
+          Map.merge(@meeting_assigns, %{
+            meeting_active: false,
+            meeting_ended: %{name: "Weekly sync"}
+          })
+        )
+
+      refute present?(d, "#meeting-top-bar")
+      assert squish(d, "#meeting-ended-strip") |> String.trim() == "Call ended · Weekly sync"
+      assert attr(d, "#meeting-ended-strip", "role") == "status"
+      refute present?(d, "#meeting-ended-strip [phx-hook], #meeting-ended-strip button")
+    end
+
+    test "an ended record never shows over a live strip" do
+      d = doc(Map.put(@meeting_assigns, :meeting_ended, %{name: "Old call"}))
+
+      assert present?(d, "#meeting-top-bar")
+      refute present?(d, "#meeting-ended-strip")
+    end
+
+    test "every new state uses semantic tokens only, never hex" do
+      for conn <- ["unknown", "lost", "unavailable"] do
+        html = render_component(MeetingBarLive, Map.put(@meeting_assigns, :conn, conn))
+        refute html =~ ~r/#[0-9a-fA-F]{3,8}\b/, "hex in the #{conn} strip"
+      end
+
+      html =
+        render_component(
+          MeetingBarLive,
+          Map.merge(@meeting_assigns, %{meeting_active: false, meeting_ended: %{name: "X"}})
+        )
+
+      refute html =~ ~r/#[0-9a-fA-F]{3,8}\b/
+    end
+  end
+
   describe "return to call" do
     defp hrefs(assigns) do
       d = doc(assigns)

@@ -203,6 +203,9 @@ defmodule PlatformWeb.ShellLive do
       |> assign(:meeting_started_at, nil)
       |> assign(:in_call_room, false)
       |> assign(:meeting_presence_sub, nil)
+      # Task 01a2ba9f stage 3: "Call ended · <name>" for a moment after the
+      # call ends (`show_meeting_ended/2`), else nil.
+      |> assign(:meeting_ended, nil)
       |> MeetingBarPresence.reset()
       # Task 01a1e82a stage 2: the live meeting behind the bar (toasts, the
       # host-ended broadcast, "End for everyone"). See MeetingPresenceEvents.
@@ -479,6 +482,7 @@ defmodule PlatformWeb.ShellLive do
             |> assign(:meeting_slug, meeting_slug)
             |> assign(:meeting_call_kind, call_kind)
             |> assign(:meeting_started_at, started_at)
+            |> assign(:meeting_ended, nil)
             # See the `:track_path` hook above: only the call room hides the bar.
             |> MeetingBarPresence.refresh_in_call_room()
             |> MeetingBarPresence.assign_roster()
@@ -507,13 +511,19 @@ defmodule PlatformWeb.ShellLive do
         {:meeting_ended, %Meetings.Meeting{} = meeting}, socket ->
           socket =
             if MeetingPresenceEvents.current_meeting?(socket, meeting) do
+              # Task 01a2ba9f stage 3: the strip says "Call ended" for a
+              # moment where it was showing (not in the call room, which has
+              # its own ended screen). Read before the leave resets it.
+              strip? = socket.assigns[:in_call_room] != true
+              name = socket.assigns[:meeting_space_name]
+
               # Toast first: it names the meeting from assigns the leave resets.
               {socket, _left} =
                 socket
                 |> MeetingPresenceEvents.push_ended(meeting)
                 |> shell_leave_meeting()
 
-              socket
+              if strip?, do: show_meeting_ended(socket, name), else: socket
             else
               socket
             end
@@ -618,14 +628,18 @@ defmodule PlatformWeb.ShellLive do
           # room's or the chat's own Leave) still says "You left <name>". The
           # shell's own leave paths reset `:meeting_active` before this
           # broadcast loops back, so they are not announced twice.
-          socket =
+          left =
             if socket.assigns[:meeting_active] == true,
-              do:
-                MeetingPresenceEvents.push_left(
-                  socket,
-                  MeetingPresenceEvents.left_payload(socket)
-                ),
-              else: socket
+              do: MeetingPresenceEvents.left_payload(socket)
+
+          socket = if left, do: MeetingPresenceEvents.push_left(socket, left), else: socket
+
+          # Task 01a2ba9f stage 3: a chat or DM call has no host, so it ends
+          # when the last person leaves. This leave left nobody behind: the
+          # strip (where it showed) says "Call ended" for a moment.
+          ended_name =
+            if left && left.count == 0 && socket.assigns[:in_call_room] != true,
+              do: socket.assigns[:meeting_space_name]
 
           socket =
             socket
@@ -647,12 +661,43 @@ defmodule PlatformWeb.ShellLive do
             |> assign(:shell_bar_camera_on, false)
             |> assign(:shell_bar_native, nil)
 
-          send_update(PlatformWeb.MeetingBarLive,
-            id: "meeting-bar",
-            native: nil,
-            mic_pending: false
-          )
+          reset_bar()
 
+          socket = if left && ended_name, do: show_meeting_ended(socket, ended_name), else: socket
+
+          {:halt, socket}
+
+        {:meeting_bar_ended_clear, at}, socket ->
+          socket =
+            if match?(%{at: ^at}, socket.assigns[:meeting_ended]),
+              do: assign(socket, :meeting_ended, nil),
+              else: socket
+
+          {:halt, socket}
+
+        # Task 01a2ba9f stage 3: the strip's View call (its page has no Room
+        # for a call the server still lists). A call this user still holds
+        # is restored by its own room, so go there; anything else says
+        # "Call unavailable", whose Close clears the stale record.
+        :meeting_bar_view_call, socket ->
+          call = MeetingBarPresence.call(socket.assigns)
+
+          socket =
+            if call &&
+                 MeetingBarPresence.holds_call?(
+                   socket.assigns[:current_user_id],
+                   socket.assigns[:meeting_space_id]
+                 ) do
+              push_navigate(socket, to: PlatformWeb.MeetingBarLive.return_to_call_path(call))
+            else
+              send_update(PlatformWeb.MeetingBarLive, id: "meeting-bar", conn: "unavailable")
+              socket
+            end
+
+          {:halt, socket}
+
+        :meeting_bar_dismiss, socket ->
+          {socket, _left} = shell_leave_meeting(socket)
           {:halt, socket}
 
         :meeting_bar_leave, socket ->
@@ -1252,13 +1297,36 @@ defmodule PlatformWeb.ShellLive do
       MeetingState.broadcast_left(uid)
     end
 
+    reset_bar()
+
+    {socket, left}
+  end
+
+  # The strip's per-call state back to a fresh mount's: no native call, no
+  # mute in flight, the microphone unreported and the call connected (task
+  # 01a2ba9f stage 3), so the next join never inherits this one's.
+  defp reset_bar do
     send_update(PlatformWeb.MeetingBarLive,
       id: "meeting-bar",
       native: nil,
-      mic_pending: false
+      mic_pending: false,
+      mic_on: nil,
+      conn: "connected",
+      reconnect: true
     )
+  end
 
-    {socket, left}
+  # How long "Call ended" stays before the strip goes (direction canvas
+  # 01a2baa1: "briefly show 'Call ended' before removing the strip").
+  @meeting_ended_ms 4_000
+
+  @doc false
+  def meeting_ended_ms, do: @meeting_ended_ms
+
+  defp show_meeting_ended(socket, name) do
+    at = System.unique_integer([:monotonic])
+    Process.send_after(self(), {:meeting_bar_ended_clear, at}, @meeting_ended_ms)
+    assign(socket, :meeting_ended, %{name: name, at: at})
   end
 
   # The meeting this shell is in moved: take the new project's topic

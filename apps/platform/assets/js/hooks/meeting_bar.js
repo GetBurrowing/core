@@ -13,6 +13,9 @@ import { loadIsland } from "../lib/load_island.js"
 // Inside the iOS app with no call client mounted, the strip drives the
 // native call itself (task 01a2ba9f stage 2): js/meeting_bar_native_island.js.
 export const barNative = (win) => loadIsland("meeting_bar_native", "__burrow_meeting_bar_native", null, win)
+// Whether the call is still reachable from this page (task 01a2ba9f stage 3):
+// js/meeting_bar_conn_island.js.
+export const barConn = (win) => loadIsland("meeting_bar_conn", "__burrow_meeting_bar_conn", null, win)
 
 /**
  * MeetingBar hook — bridges the in-call top bar controls to the LiveKit Room instance.
@@ -291,6 +294,8 @@ const MeetingBar = {
 
     this.handleEvent("meeting_bar_sync", () => this._syncState())
 
+    barConn(window).then((m) => this._gone || (this._stopConn = m.watch(window, document, (e, p) => this.pushEventTo(this.el, e, p))), () => {})
+
     if (nativeCallOwnsMedia(window))
       barNative(window).then((m) => {
         if (!this._gone) this._stopNative = m.watch(window, document, (e, p) => this.pushEvent(e, p))
@@ -307,6 +312,7 @@ const MeetingBar = {
   destroyed() {
     this._gone = true
     if (this._stopNative) this._stopNative()
+    this._stopConn?.()
     this._stopTimer()
     this._unbindControls()
     window.removeEventListener("livekit:room-disconnected", this._onDisconnected)

@@ -67,8 +67,15 @@ defmodule PlatformWeb.MeetingBarLive do
   def mount(socket) do
     {:ok,
      socket
-     |> assign(:mic_on, true)
+     # Task 01a2ba9f stage 3: nil until the page or the call REPORTS the
+     # microphone. A fresh strip never claims "Microphone on" unconfirmed.
+     |> assign(:mic_on, nil)
      |> assign(:camera_on, false)
+     # Task 01a2ba9f stage 3: what this page can see of the call, from the
+     # `meeting_bar_conn` island (`connected | unknown | lost`) and the
+     # shell's View call check (`unavailable`). See `conn_copy/2`.
+     |> assign(:conn, "connected")
+     |> assign(:reconnect, true)
      # Task 01a13c62 stage 3: the native call's capabilities while the
      # Burrow iOS app owns the media (else nil), and whether a page mute is
      # waiting for the native call to confirm it. Both arrive with the
@@ -113,7 +120,10 @@ defmodule PlatformWeb.MeetingBarLive do
           {:mic_on, :mic_on},
           {:camera_on, :camera_on},
           {:native, :native},
-          {:mic_pending, :mic_pending}
+          {:mic_pending, :mic_pending},
+          {:conn, :conn},
+          {:reconnect, :reconnect},
+          {:meeting_ended, :ended}
         ],
         socket,
         fn {from_key, to_key}, acc ->
@@ -160,6 +170,9 @@ defmodule PlatformWeb.MeetingBarLive do
       |> assign_new(:here_count, fn -> 0 end)
       |> assign_new(:can_end, fn -> false end)
       |> assign_new(:confirm_end, fn -> false end)
+      |> assign_new(:conn, fn -> "connected" end)
+      |> assign_new(:reconnect, fn -> true end)
+      |> assign_new(:ended, fn -> nil end)
       |> assign(
         :return_path,
         return_to_call_path(%{
@@ -170,8 +183,14 @@ defmodule PlatformWeb.MeetingBarLive do
         })
       )
       |> assign(:name, assigns[:space_name] || "Call")
+      |> assign(:ended_name, (assigns[:ended] || %{})[:name] || "Call")
       |> assign(:mic_state, mic_state(assigns))
-      |> assign(:mute?, is_nil(assigns[:native]) or assigns[:native][:mic] == true)
+      |> assign(
+        :mute?,
+        assigns[:conn] in [nil, "connected"] and
+          (is_nil(assigns[:native]) or assigns[:native][:mic] == true)
+      )
+      |> assign(:connected?, assigns[:conn] in [nil, "connected"])
       |> assign(:end_for_everyone?, end_for_everyone?(assigns))
       |> assign(:devices_id, @devices_id)
       |> assign(:devices?, is_nil(assigns[:native]))
@@ -184,6 +203,7 @@ defmodule PlatformWeb.MeetingBarLive do
         phx-hook="MeetingBar"
         phx-mounted={JS.ignore_attributes(["data-state", "data-lost"])}
         data-state="connected"
+        data-conn={@conn}
         data-started-at={@started_at && DateTime.to_iso8601(@started_at)}
         data-bar-devices={@devices? && @devices_id}
         role="region"
@@ -192,7 +212,8 @@ defmodule PlatformWeb.MeetingBarLive do
           "group relative flex shrink-0 flex-col gap-2 px-3.5 py-2.5 text-sm",
           "sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3 sm:gap-y-2 sm:py-1.5 sm:pl-5 sm:pr-4",
           "border-b border-edge bg-base-100 text-base-content",
-          "data-[state=reconnecting]:bg-warning data-[state=reconnecting]:text-warning-content"
+          "data-[state=reconnecting]:bg-warning data-[state=reconnecting]:text-warning-content",
+          "data-[conn=lost]:bg-warning data-[conn=lost]:text-warning-content"
         ]}
       >
         <div
@@ -200,9 +221,15 @@ defmodule PlatformWeb.MeetingBarLive do
           class="flex min-w-0 flex-col gap-0.5 sm:flex-1 sm:flex-row sm:items-center sm:gap-2"
         >
           <p class="flex min-w-0 items-start gap-2 sm:items-center">
+            <%!-- The info dot pulses only for a live call; in the other
+                 states it is still, and lost (on warning) has none. --%>
             <span
+              :if={@conn != "lost"}
               aria-hidden="true"
-              class="mt-1.5 size-2.5 shrink-0 rounded-full bg-info motion-safe:animate-pulse sm:mt-0"
+              class={[
+                "mt-1.5 size-2.5 shrink-0 rounded-full bg-info sm:mt-0",
+                @connected? && "motion-safe:animate-pulse group-data-[lost=true]:hidden"
+              ]}
             />
             <%!-- Two lines on a phone, then the ellipsis; one at sm. The full
                  name stays in `title` and in Return's accessible name (and on
@@ -213,37 +240,59 @@ defmodule PlatformWeb.MeetingBarLive do
               title={@name}
               class="min-w-0 line-clamp-2 [overflow-wrap:anywhere] sm:line-clamp-1"
             >
-              In call <span aria-hidden="true">·</span> <span data-role="meeting-name">{@name}</span>
+              {conn_title(@conn)}<span aria-hidden="true">{" · "}</span>
+              <span data-role="meeting-name">
+                {@name}
+              </span>
             </span>
           </p>
-          <p class="flex min-w-0 flex-wrap items-center gap-x-2 pl-[18px] sm:shrink-0 sm:pl-0">
+          <p
+            :if={@conn != "unavailable"}
+            class="flex min-w-0 flex-wrap items-center gap-x-2 pl-[18px] sm:shrink-0 sm:pl-0"
+          >
             <span aria-hidden="true" class="hidden sm:inline">·</span>
+            <%!-- Lost (the island's report): whether reconnecting is possible
+                 now, in words. --%>
+            <span
+              :if={@conn == "lost"}
+              data-role="meeting-reconnect-state"
+              class="font-medium"
+            >
+              {if @reconnect,
+                do: "Reconnection available",
+                else: "Reconnection unavailable while offline"}
+            </span>
+            <span :if={@conn == "lost"} aria-hidden="true">·</span>
             <span
               data-role="meeting-mic-state"
               data-mic={@mic_state}
               role="status"
               aria-live="polite"
-              class="font-medium"
+              class="font-medium group-data-[lost=true]:hidden"
             >
               {mic_copy(@mic_state)}
             </span>
             <%!-- Ticked by the MeetingBar hook from `data-started-at`. While
                  reconnecting (meeting_presence.js) the clock gives way to
-                 "Reconnecting… 0:07", and after 30s to "Connection lost". --%>
+                 "Reconnecting… 0:07", and after 30s to "Disconnected". --%>
             <span
+              :if={@connected?}
               data-timer
               class="hidden shrink-0 tabular-nums sm:inline group-data-[state=reconnecting]:hidden"
             >
               0:00
             </span>
             <span
+              :if={@connected?}
               data-role="meeting-conn-status"
               class="hidden shrink-0 tabular-nums group-data-[state=reconnecting]:inline"
             >
               <span class="group-data-[lost=true]:hidden">
                 Reconnecting… <span data-conn-timer>0:00</span>
               </span>
-              <span class="hidden font-semibold group-data-[lost=true]:inline">Connection lost</span>
+              <span class="hidden font-semibold group-data-[lost=true]:inline">
+                Disconnected <span aria-hidden="true">·</span> Reconnection available
+              </span>
             </span>
           </p>
         </div>
@@ -269,11 +318,56 @@ defmodule PlatformWeb.MeetingBarLive do
         <%!-- Actions. They wrap to another row before they crowd, and a
              label never truncates (`whitespace-nowrap`). --%>
         <div data-role="meeting-actions" class="flex flex-wrap items-center gap-2">
+          <%!-- Unknown (no Room once a normal connect would have finished):
+               View call asks the server whether the call is still held, and
+               goes to it (which restores it) or says "Call unavailable". --%>
+          <button
+            :if={@conn == "unknown"}
+            type="button"
+            data-role="meeting-view-call"
+            phx-click="view_call"
+            phx-target={@myself}
+            aria-label={"View call: " <> @name}
+            class={[action_class(), "bg-primary text-primary-content"]}
+          >
+            View call
+          </button>
+
+          <%!-- Lost (the island's report): Reconnect is the reconnect
+               contract's `data-bar-rejoin` (meeting_presence.js), offered
+               only while reconnecting is possible. --%>
+          <button
+            :if={@conn == "lost" && @reconnect}
+            type="button"
+            data-bar-rejoin
+            data-role="meeting-reconnect"
+            class={[action_class(), "bg-primary text-primary-content"]}
+          >
+            Reconnect
+          </button>
+
+          <%!-- Call unavailable: never a dead end. Close clears the stale
+               call record and takes the strip away. --%>
+          <button
+            :if={@conn == "unavailable"}
+            type="button"
+            data-role="meeting-close"
+            phx-click="dismiss_unavailable"
+            phx-target={@myself}
+            class={[action_class(), neutral_class()]}
+          >
+            Close
+          </button>
+
           <.link
+            :if={@connected?}
             navigate={@return_path}
             data-role="meeting-return"
             aria-label={"Return to call: " <> @name}
-            class={[action_class(), "bg-primary text-primary-content"]}
+            class={[
+              action_class(),
+              "bg-primary text-primary-content group-data-[lost=true]:hidden"
+            ]}
           >
             Return to call
           </.link>
@@ -283,7 +377,11 @@ defmodule PlatformWeb.MeetingBarLive do
                019ee06b stage 4). The label is the server-confirmed state; a
                native toggle in flight is disabled and says so. A native build
                whose page cannot drive the mic gets no Mute. --%>
-          <span :if={@mute?} data-role="meeting-mute" class="inline-flex shrink-0 items-stretch">
+          <span
+            :if={@mute?}
+            data-role="meeting-mute"
+            class="inline-flex shrink-0 items-stretch group-data-[lost=true]:hidden"
+          >
             <button
               type="button"
               data-bar-mic
@@ -291,7 +389,7 @@ defmodule PlatformWeb.MeetingBarLive do
               data-devices-toggle={@devices? && @devices_id}
               data-on={@devices? && to_string(@mic_on)}
               aria-label={@devices? && mute_label(@mic_on, @mic_pending)}
-              disabled={@mic_pending}
+              disabled={@mic_pending or is_nil(@mic_on)}
               aria-busy={if @mic_pending, do: "true"}
               class={[
                 action_class(),
@@ -299,7 +397,7 @@ defmodule PlatformWeb.MeetingBarLive do
                 "min-w-24",
                 @devices? && "sm:rounded-r-none"
               ]}
-              title={if @mic_on, do: "Mute mic", else: "Unmute mic"}
+              title={if @mic_on == false, do: "Unmute mic", else: "Mute mic"}
             >
               {mute_label(@mic_on, @mic_pending)}
             </button>
@@ -315,8 +413,8 @@ defmodule PlatformWeb.MeetingBarLive do
 
           <%!-- Camera, desktop only. Same hook pathway as the mic. --%>
           <span
-            :if={is_nil(@native) or @native.camera}
-            class="hidden shrink-0 items-stretch sm:inline-flex"
+            :if={@connected? and (is_nil(@native) or @native.camera)}
+            class="hidden shrink-0 items-stretch sm:inline-flex group-data-[lost=true]:hidden"
           >
             <button
               type="button"
@@ -337,19 +435,22 @@ defmodule PlatformWeb.MeetingBarLive do
             />
           </span>
 
-          <%!-- Connection lost: Rejoin at both widths (meeting_presence.js). --%>
-          <span class="hidden group-data-[lost=true]:contents">
+          <%!-- Lost after 30s of reconnecting (meeting_presence.js sets
+               `data-lost`): Reconnect at both widths. --%>
+          <span :if={@connected?} class="hidden group-data-[lost=true]:contents">
             <button
               type="button"
               data-bar-rejoin
-              class={[action_class(), neutral_class()]}
+              class={[action_class(), "bg-primary text-primary-content"]}
             >
-              Rejoin
+              Reconnect
             </button>
           </span>
 
-          <%!-- Leave: direct, one tap, every width. --%>
+          <%!-- Leave: direct, one tap, every width; in every state that can
+               act (not once the call is unavailable). --%>
           <button
+            :if={@conn != "unavailable"}
             type="button"
             phx-click="leave_meeting"
             phx-target={@myself}
@@ -364,7 +465,7 @@ defmodule PlatformWeb.MeetingBarLive do
                only through the confirmation below. Chat and DM calls have no
                host: they never get it. --%>
           <button
-            :if={@end_for_everyone? && !@confirm_end}
+            :if={@connected? && @end_for_everyone? && !@confirm_end}
             type="button"
             data-bar-end-ask
             phx-click="ask_end"
@@ -380,7 +481,7 @@ defmodule PlatformWeb.MeetingBarLive do
         </div>
 
         <div
-          :if={@end_for_everyone? && @confirm_end}
+          :if={@connected? && @end_for_everyone? && @confirm_end}
           id="meeting-bar-end-confirm"
           role="group"
           aria-labelledby="meeting-bar-end-confirm-title"
@@ -409,6 +510,23 @@ defmodule PlatformWeb.MeetingBarLive do
           </button>
         </div>
       </div>
+      <%!-- Task 01a2ba9f stage 3: the call ended (a meeting's host ended it,
+           or the last person left). "Call ended" for a moment, then the
+           shell takes it away (`ShellLive`'s `:meeting_bar_ended_clear`).
+           No hook and no actions: there is nothing left to return to. --%>
+      <div
+        :if={@ended && !(@meeting_active && !@in_call_room)}
+        id="meeting-ended-strip"
+        data-role="meeting-ended"
+        role="status"
+        aria-live="polite"
+        class="flex shrink-0 items-center gap-2 border-b border-edge bg-base-100 px-3.5 py-2.5 text-sm text-base-content sm:py-1.5 sm:pl-5 sm:pr-4"
+      >
+        <span aria-hidden="true" class="size-2.5 shrink-0 rounded-full bg-info" />
+        <span class="min-w-0 truncate">
+          <span class="font-medium">Call ended</span><span aria-hidden="true">{" · "}</span>{@ended_name}
+        </span>
+      </div>
       <.devices :if={@meeting_active && !@in_call_room && @devices?} id={@devices_id} />
     </div>
     """
@@ -421,12 +539,21 @@ defmodule PlatformWeb.MeetingBarLive do
     native = assigns[:native]
 
     cond do
+      assigns[:conn] not in [nil, "connected"] -> "unknown"
       assigns[:mic_pending] == true -> "unknown"
       is_map(native) and native[:mic] != true -> "unknown"
       assigns[:mic_on] == false -> "off"
-      true -> "on"
+      assigns[:mic_on] == true -> "on"
+      # Not reported yet (a fresh strip): never "on" unconfirmed.
+      true -> "unknown"
     end
   end
+
+  # The status word ahead of the call name (direction canvas 01a2baa1).
+  defp conn_title("unknown"), do: "Call status unavailable"
+  defp conn_title("lost"), do: "Disconnected"
+  defp conn_title("unavailable"), do: "Call unavailable"
+  defp conn_title(_connected), do: "In call"
 
   @doc false
   def mic_copy("on"), do: "Microphone on"
@@ -436,8 +563,9 @@ defmodule PlatformWeb.MeetingBarLive do
   # Mute keeps its place and becomes Unmute; in flight it says so.
   defp mute_label(true, true), do: "Muting…"
   defp mute_label(false, true), do: "Unmuting…"
-  defp mute_label(true, _pending), do: "Mute"
   defp mute_label(false, _pending), do: "Unmute"
+  # On, or not reported yet (the button is disabled until it is).
+  defp mute_label(_on, _pending), do: "Mute"
 
   defp end_for_everyone?(assigns),
     do: assigns[:call_kind] == :meeting and assigns[:can_end] == true
@@ -595,6 +723,34 @@ defmodule PlatformWeb.MeetingBarLive do
   # confirmation's own button pushes the host-checked `meeting_presence_end`
   # to the parent LiveView; these two only open and close it.
   def handle_event("ask_end", _params, socket), do: {:noreply, assign(socket, :confirm_end, true)}
+
+  # Task 01a2ba9f stage 3: what the page can see of the call, from the
+  # `meeting_bar_conn` island (assets/js/lib/meeting_bar_conn.js). Only a
+  # connected Room takes the strip out of "Call unavailable"; the island
+  # re-reporting what it already saw never puts View call back.
+  def handle_event("meeting_bar_conn", %{"state" => state} = params, socket)
+      when state in ["connected", "unknown", "lost"] do
+    socket =
+      if socket.assigns[:conn] == "unavailable" and state != "connected",
+        do: socket,
+        else: assign(socket, :conn, state)
+
+    {:noreply, assign(socket, :reconnect, params["reconnect"] != false)}
+  end
+
+  def handle_event("meeting_bar_conn", _params, socket), do: {:noreply, socket}
+
+  # View call: the shell checks the call is still held and goes to it, or
+  # answers with `conn: "unavailable"`. Close clears the stale call.
+  def handle_event("view_call", _params, socket) do
+    send(self(), :meeting_bar_view_call)
+    {:noreply, socket}
+  end
+
+  def handle_event("dismiss_unavailable", _params, socket) do
+    send(self(), :meeting_bar_dismiss)
+    {:noreply, socket}
+  end
 
   def handle_event("cancel_end", _params, socket),
     do: {:noreply, assign(socket, :confirm_end, false)}

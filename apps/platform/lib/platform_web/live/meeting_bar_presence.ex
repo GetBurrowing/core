@@ -79,6 +79,25 @@ defmodule PlatformWeb.MeetingBarPresence do
   def call(_assigns), do: nil
 
   @doc """
+  Whether `user_id` still HOLDS a joined call in `space_id`: a MeetingState
+  row for that space and a live participant row (task 01a2ba9f stage 3, the
+  strip's View call). The same test the call rooms' restore makes, so a
+  `true` here means the return target will restore the call.
+  """
+  @spec holds_call?(binary() | nil, binary() | nil) :: boolean()
+  def holds_call?(user_id, space_id) when is_binary(user_id) and is_binary(space_id) do
+    with true <- Platform.UUID.valid?(space_id),
+         %{space_id: ^space_id} <- Platform.Meetings.State.get_for_user(user_id),
+         %{} <- Meetings.active_participant_for_user_in_space(space_id, user_id) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  def holds_call?(_user_id, _space_id), do: false
+
+  @doc """
   Recompute `:in_call_room` from the shell's call, `:current_path` and the
   host's server-held `:call_view_open` (ChatLive's; absent elsewhere). The
   shell calls it on every navigation and join; ChatLive calls it whenever

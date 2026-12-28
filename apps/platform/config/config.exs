@@ -493,6 +493,18 @@ config :esbuild,
     cd: Path.expand("../assets", __DIR__)
   ]
 
+# Whether the in-call strip's call is still reachable from this page (task
+# 01a2ba9f stage 3): js/hooks/meeting_bar.js fetches it (through
+# js/lib/load_island.js) when the strip mounts, to say "Call status
+# unavailable" or "Disconnected" instead of a microphone it cannot see.
+# Separate so app.js stays under its byte ceiling.
+config :esbuild,
+  meeting_bar_conn: [
+    args:
+      ~w(js/meeting_bar_conn_island.js --bundle --target=es2022 --outdir=../priv/static/assets/js),
+    cd: Path.expand("../assets", __DIR__)
+  ]
+
 # The Voice tab's on-device half (task 01a20dc5 stage 3): the BurrowVoice
 # bridge and its capability seam, built SEPARATELY from js/app.js and fetched
 # by js/hooks/voice_tab.js only inside the iOS app with the plugin present.

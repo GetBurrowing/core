@@ -244,6 +244,7 @@
       meeting_roster={@meeting_roster}
       meeting_here_count={@meeting_here_count}
       meeting_can_end={assigns[:meeting_can_end] == true}
+      meeting_ended={assigns[:meeting_ended]}
     />
     <div
       :if={gaming? && @current_path not in ["/studio", "/studio/chat", "/studio/playtest"]}
