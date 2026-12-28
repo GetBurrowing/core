@@ -1144,6 +1144,31 @@ html {
   color: inherit;
 }
 
+/* Tall html embeds on a touch screen (task 01a2ba1f stage 1). A swipe begun
+   over an inline embed iframe went to the iframe's own document, so a
+   2000px-tall embed stopped the canvas from scrolling past it and could
+   leave the person with no visible way out. On a coarse pointer the INLINE,
+   non-scripted embed frame takes no pointer events, so the swipe scrolls the
+   page or panel behind it; the expand control is the explicit way into the
+   embed (pinch-zoom lives in the expand overlay) and is fully opaque with a
+   44x44 target here. Scripted embeds (no data-srcdoc) and the prototype kind
+   keep their pointer events because their content owns its gestures. A fine
+   pointer (desktop) is unchanged. Guarded by
+   assets/test/hooks/embed_canvas_scale.test.js. */
+@media (pointer: coarse) {
+  [phx-hook="EmbedCanvasScale"][data-srcdoc] > iframe {
+    pointer-events: none;
+  }
+  [data-embed-expand] {
+    opacity: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}
+
 .sidebar-resizing {
   user-select: none;
   cursor: col-resize;

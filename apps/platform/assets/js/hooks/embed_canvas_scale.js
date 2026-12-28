@@ -15,8 +15,9 @@
  * The wrapper element also embeds an expand button (`[data-embed-expand]`)
  * that opens a fullscreen overlay containing a fresh iframe with the
  * same srcdoc but with a viewport meta tag injected so mobile native
- * pinch-zoom works for detail inspection. The overlay closes on
- * backdrop click, Escape key, or explicit close button.
+ * pinch-zoom works for detail inspection. The overlay is a
+ * dismissable_overlay layer: it closes on browser back, backdrop click,
+ * Escape key, or the explicit Close button, one layer at a time.
  *
  * `phx-update="ignore"` on the wrapper means LiveView won't re-render
  * us out from under the inline styles the hook applies.
@@ -32,6 +33,18 @@
  * mode is fixed at mount (the server gives each mode its own wrapper id, so
  * toggling `scripts` replaces the element rather than updating it).
  */
+import { openLayer, CLOSE_BAR_CLASS, CLOSE_CONTROL_CLASS } from "../lib/dismissable_overlay.js"
+
+// Expand overlay classes. Semantic tokens only: a base-content scrim, a
+// base-100 bar and a solid base-100 Close with the edge border, so the
+// control reads in light and dark without a hard-coded colour.
+export const EXPAND_OVERLAY_CLASS = "bg-base-content/80"
+export const EXPAND_BAR_CLASS = `${CLOSE_BAR_CLASS} flex items-center justify-end bg-base-100 text-base-content`
+export const EXPAND_CLOSE_CLASS =
+  `${CLOSE_CONTROL_CLASS} inline-flex cursor-pointer items-center justify-center rounded-field border border-edge ` +
+  "bg-base-100 px-4 text-sm font-semibold text-base-content focus-visible-ring"
+export const EXPAND_SCROLLER_CLASS = "bg-base-100"
+
 export default {
   mounted() {
     this.iframe = this.el.querySelector("iframe")
@@ -50,7 +63,6 @@ export default {
 
     this.applyScale = this.applyScale.bind(this)
     this.openExpand = this.openExpand.bind(this)
-    this.closeExpand = this.closeExpand.bind(this)
 
     this.scripted = this.el.dataset.scriptedSrc !== undefined
     this._appliedScriptedSrc = this.el.dataset.scriptedSrc || ""
@@ -131,7 +143,7 @@ export default {
     if (this.expandBtn)
       this.expandBtn.removeEventListener("click", this.openExpand)
 
-    this.closeExpand()
+    this.releaseExpand()
   },
 
   applyScale() {
@@ -176,6 +188,15 @@ export default {
   // (it opens the canvas-detail panel when the inline canvas is clicked),
   // so clicks on the expand button must be stopped from bubbling. Without
   // this, both the expand overlay AND the panel-open event fire.
+  //
+  // The overlay is a dismissable_overlay layer (task 01a2ba1f stage 1):
+  // opening it pushes one history entry, so the phone's back closes the
+  // overlay and nothing under it; Escape, the Close control and a backdrop
+  // tap each close exactly this one layer through handle.close(), which
+  // also consumes the entry. Its bar is the shared CLOSE_BAR_CLASS, padded
+  // by the top safe-area inset, so Close always sits below the status bar,
+  // and Close is a CLOSE_CONTROL_CLASS target (at least 44x44). Colour comes
+  // from semantic tokens only.
   openExpand(e) {
     if (e) {
       e.preventDefault()
@@ -188,55 +209,44 @@ export default {
     overlay.setAttribute("role", "dialog")
     overlay.setAttribute("aria-modal", "true")
     overlay.setAttribute("aria-label", "Expanded canvas")
+    overlay.setAttribute("class", EXPAND_OVERLAY_CLASS)
     Object.assign(overlay.style, {
       position: "fixed",
       inset: "0",
       zIndex: "9999",
-      background: "rgba(0,0,0,0.8)",
       display: "flex",
       flexDirection: "column",
       padding: "0",
     })
 
-    // Header bar with close button.
+    // Close bar: below the status bar on a notched phone.
     const header = document.createElement("div")
-    Object.assign(header.style, {
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "flex-end",
-      padding: "12px",
-      flex: "0 0 auto",
-    })
+    header.setAttribute("data-embed-expand-bar", "")
+    header.setAttribute("class", EXPAND_BAR_CLASS)
     const closeBtn = document.createElement("button")
     closeBtn.type = "button"
     closeBtn.setAttribute("aria-label", "Close expanded canvas")
+    closeBtn.setAttribute("class", EXPAND_CLOSE_CLASS)
     closeBtn.textContent = "Close"
-    Object.assign(closeBtn.style, {
-      padding: "8px 16px",
-      borderRadius: "6px",
-      background: "white",
-      color: "black",
-      border: "0",
-      cursor: "pointer",
-      fontSize: "14px",
-      fontWeight: "600",
+    closeBtn.addEventListener("click", (ev) => {
+      if (ev) ev.preventDefault()
+      this.closeExpand()
     })
-    closeBtn.addEventListener("click", this.closeExpand)
     header.appendChild(closeBtn)
 
     // Scrollable iframe wrapper. The iframe renders at natural width;
     // the wrapper allows pan/scroll to inspect detail. On mobile, the
     // injected viewport meta enables pinch-zoom inside the iframe.
     const scroller = document.createElement("div")
+    scroller.setAttribute("class", EXPAND_SCROLLER_CLASS)
     Object.assign(scroller.style, {
       flex: "1 1 auto",
       overflow: "auto",
       display: "flex",
       justifyContent: "center",
-      background: "white",
     })
-    scroller.addEventListener("click", (e) => {
-      if (e.target === scroller) this.closeExpand()
+    scroller.addEventListener("click", (ev) => {
+      if (ev.target === scroller) this.closeExpand()
     })
 
     const iframe = document.createElement("iframe")
@@ -262,23 +272,43 @@ export default {
     overlay.appendChild(header)
     overlay.appendChild(scroller)
 
-    this.escListener = (e) => {
-      if (e.key === "Escape") this.closeExpand()
-    }
-    document.addEventListener("keydown", this.escListener)
-
     document.body.appendChild(overlay)
     this.overlay = overlay
+
+    // Escape is owned by the layer stack (it closes the top layer only).
+    this.expandHandle = openLayer({
+      el: overlay,
+      closeControl: closeBtn,
+      returnFocusTo: this.expandBtn,
+      onClose: () => this.removeOverlay(),
+    })
   },
 
+  // Close the overlay as a person would: through the layer handle, so its
+  // history entry is consumed and exactly one layer closes.
   closeExpand() {
+    const handle = this.expandHandle
+    if (handle && handle.isOpen()) {
+      handle.close()
+      return
+    }
+    this.removeOverlay()
+  },
+
+  // The hook is going away with the overlay open (a navigation destroyed
+  // it): forget the layer without history.back(), which would undo the
+  // navigation itself.
+  releaseExpand() {
+    const handle = this.expandHandle
+    if (handle && handle.isOpen()) handle.release()
+    this.removeOverlay()
+  },
+
+  removeOverlay() {
+    this.expandHandle = null
     if (this.overlay) {
       this.overlay.remove()
       this.overlay = null
-    }
-    if (this.escListener) {
-      document.removeEventListener("keydown", this.escListener)
-      this.escListener = null
     }
   },
 
