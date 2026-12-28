@@ -270,7 +270,8 @@ describe("the iPhone app's native call", () => {
 
 describe("the island", () => {
   it("exposes watch on window for the loader", () => {
-    expect(island.watch).toBe(watch)
+    // Stage 4 wraps the watcher with the strip-inset tracker.
+    expect(typeof island.watch).toBe("function")
   })
 
   it("takes every listener back off on stop", () => {
