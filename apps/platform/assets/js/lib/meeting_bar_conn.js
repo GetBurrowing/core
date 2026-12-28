@@ -126,7 +126,15 @@ export function watch(win, doc, push, { grace = CONNECT_GRACE_MS, settle = SETTL
   const onDropped = () => {
     if (nativeCall(win)) return
     dropped = true
-    later(settle)
+    // A Room still pinned but dead dropped by itself: every deliberate leave
+    // (the strip's, the call client's, a host's end) unpins it first. Say so
+    // at once, so the strip never reads "Microphone on" over a dead call.
+    const room = pinnedRoom(win)
+    if (room && room.state === "disconnected" && !leftOnPurpose(win)) {
+      clearTimeout(timer)
+      timer = null
+      report(classify(win, doc, { dropped }))
+    } else later(settle)
   }
   const onState = (e) => {
     const s = e && e.detail && e.detail.state

@@ -133,16 +133,35 @@ describe("Room disconnects", () => {
     stop()
   })
 
-  it("the watchdog's livekit:state disconnected on a dead pinned Room is lost too", () => {
+  it("the watchdog's disconnected on a dead pinned Room is lost AT ONCE (no connected flash)", () => {
+    // Measured against a stopped LiveKit on /tasks: the Room stays pinned in
+    // state "disconnected" (no call client to unpin it). Every deliberate
+    // leave unpins first, so this can only be a drop: no settle wait, during
+    // which the strip read "Microphone on" over a dead call.
     const win = fakeWin({ room: room("connected") })
     const doc = fakeDoc()
     const { pushes, stop } = run(win, doc)
 
     win.__livekit_room.state = "disconnected"
     doc.dispatchEvent(new CustomEvent("livekit:state", { detail: { state: "disconnected" } }))
-    vi.advanceTimersByTime(SETTLE_MS)
 
     expect(pushes).toEqual([["meeting_bar_conn", { state: "lost", reconnect: true }]])
+    vi.advanceTimersByTime(SETTLE_MS * 2)
+    expect(pushes.length).toBe(1)
+    stop()
+  })
+
+  it("a dead pinned Room after a deliberate leave is still not a loss", () => {
+    const win = fakeWin({ room: room("connected") })
+    win.__meetingPresence = { state: () => ({ explicitLeave: true }) }
+    const doc = fakeDoc()
+    const { pushes, stop } = run(win, doc)
+
+    win.__livekit_room.state = "disconnected"
+    doc.dispatchEvent(new CustomEvent("livekit:state", { detail: { state: "disconnected" } }))
+    vi.advanceTimersByTime(SETTLE_MS * 2)
+
+    expect(pushes).toEqual([])
     stop()
   })
 
