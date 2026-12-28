@@ -1754,6 +1754,14 @@ defmodule Platform.RepoLookupBoundaryTest do
     # malformed. The boundary-supplied id on that path is the CANVAS id, which
     # is guarded by `Platform.UUID.valid?/1` one call earlier.
     "platform/chat/canvas_access.ex" => 1,
+    # Task 01a2b8c9: 0 -> 1, triaged by hand. `proposal_summary/3`'s viewer
+    # choice read pins `r.canvas_id` and `r.user_id`. Its only caller is the
+    # `vote` node's LiveComponent, which passes `%Canvas{}.id` off the canvas
+    # its host already rendered and the user id out of the `{:user, id}` actor
+    # the host built from its session's `current_user_id`; neither is a
+    # client-supplied value. Every write path resolves the canvas through
+    # `CanvasAccess.fetch_for_viewer/3`, which guards the id first.
+    "platform/chat/canvas_responses.ex" => 1,
     "platform/chat/message_versions.ex" => 2,
     # 0 -> 1 for task 01a1a944 stage 2's `get_fresh/1`. Triaged by hand: the
     # where clause pins `u.url_key == ^key`, a TEXT column, and `key` is

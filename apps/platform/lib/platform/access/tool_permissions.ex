@@ -20,7 +20,7 @@ defmodule Platform.Access.ToolPermissions do
               {"calendar.read", ~w(calendar_list)},
               {"calendar.write", ~w(calendar_propose calendar_draft)},
               {"canvas.read",
-               ~w(canvas_describe canvas_list_kinds canvas_template canvas_versions canvas_get canvas_list)},
+               ~w(canvas_describe canvas_list_kinds canvas_template canvas_versions canvas_get canvas_list canvas_responses_list)},
               {"canvas.write",
                ~w(canvas_create canvas_patch canvas_restore design_critique_complete)},
               {"chat.read",
@@ -69,7 +69,7 @@ defmodule Platform.Access.ToolPermissions do
       ~w(admin_health admin_logs admin_env_names admin_migrations admin_rpc admin_restart admin_deploy admin_rollback),
     "attachment" => ~w(attachment_upload_inline attachment_get_inline attachment_upload_start),
     "canvas" =>
-      ~w(canvas_create canvas_patch canvas_describe canvas_list_kinds canvas_template canvas_versions canvas_restore),
+      ~w(canvas_create canvas_patch canvas_describe canvas_list_kinds canvas_template canvas_versions canvas_restore canvas_responses_list),
     "code_mode" => ~w(burrow_run burrow_run_describe),
     "context_read" =>
       ~w(space_get_context space_search_messages space_get_messages canvas_list canvas_get principal_search calendar_list calendar_propose calendar_draft),

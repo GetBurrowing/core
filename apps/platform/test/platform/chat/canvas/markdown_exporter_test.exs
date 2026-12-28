@@ -284,11 +284,32 @@ defmodule Platform.Chat.Canvas.MarkdownExporterTest do
       # Guards against future kinds landing without exporter coverage: every
       # registered kind must be either handled explicitly or in the skipped set.
       handled =
-        ~w(stack row card heading text markdown badge checklist checklist_item table code)
+        ~w(stack row card heading text markdown badge checklist checklist_item table code vote)
 
       skipped = ~w(form action_row embed image mermaid prototype)
 
       assert Enum.sort(handled ++ skipped) == Enum.sort(Kinds.names())
+    end
+  end
+
+  describe "vote" do
+    test "exports the proposal and its choices, never the responses" do
+      node = %{
+        "id" => "v",
+        "type" => "vote",
+        "props" => %{
+          "proposal_key" => "pricing",
+          "title" => "Adopt pricing v2?",
+          "description" => "Tiered seats.",
+          "choices" => [
+            %{"label" => "Ship it", "value" => "yes"},
+            %{"label" => "Not yet", "value" => "no"}
+          ]
+        }
+      }
+
+      assert {:ok, "**Adopt pricing v2?**\n\nTiered seats.\n\n- Ship it (yes)\n- Not yet (no)"} =
+               MarkdownExporter.export_markdown(node)
     end
   end
 

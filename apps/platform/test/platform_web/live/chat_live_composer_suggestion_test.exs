@@ -236,6 +236,51 @@ defmodule PlatformWeb.ChatLiveComposerSuggestionTest do
     refute has_element?(view, "#flash-group [role=alert]", "suggest")
   end
 
+  test "a stale answer leaves a newer message's timer alone", ctx do
+    # Task 01a2b8bf. A message that arrives while a request is in flight
+    # schedules a new token and timer. The old answer returning before that
+    # timer fires must not clear the new token, or the timer's refresh reads
+    # as stale and no suggestion follows the new message.
+    configure!()
+    # Long enough that the stale answer is handled before the new timer fires.
+    Application.put_env(:platform, :composer_suggest_debounce_ms, 600)
+    post!(ctx.space, ctx.other, "First question?")
+
+    test_pid = self()
+
+    expect(@mock, :chat, fn _c, _m, _o ->
+      send(test_pid, {:first_in_flight, self()})
+
+      receive do
+        :release -> {:ok, %{content: "Answer to the first."}}
+      end
+    end)
+
+    expect(@mock, :chat, fn _c, messages, _o ->
+      [%{content: prompt}] = messages
+      assert prompt =~ "Second question?"
+      send(test_pid, :second_request)
+      {:ok, %{content: "Answer to the second."}}
+    end)
+
+    view = open(ctx.conn, ctx.space)
+    assert_receive {:first_in_flight, first}, 2_000
+
+    # The new message: a new token, and a 600ms timer.
+    next = post!(ctx.space, ctx.other, "Second question?")
+    render(view)
+
+    # The stale answer returns before that timer fires.
+    send(first, :release)
+    render_async(view)
+
+    # The newer timer still fires and makes the second request.
+    assert_receive :second_request, 3_000
+    render_async(view)
+
+    assert suggestion_attrs(view) == {"Answer to the second.", next.id}
+  end
+
   describe "the visibility and empty-box gates" do
     test "nothing is read until the page reports visible with an empty box", ctx do
       configure!()

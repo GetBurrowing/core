@@ -131,7 +131,7 @@
 
             <%!-- History shares the yielding crumb row on phones, keeping
                  the title's existing first-row space and all one-tap exits. --%>
-            <div class="order-5 flex min-w-0 basis-full items-center gap-2 sm:order-2 sm:grow sm:basis-0">
+            <div class="order-6 flex min-w-0 basis-full items-center gap-2 sm:order-2 sm:grow sm:basis-0">
               <p
                 class="order-5 min-w-0 basis-full truncate text-xs text-neutral sm:order-2 sm:grow sm:basis-0"
                 data-role="canvas-crumb"
@@ -158,13 +158,28 @@
             </div>
 
             <%!-- `--color-neutral`, deliberately not primary: read-only is a
-               fact about this page, not a feature of it. --%>
-            <span
-              class="badge badge-outline order-2 ml-auto shrink-0 border-neutral/40 text-neutral sm:order-3 sm:ml-0"
-              data-role="canvas-read-only-pill"
+               fact about this page, not a feature of it. A canvas holding a
+               `vote` node the viewer may answer says so instead (task
+               01a2b8c9): the document is still read-only, but the page is
+               not. --%>
+            <%!-- Below `sm` the status pill takes a line of its own under the
+               title (task 01a2b8c9): the full title and the close control keep
+               line one together, and the pill keeps its full text. `h-auto`
+               and `whitespace-normal` let a long label wrap at enlarged text
+               instead of overflowing a fixed-height badge. From `sm` up it sits
+               in the bar exactly as before. --%>
+            <div
+              class="order-5 flex basis-full pt-1 sm:order-3 sm:basis-auto sm:pt-0"
+              data-role="canvas-status-row"
             >
-              Read only
-            </span>
+              <span
+                class="badge badge-outline h-auto min-h-5 max-w-full shrink-0 whitespace-normal border-neutral/40 text-neutral sm:whitespace-nowrap"
+                data-role="canvas-read-only-pill"
+                data-responses-open={to_string(@responses_open?)}
+              >
+                {if @responses_open?, do: "Voting and feedback enabled", else: "Read only"}
+              </span>
+            </div>
 
             <PlatformWeb.Files.ItemActions.canvas_star
               canvas={@canvas}
@@ -258,10 +273,15 @@
               dom_id_base={"canvas-history-#{@history_preview.revision}"}
             />
           </div>
+          <%!-- `responder`, never `viewer`: a reader here may vote and leave
+             feedback on a `vote` node (stored outside the document, task
+             01a2b8c9), and nothing else. `viewer` would also unlock
+             document-writing controls this page does not offer. --%>
           <PlatformWeb.Chat.CanvasRenderer.canvas_document
             :if={!@history_preview}
             canvas={@canvas}
             dom_id_base="canvas-standalone"
+            responder={@current_user_id && {:user, @current_user_id}}
           />
 
           <%!-- Mono earns its place here: it makes "a specific revision of a
