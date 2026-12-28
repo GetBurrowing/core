@@ -62,6 +62,35 @@ defmodule PlatformWeb.DevMeetingEvidenceController do
     end
   end
 
+  # Task 01a2ba9f stage 2: drive the strip's microphone line without a
+  # device. `mic=false` mutes; `native=mic` / `native=nomic` stands in for the
+  # iOS native call (with / without page mic control); `pending=true` is a
+  # native toggle the call has not confirmed yet.
+  def media(conn, params) do
+    case get_session(conn, :current_user_id) do
+      nil ->
+        send_resp(conn, 401, "no current_user_id in session — visit /dev/login first")
+
+      user_id ->
+        native =
+          case Map.get(params, "native") do
+            "mic" -> %{mic: true, camera: false, active_speakers: true}
+            "nomic" -> %{mic: false, camera: false, active_speakers: true}
+            _ -> nil
+          end
+
+        attrs =
+          %{mic_enabled: Map.get(params, "mic") != "false", camera_enabled: false}
+          |> then(fn a -> if native, do: Map.put(a, :native, native), else: a end)
+          |> then(fn a ->
+            if native, do: Map.put(a, :mic_pending, Map.get(params, "pending") == "true"), else: a
+          end)
+
+        :ok = MeetingState.broadcast_media_state(user_id, attrs)
+        json(conn, %{status: "ok", user_id: user_id})
+    end
+  end
+
   defp call_kind("chat_call"), do: :chat_call
   defp call_kind("dm_call"), do: :dm_call
   defp call_kind(_), do: :meeting

@@ -74,7 +74,7 @@ export function joinedToast({ name, mic = true, camera = false }, phone) {
 
 export function stillInToast({ name }, phone) {
   return phone
-    ? { kind: "still-in", title: `Still in ${name}`, body: "Tap the green bar to go back." }
+    ? { kind: "still-in", title: `Still in ${name}`, body: "Tap Return to call to go back." }
     : {
         kind: "still-in",
         title: `You're still in ${name}`,

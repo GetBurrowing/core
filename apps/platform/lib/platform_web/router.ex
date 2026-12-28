@@ -618,6 +618,7 @@ defmodule PlatformWeb.Router do
 
       post("/meeting_evidence/join", DevMeetingEvidenceController, :join)
       post("/meeting_evidence/leave", DevMeetingEvidenceController, :leave)
+      post("/meeting_evidence/media", DevMeetingEvidenceController, :media)
 
       # Dev stand-in agent host (task 01a10315 stage 4, BURROW_FAKE_AGENT_HOST=1):
       # POST /dev/fake-agent-host/<agent_id>/complete finishes a fake Codex login.

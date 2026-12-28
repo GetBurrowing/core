@@ -346,7 +346,7 @@ describe("toasts", () => {
     presence.mount({ ...CALL, inCallRoom: true }, host)
     expect(toasts).toEqual([])
     presence.mount(CALL, host)
-    expect(toasts.map((t) => [t.spec.title, t.spec.body])).toEqual([["Still in Weekly sync", "Tap the green bar to go back."]])
+    expect(toasts.map((t) => [t.spec.title, t.spec.body])).toEqual([["Still in Weekly sync", "Tap Return to call to go back."]])
   })
 
   it("renders joined / left / ended copy from the server events", () => {
@@ -703,7 +703,7 @@ describe("remediation finding 4: the phone overlay minimizes", () => {
     presence.mount(CALL, host)
     presence.noteMinimized()
     presence.noteMinimized()
-    expect(toasts.map((t) => [t.spec.title, t.spec.body])).toEqual([["Still in Weekly sync", "Tap the green bar to go back."]])
+    expect(toasts.map((t) => [t.spec.title, t.spec.body])).toEqual([["Still in Weekly sync", "Tap Return to call to go back."]])
     // A navigation after it does not repeat it.
     presence.mount(CALL, host)
     expect(toasts.length).toBe(1)
