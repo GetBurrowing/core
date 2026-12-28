@@ -107,6 +107,102 @@ final class DuoShellTests: XCTestCase {
         }
     }
 
+    /// The side strip takes the page's light or dark; the page keeps the
+    /// phone's, which it reads for "System".
+    func testTheStripFollowsTheWebAndTheContentThePhone() throws {
+        let (shell, _, content) = makeShell()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = shell
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let phone = scene.traitCollection.userInterfaceStyle
+        for (style, ground) in [(UIUserInterfaceStyle.dark, [0x19, 0x1b, 0x20, 0xff]), (.light, [0xfb, 0xfa, 0xf9, 0xff])] {
+            shell.setWebStyle(style)
+            window.layoutIfNeeded()
+            shell.updateTraitsIfNeeded()
+            content.updateTraitsIfNeeded()
+            let slot = try XCTUnwrap(shell.selectedSlot)
+            slot.updateTraitsIfNeeded()
+            XCTAssertEqual(slot.traitCollection.userInterfaceStyle, style)
+            XCTAssertEqual(rgba(slot.view.backgroundColor?.resolvedColor(with: slot.traitCollection)), ground)
+            XCTAssertEqual(content.traitCollection.userInterfaceStyle, phone, "the page still sees the phone's look")
+        }
+        shell.setWebStyle(.unspecified)
+        XCTAssertEqual(shell.overrideUserInterfaceStyle, .unspecified)
+        XCTAssertEqual(content.overrideUserInterfaceStyle, .unspecified)
+    }
+
+    /// `SystemBars.setStyle` from the page ends in this setter.
+    func testThePagesStatusBarStyleColoursTheNativeSurfaces() throws {
+        try useOwnPageLook()
+        let bridge = BurrowBridgeViewController()
+        let shell = DuoShellController(content: bridge)
+        shell.loadViewIfNeeded()
+        bridge.loadViewIfNeeded()
+        let webView = try XCTUnwrap(bridge.webView)
+        for (style, look, ground) in [
+            (UIStatusBarStyle.lightContent, UIUserInterfaceStyle.dark, [0x19, 0x1b, 0x20, 0xff]),
+            (.darkContent, .light, [0xfb, 0xfa, 0xf9, 0xff]),
+        ] {
+            bridge.setStatusBarStyle(style)
+            for phone in [UIUserInterfaceStyle.light, .dark] {
+                let traits = UITraitCollection(userInterfaceStyle: phone)
+                XCTAssertEqual(rgba(webView.backgroundColor?.resolvedColor(with: traits)), ground)
+            }
+            XCTAssertEqual(shell.webStyle, look)
+            XCTAssertEqual(webView.overrideUserInterfaceStyle, .unspecified)
+        }
+    }
+
+    private func useOwnPageLook() throws {
+        let name = "page-look-tests"
+        let own = try XCTUnwrap(UserDefaults(suiteName: name))
+        own.removePersistentDomain(forName: name)
+        PageLook.defaults = own
+        addTeardownBlock {
+            own.removePersistentDomain(forName: name)
+            PageLook.defaults = .standard
+        }
+    }
+
+    /// Before any page the phone's look; after a restart the page's last one,
+    /// though Capacitor sets `.default` at every start.
+    func testThePagesLookIsRememberedOverARestart() throws {
+        try useOwnPageLook()
+        let first = BurrowBridgeViewController()
+        first.loadViewIfNeeded()
+        first.setStatusBarStyle(.default)
+        XCTAssertEqual(first.preferredStatusBarStyle, .default, "no page yet: the phone's look")
+        first.setStatusBarStyle(.lightContent)
+
+        let restarted = BurrowBridgeViewController()
+        let shell = DuoShellController(content: restarted)
+        shell.loadViewIfNeeded()
+        restarted.loadViewIfNeeded()
+        restarted.setStatusBarStyle(.default)
+        XCTAssertEqual(restarted.preferredStatusBarStyle, .lightContent)
+        XCTAssertEqual(shell.webStyle, .dark)
+        XCTAssertEqual(shell.overrideUserInterfaceStyle, .unspecified, "no window yet: the page must not see the shell's look")
+        let light = UITraitCollection(userInterfaceStyle: .light)
+        XCTAssertEqual(rgba(restarted.webView?.backgroundColor?.resolvedColor(with: light)), [0x19, 0x1b, 0x20, 0xff])
+    }
+
+    /// The shell applies a remembered look as soon as it has a window.
+    func testARememberedLookIsAppliedWhenTheShellAppears() throws {
+        let (shell, _, content) = makeShell()
+        shell.setWebStyle(.dark)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = shell
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(shell.overrideUserInterfaceStyle, .dark)
+        XCTAssertEqual(content.overrideUserInterfaceStyle, scene.traitCollection.userInterfaceStyle)
+    }
+
     func testTheHostRendersItemsOrderBadgesInkAndVisibility() {
         let (shell, host, _) = makeShell()
         let order = ["inbox", "chat", "more", "calendar"]
