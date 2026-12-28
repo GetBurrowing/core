@@ -9,9 +9,12 @@
 // offer "Return to call" for a call nobody could return to. This watcher
 // tells the strip what the page can actually see, as `meeting_bar_conn`:
 //
-//   * `connected` — a connected web Room, or the iOS app's NATIVE call
+//   * `connected` — a connected web Room, or the iOS app's LIVE native call
 //     (CallKit owns the media there, and there is never a web Room: a null
-//     `window.__livekit_room` is normal, not missing);
+//     `window.__livekit_room` is normal, not missing). The plugin alone is
+//     not a call: the strip shows in the app for a call on another device,
+//     and an app killed mid-call reopens with no call (Moore's review), so
+//     the plugin's `state()` must show one (`liveCall`);
 //   * `unknown` — no Room at all once a normal connect would have finished:
 //     "Call status unavailable", with View call and Leave;
 //   * `lost` — a Room this page had, gone or dead, and no call client
@@ -21,7 +24,7 @@
 // A Room still connecting or reconnecting is undecided: the reconnect
 // contract in meeting_presence.js shows that, and nothing is reported.
 
-import { plugin } from "./meeting_bar_native.js"
+import { plugin, trackCall } from "./meeting_bar_native.js"
 
 // How long a page may take to connect its Room before "Call status
 // unavailable" may show: livekit-client's own connect timeout
@@ -99,13 +102,20 @@ function leftOnPurpose(win) {
 // `nativeCallOwnsMedia`). Inside the app a channel call is a web Room, and
 // only the strip can see that Room in the page's registry (task 01a2ba9f
 // stage 4 review).
-export function watch(win, doc, push, { grace = CONNECT_GRACE_MS, settle = SETTLE_MS, native = () => nativeCall(win) } = {}) {
+//
+// The native call counts only while the plugin's `state()` shows it live:
+// read at once (undecided until then), and again on every call change and
+// return to the foreground (`trackCall`). No live call is no Room: unknown
+// after the grace, as on any page.
+export function watch(win, doc, push, { grace = CONNECT_GRACE_MS, settle = SETTLE_MS, native: owns = () => nativeCall(win) } = {}) {
   // The server renders `connected` until told otherwise.
   let last = "connected"
   let lastReconnect = null
   let timer = null
   let stopped = false
   let dropped = false
+  let live = false
+  const native = () => live && owns()
 
   const report = (next) => {
     if (stopped || !next) return
@@ -162,8 +172,20 @@ export function watch(win, doc, push, { grace = CONNECT_GRACE_MS, settle = SETTL
   if (now && now.state === "connected") report(now)
   else later(grace)
 
+  const stopCall = trackCall(win, doc, (state) => {
+    const was = native()
+    live = state.live
+    if (stopped) return
+    if (native()) onConnected()
+    // A native call that ended (or a killed app's that is gone): the call is
+    // over, so the grace is not owed again; say what the page sees once the
+    // server has had its round trip to take the strip away.
+    else if (was) later(settle)
+  })
+
   return () => {
     stopped = true
+    stopCall()
     clearTimeout(timer)
     win.removeEventListener("livekit:room-connected", onConnected)
     win.removeEventListener("livekit:room-disconnected", onDropped)

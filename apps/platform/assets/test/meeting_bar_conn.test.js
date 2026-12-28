@@ -6,18 +6,35 @@ import * as island from "../js/meeting_bar_conn_island.js"
 // of the call. The server's MeetingState row outlives the media, so a page
 // that loaded with no Room must not read "In call · Microphone on".
 
-function fakeWin({ room = null, native = false, online = true } = {}) {
+// `native`: the app's BurrowMeetings plugin is on the page. `call`: what its
+// state() says — a live call by default; `{ phase: "idle", mic: false }`
+// with no call on the phone; no `phase` at all from an older build.
+function fakeWin({ room = null, native = false, online = true, call = LIVE } = {}) {
   const win = new EventTarget()
   win.__livekit_room = room
   win.__livekitRoom = room
   win.navigator = { onLine: online }
   if (native) {
-    win.Capacitor = {
-      isNativePlatform: () => true,
-      Plugins: { BurrowMeetings: { state: async () => ({ mic: true, camera: false }) } },
+    const listeners = {}
+    const plugin = {
+      call,
+      state: vi.fn(async () => plugin.call),
+      addListener: vi.fn((event, fn) => {
+        listeners[event] = fn
+        return Promise.resolve({ remove: vi.fn() })
+      }),
+      emit: (event, data) => listeners[event] && listeners[event](data),
     }
+    win.plugin = plugin
+    win.Capacitor = { isNativePlatform: () => true, Plugins: { BurrowMeetings: plugin } }
   }
   return win
+}
+
+const LIVE = { phase: "connected", meetingId: "meeting-1", mic: true, camera: false }
+const IDLE = { phase: "idle", mic: false, camera: false }
+const flush = async () => {
+  for (let i = 0; i < 20; i++) await Promise.resolve()
 }
 
 function fakeDoc({ recovering = false } = {}) {
@@ -247,9 +264,10 @@ describe("the iPhone app's native call", () => {
     expect(nativeCall(notNative)).toBe(false)
   })
 
-  it("with no web Room stays connected: never unknown, after any wait", () => {
+  it("with no web Room stays connected: never unknown, after any wait", async () => {
     const win = fakeWin({ native: true })
     const { pushes, stop } = run(win)
+    await flush()
     vi.advanceTimersByTime(CONNECT_GRACE_MS * 4)
 
     expect(pushes.every(([, p]) => p.state === "connected")).toBe(true)
@@ -257,13 +275,70 @@ describe("the iPhone app's native call", () => {
     stop()
   })
 
-  it("a web Room disconnect event inside the app is not a loss", () => {
+  it("a web Room disconnect event inside the app is not a loss", async () => {
     const win = fakeWin({ native: true })
     const { pushes, stop } = run(win)
+    await flush()
     win.dispatchEvent(new CustomEvent("livekit:room-disconnected"))
     vi.advanceTimersByTime(SETTLE_MS * 4)
 
     expect(pushes.some(([, p]) => p.state !== "connected")).toBe(false)
+    stop()
+  })
+})
+
+// Moore's review: the strip shows in the app whenever the person is in a
+// call on any device. A plugin with no call on the phone (an idle app, an app
+// killed mid-call and reopened) is not a connected native call.
+describe("the app with no native call", () => {
+  it("an idle plugin is not connected: unknown once the grace is over", async () => {
+    const win = fakeWin({ native: true, call: IDLE })
+    const { pushes, stop } = run(win)
+    await flush()
+    vi.advanceTimersByTime(CONNECT_GRACE_MS - 1)
+    expect(pushes).toEqual([])
+    vi.advanceTimersByTime(1)
+    expect(pushes).toEqual([["meeting_bar_conn", { state: "unknown" }]])
+    stop()
+  })
+
+  it("an older build with no phase is unknown, not connected", async () => {
+    const win = fakeWin({ native: true, call: { mic: true, camera: false } })
+    const { pushes, stop } = run(win)
+    await flush()
+    vi.advanceTimersByTime(CONNECT_GRACE_MS)
+    expect(pushes).toEqual([["meeting_bar_conn", { state: "unknown" }]])
+    stop()
+  })
+
+  it("a call that starts on the phone takes the strip back to connected", async () => {
+    const win = fakeWin({ native: true, call: IDLE })
+    const doc = fakeDoc()
+    doc.visibilityState = "visible"
+    const { pushes, stop } = run(win, doc)
+    await flush()
+    vi.advanceTimersByTime(CONNECT_GRACE_MS)
+    expect(pushes.at(-1)).toEqual(["meeting_bar_conn", { state: "unknown" }])
+
+    win.plugin.call = LIVE
+    doc.dispatchEvent(new Event("visibilitychange"))
+    await flush()
+    expect(pushes.at(-1)).toEqual(["meeting_bar_conn", { state: "connected" }])
+    stop()
+  })
+
+  it("a native call that ends is no longer connected", async () => {
+    const win = fakeWin({ native: true })
+    const { pushes, stop } = run(win)
+    await flush()
+    vi.advanceTimersByTime(CONNECT_GRACE_MS * 2)
+    expect(pushes).toEqual([])
+
+    win.plugin.call = { phase: "ended", meetingId: "meeting-1", mic: false, camera: false }
+    win.plugin.emit("callEnded", { meetingId: "meeting-1" })
+    await flush()
+    vi.advanceTimersByTime(CONNECT_GRACE_MS)
+    expect(pushes).toEqual([["meeting_bar_conn", { state: "unknown" }]])
     stop()
   })
 })

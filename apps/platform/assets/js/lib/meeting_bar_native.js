@@ -11,8 +11,9 @@
 // while the phone stayed in the call with its mic live. Here the strip talks
 // to the plugin itself:
 //
-//   * watch: the call's CONFIRMED mic/camera now and on every change
+//   * watch: a LIVE call's CONFIRMED mic/camera now and on every change
 //     (`mediaChanged`: the call screen, Control Centre, AirPods, the host);
+//     nothing at all while the phone has no call (`liveCall`);
 //   * toggleMic: `setMuted`, shown pending until the call confirms;
 //   * leave: `leave()`, which ends the native call.
 //
@@ -35,12 +36,71 @@ const bool = (v) => (typeof v === "boolean" ? v : null)
 const clientMounted = (doc) =>
   !!(doc && typeof doc.getElementById === "function" && doc.getElementById("meeting-client"))
 
+// Whether `state()` shows a LIVE native call (Moore's review of task
+// 01a2ba9f). The strip shows in the app whenever the person is in a call on
+// ANY device, and with no call on the phone the plugin still answers
+// (`phase: "idle"`, `mic: false`: the app's CallState): read as a mic, that
+// was a confirmed "off" broadcast to the computer's strip over a live mic.
+// Live = a `meetingId` and a phase that is neither idle nor ended. An older
+// build that sends no `phase` is unknown, which is not live either, and
+// never an "off".
+export function liveCall(state) {
+  if (!state || typeof state.phase !== "string") return false
+  const { phase, meetingId } = state
+  if (phase === "idle" || phase.startsWith("ended")) return false
+  return (typeof meetingId === "string" && meetingId !== "") || typeof meetingId === "number"
+}
+
 async function readState(native) {
   try {
     const state = (await native.state()) || {}
-    return { mic: bool(state.mic), camera: bool(state.camera) }
+    return { mic: bool(state.mic), camera: bool(state.camera), live: liveCall(state) }
   } catch (_) {
-    return { mic: null, camera: null }
+    return { mic: null, camera: null, live: false }
+  }
+}
+
+// Read the call now, and again on everything that can start, end or change
+// it: `mediaChanged`, `callEnded`, the app coming back to the foreground
+// (`appStateChanged` active, `visibilitychange` to visible). `onRead(state,
+// event)` gets every read (`state.live` says whether there is a call);
+// `event` is the `mediaChanged` payload that caused it, if one did. Only
+// the latest read is delivered, so a slow one never overwrites a later one.
+// Returns a stop function.
+export function trackCall(win, doc, onRead) {
+  const native = plugin(win)
+  if (!native) return () => {}
+  let stopped = false
+  let seq = 0
+  const handles = []
+  const check = (event) => {
+    const mine = ++seq
+    readState(native).then((state) => {
+      if (!stopped && mine === seq) onRead(state, event)
+    })
+  }
+  const listen = (name, fn) => {
+    if (typeof native.addListener !== "function") return
+    try {
+      handles.push(native.addListener(name, fn))
+    } catch (_) {
+      /* a build without this event */
+    }
+  }
+  listen("mediaChanged", (data = {}) => check(data || {}))
+  listen("callEnded", () => check())
+  listen("appStateChanged", (data = {}) => (data || {}).active !== false && check())
+  const onVisible = () => doc.visibilityState !== "hidden" && check()
+  const docEvents = !!(doc && typeof doc.addEventListener === "function")
+  if (docEvents) doc.addEventListener("visibilitychange", onVisible)
+  check()
+  return () => {
+    stopped = true
+    if (docEvents) doc.removeEventListener("visibilitychange", onVisible)
+    for (const handle of handles)
+      Promise.resolve(handle)
+        .then((h) => h && typeof h.remove === "function" && h.remove())
+        .catch(() => {})
   }
 }
 
@@ -54,27 +114,27 @@ async function readCaps(native) {
   }
 }
 
-// Report the call's state now and on every change. Returns a stop function.
+// Report a LIVE call's state now and on every change; with no live call
+// (idle, ended, an older build's unknown) report nothing at all. A
+// `mediaChanged` fires when a call ends too (mic false), so it is gated on a
+// fresh read like everything else. Returns a stop function.
 export function watch(win, doc, push) {
   const native = plugin(win)
   if (!native) return () => {}
-  let handle = null
   let stopped = false
   let caps = null
-  const report = async (state) => {
-    if (stopped || clientMounted(doc)) return
+  const report = async (state, event) => {
+    if (stopped || !state.live || clientMounted(doc)) return
     caps ||= await readCaps(native)
-    push("meeting_bar_native", { mic: state.mic, camera: state.camera, caps })
+    if (stopped) return
+    const mic = event ? bool(event.mic) : state.mic
+    const camera = event ? bool(event.camera) : state.camera
+    push("meeting_bar_native", { live: true, mic, camera, caps })
   }
-  if (typeof native.addListener === "function") {
-    handle = native.addListener("mediaChanged", (data = {}) => report({ mic: bool(data.mic), camera: bool(data.camera) }))
-  }
-  readState(native).then(report)
+  const stopTrack = trackCall(win, doc, report)
   return () => {
     stopped = true
-    Promise.resolve(handle)
-      .then((h) => h && typeof h.remove === "function" && h.remove())
-      .catch(() => {})
+    stopTrack()
   }
 }
 
@@ -83,13 +143,17 @@ export function watch(win, doc, push) {
 export async function toggleMic(win, doc, push, timeoutMs = MUTE_TIMEOUT_MS) {
   const native = plugin(win)
   if (!native) return "none"
-  const caps = await readCaps(native)
   const before = await readState(native)
-  if (!caps.mic || typeof native.setMuted !== "function" || before.mic === null) {
-    push("meeting_bar_native", { ...before, caps })
+  // No live call on this phone (the call is on another device): nothing to
+  // ask and nothing to report.
+  if (!before.live) return "none"
+  const caps = await readCaps(native)
+  const { mic: micBefore, camera: cameraBefore } = before
+  if (!caps.mic || typeof native.setMuted !== "function" || micBefore === null) {
+    push("meeting_bar_native", { live: true, mic: micBefore, camera: cameraBefore, caps })
     return "unsupported"
   }
-  push("meeting_bar_native", { pending: true, ...before, caps })
+  push("meeting_bar_native", { live: true, pending: true, mic: micBefore, camera: cameraBefore, caps })
   let timer = null
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error("timeout")), timeoutMs)
@@ -103,8 +167,10 @@ export async function toggleMic(win, doc, push, timeoutMs = MUTE_TIMEOUT_MS) {
     clearTimeout(timer)
   }
   const after = await readState(native)
+  // The call ended under the toggle: its mic false is not an "off".
+  if (!after.live) return "native"
   const mic = bool(result.mic) ?? after.mic
-  if (!clientMounted(doc)) push("meeting_bar_native", { mic, camera: after.camera, caps })
+  if (!clientMounted(doc)) push("meeting_bar_native", { live: true, mic, camera: after.camera, caps })
   return "native"
 }
 

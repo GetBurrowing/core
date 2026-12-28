@@ -1721,7 +1721,12 @@ defmodule PlatformWeb.ShellLiveTest do
 
       # Before the call reports a mic: unavailable, never "on", and no Mute to
       # tap (an unknown is not a mute in flight), but Leave is there.
-      render_hook(view, "meeting_bar_native", %{"mic" => nil, "camera" => nil, "caps" => caps})
+      render_hook(view, "meeting_bar_native", %{
+        "live" => true,
+        "mic" => nil,
+        "camera" => nil,
+        "caps" => caps
+      })
 
       assert_receive {:meeting_media_state,
                       %{user_id: ^user_id, mic_pending: false, native: %{mic: false}}}
@@ -1732,7 +1737,12 @@ defmodule PlatformWeb.ShellLiveTest do
       assert has_element?(view, "#meeting-top-bar [data-bar-leave]", "Leave")
 
       # The call confirms the mic is on.
-      render_hook(view, "meeting_bar_native", %{"mic" => true, "camera" => false, "caps" => caps})
+      render_hook(view, "meeting_bar_native", %{
+        "live" => true,
+        "mic" => true,
+        "camera" => false,
+        "caps" => caps
+      })
 
       assert_receive {:meeting_media_state,
                       %{
@@ -1750,6 +1760,7 @@ defmodule PlatformWeb.ShellLiveTest do
 
       # A mute in flight: pending, and the mic line will not claim either way.
       render_hook(view, "meeting_bar_native", %{
+        "live" => true,
         "pending" => true,
         "mic" => true,
         "camera" => false,
@@ -1762,7 +1773,12 @@ defmodule PlatformWeb.ShellLiveTest do
       assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone status unavailable")
 
       # The call confirms the mute.
-      render_hook(view, "meeting_bar_native", %{"mic" => false, "camera" => false, "caps" => caps})
+      render_hook(view, "meeting_bar_native", %{
+        "live" => true,
+        "mic" => false,
+        "camera" => false,
+        "caps" => caps
+      })
 
       assert_receive {:meeting_media_state, %{mic_enabled: false, mic_pending: false}}
       _ = render_settled(view)
@@ -1774,6 +1790,7 @@ defmodule PlatformWeb.ShellLiveTest do
 
       # A build whose page cannot drive the mic: no Mute, nothing claimed.
       render_hook(view, "meeting_bar_native", %{
+        "live" => true,
         "mic" => true,
         "camera" => false,
         "caps" => %{"mic" => false}
@@ -1783,6 +1800,58 @@ defmodule PlatformWeb.ShellLiveTest do
       refute has_element?(view, "[data-bar-mic]")
       assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone status unavailable")
       assert has_element?(view, "#meeting-top-bar [data-bar-leave]")
+
+      :ok = MeetingState.broadcast_left(user_id)
+    end
+
+    # Moore's review of task 01a2ba9f: the strip shows in the iPhone app as
+    # soon as the person is in a call on ANY device. With no call on the
+    # phone its plugin answers `phase: "idle"`, `mic: false`, and the island
+    # sent that up as a confirmed "off": broadcast to every page the person
+    # has and stored in MeetingState, so the computer's strip read
+    # "Microphone off" (and native, with no Mute) over a live web mic. The
+    # island now reports only a live native call and says so (`live: true`);
+    # the shell takes no other report.
+    test "an idle app's report never touches a web call on the person's other page",
+         %{conn: conn} do
+      conn = authenticated_conn(conn)
+      user_id = conn.private.plug_session["current_user_id"]
+      :ok = MeetingState.subscribe(user_id)
+
+      :ok =
+        MeetingState.broadcast_joined(
+          user_id,
+          "space-idle-app",
+          "Design sync",
+          "design-sync",
+          nil,
+          :chat_call
+        )
+
+      # The computer: a web call, mic confirmed on by its Room.
+      {:ok, web, _html} = live(conn, ~p"/tasks")
+      assert_receive {:meeting_joined, %{user_id: ^user_id}}
+      render_hook(web, "meeting_media_confirmed", %{"mic" => true, "camera" => false})
+      assert_receive {:meeting_media_state, %{mic_enabled: true}}
+      _ = render_settled(web)
+      assert has_element?(web, "[data-role=meeting-mic-state]", "Microphone on")
+      assert has_element?(web, "[data-bar-mic]", "Mute")
+      assert MeetingState.media_intent(user_id).mic_enabled == true
+
+      # The phone: the app opened, its plugin idle. What the island sent.
+      {:ok, app, _html} = live(conn, ~p"/calendar")
+      caps = %{"mic" => true, "camera" => false, "activeSpeakers" => true}
+      render_hook(app, "meeting_bar_native", %{"mic" => false, "camera" => false, "caps" => caps})
+      render_hook(app, "meeting_bar_native", %{"mic" => nil, "camera" => nil, "caps" => caps})
+
+      refute_receive {:meeting_media_state, _}, 100
+      _ = render_settled(web)
+      assert has_element?(web, "[data-role=meeting-mic-state]", "Microphone on")
+      assert has_element?(web, "[data-bar-mic]", "Mute")
+      refute has_element?(web, "[data-bar-mic][disabled]")
+      assert MeetingState.media_intent(user_id).mic_enabled == true
+      assert :sys.get_state(web.pid).socket.assigns[:shell_bar_native] == nil
+      assert :sys.get_state(app.pid).socket.assigns[:shell_bar_native] == nil
 
       :ok = MeetingState.broadcast_left(user_id)
     end

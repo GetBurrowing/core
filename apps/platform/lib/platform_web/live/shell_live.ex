@@ -882,8 +882,17 @@ defmodule PlatformWeb.ShellLive do
         # here: `pending` while a mute it asked for is unconfirmed, then the
         # call's CONFIRMED pair (or `null` for a mic the call would not
         # report, which the strip shows as "Microphone status unavailable").
-        "meeting_bar_native", params, socket when is_map(params) ->
+        #
+        # Only from a LIVE native call (`live: true`, Moore's review): the
+        # strip shows in the app for a call on any device, and an idle
+        # plugin's `mic: false` broadcast here turned the computer's web
+        # strip to "Microphone off" over a live mic. Anything else is dropped
+        # before it is stored or fanned out.
+        "meeting_bar_native", %{"live" => true} = params, socket ->
           {:halt, shell_native_media(socket, params)}
+
+        "meeting_bar_native", _params, socket ->
+          {:halt, socket}
 
         # Task 01a1e82a stage 2: the explicit leave the full-load guard
         # ("Leave call and go") and the phone Leave sheet use. The same server
