@@ -316,6 +316,7 @@ defmodule Platform.MixProject do
         "esbuild cohost_face",
         "esbuild meeting_audio",
         "esbuild compose_suggestion",
+        "esbuild embed_expand",
         "esbuild voice_native",
         "esbuild calendar_mobile",
         "cmd --cd assets node scripts/copy_excalidraw_assets.mjs"
@@ -334,6 +335,7 @@ defmodule Platform.MixProject do
         "esbuild cohost_face --minify",
         "esbuild meeting_audio --minify",
         "esbuild compose_suggestion --minify",
+        "esbuild embed_expand --minify",
         "esbuild voice_native --minify",
         "esbuild calendar_mobile --minify",
         "cmd --cd assets node scripts/copy_excalidraw_assets.mjs",
