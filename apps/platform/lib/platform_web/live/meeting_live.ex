@@ -6192,9 +6192,12 @@ defmodule PlatformWeb.MeetingLive do
          %{assigns: %{user_id: user_id, meeting: %{chat_space_id: space_id}}} = socket
        )
        when is_binary(user_id) and is_binary(space_id) do
-    if Meetings.join_permitted?(space_id, user_id),
-      do: maybe_start_meeting(socket),
-      else: socket
+    # A person still in a call in another space is refused the join
+    # (`MeetingHooks.call_elsewhere/2`), so nothing is started for them.
+    if Meetings.join_permitted?(space_id, user_id) and
+         is_nil(MeetingHooks.call_elsewhere(user_id, space_id)),
+       do: maybe_start_meeting(socket),
+       else: socket
   end
 
   # No user, or no meeting on this surface (the index): nothing to start.

@@ -119,6 +119,9 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       # history entry all agree with what is on screen. See `set_call_view/2`.
       |> assign(:call_view_open, false)
       |> assign(:call_name, nil)
+      # A call the person holds in ANOTHER space (`call_elsewhere/2`): hides
+      # this chat's Call, as `:in_meeting` does. See `assign_call_elsewhere/1`.
+      |> assign(:call_elsewhere, false)
       |> assign(:meetings_enabled, Meetings.enabled?())
       |> assign(:mic_enabled, true)
       |> assign(:camera_enabled, true)
@@ -2133,12 +2136,31 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   @doc false
   @spec stamp_local_left(Phoenix.LiveView.Socket.t(), keyword()) :: :ok
   def stamp_local_left(socket, opts \\ []) do
-    with space when not is_nil(space) <- socket.assigns[:active_space],
-         user_id when is_binary(user_id) <- socket.assigns[:user_id] do
-      Meetings.leave_for_user(space.id, user_id, opts)
+    # The CALL's space first: `:active_space` moves when the person opens
+    # another chat during the call, and stamping that space left the call's
+    # own row open (task 01a2ba9f stage 4 review). A view that did not join
+    # (a fresh ChatLive after a hop) knows the call only from `MeetingState`.
+    with user_id when is_binary(user_id) <- socket.assigns[:user_id],
+         space_id when is_binary(space_id) <- left_space_id(socket, user_id) do
+      Meetings.leave_for_user(space_id, user_id, opts)
     end
 
     :ok
+  end
+
+  defp left_space_id(%{assigns: %{call_space_id: id}}, _user_id) when is_binary(id), do: id
+
+  defp left_space_id(socket, user_id) do
+    case MeetingState.get_for_user(user_id) do
+      %{space_id: id} when is_binary(id) ->
+        id
+
+      _ ->
+        case socket.assigns[:active_space] do
+          %{id: id} -> id
+          _ -> nil
+        end
+    end
   end
 
   defp left_reason(%{"reason" => reason}) when is_binary(reason), do: reason
@@ -2504,6 +2526,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     # and the `MeetingState` broadcasts.
     with space when not is_nil(space) <- socket.assigns[:active_space],
          user_id when is_binary(user_id) <- socket.assigns[:user_id],
+         nil <- call_elsewhere(user_id, space.id),
          display_name = resolve_display_name(socket),
          {:ok, %{token: token, room: room, participant: participant}} <-
            Meetings.join_for_user(space.id, user_id, display_name) do
@@ -2629,6 +2652,16 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
       nil ->
         {:refused, socket}
+
+      # One call at a time: the person is still in a call in another space.
+      # A second join would open a second Room and a second participant row,
+      # and the first row would never close (task 01a2ba9f stage 4 review).
+      # Nothing is written; the Call buttons that led here are hidden too.
+      %{space_id: _} = held ->
+        {:refused,
+         socket
+         |> assign(:call_elsewhere, true)
+         |> Phoenix.LiveView.put_flash(:error, in_another_call_message(held))}
 
       _ ->
         {:refused, socket}
@@ -2956,11 +2989,17 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   """
   @spec apply_call_param({:noreply, Phoenix.LiveView.Socket.t()}, map(), String.t()) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
+  # Every chat route also re-reads `:call_elsewhere` for the space it opened.
+  def apply_call_param({:noreply, socket}, params, url),
+    do: open_call_param({:noreply, assign_call_elsewhere(socket)}, params, url)
+
+  def apply_call_param(result, _params, _url), do: result
+
   # A route that already redirected (a denied space) keeps its redirect. The
   # dead render leaves the parameter alone: a patch there is an HTTP
   # redirect, which would drop it before the connected mount could read it.
-  def apply_call_param({:noreply, %{redirected: nil} = socket}, %{"call" => "open"}, url)
-      when is_binary(url) do
+  defp open_call_param({:noreply, %{redirected: nil} = socket}, %{"call" => "open"}, url)
+       when is_binary(url) do
     if connected?(socket) do
       socket = open_held_call_view(socket)
       {:noreply, push_patch(socket, to: without_call_param(url), replace: true)}
@@ -2969,7 +3008,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     end
   end
 
-  def apply_call_param(result, _params, _url), do: result
+  defp open_call_param(result, _params, _url), do: result
 
   defp open_held_call_view(socket) do
     space = socket.assigns[:active_space]
@@ -3012,6 +3051,64 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       |> Map.delete("call")
 
     if query == %{}, do: uri.path, else: uri.path <> "?" <> URI.encode_query(query)
+  end
+
+  # ── One call at a time (task 01a2ba9f stage 4 review) ──────────────────
+
+  @doc """
+  The call `user_id` holds in a space OTHER than `space_id`, as its
+  `MeetingState` entry, or nil. "Holds" is the banner's own test plus a
+  participant row still open there, so a state entry whose row was closed
+  (the LiveKit webhook after a crash) never blocks a new call.
+
+  A fresh ChatLive (a hop through Tasks) mounts with `:in_meeting` false, so
+  `:in_meeting` alone let another chat's Call open a second Room and a second
+  participant row beside the first. `attempt_join/1` refuses that join and
+  `assign_call_elsewhere/1` hides those Call buttons. The banner (Return to
+  call, Leave) is the way to the held call.
+  """
+  @spec call_elsewhere(binary() | nil, binary() | nil) :: map() | nil
+  def call_elsewhere(user_id, space_id) when is_binary(user_id) do
+    with %{space_id: other} = held when is_binary(other) and other != space_id <-
+           MeetingState.get_for_user(user_id),
+         %{} <- Meetings.active_participant_for_user_in_space(other, user_id) do
+      held
+    else
+      _ -> nil
+    end
+  end
+
+  def call_elsewhere(_user_id, _space_id), do: nil
+
+  @doc "Assign `:call_elsewhere` for the open space (`call_elsewhere/2`)."
+  @spec assign_call_elsewhere(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def assign_call_elsewhere(socket) do
+    space_id =
+      case socket.assigns[:active_space] do
+        %{id: id} -> id
+        _ -> nil
+      end
+
+    assign(socket, :call_elsewhere, call_elsewhere(socket.assigns[:user_id], space_id) != nil)
+  end
+
+  @doc """
+  `assign_call_elsewhere/1` on a view that carries `:call_elsewhere` (one
+  these hooks are attached to); any other view is returned as it is.
+
+  `ShellLive`'s on_mount hook consumes `:meeting_joined` / `:meeting_left`
+  (it halts them, ahead of every view hook), so it calls this from both:
+  a join or leave on any surface re-reads whether this chat's Call hides.
+  """
+  @spec refresh_call_elsewhere(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def refresh_call_elsewhere(%{assigns: %{call_elsewhere: _}} = socket),
+    do: assign_call_elsewhere(socket)
+
+  def refresh_call_elsewhere(socket), do: socket
+
+  @doc false
+  def in_another_call_message(held) do
+    "You're in a call in #{held[:space_name] || "another chat"}. Leave it to start another."
   end
 
   # A DM or group-DM call has no `meetings` row and no /meetings page

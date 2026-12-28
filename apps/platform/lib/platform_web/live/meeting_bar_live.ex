@@ -218,7 +218,7 @@ defmodule PlatformWeb.MeetingBarLive do
       >
         <div
           data-role="meeting-status"
-          class="flex min-w-0 flex-col gap-0.5 sm:flex-1 sm:flex-row sm:items-center sm:gap-2"
+          class="flex min-w-0 flex-col gap-0.5 sm:grow sm:flex-row sm:items-center sm:gap-2 xl:basis-0"
         >
           <p class="flex min-w-0 items-start gap-2 sm:items-center">
             <%!-- The info dot pulses only for a live call; in the other
@@ -231,14 +231,22 @@ defmodule PlatformWeb.MeetingBarLive do
                 @connected? && "motion-safe:animate-pulse group-data-[lost=true]:hidden"
               ]}
             />
-            <%!-- Two lines on a phone, then the ellipsis; one at sm. The full
-                 name stays in `title` and in Return's accessible name (and on
-                 the return screen). No display utility here: it would undo
-                 the clamp's -webkit-box. --%>
+            <%!-- Two lines, then the ellipsis. The full name stays in
+                 `title`, in Return's accessible name and on the call view.
+                 No display utility here: it would undo the clamp's
+                 -webkit-box.
+
+                 From sm the status takes its CONTENT width (`sm:grow`, basis
+                 auto), not `flex-1`'s zero basis: a status that does not fit
+                 beside the actions sends the actions to their own row
+                 (`flex-wrap`) instead of being squeezed to "In call ·…" (at
+                 768 with a 70-character name; task 01a2ba9f stage 4 review).
+                 From xl the zero basis is back, so a desktop strip stays one
+                 row and a long name takes its two lines there. --%>
             <span
               data-role="meeting-title"
               title={@name}
-              class="min-w-0 line-clamp-2 [overflow-wrap:anywhere] sm:line-clamp-1"
+              class="min-w-0 line-clamp-2 [overflow-wrap:anywhere]"
             >
               <%!-- A connected strip the reconnect contract marks lost
                    (`data-lost`, meeting_presence.js after 30 s) says

@@ -469,4 +469,212 @@ defmodule PlatformWeb.ChatLiveCallViewTest do
       assert has_element?(view, "#meeting-top-bar")
     end
   end
+
+  # ── Stage 4 review: one call at a time ──────────────────────────────────
+  #
+  # The reviewer's duplicate: a hop through Tasks mounts a fresh ChatLive
+  # with `:in_meeting` false, so every OTHER chat offered Call again while the
+  # banner said "In call". Tapping it opened a second Room and a second
+  # participant row, and the first row stayed open even after leaving the
+  # second call.
+  describe "one call at a time (stage 4 review)" do
+    setup %{conn: conn} do
+      alice = user!("Alice Park")
+      call_space = channel!([alice])
+      other = channel!([alice])
+      %{conn: conn, alice: alice, call_space: call_space, other: other}
+    end
+
+    # Every control that starts a call from a chat: the desktop header's
+    # Call, the phone header's, and the details panel's "Start a call".
+    defp call_controls(view) do
+      render_click(view, "details_open", %{"page" => "space"})
+
+      for sel <- ["#chat-call", ~s([data-role="space-call"]), ~s([data-role="details-call"])],
+          has_element?(view, sel),
+          do: sel
+    end
+
+    test "another chat in a fresh ChatLive offers no Call while the call is held", ctx do
+      first = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      start_call(first)
+
+      view = open_as(ctx.conn, ctx.alice, ctx.other)
+
+      assert assigns(view).in_meeting == false
+      assert assigns(view).call_elsewhere == true
+      assert call_controls(view) == []
+
+      # The control: the same chat offers all three with no call held.
+      render_click(first, "meeting_leave", %{})
+      fresh = open_as(ctx.conn, ctx.alice, ctx.other)
+      assert length(call_controls(fresh)) == 3
+    end
+
+    test "a join pushed from another chat anyway is refused: no Room, no second row", ctx do
+      first = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      %{room_name: room_name} = start_call(first)
+
+      view = open_as(ctx.conn, ctx.alice, ctx.other)
+      html = render_hook(view, "meeting_join", %{})
+
+      refute_push_event(view, "join-meeting", _)
+      assert html =~ "in a call in #{ctx.call_space.name}"
+      assert assigns(view).in_meeting == false
+      assert active_rows(ctx.other, ctx.alice) == 0
+      assert active_rows(ctx.call_space, ctx.alice) == 1
+      assert %{space_id: held} = MeetingState.get_for_user(ctx.alice.id)
+      assert held == ctx.call_space.id
+      assert room_name =~ ctx.call_space.id
+    end
+
+    test "the call's own chat still re-adopts the held call, with one row", ctx do
+      first = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      %{room_name: room_name} = start_call(first)
+
+      view = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      assert assigns(view).call_elsewhere == false
+      assert has_element?(view, "#chat-call")
+
+      render_click(view, "meeting_join", %{})
+      assert_push_event(view, "join-meeting", %{room_name: ^room_name})
+      assert active_rows(ctx.call_space, ctx.alice) == 1
+    end
+
+    test "Call comes back in the other chat once the held call is left", ctx do
+      first = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      start_call(first)
+      view = open_as(ctx.conn, ctx.alice, ctx.other)
+      refute has_element?(view, "#chat-call")
+
+      render_click(first, "meeting_leave", %{})
+      assert active_rows(ctx.call_space, ctx.alice) == 0
+
+      # `:meeting_left` reaches the other ChatLive on the user's topic (its
+      # shell hook consumes it and refreshes the chat's `:call_elsewhere`).
+      _ = :sys.get_state(view.pid)
+      assert assigns(view).call_elsewhere == false
+      assert has_element?(view, "#chat-call")
+
+      start_call(view)
+      assert active_rows(ctx.other, ctx.alice) == 1
+    end
+
+    test "a state entry whose participant row is closed blocks nothing", ctx do
+      first = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      start_call(first)
+
+      # The LiveKit webhook closed the row; the ETS entry is still there.
+      Meetings.leave_for_user(ctx.call_space.id, ctx.alice.id)
+      assert MeetingState.get_for_user(ctx.alice.id) != nil
+
+      view = open_as(ctx.conn, ctx.alice, ctx.other)
+      assert assigns(view).call_elsewhere == false
+      start_call(view)
+      assert active_rows(ctx.other, ctx.alice) == 1
+    end
+
+    test "Leave after opening another chat closes the CALL's row", ctx do
+      view = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      start_call(view)
+      render_click(view, "call_view_minimize", %{})
+      render_patch(view, chat_path(ctx.other))
+
+      render_click(view, "meeting_leave", %{})
+
+      assert active_rows(ctx.call_space, ctx.alice) == 0
+      assert active_rows(ctx.other, ctx.alice) == 0
+    end
+
+    test "a disconnect reported to a chat that did not join closes the CALL's row", ctx do
+      first = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      start_call(first)
+
+      # A fresh ChatLive in another chat (after a hop) hears the Room's
+      # Disconnected: it never joined, so it has no `:call_space_id`.
+      view = open_as(ctx.conn, ctx.alice, ctx.other)
+      render_hook(view, "meeting_left", %{})
+
+      assert active_rows(ctx.call_space, ctx.alice) == 0
+      assert MeetingState.get_for_user(ctx.alice.id) == nil
+    end
+
+    test "a calendar meeting's Join is refused while a chat call is held", ctx do
+      Repo.insert!(%Platform.Tenancy.OrgMembership{
+        user_id: ctx.alice.id,
+        org_id: Platform.TenancyFixtures.acme_org_id(),
+        role: "admin"
+      })
+
+      first = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      start_call(first)
+
+      {:ok, project} =
+        Platform.Tasks.create_project(%{
+          name: "One Call Project #{System.unique_integer([:positive])}",
+          org_id: Platform.TenancyFixtures.acme_org_id()
+        })
+
+      {:ok, meeting} = Meetings.create_meeting(%{project_id: project.id, name: "Weekly review"})
+
+      {:ok, meeting_view, _} =
+        ctx.conn |> conn_as(ctx.alice) |> live(~p"/meetings/#{meeting.slug}")
+
+      html = render_click(meeting_view, "meeting_join", %{})
+
+      refute_push_event(meeting_view, "join-meeting", _)
+      assert html =~ "in a call in #{ctx.call_space.name}"
+      assert active_rows(%{id: meeting.chat_space_id}, ctx.alice) == 0
+      assert active_rows(ctx.call_space, ctx.alice) == 1
+      # Nothing was started for a join that was refused.
+      assert Repo.get!(Meeting, meeting.id).status == "scheduled"
+    end
+  end
+
+  # ── Stage 4 review: a long call name is read whole on the call view ──────
+  describe "the call view's title" do
+    test "carries the full name and wraps it, never an ellipsis", %{conn: conn} do
+      alice = user!("Alice Park")
+      name = "Quarterly planning review for northern region product and design teams"
+      assert String.length(name) == 70
+
+      n = System.unique_integer([:positive])
+
+      {:ok, space} =
+        Chat.create_space(%{name: name, slug: "call-view-long-#{n}", kind: "channel"})
+
+      {:ok, _} =
+        Chat.add_participant(space.id, %{
+          participant_type: "user",
+          participant_id: alice.id,
+          display_name: alice.name,
+          joined_at: DateTime.utc_now()
+        })
+
+      view = open_as(conn, alice, space)
+      start_call(view)
+
+      titles = q(view, ~s([data-role="call-view-title"]))
+      assert Enum.count(titles) == 2
+
+      for title <- titles do
+        assert LazyHTML.text(title) |> String.trim() == name
+        classes = title |> LazyHTML.attribute("class") |> Enum.flat_map(&String.split/1)
+        refute "truncate" in classes
+        refute Enum.any?(classes, &String.starts_with?(&1, "line-clamp"))
+        assert "[overflow-wrap:anywhere]" in classes
+      end
+
+      # Neither header is a fixed height the wrapped name would overflow.
+      for header <- [
+            ~s([data-role="quickmeet-mobile-overlay"] header),
+            "#meeting-panel > div:first-child"
+          ] do
+        classes =
+          view |> q(header) |> LazyHTML.attribute("class") |> Enum.flat_map(&String.split/1)
+
+        refute "h-12" in classes, "#{header} is a fixed h-12"
+      end
+    end
+  end
 end

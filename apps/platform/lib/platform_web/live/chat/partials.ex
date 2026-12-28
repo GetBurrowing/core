@@ -1141,16 +1141,22 @@ defmodule PlatformWeb.ChatLive.Partials do
         @call_view_open && "lg:flex"
       ]}
     >
-      <div class="flex h-12 flex-shrink-0 items-center justify-between border-b border-edge px-4">
+      <div class="flex min-h-12 flex-shrink-0 items-center justify-between gap-2 border-b border-edge px-4 py-2">
         <div class="flex items-center gap-2 min-w-0">
           <span class="bg-success rounded-full w-2 h-2 animate-pulse flex-shrink-0"></span>
-          <p class="text-sm font-semibold truncate">
+          <%!-- The call's FULL name, wrapped, never an ellipsis: the strip
+               clamps a long name, and this is where it can be read whole
+               (task 01a2ba9f stage 4 review). --%>
+          <p
+            data-role="call-view-title"
+            class="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]"
+          >
             {@call_name || "Call"}
           </p>
           <%!-- No clock here: the top bar's meeting clock is the one clock
                (task 01a1e82a remediation round 2). --%>
         </div>
-        <div class="flex items-center gap-1">
+        <div class="flex shrink-0 items-center gap-1">
           <.soundboard_menu id="soundboard-menu-desktop" />
           <button
             phx-click="meeting_leave"
@@ -1334,15 +1340,19 @@ defmodule PlatformWeb.ChatLive.Partials do
         !@call_view_open && "hidden"
       ]}
     >
-      <header class="flex h-12 flex-shrink-0 items-center justify-between border-b border-edge px-4 safe-area-top">
-        <div class="flex items-center gap-2 min-w-0">
+      <header class="flex flex-shrink-0 items-center justify-between gap-2 border-b border-edge px-4 safe-area-top">
+        <div class="flex min-h-12 items-center gap-2 min-w-0 py-2">
           <span class="bg-success rounded-full w-2 h-2 animate-pulse flex-shrink-0"></span>
-          <p class="text-sm font-semibold truncate">
+          <%!-- The full name, wrapped (see the desktop rail's title). --%>
+          <p
+            data-role="call-view-title"
+            class="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]"
+          >
             {@call_name || "Call"}
           </p>
           <%!-- No clock here: the top bar's meeting clock is the one clock. --%>
         </div>
-        <div class="flex items-center gap-1">
+        <div class="flex shrink-0 items-center gap-1">
           <%!-- Opens the hoisted call rail as a bottom sheet. Mobile-only:
                at `lg` the rail is an in-flow column and always visible.
                Before task 01a05b14 stage 6 there was no way to reach

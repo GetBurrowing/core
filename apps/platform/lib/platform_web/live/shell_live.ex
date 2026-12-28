@@ -488,6 +488,10 @@ defmodule PlatformWeb.ShellLive do
             |> MeetingBarPresence.assign_roster()
             |> MeetingPresenceEvents.track()
             |> MeetingBarPresence.schedule_subscribe()
+            # A chat under this shell hides its Call while the call is
+            # elsewhere (task 01a2ba9f stage 4 review); this hook halts the
+            # message before the chat's own hooks would see it.
+            |> PlatformWeb.ChatLive.MeetingHooks.refresh_call_elsewhere()
 
           socket =
             if rejoin?,
@@ -660,6 +664,7 @@ defmodule PlatformWeb.ShellLive do
             |> assign(:shell_bar_mic_on, true)
             |> assign(:shell_bar_camera_on, false)
             |> assign(:shell_bar_native, nil)
+            |> PlatformWeb.ChatLive.MeetingHooks.refresh_call_elsewhere()
 
           reset_bar()
 

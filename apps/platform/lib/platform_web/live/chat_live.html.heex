@@ -186,7 +186,7 @@
           sidebar_sections={@sidebar_sections}
           meetings_enabled={@meetings_enabled}
           call_off?={@space_call_off?}
-          in_meeting={@in_meeting}
+          in_meeting={@in_meeting || assigns[:call_elsewhere] == true}
           goal_panel={@goal_panel}
           details_panel={@details_panel}
           listening_eye={@listening_eye}
@@ -250,7 +250,7 @@
           canvases={@canvases}
           show_canvases={@show_canvases}
           meetings_enabled={@meetings_enabled && !@space_call_off?}
-          in_meeting={@in_meeting}
+          in_meeting={@in_meeting || assigns[:call_elsewhere] == true}
           agent_presence={@agent_presence}
           has_agent_participant={@has_agent_participant}
           agent_attention={@agent_attention}
@@ -609,7 +609,7 @@
       canvases={@canvases}
       show_canvases={@show_canvases}
       meetings_enabled={@meetings_enabled && !@space_call_off?}
-      in_meeting={@in_meeting}
+      in_meeting={@in_meeting || assigns[:call_elsewhere] == true}
       agent_presence={@agent_presence}
       has_agent_participant={@has_agent_participant}
       agent_attention={@agent_attention}

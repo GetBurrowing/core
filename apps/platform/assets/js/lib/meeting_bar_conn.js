@@ -66,8 +66,11 @@ const offline = (win) => !!(win && win.navigator && win.navigator.onLine === fal
 // What the strip should say, or null for "undecided, say nothing".
 // `dropped`: this page saw its Room disconnect, so a missing Room is a loss,
 // not an unknown.
-export function classify(win, doc, { dropped = false } = {}) {
-  if (nativeCall(win)) return { state: "connected" }
+// `native`: whether the native call owns the media, as the strip decides it
+// (its `nativeCallOwnsMedia`, which also sees the page's registered web
+// Room); this module's own `nativeCall` when not given.
+export function classify(win, doc, { dropped = false, native = nativeCall(win) } = {}) {
+  if (native) return { state: "connected" }
   const room = pinnedRoom(win)
   const state = room && room.state
   if (state === "connected") return { state: "connected" }
@@ -92,7 +95,11 @@ function leftOnPurpose(win) {
 
 // Watch from the strip's mount. `push(event, payload)` goes to the strip's
 // LiveComponent. Returns a stop function (the strip's `destroyed`).
-export function watch(win, doc, push, { grace = CONNECT_GRACE_MS, settle = SETTLE_MS } = {}) {
+// `native()`: the strip's own native-call check (hooks/meeting_bar.js
+// `nativeCallOwnsMedia`). Inside the app a channel call is a web Room, and
+// only the strip can see that Room in the page's registry (task 01a2ba9f
+// stage 4 review).
+export function watch(win, doc, push, { grace = CONNECT_GRACE_MS, settle = SETTLE_MS, native = () => nativeCall(win) } = {}) {
   // The server renders `connected` until told otherwise.
   let last = "connected"
   let lastReconnect = null
@@ -113,7 +120,7 @@ export function watch(win, doc, push, { grace = CONNECT_GRACE_MS, settle = SETTL
     clearTimeout(timer)
     timer = setTimeout(() => {
       timer = null
-      if (!leftOnPurpose(win)) report(classify(win, doc, { dropped }))
+      if (!leftOnPurpose(win)) report(classify(win, doc, { dropped, native: native() }))
     }, ms)
   }
 
@@ -124,7 +131,7 @@ export function watch(win, doc, push, { grace = CONNECT_GRACE_MS, settle = SETTL
     report({ state: "connected" })
   }
   const onDropped = () => {
-    if (nativeCall(win)) return
+    if (native()) return
     dropped = true
     // A Room still pinned but dead dropped by itself: every deliberate leave
     // (the strip's, the call client's, a host's end) unpins it first. Say so
@@ -133,7 +140,7 @@ export function watch(win, doc, push, { grace = CONNECT_GRACE_MS, settle = SETTL
     if (room && room.state === "disconnected" && !leftOnPurpose(win)) {
       clearTimeout(timer)
       timer = null
-      report(classify(win, doc, { dropped }))
+      report(classify(win, doc, { dropped, native: native() }))
     } else later(settle)
   }
   const onState = (e) => {
@@ -142,7 +149,7 @@ export function watch(win, doc, push, { grace = CONNECT_GRACE_MS, settle = SETTL
     else if (s === "disconnected" || s === "lost") onDropped()
   }
   const onNetwork = () => {
-    if (last === "lost") report(classify(win, doc, { dropped: true }))
+    if (last === "lost") report(classify(win, doc, { dropped: true, native: native() }))
   }
 
   win.addEventListener("livekit:room-connected", onConnected)
@@ -151,7 +158,7 @@ export function watch(win, doc, push, { grace = CONNECT_GRACE_MS, settle = SETTL
   win.addEventListener("offline", onNetwork)
   if (doc && doc.addEventListener) doc.addEventListener("livekit:state", onState)
 
-  const now = classify(win, doc)
+  const now = classify(win, doc, { native: native() })
   if (now && now.state === "connected") report(now)
   else later(grace)
 

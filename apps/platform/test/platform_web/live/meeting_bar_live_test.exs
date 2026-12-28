@@ -253,7 +253,7 @@ defmodule PlatformWeb.MeetingBarLiveTest do
       assert "flex-wrap" in classes(d, "[data-role=meeting-actions]")
     end
 
-    test "a 70-character name clamps to two lines, keeping the full name" do
+    test "a 70-character name clamps to two lines at every width, keeping the full name" do
       name = String.duplicate("Quarterly planning and roadmap ", 3) |> String.slice(0, 70)
       assert String.length(name) == 70
       d = doc(%{@meeting_assigns | meeting_space_name: name})
@@ -262,7 +262,26 @@ defmodule PlatformWeb.MeetingBarLiveTest do
       assert attr(d, "[data-role=meeting-return]", "aria-label") == "Return to call: " <> name
       assert text(d, "[data-role=meeting-name]") == name
       assert "line-clamp-2" in classes(d, "[data-role=meeting-title]")
-      assert "sm:line-clamp-1" in classes(d, "[data-role=meeting-title]")
+      # One line from sm cut the name to "In call ·…" beside the actions at
+      # 768 (task 01a2ba9f stage 4 review).
+      refute Enum.any?(classes(d, "[data-role=meeting-title]"), &(&1 =~ ~r/^\w+:line-clamp/))
+    end
+
+    # At 768 the status took `flex-1`'s zero basis, so the actions kept their
+    # row and squeezed the name out. Its content basis (`sm:grow`) sends the
+    # actions to their own row first; xl brings the zero basis back so a
+    # desktop strip stays one row.
+    test "the status wraps the actions below it before it is squeezed" do
+      d = doc(@meeting_assigns)
+      status = classes(d, "[data-role=meeting-status]")
+
+      assert "sm:grow" in status
+      refute "sm:flex-1" in status
+      refute "flex-1" in status
+      assert "xl:basis-0" in status
+
+      assert "flex-wrap" in classes(d, "#meeting-top-bar") or
+               "sm:flex-wrap" in classes(d, "#meeting-top-bar")
     end
   end
 

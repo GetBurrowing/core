@@ -115,12 +115,16 @@ export function watchLocalMedia(win, onChange) {
 }
 
 // The native call owns media inside the iOS app when its meetings plugin is
-// there (the same check MeetingClient's native hand-off makes).
+// there AND the call is not a web Room. MeetingClient hands only a call with
+// a meeting id (a calendar meeting, a DM call) to the plugin; a channel call
+// stays a web Room in the app too, registered as the "meeting" room (a
+// native call's camera-only companion never is). That Room's mic is real, so
+// the strip keeps its state and Mute (task 01a2ba9f stage 4 review).
 export function nativeCallOwnsMedia(win) {
   try {
     if (!win.Capacitor?.isNativePlatform?.()) return false
     const plugins = win.Capacitor.Plugins
-    return !!(plugins && (plugins.BurrowMeetings || plugins.SuiteMeetings))
+    return !!(plugins && (plugins.BurrowMeetings || plugins.SuiteMeetings)) && !activeRoom("meeting")
   } catch (_) {
     return false
   }
@@ -294,7 +298,7 @@ const MeetingBar = {
 
     this.handleEvent("meeting_bar_sync", () => this._syncState())
 
-    barConn(window).then((m) => this._gone || (this._stopConn = m.watch(window, document, (e, p) => this.pushEventTo(this.el, e, p))), () => {})
+    barConn(window).then((m) => this._gone || (this._stopConn = m.watch(window, document, (e, p) => this.pushEventTo(this.el, e, p), { native: () => nativeCallOwnsMedia(window) })), () => {})
 
     if (nativeCallOwnsMedia(window))
       barNative(window).then((m) => {
