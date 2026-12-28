@@ -11951,6 +11951,26 @@ html.gaming-document body {
   :root:has(#meeting-top-bar) .cal-details {
     max-height: min(78dvh, calc(100dvh - var(--call-strip-bottom, 0px)));
   }
+  /* The full-window panels start below the strip (Moore's review after the
+     canvas merge): the phone Live Canvas panel and its version history, the
+     picture viewer and the file detail drawer are fixed from the top at
+     z 40-50, so the strip (z 101) covered their top bar and the content
+     under it. While the strip is mounted each starts at
+     `--call-strip-bottom`, and a close bar does not add the top safe-area
+     inset a second time: the strip already clears it. */
+  :root:has(#meeting-top-bar) #canvas-mobile-overlay,
+  :root:has(#meeting-top-bar) #chat-viewer,
+  :root:has(#meeting-top-bar) [data-role="files-detail-mobile"] {
+    top: var(--call-strip-bottom, 0px);
+  }
+  :root:has(#meeting-top-bar) #canvas-mobile-overlay > .overlay-close-bar,
+  :root:has(#meeting-top-bar) #chat-viewer > .overlay-close-bar {
+    height: 3.5rem;
+    padding-top: 0;
+  }
+  :root:has(#meeting-top-bar) [id^="canvas-versions-panel-mobile-"] {
+    top: calc(var(--call-strip-bottom, 0px) + 3.5rem);
+  }
 }
 
 /* Notices stack below the in-call strip, at every width (task 01a2ba9f
