@@ -29,7 +29,10 @@ defmodule Platform.Designer.Evaluator do
 
   require Logger
 
+  alias Platform.AI.InstallModels.Features
+  alias Platform.AI.ModelResolver
   alias Platform.Chat.ContextSummary.Config
+  alias Platform.LogShape
 
   @defaults %{provider: :none, model: nil, base_url: nil, api_key_env: nil}
   @max_input_chars 40_000
@@ -59,9 +62,21 @@ defmodule Platform.Designer.Evaluator do
           model: String.t() | nil
         }
 
-  @doc "The install-level evaluator setting, as a map with atom keys."
+  @feature "design_evaluator"
+
+  @doc """
+  The install-level evaluator setting, as a map with atom keys: the env
+  config with the choice saved on /admin/models laid over it
+  (`ModelResolver.apply_override/2`, task 01a2b8da stage 2; marked
+  `override: true` when a choice is saved). The page offers only Off and
+  OpenAI here.
+  """
   @spec config() :: map()
-  def config, do: Config.read(:design_evaluator_model, @defaults)
+  def config, do: ModelResolver.apply_override(@feature, config_from_env())
+
+  @doc "The env-only setting (the server default), ignoring any saved choice."
+  @spec config_from_env() :: map()
+  def config_from_env, do: Config.read(:design_evaluator_model, @defaults)
 
   @doc "The rubric criteria, in order."
   @spec criteria() :: [String.t()]
@@ -71,8 +86,14 @@ defmodule Platform.Designer.Evaluator do
   @spec status() :: :ok | {:off, :not_configured}
   def status do
     case config() do
-      %{provider: :openai} -> :ok
-      _ -> {:off, :not_configured}
+      %{override: true, provider: :openai} ->
+        if ModelResolver.usable?(@feature), do: :ok, else: {:off, :not_configured}
+
+      %{provider: :openai} ->
+        :ok
+
+      _ ->
+        {:off, :not_configured}
     end
   end
 
@@ -115,6 +136,13 @@ defmodule Platform.Designer.Evaluator do
   # ── internals ──
 
   defp call(cfg, artefact, label) do
+    case ModelResolver.call_credentials(@feature, cfg, &credentials/1) do
+      {:ok, credentials} -> call(cfg, credentials, artefact, label)
+      {:error, _reason} -> {:error, :not_configured}
+    end
+  end
+
+  defp call(cfg, credentials, artefact, label) do
     module = Application.get_env(:platform, :design_evaluator_provider) || adapter()
 
     messages = [
@@ -123,20 +151,21 @@ defmodule Platform.Designer.Evaluator do
     ]
 
     opts =
-      [model: cfg.model, temperature: 0.0, max_tokens: 600]
+      ([model: cfg.model] ++ Features.request_opts(@feature, cfg))
       |> Enum.reject(fn {_k, v} -> is_nil(v) end)
 
-    case module.chat(credentials(cfg), messages, opts) do
+    case module.chat(credentials, messages, opts) do
       {:ok, %{content: content}} when is_binary(content) ->
         with {:ok, card} <- parse(content), do: {:ok, Map.put(card, :model, cfg.model)}
 
       other ->
-        Logger.warning("[designer.evaluator] provider call failed: #{inspect(other, limit: 5)}")
+        # The shape only: a provider error carries the response body.
+        Logger.warning("[designer.evaluator] provider call failed: #{LogShape.of(other)}")
         {:error, :provider_failed}
     end
   rescue
     error ->
-      Logger.warning("[designer.evaluator] provider raised: #{Exception.message(error)}")
+      Logger.warning("[designer.evaluator] provider raised: #{LogShape.of(error)}")
       {:error, :provider_failed}
   end
 

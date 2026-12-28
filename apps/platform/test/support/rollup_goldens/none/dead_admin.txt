@@ -1035,6 +1035,18 @@ status: 200
           </div>
         </a>
 
+        <a class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-admin-card="models" data-phx-link-state="push" data-phx-link="redirect" data-role="admin-models-link" href="/admin/models">
+          <h3 class="text-base font-semibold text-base-content">Models</h3>
+          <p class="mt-2 text-sm leading-relaxed text-subtle">
+            Choose the provider and model used by each AI feature, and see where its data goes.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="inline-flex h-[30px] items-center rounded-full border border-edge bg-base-200 px-3 text-sm text-base-content" data-role="admin-card-open">
+              Open
+            </span>
+          </div>
+        </a>
+
         <a class="block rounded-box border border-edge bg-base-200 p-4 transition-colors lg:hover:bg-base-300 focus-visible-ring" data-admin-card="link-unfurls" data-phx-link-state="push" data-phx-link="redirect" data-role="admin-link-unfurls-link" href="/admin/link-unfurls">
           <h3 class="text-base font-semibold text-base-content">Link previews</h3>
           <p class="mt-2 text-sm leading-relaxed text-subtle">

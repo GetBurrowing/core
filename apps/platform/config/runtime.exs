@@ -259,6 +259,9 @@ end
 #                     agent has no base_url + model of its own. Unset or blank
 #                     leaves meeting intent off. Separate from the chat context
 #                     summary setting; never the starter allowance.
+#                     These variables are the BOOT DEFAULT. A choice saved on
+#                     /admin/models (Settings > Models) wins over them on the
+#                     next call, with no restart (task 01a2b8da).
 # MEETINGS_INTENT_MODEL     model name; unset uses the adapter's default.
 # MEETINGS_INTENT_BASE_URL  base URL, read by the ollama provider only.
 # MEETINGS_INTENT_API_KEY   the provider API key. Only its NAME is stored in
@@ -298,6 +301,9 @@ end
 #                     `openai` or `ollama`. Unset or blank leaves suggestions
 #                     off, silently. Separate from the context summary and
 #                     meeting intent settings; never the starter allowance.
+#                     These variables are the BOOT DEFAULT. A choice saved on
+#                     /admin/models (Settings > Models) wins over them on the
+#                     next call, with no restart (task 01a2b8da).
 # COMPOSER_SUGGEST_MODEL     model name; unset uses a small default for
 #                     anthropic, else the adapter's default.
 # COMPOSER_SUGGEST_BASE_URL  base URL, read by the ollama provider only.
@@ -384,6 +390,9 @@ end
 #                     01a1f048): grades published prototypes on a DIFFERENT
 #                     vendor's model than the designer runs on. Only `openai`
 #                     is accepted; unset or anything else leaves it off.
+#                     These variables are the BOOT DEFAULT. A choice saved on
+#                     /admin/models (Settings > Models) wins over them on the
+#                     next call, with no restart (task 01a2b8da).
 # DESIGN_EVALUATOR_MODEL     model name; unset uses the adapter's default.
 # DESIGN_EVALUATOR_API_KEY   the provider API key. Only its NAME is stored in
 #                     config; unset falls back to the platform Vault `openai`

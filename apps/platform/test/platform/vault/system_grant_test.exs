@@ -32,8 +32,18 @@ defmodule Platform.Vault.SystemGrantTest do
     |> Repo.all()
   end
 
-  test "the reader's fixed uuid comes from config, and core ships no other" do
-    assert Vault.system_principals() == %{"test-reader" => @principal_id}
+  test "the reader's fixed uuid comes from config, beside the six /admin/models principals" do
+    principals = Vault.system_principals()
+
+    assert Map.fetch!(principals, "test-reader") == @principal_id
+
+    assert principals |> Map.delete("test-reader") |> Map.keys() |> Enum.sort() ==
+             Enum.sort(
+               Enum.map(Platform.AI.InstallModels.Features.keys(), &("install_models." <> &1))
+             )
+
+    # One distinct uuid each: a shared uuid would let one feature read another's key.
+    assert principals |> Map.values() |> Enum.uniq() |> length() == map_size(principals)
   end
 
   test "the grant admits exactly that reader, and is logged like an agent grant" do

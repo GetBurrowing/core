@@ -40,9 +40,20 @@ defmodule Platform.Chat.ContextSummary.Config do
 
   @providers [:anthropic, :openai, :ollama, :none]
 
-  @doc "The resolved config as a map with atom keys."
+  @doc """
+  The resolved config as a map with atom keys: the env config with the
+  choice saved on /admin/models laid over it
+  (`Platform.AI.ModelResolver.apply_override/2`, task 01a2b8da stage 2;
+  marked `override: true` when a choice is saved). `read/2`, which other
+  features share, is deliberately NOT overridden.
+  """
   @spec summary() :: map()
-  def summary, do: read(:chat_context_summary, @default_summary)
+  def summary,
+    do: Platform.AI.ModelResolver.apply_override("chat_context_summary", summary_from_env())
+
+  @doc "The env-only config (the server default), ignoring any saved choice."
+  @spec summary_from_env() :: map()
+  def summary_from_env, do: read(:chat_context_summary, @default_summary)
 
   @doc """
   Read `config :platform, app_env_key` the way `summary/0` does: an injected
@@ -60,9 +71,17 @@ defmodule Platform.Chat.ContextSummary.Config do
     end
   end
 
-  @doc "True when a provider other than `:none` is configured."
+  @doc """
+  True when a provider other than `:none` is configured. With a saved
+  choice, true exactly when `ModelResolver.usable?/1` is (no decrypt).
+  """
   @spec enabled?() :: boolean()
-  def enabled?, do: summary().provider != :none
+  def enabled? do
+    case summary() do
+      %{override: true} -> Platform.AI.ModelResolver.usable?("chat_context_summary")
+      cfg -> cfg.provider != :none
+    end
+  end
 
   @doc "The built-in system prompt."
   @spec default_system_prompt() :: String.t()

@@ -713,10 +713,24 @@ config :platform, :start_meeting_completion_sweeper, false
 
 config :platform, :start_calendar_refresh, false
 
-# Named system readers (Platform.Vault moduledoc): core ships none, so the
-# mechanism is covered by a test-only reader with a fixed uuid.
+# Named system readers (Platform.Vault moduledoc). This REPLACES the map in
+# config/config.exs, so it lists the six /admin/models feature principals
+# (task 01a2b8da) plus a test-only reader that keeps the mechanism covered.
 config :platform, Platform.Vault,
-  system_principals: %{"test-reader" => "5b6195d9-a785-48ac-b3b5-619708e4130e"}
+  system_principals: %{
+    "test-reader" => "5b6195d9-a785-48ac-b3b5-619708e4130e",
+    "install_models.composer_suggest" => "cf7b9923-64d3-4c8e-891d-a1b0a6e0c470",
+    "install_models.meetings_intent" => "b4aebf1a-5da0-4f74-9767-6251e17ae5a1",
+    "install_models.design_evaluator" => "ba958f8f-e4f4-47ae-ace1-de49df0bcab7",
+    "install_models.chat_context_summary" => "6585e836-5eb1-4544-8d5b-3e91b82d7190",
+    "install_models.meetings_summary" => "c210e56a-f542-4c41-ba7a-726bd649ebf5",
+    "install_models.file_cards" => "d98abc2f-d368-4144-ac29-37d4d0f34277"
+  }
+
+# The model resolver's per-node row/grant cache (task 01a2b8da) is off in
+# tests: async tests in separate sandboxes share one ETS table and would see
+# each other's rows. The cache tests turn it on (async: false).
+config :platform, Platform.AI.ModelResolver, cache_ttl_ms: 0
 
 # The designer's super agent loop (`Platform.Designer.Loop`) fires inline in
 # tests, so its responsibility dispatch runs inside the test's sandbox rather

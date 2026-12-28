@@ -114,7 +114,9 @@ defmodule Platform.Agents.Providers.OpenAI do
             auth_mode: Atom.to_string(resolved.auth_mode),
             credential_slug: resolved.credential_slug,
             status: status,
-            error: inspect(reason),
+            # A type from a fixed list or "other", never the body (task
+            # 01a2b8da stage 2): an error body can echo what was sent.
+            error: error_type(reason),
             request_id: header_value(headers, "x-request-id")
           }
         )
@@ -132,7 +134,7 @@ defmodule Platform.Agents.Providers.OpenAI do
             model: model,
             auth_mode: Atom.to_string(resolved.auth_mode),
             credential_slug: resolved.credential_slug,
-            error: inspect(reason)
+            error: Platform.Agents.Providers.Anthropic.transport_error(reason)
           }
         )
 
@@ -228,8 +230,16 @@ defmodule Platform.Agents.Providers.OpenAI do
     ]
   end
 
-  defp default_model(:oauth), do: "gpt-5.4"
-  defp default_model(:api_key), do: "gpt-5.4"
+  @doc """
+  The model this adapter uses when a call passes no `:model`, for
+  `auth_mode`. `Platform.AI.InstallModels.Features.default_model/2` reads the
+  `:api_key` one so a saved /admin/models choice with Model left blank names
+  the same model on the Test call and on the feature's real call, never an
+  explicit nil (task 01a2b8da stage 5).
+  """
+  @spec default_model(:oauth | :api_key) :: String.t()
+  def default_model(:oauth), do: "gpt-5.4"
+  def default_model(:api_key), do: "gpt-5.4"
 
   defp models_for_auth_mode(auth_mode) do
     auth_mode = Atom.to_string(auth_mode)
@@ -332,6 +342,27 @@ defmodule Platform.Agents.Providers.OpenAI do
   defp normalize_http_error(status, _headers, body) do
     {:api_error, status, body}
   end
+
+  @loggable_error_types ~w(invalid_request_error authentication_error permission_error
+                           not_found_error rate_limit_error server_error insufficient_quota
+                           tokens requests)
+
+  @doc """
+  The OpenAI `error.type` of a failed call, from a fixed list, else
+  `"other"`. Never the message text. Used for telemetry.
+  """
+  @spec error_type(term()) :: String.t()
+  def error_type({:rate_limited, _retry, body}), do: body_error_type(body)
+
+  def error_type({tag, _status, body}) when tag in [:api_error, :auth_error],
+    do: body_error_type(body)
+
+  def error_type(_reason), do: "other"
+
+  defp body_error_type(%{"error" => %{"type" => type}}) when type in @loggable_error_types,
+    do: type
+
+  defp body_error_type(_body), do: "other"
 
   defp header_value(headers, name) do
     headers

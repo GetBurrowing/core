@@ -30,6 +30,9 @@ defmodule Mix.Tasks.Platform.BackfillFileCards do
       counts stay true; only the work list is trimmed, so this is the way
       to buy one file's worth of output before committing to the corpus.
 
+  The first line printed, dry run or not, says who receives the files, in
+  the /admin/models page's words (`CardBackfill.destination_line/0`).
+
   An unrecognised option is a hard error rather than a shrug. Silently
   dropping one is not a cosmetic bug here: `--write --projct-id <uuid>`
   with a typo'd scope would parse as "write, no scope" and catalog the
@@ -64,6 +67,10 @@ defmodule Mix.Tasks.Platform.BackfillFileCards do
       [dry_run: dry_run?(parsed)]
       |> put_if(parsed, :project_id)
       |> put_if(parsed, :limit)
+
+    # Who receives the files, before anything is read or written, dry run
+    # included (task 01a2b8da stage 2).
+    Mix.shell().info(CardBackfill.destination_line())
 
     report = CardBackfill.run(opts)
 

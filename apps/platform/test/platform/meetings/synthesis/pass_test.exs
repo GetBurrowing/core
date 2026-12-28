@@ -18,8 +18,14 @@ defmodule Platform.Meetings.Synthesis.PassTest do
   alias Platform.Meetings.Synthesis.Parser
 
   defmodule Provider do
-    def chat(_credentials, [%{content: content}], opts) do
+    def chat(credentials, [%{content: content}], opts) do
       send(Application.fetch_env!(:platform, :synthesis_test_pid), {:provider, content, opts})
+
+      send(
+        Application.fetch_env!(:platform, :synthesis_test_pid),
+        {:provider_credentials, credentials}
+      )
+
       if Application.get_env(:platform, :synthesis_test_mode) == :raise, do: raise("stub failure")
 
       payload = Jason.decode!(content)
@@ -356,5 +362,106 @@ defmodule Platform.Meetings.Synthesis.PassTest do
 
     assert [] =
              Parser.parse(String.replace(text, "meetings=\"#{a}\"", "meetings=\"#{a},#{b}\""), [s])
+  end
+
+  # Task 01a2b8da stage 2: a choice saved on /admin/models wins over the
+  # arm. A promoted default naming another provider makes no call.
+  describe "a saved meeting-summaries choice" do
+    defp compat_row! do
+      secret = Platform.InstallModelsFixtures.shared_secret!("sk-synth-row-not-real")
+
+      Platform.InstallModelsFixtures.raw_row!("meetings_summary", %{
+        provider: "openai_compatible",
+        model: "row-model",
+        base_url: "http://row-endpoint.test:8080/v1",
+        credential_id: secret.id
+      })
+
+      :ok =
+        Platform.Vault.Shared.grant_system(
+          Platform.VaultFixtures.admin!(),
+          secret.id,
+          "install_models.meetings_summary"
+        )
+    end
+
+    defp promote_synthesis!(payload) do
+      %Platform.Experiments.SurfaceDefault{}
+      |> Platform.Experiments.SurfaceDefault.changeset(%{
+        surface_key: "meetings.brief_synthesis",
+        surface_target: "meetings.brief_synthesis",
+        seq: 1,
+        kind: "promote",
+        payload: payload
+      })
+      |> Repo.insert!()
+    end
+
+    test "a promoted default naming anthropic gives :arm_provider_conflict and no call", %{
+      a: {a, r}
+    } do
+      compat_row!()
+      promote_synthesis!(%{"provider" => "anthropic", "model" => "claude-x"})
+
+      assert {:error, _} = Synthesis.run(a.id, r.id, r.snapshot_hash)
+      refute_received {:provider, _, _}
+    end
+
+    # Moore, stage 3: a control snapshotted while a page choice is saved
+    # names no provider, so "Use server default" later is not overridden by
+    # the stale copy.
+    test "save Anthropic, snapshot, Use server default: the call follows the env default", %{
+      a: {a, r}
+    } do
+      Application.put_env(:platform, :meetings_summary, %{
+        provider: :ollama,
+        model: "env-model",
+        base_url: "http://env-ollama.test:11434"
+      })
+
+      secret = Platform.InstallModelsFixtures.shared_secret!("sk-synth-anthropic-not-real")
+      admin = Platform.VaultFixtures.admin!()
+
+      Platform.InstallModelsFixtures.raw_row!("meetings_summary", %{
+        provider: "anthropic",
+        model: "claude-row",
+        credential_id: secret.id
+      })
+
+      :ok =
+        Platform.Vault.Shared.grant_system(admin, secret.id, "install_models.meetings_summary")
+
+      Platform.AI.ModelResolver.Cache.bust()
+
+      {:ok, payload} =
+        Platform.Experiments.Surfaces.MeetingBriefSynthesis.control_payload(
+          "meetings.brief_synthesis",
+          []
+        )
+
+      refute Map.has_key?(payload, "provider")
+      promote_synthesis!(payload)
+
+      assert {:ok, _} = Platform.AI.InstallModels.clear(admin, "meetings_summary")
+
+      assert {:ok, _} = Synthesis.run(a.id, r.id, r.snapshot_hash)
+      assert_received {:provider, _content, opts}
+      assert opts[:model] == "env-model"
+      assert opts[:base_url] == "http://env-ollama.test:11434"
+      assert_received {:provider_credentials, creds}
+      refute Map.has_key?(creds, :credential_slug)
+      refute Map.has_key?(creds, :api_key)
+    end
+
+    test "positive control: with no conflicting default the call carries the row", %{
+      a: {a, r}
+    } do
+      compat_row!()
+
+      assert {:ok, _} = Synthesis.run(a.id, r.id, r.snapshot_hash)
+      assert_received {:provider, _content, opts}
+      assert opts[:model] == "row-model"
+      assert opts[:base_url] == "http://row-endpoint.test:8080/v1"
+    end
   end
 end

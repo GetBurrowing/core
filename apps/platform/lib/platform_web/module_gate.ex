@@ -60,6 +60,10 @@ defmodule PlatformWeb.ModuleGate do
     PlatformWeb.AdminPluginsLive => {:admin, nil},
     PlatformWeb.AdminInsightsLive => {:admin, nil},
     PlatformWeb.AdminLinkUnfurlsLive => {:admin, nil},
+    # Task 01a2b8da stage 3. The :admin rail permission is install.admin,
+    # held only by root admins; the view still re-checks
+    # `authorize_install/1` on mount as defence in depth.
+    PlatformWeb.AdminModelsLive => {:admin, nil},
     PlatformWeb.AdminAgentsSettingsLive => {:admin, nil},
     PlatformWeb.AdminUpdatesLive => {:admin, nil},
     # Task 01a23366 stage 4; the view re-checks root admin on mount.

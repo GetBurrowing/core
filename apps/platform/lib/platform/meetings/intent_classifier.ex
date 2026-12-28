@@ -2002,19 +2002,29 @@ defmodule Platform.Meetings.IntentClassifier do
     messages = [%{role: "user", content: chunk_text}]
 
     opts =
-      [
-        model: hosted.model,
-        base_url: if(hosted.provider == :ollama, do: hosted.base_url),
-        temperature: 0.0,
-        max_tokens: 1024,
-        system: prompt,
-        receive_timeout: model_timeout_ms()
-      ]
+      ([
+         model: hosted.model,
+         base_url: if(hosted.provider == :ollama, do: hosted.base_url)
+       ] ++
+         Platform.AI.InstallModels.Features.request_opts("meetings_intent", hosted) ++
+         [
+           system: prompt,
+           receive_timeout: model_timeout_ms()
+         ])
       |> Enum.reject(fn {_k, v} -> is_nil(v) end)
 
-    with {:ok, content, result} <-
-           run_provider(hosted.module, hosted.credentials, messages, opts, room_id) do
-      {:ok, unfence(content), hosted.model || provider_model(result)}
+    # A choice saved on /admin/models carries no key until here: it is read
+    # now, for that exact choice, or the call is not made.
+    case IntentModel.call_credentials(hosted.credentials) do
+      {:ok, credentials} ->
+        with {:ok, content, result} <-
+               run_provider(hosted.module, credentials, messages, opts, room_id) do
+          {:ok, unfence(content), hosted.model || provider_model(result)}
+        end
+
+      {:error, reason} ->
+        emit_model_error(room_id, reason)
+        {:error, :model_error}
     end
   end
 
@@ -2178,7 +2188,9 @@ defmodule Platform.Meetings.IntentClassifier do
     :telemetry.execute(
       [:platform, :meetings, :intent_classifier, :model_error],
       %{count: 1},
-      %{room_id: room_id, reason: inspect(reason)}
+      # The shape only (`LogShape.of/1`): a provider error tuple carries the
+      # response body, which may echo what was sent (task 01a2b8da stage 2).
+      %{room_id: room_id, reason: LogShape.of(reason)}
     )
   end
 

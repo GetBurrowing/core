@@ -112,6 +112,10 @@ defmodule Platform.RepoLookupBoundaryTest do
 
   # {relative_path, call_kind, schema_alias, call_count, classification, reason}
   @inventory [
+    {"platform/ai/install_models.ex", :platform_uuid_guard, "-", 1, :must_cast,
+     "task 01a2b8da stage 1: `shared_credential/1` casts the credential id an admin's /admin/models form names (LiveView params) with Platform.UUID.cast/1 before its `where: c.id == ^uuid`; a malformed id answers nil and put/verify return {:error, {:invalid, %{credential_id: _}}}. Pinned by install_models_test.exs provider rules"},
+    {"platform/ai/model_resolver.ex", :platform_uuid_guard, "-", 1, :must_cast,
+     "task 01a2b8da stage 1: `load_grant?/2` casts the credential id with Platform.UUID.cast/1 before the grant query, so a malformed id answers false instead of raising"},
     {"platform/rollup/ledger.ex", :platform_uuid_guard, "-", 1, :must_cast,
      "task 01a23287 stage 3: `export/1` casts a batch id (an operator argument, and a download route param from stage 5 on) with Platform.UUID.cast/1 before `Repo.get(SentBatch)`; a malformed id is `{:error, :not_found}`"},
     {"platform/rollup/ledger.ex", :get, "SentBatch", 1, :must_cast,
@@ -1370,6 +1374,17 @@ defmodule Platform.RepoLookupBoundaryTest do
   # statically needs dataflow the scanner does not do. A count change
   # here is a prompt to triage the new call by hand.
   @repo_one_counts %{
+    # Task 01a2b8da stage 1: 0 -> 4, triaged by hand. `shared_credential/1`
+    # runs Platform.UUID.cast/1 on the admin-supplied credential id before
+    # its `where: c.id == ^uuid` (a malformed id is "Choose a key from
+    # Vault."); `current_row/1` and `saved_credential_id/1` pin `s.feature`,
+    # a `:string` column already checked against the static registry; the
+    # slug lookup pins `c.id == ^setting.credential_id`, a FK value read from
+    # the row it just loaded, never a caller value.
+    "platform/ai/install_models.ex" => 4,
+    # Task 01a2b8da stage 1: 0 -> 1. `load_row/1` pins `s.feature`, a
+    # `:string` column, and is reached only after `Features.known?/1`.
+    "platform/ai/model_resolver.ex" => 1,
     # Task 01a23353 stage 4: 0 -> 1, triaged by hand. `root_admin_name/0`
     # takes no argument; its where clause pins only the literal role and
     # the root org ids from a subquery, so no caller value reaches a cast.

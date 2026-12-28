@@ -58,7 +58,17 @@ defmodule Platform.Meetings.Config do
   When `:meetings_summary` is set in application config the YAML file is
   never read (see the "Injected config" section in the moduledoc).
   """
-  def summary do
+  #
+  # A choice saved on /admin/models is laid over it
+  # (`Platform.AI.ModelResolver.apply_override/2`, task 01a2b8da stage 2;
+  # marked `override: true`), so the summarizer, synthesis, the sweeper and
+  # the tenants summary all see it. `summary_from_env/0` is the server
+  # default alone.
+  def summary,
+    do: Platform.AI.ModelResolver.apply_override("meetings_summary", summary_from_env())
+
+  @doc "The `:summary` config from YAML / injected config only, ignoring any saved choice."
+  def summary_from_env do
     case Application.fetch_env(:platform, :meetings_summary) do
       {:ok, injected} when is_map(injected) ->
         Map.merge(@default_summary, atomize_summary(injected))
@@ -70,9 +80,15 @@ defmodule Platform.Meetings.Config do
     end
   end
 
-  @doc "True if a summary provider other than `:none` is configured."
+  @doc """
+  True if a summary provider other than `:none` is configured. With a
+  saved choice, true exactly when `ModelResolver.usable?/1` is (no decrypt).
+  """
   def summary_enabled? do
-    summary().provider != :none
+    case summary() do
+      %{override: true} -> Platform.AI.ModelResolver.usable?("meetings_summary")
+      cfg -> cfg.provider != :none
+    end
   end
 
   @doc """

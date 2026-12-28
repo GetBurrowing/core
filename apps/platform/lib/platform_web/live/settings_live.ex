@@ -161,6 +161,8 @@ defmodule PlatformWeb.SettingsLive do
   # tile titles in sentence case, so the hub and Settings agree. `:sign_in`
   # marks the row that also needs the sign-in admin switch. `:desktop_only`
   # marks a row hidden below lg (the theme editor is desktop only).
+  # `:install_only` marks a row whose page re-checks install admin on mount
+  # (a module admin would only be redirected), so only install admins see it.
   # Why Experiments is a row here although a member may read it: see
   # `PlatformWeb.SettingsLive.AdminEntry`.
   @admin_rows [
@@ -189,6 +191,12 @@ defmodule PlatformWeb.SettingsLive do
       label: "Link previews",
       path: "/admin/link-unfurls",
       view: PlatformWeb.AdminLinkUnfurlsLive
+    },
+    %{
+      label: "Models",
+      path: "/admin/models",
+      view: PlatformWeb.AdminModelsLive,
+      install_only: true
     },
     %{label: "Orgs", path: "/admin/orgs", view: PlatformWeb.AdminOrgsLive},
     %{label: "Pipeline", path: "/tasks/pipeline", view: PlatformWeb.PipelineLive},
@@ -340,7 +348,8 @@ defmodule PlatformWeb.SettingsLive do
     sign_in? = Platform.SignInAdmin.Config.enabled?()
 
     Enum.filter(@admin_rows, fn row ->
-      ModuleGate.mounts?(scope, row.view) and (not Map.get(row, :sign_in, false) or sign_in?)
+      ModuleGate.mounts?(scope, row.view) and (not Map.get(row, :sign_in, false) or sign_in?) and
+        (not Map.get(row, :install_only, false) or Platform.Access.authorize_install(scope) == :ok)
     end)
   end
 

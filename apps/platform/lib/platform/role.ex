@@ -243,6 +243,10 @@ defmodule Platform.Role do
     # ETS owner: the meetings readiness cache. Its one timer fires once at
     # boot to log the not-ok pieces; it reads, never writes (task 01a223a2).
     Platform.Meetings.Readiness.Cache,
+    # ETS owner: the model resolver's few-second row/grant cache (task
+    # 01a2b8da). No timer; it only drops entries on a PubSub bust. Web needs
+    # it because feature enabled? gates read through it on every page.
+    Platform.AI.ModelResolver.Cache,
     # ETS owner: per-room meeting service tiers. Its timer is armed only by a
     # LiveKit webhook request on this node, for the room it named (01a223a2).
     Platform.Meetings.ServiceState,

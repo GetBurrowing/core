@@ -18,7 +18,9 @@ defmodule Platform.Experiments.Surfaces.ChatContextSummary do
 
   ## Payload
 
-    * `provider` (required) — `"anthropic" | "openai" | "ollama"`
+    * `provider` — `"anthropic" | "openai" | "ollama"`; absent means the
+      feature's current setting at call time (a control snapshotted while a
+      choice is saved on /admin/models names none)
     * `model` — string, at most 128 chars
     * `system_prompt` — string, at most 4000 chars
     * `max_messages` — integer 1..30, how many prior messages are read
@@ -65,7 +67,7 @@ defmodule Platform.Experiments.Surfaces.ChatContextSummary do
   def payload_schema do
     %{
       "type" => "object",
-      "required" => ["provider"],
+      "required" => [],
       "properties" => %{
         "provider" => %{
           "type" => "string",
@@ -145,8 +147,8 @@ defmodule Platform.Experiments.Surfaces.ChatContextSummary do
     else
       validate_payload(
         %{
-          "provider" => to_string(cfg.provider),
-          "model" => cfg.model,
+          "provider" => snapshot_provider(cfg),
+          "model" => snapshot_model(cfg),
           "system_prompt" => cfg.system_prompt,
           "max_messages" => cfg.max_messages,
           "max_tokens" => cfg.max_tokens
@@ -160,8 +162,22 @@ defmodule Platform.Experiments.Surfaces.ChatContextSummary do
     end
   end
 
+  # A choice saved on /admin/models (`override: true`) is NOT snapshotted:
+  # the control then names no provider or model and follows whatever the
+  # feature's current setting is at call time, so "Use server default" or a
+  # new choice later is never overridden by a stale copy (Moore, task
+  # 01a2b8da stage 3). With no saved choice the snapshot is today's.
+  defp snapshot_provider(%{override: true}), do: nil
+  defp snapshot_provider(cfg), do: to_string(cfg.provider)
+
+  defp snapshot_model(%{override: true}), do: nil
+  defp snapshot_model(cfg), do: cfg.model
+
   defp field(payload, key, atom), do: Map.get(payload, key, Map.get(payload, atom))
 
+  # Optional: a control snapshotted while a choice is saved on /admin/models
+  # names no provider, and follows the current setting at call time.
+  defp provider_errors(nil), do: []
   defp provider_errors(p) when p in @providers, do: []
 
   defp provider_errors(_p),

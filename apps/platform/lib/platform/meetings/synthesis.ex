@@ -364,26 +364,65 @@ defmodule Platform.Meetings.Synthesis do
     end)
   end
 
+  # A choice saved on /admin/models (`override: true`) wins over the arm:
+  # the row's provider, model, base_url and key, the one destination the
+  # admin confirmed. An arm or promoted default naming a DIFFERENT provider
+  # makes no call (`{:error, :arm_provider_conflict}`, task 01a2b8da stage
+  # 2). With no saved choice the arm decides, exactly as before.
+  defp call_provider(%{override: true} = cfg, payload, system, meeting_id, sources) do
+    named = payload["provider"]
+
+    if is_binary(named) and
+         Platform.Chat.ContextSummary.Config.parse_provider(named) != cfg.provider do
+      Logger.warning("[Synthesis] arm_provider_conflict")
+      {:error, :arm_provider_conflict}
+    else
+      with {:ok, credentials} <-
+             Platform.AI.ModelResolver.call_credentials("meetings_summary", cfg, fn _ -> %{} end) do
+        opts =
+          ([
+             system: Enum.join([system, payload["system_prompt"] || ""], "\n"),
+             model: cfg.model
+           ] ++
+             Platform.AI.InstallModels.Features.request_opts("meetings_summary", cfg) ++
+             [base_url: cfg.base_url])
+          |> Enum.reject(fn {_, v} -> is_nil(v) end)
+
+        send_call(cfg.provider, credentials, opts, meeting_id, sources)
+      end
+    end
+  end
+
+  # With no saved choice the payload always names a provider: execute/3
+  # builds a fresh control from the env config (which names the env
+  # provider) and arm/3 merges any variant or promoted default onto it.
+  # A provider-less payload (a control snapshotted while a page choice was
+  # saved, stage 3) is therefore only ever seen merged onto that control.
   defp call_provider(cfg, payload, system, meeting_id, sources) do
     provider = Platform.Chat.ContextSummary.Config.parse_provider(payload["provider"])
-    adapter = Application.get_env(:platform, :meeting_synthesis_provider) || adapter(provider)
+    model = payload["model"]
+
     same? = provider == cfg.provider
     env = if same?, do: cfg.api_key_env
 
     credentials =
-      if env && System.get_env(env),
-        do: %{api_key: System.get_env(env)},
-        else: if(provider == :ollama, do: %{}, else: %{credential_slug: to_string(provider)})
+      Platform.AI.ModelResolver.env_credentials(%{provider: provider, api_key_env: env})
 
     opts =
-      [
-        system: Enum.join([system, payload["system_prompt"] || ""], "\n"),
-        model: payload["model"],
-        max_tokens: cfg.max_tokens,
-        temperature: cfg.temperature,
-        base_url: if(same?, do: cfg.base_url)
-      ]
+      ([
+         system: Enum.join([system, payload["system_prompt"] || ""], "\n"),
+         model: model
+       ] ++
+         Platform.AI.InstallModels.Features.request_opts("meetings_summary", cfg) ++
+         [base_url: if(same?, do: cfg.base_url)])
       |> Enum.reject(fn {_, v} -> is_nil(v) end)
+
+    send_call(provider, credentials, opts, meeting_id, sources)
+  end
+
+  defp send_call(provider, credentials, opts, meeting_id, sources) do
+    adapter =
+      Platform.AI.ModelResolver.adapter(provider, :meeting_synthesis_provider)
 
     data =
       Enum.map(sources, fn s ->
@@ -402,8 +441,4 @@ defmodule Platform.Meetings.Synthesis do
       _ -> {:error, :invalid_provider_response}
     end
   end
-
-  defp adapter(:anthropic), do: Platform.Agents.Providers.Anthropic
-  defp adapter(:openai), do: Platform.Agents.Providers.OpenAI
-  defp adapter(:ollama), do: Platform.Agents.Providers.Ollama
 end

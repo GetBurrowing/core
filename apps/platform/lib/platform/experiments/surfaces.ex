@@ -195,6 +195,44 @@ defmodule Platform.Experiments.Surfaces do
     end
   end
 
+  @doc """
+  Every distinct `"provider"` string a live payload on `(surface_key,
+  target)` names: the variants of each RUNNING experiment on the target,
+  plus the latest promoted default of every org and of the install-wide
+  history (a reverted default, payload nil, names nothing). A payload with
+  no `"provider"` names nothing. `/admin/models` uses it to show a feature
+  whose saved choice a payload contradicts (task 01a2b8da stage 3).
+  """
+  @spec named_providers(String.t(), String.t()) :: [String.t()]
+  def named_providers(surface_key, target) do
+    variant_payloads =
+      from(v in Variant,
+        join: e in Experiment,
+        on: e.id == v.experiment_id,
+        where:
+          e.surface_key == ^surface_key and e.surface_target == ^target and
+            e.status == "running",
+        select: v.payload
+      )
+      |> Repo.all()
+
+    default_payloads =
+      from(d in SurfaceDefault,
+        where: d.surface_key == ^surface_key and d.surface_target == ^target,
+        distinct: d.org_id,
+        order_by: [asc: d.org_id, desc: d.seq],
+        select: d.payload
+      )
+      |> Repo.all()
+
+    (variant_payloads ++ default_payloads)
+    |> Enum.flat_map(fn
+      %{"provider" => p} when is_binary(p) and p != "" -> [p]
+      _ -> []
+    end)
+    |> Enum.uniq()
+  end
+
   # `org_id` is caller-supplied (resolve/4's `:org_id` option), and
   # `d.org_id == ^org_id` raises Ecto.Query.CastError on a malformed binary
   # exactly as Repo.get/2 does. A malformed org id has no history.

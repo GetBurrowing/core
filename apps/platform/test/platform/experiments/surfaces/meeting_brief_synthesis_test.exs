@@ -28,8 +28,11 @@ defmodule Platform.Experiments.Surfaces.MeetingBriefSynthesisTest do
   end
 
   test "rejects invalid arms and unbounded context" do
+    # %{} is valid since task 01a2b8da stage 3 (provider optional: it then
+    # follows the current setting); a NAMED provider is still checked.
+    assert {:ok, _} = Surface.validate_payload(%{})
+
     for invalid <- [
-          %{},
           %{provider: "none"},
           %{provider: "openai", lookback_days: 0},
           %{provider: "openai", lookback_days: 91},

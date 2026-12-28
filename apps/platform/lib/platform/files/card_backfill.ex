@@ -185,9 +185,46 @@ defmodule Platform.Files.CardBackfill do
     do: %{acc | noops: acc.noops ++ [{id, reason}]}
 
   defp apply_result(acc, id, {:error, reason}) do
-    Logger.info("[Files.CardBackfill] no card for file #{id}: #{inspect(reason)}")
+    # The shape only (`LogShape.of/1`): a provider error carries the
+    # response body, which may echo what was sent (task 01a2b8da stage 2).
+    Logger.info("[Files.CardBackfill] no card for file #{id}: #{Platform.LogShape.of(reason)}")
     %{acc | errors: acc.errors ++ [{id, reason}]}
   end
+
+  @no_file_sent "No file will be sent."
+
+  @doc """
+  Who receives the files, in the /admin/models page's own words
+  (`Platform.AI.InstallModels.Destination.disclosure/2` for `file_cards`),
+  for the current EFFECTIVE file-card config: a choice saved on the page,
+  else the server default. `mix platform.backfill_file_cards` prints it
+  before anything else, dry run included (task 01a2b8da stage 2, Moore).
+  """
+  @spec destination_line() :: String.t()
+  def destination_line do
+    cfg = Platform.Files.Cataloger.llm_config()
+
+    attrs =
+      case cfg.provider do
+        :anthropic -> %{"provider" => "anthropic"}
+        :openai -> %{"provider" => "openai"}
+        :ollama -> %{"provider" => "openai_compatible", "base_url" => ollama_base_url(cfg)}
+        _ -> nil
+      end
+
+    # With no provider the backfill sends nothing; "File catalog cards will
+    # stop" (the page's Off effect) misreads as the backfill stopping the
+    # feature (Moore, stage 3).
+    (attrs && Platform.AI.InstallModels.Destination.disclosure("file_cards", attrs)) ||
+      @no_file_sent
+  end
+
+  @doc "The line printed when no provider is set: #{inspect(@no_file_sent)}"
+  @spec no_file_sent() :: String.t()
+  def no_file_sent, do: @no_file_sent
+
+  # The Ollama adapter's own fallback when the config names no base_url.
+  defp ollama_base_url(cfg), do: cfg.base_url || System.get_env("OLLAMA_BASE_URL")
 
   defp project_ids(opts) do
     case Keyword.get(opts, :project_id) do
