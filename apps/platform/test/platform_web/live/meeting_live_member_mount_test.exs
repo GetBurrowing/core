@@ -308,11 +308,14 @@ defmodule PlatformWeb.MeetingLiveMemberMountTest do
 
       {:ok, view, _html} = live(member_conn, "/meetings/#{meeting.slug}")
       view |> element(~s([data-role="meeting-lobby-join"])) |> render_click()
-      assert_push_event(view, "join-meeting", %{})
+      assert_push_event(view, "join-meeting", %{room_name: room_name})
 
+      # Every mount under this harness is a fresh one, so the restore comes
+      # from the same tab's marker (task 01a2bd9f stage 1).
       GenServer.stop(view.pid)
       {:ok, reconnected, _html} = live(member_conn, "/meetings/#{meeting.slug}")
       render(reconnected)
+      render_hook(reconnected, "call_tab_held", %{"room_name" => room_name})
 
       assigns = :sys.get_state(reconnected.pid).socket.assigns
       assert assigns.in_meeting

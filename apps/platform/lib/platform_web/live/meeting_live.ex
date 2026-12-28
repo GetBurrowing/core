@@ -1449,7 +1449,13 @@ defmodule PlatformWeb.MeetingLive do
               # Viewing a past meeting must not enter its call lifecycle.
               socket
 
-            connected?(socket) and holds_joined_call?(socket, meeting) ->
+            # A RECONNECT mount only (task 01a2bd9f stage 1, Moore's must 1):
+            # the same LiveView session, so the same tab. A fresh mount (a
+            # second tab, another device, a navigation back) restores only
+            # when its page says the call is its own: `call_tab_held` or
+            # `native_call_live`, below.
+            connected?(socket) and socket.assigns[:meeting_reconnect?] == true and
+                holds_joined_call?(socket, meeting) ->
               # Defer one tick so the LV is fully mounted before
               # MeetingHooks reads `:active_space`.
               send(self(), :auto_join)
@@ -3902,6 +3908,35 @@ defmodule PlatformWeb.MeetingLive do
     end
   end
 
+  # This tab held the call (its sessionStorage marker names the room). See
+  # `MeetingHooks.tab_holds_call?/3`.
+  def handle_event("call_tab_held", params, socket) do
+    socket =
+      if may_restore_held_call?(socket) and
+           MeetingHooks.tab_holds_call?(
+             socket.assigns.user_id,
+             socket.assigns.meeting.chat_space_id,
+             params["room_name"]
+           ),
+         do: restore_held_call(socket, params),
+         else: socket
+
+    {:noreply, socket}
+  end
+
+  # This page's own iOS app plugin reports a live call in THIS meeting. The
+  # plugin then answers the join's `join-meeting` with `already_in_call`, so
+  # nothing joins twice.
+  def handle_event("native_call_live", params, socket) do
+    socket =
+      if may_restore_held_call?(socket) and params["meeting_id"] == socket.assigns.meeting.id and
+           Meetings.join_permitted?(socket.assigns.meeting.chat_space_id, socket.assigns.user_id),
+         do: restore_held_call(socket, params),
+         else: socket
+
+    {:noreply, socket}
+  end
+
   # Lobby name field (task 01a07410 / FE-17 stage 4). Tracks what the guest
   # has typed so the mic/camera toggles, which re-render the form, do not
   # reset `value={@name_value}` to "". No validation here — `submit_name`
@@ -6275,7 +6310,10 @@ defmodule PlatformWeb.MeetingLive do
   defp holds_joined_call?(socket, %{chat_space_id: space_id}) when is_binary(space_id) do
     user_id = socket.assigns[:user_id]
 
-    with %{space_id: ^space_id} <- Platform.Meetings.State.get_for_user(user_id),
+    # A native-marked row is the phone's call (task 01a2bd9f stage 1): the
+    # web restore never takes it. The app's own page uses `native_call_live`.
+    with %{space_id: ^space_id} = row <- Platform.Meetings.State.get_for_user(user_id),
+         false <- Platform.Meetings.State.native_join?(row),
          %{} <- Meetings.active_participant_for_user_in_space(space_id, user_id) do
       true
     else
@@ -6284,6 +6322,32 @@ defmodule PlatformWeb.MeetingLive do
   end
 
   defp holds_joined_call?(_socket, _meeting), do: false
+
+  # Coming back to a held call (task 01a2bd9f stage 1), MeetingLive's half of
+  # `MeetingHooks`' `call_tab_held` / `native_call_live`. A page that can
+  # restore: a connected, signed-in viewer of a meeting that is not ended,
+  # who is not already in it.
+  defp may_restore_held_call?(socket) do
+    a = socket.assigns
+
+    connected?(socket) and is_binary(a[:user_id]) and a[:in_meeting] != true and
+      match?(%{chat_space_id: space_id} when is_binary(space_id), a[:meeting]) and
+      a[:meeting].status != "ended"
+  end
+
+  # The explicit Join's own path (`"join_meeting"`), entered with the call's
+  # last confirmed mic and camera (`MeetingHooks.restore_media/2`).
+  defp restore_held_call(socket, params) do
+    if MeetingHooks.join_throttled?(socket) do
+      put_flash(socket, :error, MeetingHooks.join_throttled_message())
+    else
+      socket
+      |> then(&if(&1.assigns[:state] == :lobby, do: assign(&1, :state, nil), else: &1))
+      |> MeetingHooks.restore_media(params)
+      |> maybe_start_meeting_if_permitted()
+      |> MeetingHooks.join()
+    end
+  end
 
   # Upsert by id, preserving `list_canvases/1`'s oldest-first ordering so
   # `latest_canvas/1`'s `List.last/1` keeps meaning what it says.

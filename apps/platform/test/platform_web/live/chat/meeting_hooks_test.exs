@@ -1542,6 +1542,40 @@ defmodule PlatformWeb.ChatLive.MeetingHooksTest do
                %{mic_enabled: false, camera_enabled: false}
     end
 
+    # Task 01a2bd9f stage 1 (Moore's must 1): a reconnect mount never takes
+    # the phone's call. The row the iOS app's native join wrote is marked
+    # native; the same row unmarked (a web join) is the positive control.
+    for native? <- [true, false] do
+      test "the reconnect restore with a #{if native?, do: "native", else: "web"} call state row" do
+        native? = unquote(native?)
+        space = create_space()
+        user = create_user("Ada Lovelace")
+        _room = seed_live_meeting(space, user)
+
+        Platform.Meetings.State.broadcast_joined(
+          user.id,
+          space.id,
+          space.name,
+          space.slug,
+          nil,
+          nil,
+          native: native?
+        )
+
+        on_exit(fn -> Platform.Meetings.State.broadcast_left(user.id) end)
+
+        restored =
+          MeetingHooks.attach(lifecycle_socket(%{user_id: user.id}), [])
+          |> Phoenix.Component.assign(:active_space, space)
+          |> Phoenix.Component.assign(:current_participant, nil)
+          |> Phoenix.Component.assign(:meeting_reconnect?, true)
+          |> MeetingHooks.maybe_restore_on_reconnect(space)
+
+        assert restored.assigns.in_meeting == not native?
+        assert restored.assigns.meeting_reconnect? == false
+      end
+    end
+
     test "only the toggled half is carried: mic off, camera on" do
       space = create_space()
       user = create_user("Ada Lovelace")

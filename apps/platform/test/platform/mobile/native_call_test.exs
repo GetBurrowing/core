@@ -250,4 +250,85 @@ defmodule Platform.Mobile.NativeCallTest do
       assert [%Participant{left_at: nil}] = live_rows(ctx.meeting.chat_space_id)
     end
   end
+
+  # Task 01a2bd9f stage 1: the native join writes the per-user call state
+  # the web join writes, so a page reopened in the app (after a server
+  # restart dropped nothing but that row's cache, or a fresh load) can see
+  # the call. The row is marked native: the web auto-restore must never use
+  # it to pull the call onto another device (Moore's must 1).
+  describe "the call state row" do
+    setup ctx do
+      _ = start_supervised(Platform.Meetings.State)
+      on_exit(fn -> Platform.Meetings.State.broadcast_left(ctx.user.id) end)
+      :ok
+    end
+
+    test "join writes a native-marked row for the meeting's space", ctx do
+      assert Platform.Meetings.State.get_for_user(ctx.user.id) == nil
+      assert {:ok, _} = NativeCall.join(ctx.user, ctx.meeting.id)
+
+      row = Platform.Meetings.State.get_for_user(ctx.user.id)
+      assert row.space_id == ctx.meeting.chat_space_id
+      assert row.meeting_slug == ctx.meeting.slug
+      assert row.call_kind == :meeting
+      assert Platform.Meetings.State.native_join?(row)
+    end
+
+    test "a web join's row is not native", ctx do
+      Platform.Meetings.State.broadcast_joined(
+        ctx.user.id,
+        ctx.meeting.chat_space_id,
+        "Web",
+        nil,
+        ctx.meeting.slug,
+        :meeting
+      )
+
+      refute Platform.Meetings.State.native_join?(
+               Platform.Meetings.State.get_for_user(ctx.user.id)
+             )
+    end
+
+    test "a duplicate_identity leave keeps the row: the person is still in the call",
+         ctx do
+      {:ok, _} = NativeCall.join(ctx.user, ctx.meeting.id)
+      Platform.Meetings.State.subscribe(ctx.user.id)
+
+      assert :ok =
+               NativeCall.leave(ctx.user, ctx.meeting.id, disconnect_reason: "duplicate_identity")
+
+      assert %{space_id: space_id} = Platform.Meetings.State.get_for_user(ctx.user.id)
+      assert space_id == ctx.meeting.chat_space_id
+      refute_received {:meeting_left, _}
+    end
+
+    test "any other leave clears the row through broadcast_left, so other tabs follow",
+         ctx do
+      {:ok, _} = NativeCall.join(ctx.user, ctx.meeting.id)
+      Platform.Meetings.State.subscribe(ctx.user.id)
+
+      assert :ok = NativeCall.leave(ctx.user, ctx.meeting.id)
+
+      assert Platform.Meetings.State.get_for_user(ctx.user.id) == nil
+      user_id = ctx.user.id
+      assert_received {:meeting_left, %{user_id: ^user_id}}
+    end
+
+    test "leaving a meeting leaves another space's row alone", ctx do
+      other = meeting!(ctx.org)
+
+      Platform.Meetings.State.broadcast_joined(
+        ctx.user.id,
+        other.chat_space_id,
+        "Elsewhere",
+        nil,
+        other.slug,
+        :meeting
+      )
+
+      assert :ok = NativeCall.leave(ctx.user, ctx.meeting.id)
+      assert %{space_id: space_id} = Platform.Meetings.State.get_for_user(ctx.user.id)
+      assert space_id == other.chat_space_id
+    end
+  end
 end

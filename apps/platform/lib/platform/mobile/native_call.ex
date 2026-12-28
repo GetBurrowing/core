@@ -33,6 +33,7 @@ defmodule Platform.Mobile.NativeCall do
   alias Platform.Meetings.DmCall
   alias Platform.Meetings.Meeting
   alias Platform.Meetings.Ringing
+  alias Platform.Meetings.State, as: MeetingState
 
   @over_statuses ~w(ended cancelled)
 
@@ -85,18 +86,48 @@ defmodule Platform.Mobile.NativeCall do
              display_name(user),
              join_opts(meeting, user)
            ) do
+      # The row the join landed in, not the one loaded above: an emptied
+      # DM call is ended and replaced inside the join (task 01a285a2).
+      summary = meeting_summary(joined.dm_call || meeting, user)
+      record_call_state(user, summary)
+
       {:ok,
        %{
          token: joined.token,
          url: Meetings.livekit_url(),
          room_name: joined.room.livekit_room_name,
          identity: joined.identity,
-         # The row the join landed in, not the one loaded above: an emptied
-         # DM call is ended and replaced inside the join (task 01a285a2).
-         meeting: meeting_summary(joined.dm_call || meeting, user)
+         meeting: summary
        }}
     end
   end
+
+  # The per-user call state the web join writes (task 01a2bd9f stage 1), so
+  # a page the person opens later (or reopens after the server restarted)
+  # knows they are in this call. Marked native: the phone holds the call, so
+  # no browser page may take it over on load (`MeetingState.native_join?/1`).
+  defp record_call_state(%User{id: user_id}, %{space_id: space_id} = summary)
+       when is_binary(space_id) do
+    {kind, slug} =
+      case summary.kind do
+        "dm_call" -> {:dm_call, nil}
+        _ -> {:meeting, summary.slug}
+      end
+
+    space = Chat.get_space(space_id)
+
+    MeetingState.broadcast_joined(
+      user_id,
+      space_id,
+      summary.name,
+      space && space.slug,
+      slug,
+      kind,
+      native: true
+    )
+  end
+
+  defp record_call_state(_user, _summary), do: :ok
 
   @doc """
   Leave meeting `meeting_id`'s call: stamps the user's live participant row
@@ -106,11 +137,28 @@ defmodule Platform.Mobile.NativeCall do
   has one. `"duplicate_identity"` means the user's other connection (a
   browser tab) replaced this one and is still in the call, so the row stays
   open (task 01a2391c stage 6).
+
+  The per-user call state row follows the same rule (task 01a2bd9f stage 1):
+  a `"duplicate_identity"` leave keeps it, because the person is still in
+  the call elsewhere; every other leave of THIS meeting's call clears it
+  through `MeetingState.broadcast_left/1`, so every open tab hears the leave.
+  A row for another space's call is not this leave's to clear.
   """
   @spec leave(User.t(), term(), keyword()) :: :ok | {:error, :not_found}
   def leave(%User{} = user, meeting_id, opts \\ []) do
     with {:ok, meeting} <- Meetings.get_meeting_for_user(user, meeting_id) do
-      Meetings.leave_for_user(meeting.chat_space_id, user.id, opts)
+      result = Meetings.leave_for_user(meeting.chat_space_id, user.id, opts)
+      clear_call_state(user, meeting, opts[:disconnect_reason])
+      result
+    end
+  end
+
+  defp clear_call_state(_user, _meeting, "duplicate_identity"), do: :ok
+
+  defp clear_call_state(%User{id: user_id}, %Meeting{chat_space_id: space_id}, _reason) do
+    case MeetingState.get_for_user(user_id) do
+      %{space_id: ^space_id} -> MeetingState.broadcast_left(user_id)
+      _ -> :ok
     end
   end
 

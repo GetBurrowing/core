@@ -164,6 +164,15 @@ defmodule Platform.Meetings.State do
 
   `started_at` is stamped here (not by callers) so reads via
   `get_for_user/1` and broadcast payloads agree on the same instant.
+
+  ## Native joins (task 01a2bd9f stage 1)
+
+  `opts[:native]` marks a row written by the iOS app's native join
+  (`Platform.Mobile.NativeCall.join/2`): the call is the phone's, not a
+  browser tab's. `native_join?/1` reads the mark. The web auto-restores
+  never use a native row to pull the call into a page unless that page's
+  own plugin reports the call live; a web join rewrites the row unmarked.
+  The mark lives on the ETS row only, never on the broadcast payload.
   """
   @type call_kind :: :meeting | :chat_call | :dm_call
 
@@ -173,9 +182,18 @@ defmodule Platform.Meetings.State do
           binary() | nil,
           binary() | nil,
           binary() | nil,
-          call_kind() | nil
+          call_kind() | nil,
+          keyword()
         ) :: :ok
-  def broadcast_joined(user_id, space_id, space_name, space_slug, meeting_slug, kind \\ nil)
+  def broadcast_joined(
+        user_id,
+        space_id,
+        space_name,
+        space_slug,
+        meeting_slug,
+        kind \\ nil,
+        opts \\ []
+      )
       when is_binary(user_id) and is_binary(space_id) do
     started_at = DateTime.utc_now()
     kind = call_kind(kind, meeting_slug)
@@ -195,7 +213,12 @@ defmodule Platform.Meetings.State do
     # (row rewritten, pair gone) this cache exists to close. The
     # broadcast payload is unchanged — the pair travels on the ETS row
     # and on `:meeting_media_state`, never on `:meeting_joined`.
-    ets_insert(user_id, Map.merge(committed_intent(user_id), state))
+    row =
+      if Keyword.get(opts, :native) == true,
+        do: Map.put(state, :native_join, true),
+        else: state
+
+    ets_insert(user_id, Map.merge(committed_intent(user_id), row))
 
     Phoenix.PubSub.broadcast(
       @pubsub,
@@ -203,6 +226,14 @@ defmodule Platform.Meetings.State do
       {:meeting_joined, Map.put(state, :user_id, user_id)}
     )
   end
+
+  @doc """
+  Whether a state row was written by the iOS app's native join
+  (`broadcast_joined/7` with `native: true`). See "Native joins".
+  """
+  @spec native_join?(map() | nil) :: boolean()
+  def native_join?(%{native_join: true}), do: true
+  def native_join?(_row), do: false
 
   @doc """
   The call kind a state map carries, or the one implied by its slug for a

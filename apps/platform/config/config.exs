@@ -493,6 +493,18 @@ config :esbuild,
     cd: Path.expand("../assets", __DIR__)
   ]
 
+# Coming back to a call this page already holds (task 01a2bd9f stage 1):
+# js/hooks/meeting_client.js fetches it (through js/lib/load_island.js) when
+# the call client mounts, to tell the server when this tab held the call or
+# the iOS app's plugin reports it live. Separate so app.js stays under its
+# byte ceiling.
+config :esbuild,
+  meeting_return: [
+    args:
+      ~w(js/meeting_return_island.js --bundle --target=es2022 --outdir=../priv/static/assets/js),
+    cd: Path.expand("../assets", __DIR__)
+  ]
+
 # Whether the in-call strip's call is still reachable from this page (task
 # 01a2ba9f stage 3): js/hooks/meeting_bar.js fetches it (through
 # js/lib/load_island.js) when the strip mounts, to say "Call status

@@ -10,6 +10,7 @@ import { toggleScreenShare } from "./lib/screen_share_policy"
 import { MeetingDeviceTranscription } from "../lib/meeting_device_transcription"
 import { MeetingSystemVoice } from "../lib/meeting_system_voice"
 import { ScreenShareFullscreenController } from "./lib/screen_share_viewer"
+import { loadIsland } from "../lib/load_island"
 import {
   announceActiveDevice,
   handleDevicesChanged,
@@ -111,6 +112,8 @@ export function leftPayload(reason) {
 const MeetingClient = {
   mounted() {
     loadMeetingAudio()
+    // Task 01a2bd9f: a page that still holds the call says so (js/lib/meeting_return.js).
+    loadIsland("meeting_return", "__burrow_meeting_return").then((r) => r.attach(this), () => {})
     this._room = null
     // Reconnect state machine (see _handleDisconnected). `_leaving` is set by
     // every deliberate leave (_leave, pagehide) so none of them can start an

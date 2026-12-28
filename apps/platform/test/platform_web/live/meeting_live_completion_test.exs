@@ -163,10 +163,15 @@ defmodule PlatformWeb.MeetingLiveCompletionTest do
     assert [%Participant{}] = active_participants(ctx)
 
     # A reconnect is a new LiveView process. The viewer joined and never
-    # left, so the page re-adopts the call instead of asking again.
+    # left, so the page re-adopts the call instead of asking again. Under
+    # this harness every mount is a FRESH one (`_mounts` is pinned to 0), so
+    # the restore comes from the same tab's marker (`call_tab_held`, task
+    # 01a2bd9f stage 1); a fresh mount with no marker joins nothing.
     GenServer.stop(view.pid)
     {:ok, reconnected, _} = live(ctx.conn, ~p"/meetings/#{ctx.meeting.slug}")
     render(reconnected)
+    refute :sys.get_state(reconnected.pid).socket.assigns.in_meeting
+    render_hook(reconnected, "call_tab_held", %{"room_name" => room_name})
 
     assert_push_event(reconnected, "join-meeting", %{token: restored})
     assert is_binary(restored)
@@ -246,8 +251,15 @@ defmodule PlatformWeb.MeetingLiveCompletionTest do
     GenServer.stop(view.pid)
     assert [%Participant{left_at: nil}] = active_participants(ctx)
 
+    # The reloaded tab still has its marker (task 01a2bd9f stage 1); without
+    # it a fresh mount joins nothing (a second tab, another device).
     {:ok, reloaded, _} = live(ctx.conn, ~p"/meetings/#{ctx.meeting.slug}")
     render(reloaded)
+    refute :sys.get_state(reloaded.pid).socket.assigns.in_meeting
+
+    render_hook(reloaded, "call_tab_held", %{
+      "room_name" => Platform.Meetings.room_name_for_space(ctx.meeting.chat_space_id)
+    })
 
     assert_push_event(reloaded, "join-meeting", %{token: token})
     assert is_binary(token)

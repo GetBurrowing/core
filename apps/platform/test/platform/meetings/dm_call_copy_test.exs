@@ -334,6 +334,11 @@ defmodule Platform.Meetings.DmCallCopyTest do
       assert {:ok, %{meeting: %{name: "Alice Park, Carol Diaz"}}} =
                NativeCall.join(ctx.bob, call.id)
 
+      # One call at a time: the native join now records the call it joined
+      # (task 01a2bd9f stage 1), so Bob leaves the first group call before
+      # joining the next, as the app does.
+      :ok = NativeCall.leave(ctx.bob, call.id)
+
       named = group!([ctx.alice, ctx.bob], "Design Crew")
       named_call = call!(named, ctx.alice)
       assert {:ok, %{meeting: %{name: "Design Crew"}}} = NativeCall.join(ctx.bob, named_call.id)
