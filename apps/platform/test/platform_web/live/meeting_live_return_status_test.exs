@@ -358,6 +358,8 @@ defmodule PlatformWeb.MeetingLiveReturnStatusTest do
       assert text(view, "[data-role=meeting-call-recovery]") =~ "You are no longer in this call."
       assert text(view, "[data-role=meeting-rejoin]") == "Rejoin meeting"
       refute has?(view, "[data-role=meeting-join]")
+      # Not a leave: the "You left the call" recap would cover this and lie.
+      refute has?(view, "[data-role=call-recap]")
     end
 
     test "an explicit Leave does not show it", %{conn: conn, user: user, meeting: m} do
@@ -374,6 +376,8 @@ defmodule PlatformWeb.MeetingLiveReturnStatusTest do
 
       refute has?(view, "[data-role=meeting-call-dropped]")
       refute has?(view, "[data-role=meeting-call-status-row]")
+      # A Leave keeps its recap.
+      assert has?(view, "[data-role=call-recap]")
     end
 
     test "a leave the page made itself, or one with no cause, is not a drop",

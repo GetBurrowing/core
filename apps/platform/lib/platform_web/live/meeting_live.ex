@@ -8400,6 +8400,14 @@ defmodule PlatformWeb.MeetingLive do
     socket
     |> assign(:call_recap_hooked?, true)
     |> attach_hook(:call_recap, :handle_event, fn
+      # A CONFIRMED drop is not a leave (task 01a2bd9f stage 2): the recap's
+      # "You left the call" would cover the status line's "Call disconnected"
+      # and its Rejoin, and say something untrue.
+      "meeting_left", params, %{assigns: %{in_meeting: true, call_recap: nil}} = socket ->
+        if CallStatus.confirmed_drop?(params),
+          do: {:cont, socket},
+          else: {:cont, assign(socket, :call_recap, build_call_recap(socket))}
+
       leave, _params, %{assigns: %{call_recap: nil}} = socket
       when leave in ["meeting_leave", "meeting_left"] ->
         {:cont, assign(socket, :call_recap, build_call_recap(socket))}
