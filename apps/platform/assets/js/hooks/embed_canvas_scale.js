@@ -45,6 +45,14 @@ export const EXPAND_CLOSE_CLASS =
   "bg-base-100 px-4 text-sm font-semibold text-base-content focus-visible-ring"
 export const EXPAND_SCROLLER_CLASS = "bg-base-100"
 
+// The phone range, matching Tailwind's lg breakpoint (max-width: 1023.98px).
+export const PHONE_QUERY = "(max-width: 1023.98px)"
+
+function phoneWidth() {
+  const w = globalThis.window
+  return !!(w && typeof w.matchMedia === "function" && w.matchMedia(PHONE_QUERY).matches)
+}
+
 export default {
   mounted() {
     this.iframe = this.el.querySelector("iframe")
@@ -260,15 +268,27 @@ export default {
       iframe.setAttribute("sandbox", "")
       iframe.srcdoc = this.injectViewportMeta(this.el.dataset.srcdoc || "")
     }
-    // The frame fills the space below the close bar. Holding it at the
-    // declared height while the width shrank to the phone made the content
-    // reflow taller than the frame and clipped it, with a blank band below.
-    Object.assign(iframe.style, {
-      width: "100%",
-      height: "100%",
-      border: "0",
-      display: "block",
-    })
+    // Below lg a srcdoc frame fills the space below the close bar: holding it
+    // at the declared height while the width shrank to the phone made the
+    // content reflow taller than the frame and clipped it, with a blank band
+    // below. From lg up, and for scripted embeds at every width, the frame
+    // keeps the embed's declared size as before (stage 1 follow-up per Moore).
+    if (!this.scripted && phoneWidth()) {
+      Object.assign(iframe.style, {
+        width: "100%",
+        height: "100%",
+        border: "0",
+        display: "block",
+      })
+    } else {
+      Object.assign(iframe.style, {
+        width: this.declaredWidth + "px",
+        height: this.declaredHeight + "px",
+        border: "0",
+        display: "block",
+        maxWidth: "100%",
+      })
+    }
     scroller.appendChild(iframe)
 
     overlay.appendChild(header)

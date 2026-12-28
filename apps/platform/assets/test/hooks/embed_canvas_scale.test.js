@@ -553,15 +553,49 @@ describe("EmbedCanvasScale — expand overlay joins the overlay stack", () => {
     expect(win.history.back).toHaveBeenCalledTimes(1)
   })
 
+  const setWidth = (phone) => {
+    win.matchMedia = vi.fn((q) => ({ matches: q === "(max-width: 1023.98px)" ? phone : false }))
+  }
+
   it("the expanded frame fills the space below the bar, not the declared size", () => {
     // A 390x2000 embed (or a 960x320 one squeezed to a phone) clipped its
     // reflowed content when the frame kept the declared height.
+    setWidth(true)
     const { scroller } = openHook()
     const frame = scroller.children[0]
     expect(frame.tagName).toBe("IFRAME")
     expect(frame.style.width).toBe("100%")
     expect(frame.style.height).toBe("100%")
     expect(frame.style.maxWidth).toBe(undefined)
+  })
+
+  it("from lg up the expanded frame keeps the embed's declared size, as on main (stage 1 follow-up per Moore)", () => {
+    setWidth(false)
+    const { scroller } = openHook()
+    const frame = scroller.children[0]
+    expect(frame.style.width).toBe("390px")
+    expect(frame.style.height).toBe("2000px")
+    expect(frame.style.maxWidth).toBe("100%")
+  })
+
+  it("a scripted embed keeps its declared size at every width, as on main", () => {
+    for (const phone of [true, false]) {
+      resetLayers()
+      appended.length = 0
+      created.length = 0
+      setWidth(phone)
+      const wrapper = fakeScriptedWrapper("/proto/p/1/")
+      wrapper.dataset.declaredWidth = "390"
+      wrapper.dataset.declaredHeight = "2000"
+      wrapper._iframe = fakeScriptedIframe("/proto/p/1/")
+      const hook = buildHook(wrapper)
+      hook.mounted()
+      hook.openExpand()
+      const frame = appended[0].children[1].children[0]
+      expect(frame.style.width).toBe("390px")
+      expect(frame.style.height).toBe("2000px")
+      expect(frame.style.maxWidth).toBe("100%")
+    }
   })
 
   it("destroyed() with the overlay open releases the layer without history.back()", () => {
