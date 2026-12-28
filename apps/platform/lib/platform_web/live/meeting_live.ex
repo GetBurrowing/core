@@ -290,6 +290,7 @@ defmodule PlatformWeb.MeetingLive do
   alias PlatformWeb.ChatLive.MeetingHumanInvite
   alias PlatformWeb.Components.Meetings.IntentsCollapse
   alias PlatformWeb.MeetingLive.CalendarWindow
+  alias PlatformWeb.MeetingLive.CallStatus
   alias PlatformWeb.MeetingLive.LiveInvites
   alias PlatformWeb.MeetingLive.MoveMeeting, as: MoveState
   alias PlatformWeb.PublicSite
@@ -1379,6 +1380,16 @@ defmodule PlatformWeb.MeetingLive do
           # all — and it must read the roster before `stamp_local_left/1`
           # removes the viewer from it (task 01a07410 stage 6).
           |> attach_call_recap_hook()
+          # The call status line (task 01a2bd9f stage 2): also before
+          # `MeetingHooks.attach/2`, to see a `meeting_left` while the call is
+          # still the call. Seeded once per process: "Checking call status"
+          # in place of Join while the viewer holds this call and the page
+          # has not restored it.
+          |> then(fn s ->
+            if s.assigns[:call_status_hooked?],
+              do: s,
+              else: s |> CallStatus.attach() |> CallStatus.seed()
+          end)
           |> MeetingHooks.attach(List.wrap(meeting.chat_space_id))
           # One call at a time (task 01a2ba9f stage 4 review): a person in a
           # call in another space sees where it is in place of Join. The
@@ -3931,8 +3942,54 @@ defmodule PlatformWeb.MeetingLive do
     socket =
       if may_restore_held_call?(socket) and params["meeting_id"] == socket.assigns.meeting.id and
            Meetings.join_permitted?(socket.assigns.meeting.chat_space_id, socket.assigns.user_id),
-         do: restore_held_call(socket, params),
+         do: socket |> restore_held_call(params) |> CallStatus.note_media(params),
          else: socket
+
+    {:noreply, socket}
+  end
+
+  # The call status line (task 01a2bd9f stage 2, `CallStatus`). The browser
+  # connection watcher's report, from the `meeting_return` island.
+  def handle_event("meeting_call_conn", params, socket) when is_map(params) do
+    {:noreply, CallStatus.put_conn(socket, params)}
+  end
+
+  # The mic or camera a rejoin will use, adjusted before it is confirmed.
+  def handle_event("call_status_intent", %{"device" => device}, socket) do
+    {:noreply, CallStatus.toggle_intent(socket, device)}
+  end
+
+  # Rejoin from the confirmed drop or the cap's choice: the explicit Join's
+  # path, entered with the intended pair (never the first-join default).
+  def handle_event("call_status_rejoin", _params, socket) do
+    socket =
+      cond do
+        not Map.has_key?(socket.assigns, :rejoin_media) ->
+          socket
+
+        MeetingHooks.join_throttled?(socket) ->
+          put_flash(socket, :error, MeetingHooks.join_throttled_message())
+
+        true ->
+          case CallStatus.rejoin(socket) do
+            {:ok, socket, media} ->
+              socket
+              |> then(&if(&1.assigns[:state] == :lobby, do: assign(&1, :state, nil), else: &1))
+              |> MeetingHooks.restore_media(media)
+              |> maybe_start_meeting_if_permitted()
+              |> MeetingHooks.join()
+
+            {:unavailable, socket} ->
+              socket
+          end
+      end
+
+    {:noreply, socket}
+  end
+
+  def handle_event("call_status_close", _params, socket) do
+    socket =
+      if Map.has_key?(socket.assigns, :call_status), do: CallStatus.clear(socket), else: socket
 
     {:noreply, socket}
   end
@@ -5207,7 +5264,12 @@ defmodule PlatformWeb.MeetingLive do
   # already joined: the message carries no intent of its own, so it is
   # re-checked against `holds_joined_call?/2` when it is handled. A message
   # queued before a leave, or sent to an ordinary visit, does nothing.
+  # Moore's cap on "Checking call status" (task 01a2bd9f stage 2).
   @impl true
+  def handle_info(:call_status_cap, socket) do
+    {:noreply, CallStatus.cap_reached(socket)}
+  end
+
   def handle_info(:auto_join, socket) do
     cond do
       socket.assigns[:in_meeting] ->

@@ -82,7 +82,9 @@ defmodule Platform.Design.MeetingPaletteGuardTest do
     "lib/platform_web/components/meetings/candidate_rail.ex",
     "lib/platform_web/components/meetings/candidate_display.ex",
     "lib/platform_web/components/meetings/intents_collapse.ex",
-    "lib/platform_web/components/meetings/call_recap.ex"
+    "lib/platform_web/components/meetings/call_recap.ex",
+    # Task 01a2bd9f stage 2: the call status line under the meeting name.
+    "lib/platform_web/live/meeting_live/call_status.ex"
   ]
 
   @heex_room_open "<% @meeting != nil -> %>"
@@ -396,7 +398,7 @@ defmodule Platform.Design.MeetingPaletteGuardTest do
   # ── tests ─────────────────────────────────────────────────────────────
 
   test "the named file list is non-empty and every path exists" do
-    assert length(@files) == 27
+    assert length(@files) == 28
 
     for rel <- @files do
       assert File.regular?(Path.join(@root, rel)), "missing scope file: #{rel}"

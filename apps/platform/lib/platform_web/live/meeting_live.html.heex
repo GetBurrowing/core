@@ -1572,8 +1572,12 @@
                 {MeetingHooks.call_elsewhere_line(assigns[:call_elsewhere_held])}
               </span>
             </p>
+            <%!-- While the call status line (below the header) is saying
+             something other than "in call", it owns the action: "Checking
+             call status" never says you are out, and a drop or the 15 s cap
+             offers Rejoin or Close (task 01a2bd9f stage 2). --%>
             <%= if not @in_meeting and Platform.Meetings.call_enabled?(@meeting) and
-                  assigns[:call_elsewhere] != true do %>
+                  assigns[:call_elsewhere] != true and not CallStatus.replaces_join?(assigns) do %>
               <button
                 type="button"
                 phx-click="meeting_join"
@@ -1644,6 +1648,28 @@
           </button>
         </div>
       </header>
+      <%!-- The call status line (task 01a2bd9f stage 2, design canvas
+         01a2bda0 `direction`): directly under the meeting name, the one
+         signature element. Words plus an indicator; "Checking call status"
+         while a held call is being restored; the confirmed-drop and
+         rejoin-unavailable states with their actions. Server-rendered, see
+         `PlatformWeb.MeetingLive.CallStatus`. The host is always present
+         on the member surface: the `meeting_return` island reports the
+         browser Room's connection only where it exists. --%>
+      <div
+        :if={Map.has_key?(assigns, :call_status)}
+        id="meeting-call-status-host"
+        class="contents"
+      >
+        <CallStatus.status_line
+          status={CallStatus.status(assigns)}
+          mic_on={@mic_enabled == true}
+          mic_unknown={MapSet.member?(@media_unknown, :mic)}
+          camera_unknown={MapSet.member?(@media_unknown, :camera)}
+          native={not is_nil(@native_call)}
+          rejoin_media={@rejoin_media}
+        />
+      </div>
       <p
         :if={call_elsewhere_line?(assigns)}
         id="meeting-call-elsewhere-phone"
@@ -2632,6 +2658,9 @@
             leave_event="meeting_leave"
             mic_on={@mic_enabled}
             camera_on={@camera_enabled}
+            state_labels={Map.has_key?(assigns, :media_unknown)}
+            mic_unknown={MapSet.member?(assigns[:media_unknown] || MapSet.new(), :mic)}
+            camera_unknown={MapSet.member?(assigns[:media_unknown] || MapSet.new(), :camera)}
             sharing={@screen_share_enabled}
             native={@native_call}
             mic_pending={@mic_pending}

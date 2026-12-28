@@ -254,7 +254,10 @@ defmodule PlatformWeb.HeldCallReturnTest do
       view = meeting_page(conn, user, meeting)
 
       refute in_meeting?(view)
-      assert has?(view, "[data-role=meeting-join]")
+      # Stage 2: while the call is held, the page says it is checking (and
+      # never Join, which says you are out); after 15 s, Rejoin or Close.
+      assert has?(view, "[data-role=meeting-call-status]")
+      refute has?(view, "[data-role=meeting-join]")
       # Even a marker cannot take the phone's call.
       tab_held(view, meeting)
       refute in_meeting?(view)
@@ -298,7 +301,8 @@ defmodule PlatformWeb.HeldCallReturnTest do
       render(view)
 
       refute in_meeting?(view)
-      assert has?(view, "[data-role=meeting-join]")
+      assert has?(view, "[data-role=meeting-call-status]")
+      refute has?(view, "[data-role=meeting-join]")
     end
 
     test "the same tab reloaded with the marker restores, still muted",

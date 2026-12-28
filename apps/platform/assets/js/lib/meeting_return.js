@@ -20,11 +20,28 @@
 //
 // The server decides whether either restores anything; it never joins a call
 // the person does not still hold. Nothing here joins or connects.
+//
+// Stage 2 adds two reports for the meeting page's call status line
+// (PlatformWeb.MeetingLive.CallStatus), both only where that line exists
+// (`#meeting-call-status-host`; ChatLive's call client never sees them):
+//
+//   * `meeting_call_conn {state}`: the browser Room's connected / unknown /
+//     lost, from the strip's own watcher (meeting_bar_conn.js `watch`, its
+//     15 s connect grace included). Not a second watcher.
+//   * a `cause` on the call client's `meeting_left`: "self" when this page
+//     or the presence layer was leaving on purpose, "replaced" for
+//     DUPLICATE_IDENTITY, "remote" otherwise, so the server can tell a
+//     CONFIRMED drop from a Leave. In the iOS app the plugin's ended phase
+//     decides (`ended(local)` is the person's own hang-up); a phase that says
+//     nothing leaves the cause off, which the server reads as "not confirmed".
 import { liveCall, plugin } from "./meeting_bar_native.js"
+import { watch as watchConn } from "./meeting_bar_conn.js"
 
 export const MARKER_KEY = "burrow:call-tab"
 export const TAB_EVENT = "call_tab_held"
 export const NATIVE_EVENT = "native_call_live"
+export const CONN_EVENT = "meeting_call_conn"
+export const STATUS_HOST_ID = "meeting-call-status-host"
 
 const bool = (v) => (typeof v === "boolean" ? v : null)
 
@@ -133,6 +150,83 @@ function watchPlugin(win, doc, state) {
   return native
 }
 
+// The presence layer's explicit leave (the strip, the phone sheet, the lock
+// screen, a host's end), as meeting_bar_conn.js reads it.
+function presenceLeaving(win) {
+  try {
+    const p = win && win.__meetingPresence
+    return !!(p && typeof p.state === "function" && p.state().explicitLeave)
+  } catch (_) {
+    return false
+  }
+}
+
+// The cause the iOS app's plugin gives for an ended call, from its
+// `phase` (`String(describing: CallState.phase)`: "ended(local)", ...).
+export function nativeCause(state) {
+  const phase = state && typeof state.phase === "string" ? state.phase : ""
+  if (!phase.startsWith("ended")) return null
+  if (phase === "ended(local)") return "self"
+  if (phase === "ended(replaced)") return "replaced"
+  return phase.startsWith("ended(") ? "remote" : null
+}
+
+// Why a web call's `meeting_left` happened: this page leaving (`_leaving`,
+// set by every deliberate leave in meeting_client.js), the presence
+// layer's leave, the same person's other connection, or none of those.
+export function webCause(hook, win, payload) {
+  if (payload && payload.reason === "duplicate_identity") return "replaced"
+  if ((hook && hook._leaving) || presenceLeaving(win)) return "self"
+  return "remote"
+}
+
+// Wrap the call client's pushEvent once, so its `meeting_left` carries a
+// cause. A native call (one this client reported attached) waits for the
+// plugin's phase; anything that goes wrong sends it without a cause.
+export function annotateLeaves(hook, win) {
+  if (!hook || typeof hook.pushEvent !== "function" || hook.__burrow_left_cause) return
+  hook.__burrow_left_cause = true
+  const push = hook.pushEvent.bind(hook)
+  let native = false
+  hook.pushEvent = (event, payload, ...rest) => {
+    if (event === "native_call_attached") native = true
+    if (event !== "meeting_left") return push(event, payload, ...rest)
+    const base = payload && typeof payload === "object" ? payload : {}
+    const wasNative = native
+    native = false
+    if (!wasNative || hook._leaving) return push(event, { ...base, cause: webCause(hook, win, base) }, ...rest)
+    const p = plugin(win)
+    if (!p || typeof p.state !== "function") return push(event, base, ...rest)
+    return Promise.resolve()
+      .then(() => p.state())
+      .then(
+        (s) => nativeCause(s),
+        () => null,
+      )
+      .then((cause) => push(event, cause ? { ...base, cause } : base, ...rest))
+  }
+}
+
+// The status line's two reports, only on a page that has the line: the
+// leave cause on this call client, and the connection watcher (one per
+// window, reporting to whichever call client is current).
+function watchStatus(hook, win, doc, state) {
+  if (state.stopConn) {
+    state.stopConn()
+    state.stopConn = null
+  }
+  const host = doc && typeof doc.getElementById === "function" && doc.getElementById(STATUS_HOST_ID)
+  if (!host) return
+  annotateLeaves(hook, win)
+  try {
+    state.stopConn = watchConn(win, doc, (_event, payload) => {
+      if (alive(state.hook)) state.hook.pushEvent(CONN_EVENT, payload)
+    })
+  } catch (_) {
+    state.stopConn = null
+  }
+}
+
 // Attach a mounted call client (`hook`: pushEvent, el). Returns the read
 // it started (a promise), for tests.
 export function attach(hook, win = typeof window !== "undefined" ? window : null, doc = typeof document !== "undefined" ? document : null) {
@@ -140,6 +234,7 @@ export function attach(hook, win = typeof window !== "undefined" ? window : null
   watchMarker(win)
   const state = (win.__burrow_meeting_return_state ||= { hook: null, seq: 0, pluginWatched: false })
   state.hook = hook
+  watchStatus(hook, win, doc, state)
 
   const marker = readMarker(win)
   if (marker && alive(hook)) hook.pushEvent(TAB_EVENT, { room_name: marker })

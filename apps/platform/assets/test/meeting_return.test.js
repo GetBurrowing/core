@@ -1,6 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from "vitest"
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import {
+  annotateLeaves,
   attach,
+  CONN_EVENT,
+  nativeCause,
+  STATUS_HOST_ID,
+  webCause,
   MARKER_KEY,
   NATIVE_EVENT,
   TAB_EVENT,
@@ -226,5 +231,147 @@ describe("call_tab_held: the sessionStorage marker", () => {
     await attach(hook, bare, fakeDoc())
     bare.fire("livekit:room-connected", { detail: { room: room("space-abc") } })
     expect(hook.pushEvent).not.toHaveBeenCalled()
+  })
+})
+
+// ── Stage 2: the meeting page's call status line ───────────────────────
+
+// A meeting page: the status line's host is in the document.
+function statusDoc() {
+  const doc = fakeDoc()
+  doc.getElementById = (id) => (id === STATUS_HOST_ID ? { id } : null)
+  return doc
+}
+
+function spyHook() {
+  const calls = []
+  const hook = {
+    el: { isConnected: true },
+    calls,
+    pushEvent(event, payload) {
+      calls.push([event, payload])
+    },
+  }
+  return hook
+}
+
+describe("the leave cause on meeting_left (confirmed drop vs Leave)", () => {
+  it("a web Room that ended with nobody leaving is remote", () => {
+    const hook = spyHook()
+    annotateLeaves(hook, fakeWin())
+    hook.pushEvent("meeting_left", {})
+    expect(hook.calls).toEqual([["meeting_left", { cause: "remote" }]])
+  })
+
+  it("this page leaving on purpose (_leaving) is self", () => {
+    const hook = spyHook()
+    annotateLeaves(hook, fakeWin())
+    hook._leaving = true
+    hook.pushEvent("meeting_left", {})
+    expect(hook.calls).toEqual([["meeting_left", { cause: "self" }]])
+  })
+
+  it("the presence layer's explicit leave is self", () => {
+    const win = fakeWin()
+    win.__meetingPresence = { state: () => ({ explicitLeave: true }) }
+    const hook = spyHook()
+    annotateLeaves(hook, win)
+    hook.pushEvent("meeting_left", {})
+    expect(hook.calls).toEqual([["meeting_left", { cause: "self" }]])
+  })
+
+  it("DUPLICATE_IDENTITY is replaced, and keeps its reason", () => {
+    expect(webCause({}, fakeWin(), { reason: "duplicate_identity" })).toBe("replaced")
+    const hook = spyHook()
+    annotateLeaves(hook, fakeWin())
+    hook.pushEvent("meeting_left", { reason: "duplicate_identity" })
+    expect(hook.calls).toEqual([["meeting_left", { reason: "duplicate_identity", cause: "replaced" }]])
+  })
+
+  it("other events pass through untouched, and the wrap happens once", () => {
+    const hook = spyHook()
+    annotateLeaves(hook, fakeWin())
+    const wrapped = hook.pushEvent
+    annotateLeaves(hook, fakeWin())
+    expect(hook.pushEvent).toBe(wrapped)
+    hook.pushEvent("media_states", { a: 1 })
+    expect(hook.calls).toEqual([["media_states", { a: 1 }]])
+  })
+
+  for (const [phase, cause] of [
+    ["ended(local)", "self"],
+    ["ended(replaced)", "replaced"],
+    ["ended(remoteEnded)", "remote"],
+    ["ended(removed)", "remote"],
+    ["ended(failed)", "remote"],
+    ["connected", null],
+    ["idle", null],
+    [undefined, null],
+  ]) {
+    it(`a native call whose plugin phase is ${phase} gives cause ${cause}`, async () => {
+      expect(nativeCause({ phase })).toBe(cause)
+      const plugin = fakePlugin({ phase, meetingId: "m-1" })
+      const hook = spyHook()
+      annotateLeaves(hook, fakeWin({ plugin }))
+      hook.pushEvent("native_call_attached", { capabilities: {} })
+      await hook.pushEvent("meeting_left", {})
+      const left = hook.calls.find(([e]) => e === "meeting_left")
+      expect(left).toEqual(["meeting_left", cause ? { cause } : {}])
+    })
+  }
+
+  it("a native call whose plugin cannot answer sends no cause (not confirmed)", async () => {
+    const plugin = fakePlugin()
+    plugin.state = vi.fn(async () => {
+      throw new Error("gone")
+    })
+    const hook = spyHook()
+    annotateLeaves(hook, fakeWin({ plugin }))
+    hook.pushEvent("native_call_attached", {})
+    await hook.pushEvent("meeting_left", {})
+    expect(hook.calls.at(-1)).toEqual(["meeting_left", {}])
+  })
+
+  it("only on a page with the status line: elsewhere attach leaves pushEvent alone", async () => {
+    const hook = fakeHook()
+    const original = hook.pushEvent
+    await attach(hook, fakeWin(), fakeDoc())
+    expect(hook.pushEvent).toBe(original)
+
+    const onPage = spyHook()
+    await attach(onPage, fakeWin(), statusDoc())
+    onPage.pushEvent("meeting_left", {})
+    expect(onPage.calls.at(-1)).toEqual(["meeting_left", { cause: "remote" }])
+  })
+})
+
+describe("meeting_call_conn: the strip's watcher, reused", () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it("a page with no Room says unknown only after the 15 s connect grace", async () => {
+    const hook = spyHook()
+    const win = fakeWin()
+    await attach(hook, win, statusDoc())
+    vi.advanceTimersByTime(14_999)
+    expect(hook.calls.filter(([e]) => e === CONN_EVENT)).toEqual([])
+    vi.advanceTimersByTime(1)
+    expect(hook.calls.filter(([e]) => e === CONN_EVENT)).toEqual([[CONN_EVENT, { state: "unknown" }]])
+  })
+
+  it("a Room that connects reports connected", async () => {
+    const hook = spyHook()
+    const win = fakeWin()
+    await attach(hook, win, statusDoc())
+    vi.advanceTimersByTime(15_000)
+    win.fire("livekit:room-connected", { detail: { room: room("space-abc") } })
+    expect(hook.calls.filter(([e]) => e === CONN_EVENT).at(-1)).toEqual([CONN_EVENT, { state: "connected" }])
+  })
+
+  it("a page without the status line starts no watcher", async () => {
+    const hook = spyHook()
+    await attach(hook, fakeWin(), fakeDoc())
+    vi.advanceTimersByTime(20_000)
+    expect(hook.calls.filter(([e]) => e === CONN_EVENT)).toEqual([])
   })
 })

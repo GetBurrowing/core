@@ -1274,6 +1274,26 @@ defmodule PlatformWeb.Components.Meetings.CallShell do
   # `meeting_screen_share_state` back to the PARENT LiveView. Hardcoding
   # this component's own role names would have silently dropped the hook
   # and every selector built on those roles, so both are attrs.
+  attr(:state_labels, :boolean,
+    default: false,
+    doc: """
+    Visible labels name the CONFIRMED state ("Mic on" / "Mic off", "Camera
+    on" / "Camera off") instead of the action (task 01a2bd9f stage 2, the
+    meeting page). The accessible names stay the actions they always were.
+    """
+  )
+
+  attr(:mic_unknown, :boolean,
+    default: false,
+    doc: """
+    The mic's state is not confirmed (the plugin reported none). The button
+    never shows off then: it is disabled and reads "Microphone status
+    unavailable", with the reason in its title (task 01a2bd9f stage 2).
+    """
+  )
+
+  attr(:camera_unknown, :boolean, default: false, doc: "As `mic_unknown`, for the camera.")
+
   attr(:mic_role, :string, default: "call-control-mic")
   attr(:camera_role, :string, default: "call-control-camera")
   attr(:share_role, :string, default: "call-control-share")
@@ -1410,26 +1430,43 @@ defmodule PlatformWeb.Components.Meetings.CallShell do
           data-devices-toggle={@devices? && @devices_id}
           data-role={@mic_role}
           data-active={to_string(@mic_on)}
-          data-on={to_string(@mic_on)}
+          data-on={if @mic_unknown, do: "unknown", else: to_string(@mic_on)}
           data-pending={@native && to_string(@mic_pending)}
-          disabled={@native && @mic_pending}
+          disabled={(@native && @mic_pending) || @mic_unknown}
           aria-busy={if @native && @mic_pending, do: "true"}
-          aria-pressed={to_string(!@mic_on)}
-          aria-label={if @mic_on, do: "Mute microphone", else: "Unmute microphone"}
+          aria-pressed={if !@mic_unknown, do: to_string(!@mic_on)}
+          aria-label={
+            cond do
+              @mic_unknown -> "Microphone status unavailable"
+              @mic_on -> "Mute microphone"
+              true -> "Unmute microphone"
+            end
+          }
+          title={if @mic_unknown, do: unknown_title("microphone", @native)}
           class={[
-            mic_class(@native, @mic_on, @mic_pending),
+            if(@mic_unknown, do: unknown_class(), else: mic_class(@native, @mic_on, @mic_pending)),
             @devices? && "sm:pointer-fine:rounded-r-none"
           ]}
         >
           <span
             class={[
               "size-4",
-              if(@mic_on, do: "hero-microphone", else: "hero-microphone-slash text-error")
+              if(@mic_on or @mic_unknown,
+                do: "hero-microphone",
+                else: "hero-microphone-slash text-error"
+              )
             ]}
             aria-hidden="true"
           >
           </span>
-          <.toggling_label on={@mic_on} when_on="Mute" when_off="Unmute" />
+          <%= cond do %>
+            <% @mic_unknown -> %>
+              <span class="call-control-label">Microphone status unavailable</span>
+            <% @state_labels -> %>
+              <.toggling_label on={@mic_on} when_on="Mic on" when_off="Mic off" />
+            <% true -> %>
+              <.toggling_label on={@mic_on} when_on="Mute" when_off="Unmute" />
+          <% end %>
         </button>
         <.devices_caret
           :if={@devices?}
@@ -1450,26 +1487,46 @@ defmodule PlatformWeb.Components.Meetings.CallShell do
           phx-click={@camera_event}
           data-role={@camera_role}
           data-active={to_string(@camera_on)}
-          data-on={to_string(@camera_on)}
+          data-on={if @camera_unknown, do: "unknown", else: to_string(@camera_on)}
           data-pending={@native && to_string(@camera_pending)}
-          disabled={@native && @camera_pending}
+          disabled={(@native && @camera_pending) || @camera_unknown}
           aria-busy={if @native && @camera_pending, do: "true"}
-          aria-pressed={to_string(!@camera_on)}
-          aria-label={if @camera_on, do: "Turn camera off", else: "Turn camera on"}
+          aria-pressed={if !@camera_unknown, do: to_string(!@camera_on)}
+          aria-label={
+            cond do
+              @camera_unknown -> "Camera status unavailable"
+              @camera_on -> "Turn camera off"
+              true -> "Turn camera on"
+            end
+          }
+          title={if @camera_unknown, do: unknown_title("camera", @native)}
           class={[
-            camera_class(@native, @camera_on, @camera_pending),
+            if(@camera_unknown,
+              do: unknown_class(),
+              else: camera_class(@native, @camera_on, @camera_pending)
+            ),
             @devices? && "sm:pointer-fine:rounded-r-none"
           ]}
         >
           <span
             class={[
               "size-4",
-              if(@camera_on, do: "hero-video-camera", else: "hero-video-camera-slash text-error")
+              if(@camera_on or @camera_unknown,
+                do: "hero-video-camera",
+                else: "hero-video-camera-slash text-error"
+              )
             ]}
             aria-hidden="true"
           >
           </span>
-          <span class="call-control-label">Camera</span>
+          <%= cond do %>
+            <% @camera_unknown -> %>
+              <span class="call-control-label">Camera status unavailable</span>
+            <% @state_labels -> %>
+              <.toggling_label on={@camera_on} when_on="Camera on" when_off="Camera off" />
+            <% true -> %>
+              <span class="call-control-label">Camera</span>
+          <% end %>
         </button>
         <.devices_caret
           :if={@devices?}
@@ -1616,6 +1673,20 @@ defmodule PlatformWeb.Components.Meetings.CallShell do
   defp camera_class(nil, _camera_on, _pending), do: @camera_class
   defp camera_class(_native, _camera_on, true), do: [@camera_class, "ring-2! ring-warning"]
   defp camera_class(_native, _camera_on, _pending), do: @camera_class
+
+  # A mic or camera whose state is unknown (task 01a2bd9f stage 2): the
+  # plain ground, never the off treatment, disabled. The title says why and
+  # where to look: the phone's call in the app, the browser's site settings
+  # (and this bar's Sound and video panel) on the web.
+  defp unknown_class, do: @camera_class
+
+  defp unknown_title(device, nil),
+    do:
+      "#{String.capitalize(device)} status unavailable: the call has not confirmed it. Check this site's #{device} permission in your browser settings, or Sound and video."
+
+  defp unknown_title(device, _native),
+    do:
+      "#{String.capitalize(device)} status unavailable: the call has not confirmed it. Check the call on your phone, or Burrow's #{device} access in Settings."
 
   # The Speaker button: the camera's ground; on adds the primary ring.
   defp speaker_class, do: [@camera_class, "aria-pressed:ring-2 aria-pressed:ring-primary"]
