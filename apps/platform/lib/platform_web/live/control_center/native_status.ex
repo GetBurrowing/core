@@ -146,6 +146,15 @@ defmodule PlatformWeb.ControlCenter.NativeStatus do
       "The sign-in worked but Claude refused the account when the agent started. " <>
         "Check that this Claude plan or seat includes Claude Code, then sign in again."
 
+  # The host's own step (agent-host `withChannelsBlocked`): Claude Code's
+  # startup notice that the org's managed settings leave channels off, which
+  # Team and Enterprise orgs do by default. Signed in; nothing to log in to.
+  defp login_step_reason("channels_blocked"),
+    do:
+      "Signed in, but this Claude organization blocks Claude Code channels, which Burrow needs. " <>
+        "An owner of the organization turns them on at claude.ai (Organization settings, " <>
+        "Claude Code, Channels), then restart the agent."
+
   defp login_step_reason("not_logged_in"),
     do: "The agent started signed out: the last sign-in did not stick. Sign in again."
 

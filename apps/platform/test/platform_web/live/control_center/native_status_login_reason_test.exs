@@ -19,6 +19,13 @@ defmodule PlatformWeb.ControlCenter.NativeStatusLoginReasonTest do
     assert reason =~ "includes Claude Code"
   end
 
+  test "channels_blocked names the org policy and its owner, not a login" do
+    reason = NativeStatus.login_reason(observed(:needs_login, "channels_blocked"))
+    assert reason =~ "blocks Claude Code channels"
+    assert reason =~ "Organization settings"
+    refute reason =~ "sign in again"
+  end
+
   test "not_logged_in says the sign-in did not stick" do
     assert NativeStatus.login_reason(observed(:needs_login, "not_logged_in")) =~ "did not stick"
   end
