@@ -260,6 +260,35 @@ defmodule PlatformWeb.HeldCallReturnTest do
       refute in_meeting?(view)
     end
 
+    # Moore's stage 1 review: the reconnect-path restore (`:auto_join`,
+    # re-checked against `holds_joined_call?/2` when handled) must never take
+    # the phone's call. With only a native-marked row it joins nothing.
+    test "the reconnect restore (:auto_join) never takes a native-only row",
+         %{conn: conn, user: user, meeting: meeting} do
+      in_call!(user, meeting)
+      native_row!(user, meeting)
+
+      view = meeting_page(conn, user, meeting)
+      send(view.pid, :auto_join)
+      render(view)
+
+      refute in_meeting?(view)
+      refute_push_event(view, "join-meeting", %{})
+    end
+
+    test "the reconnect restore (:auto_join) does restore a web row",
+         %{conn: conn, user: user, meeting: meeting} do
+      in_call!(user, meeting)
+      web_row!(user, meeting, false)
+
+      view = meeting_page(conn, user, meeting)
+      send(view.pid, :auto_join)
+      render(view)
+
+      assert in_meeting?(view)
+      assert_push_event(view, "join-meeting", %{mic_enabled: false})
+    end
+
     test "a second tab without the marker does not auto-join",
          %{conn: conn, user: user, meeting: meeting} do
       in_call!(user, meeting)
