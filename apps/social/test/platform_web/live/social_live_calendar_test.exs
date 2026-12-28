@@ -199,7 +199,14 @@ defmodule PlatformWeb.SocialLiveCalendarTest do
          %{conn: conn} = ctx do
       wed = Date.add(ctx.monday, 9)
       {post, _card} = pending_post!(ctx, ctx.a, %{scheduled_at: at(wed, 14)})
-      {unplaced, _card} = pending_post!(ctx, ctx.a, %{body: "NO-TIME-YET"})
+      # A waiting post must carry a time, so this one sits three weeks out,
+      # in a week this test never opens. The fixture's default (now + 1 hour)
+      # is in next week during the last hour of a Sunday, the week opened below.
+      {unplaced, _card} =
+        pending_post!(ctx, ctx.a, %{
+          body: "NO-TIME-YET",
+          scheduled_at: at(Date.add(ctx.monday, 21), 14)
+        })
 
       child = open(conn, ctx.h1)
       child |> element("[phx-click=\"week_next\"]") |> render_click()
