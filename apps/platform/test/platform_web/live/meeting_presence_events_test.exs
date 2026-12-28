@@ -404,14 +404,46 @@ defmodule PlatformWeb.MeetingPresenceEventsTest do
     assert has_element?(other, ~s(#meeting-top-bar[data-started-at="#{iso}"]))
   end
 
-  # Task 01a1e82a remediation, finding 8: the desktop bar's End for everyone.
-  test "the bar's End for everyone ends the meeting for its host", ctx do
+  # Task 01a1e82a remediation, finding 8, behind a confirmation since task
+  # 01a2ba9f stage 2: the first tap only asks; Keep backs out.
+  test "the bar's End call for everyone asks first, then ends the meeting for its host", ctx do
     join!(ctx)
     {:ok, view, _html} = live(ctx.conn, ~p"/tasks")
     _ = render(view)
 
-    assert has_element?(view, "#meeting-top-bar [data-bar-end]", "End for everyone")
-    view |> element("#meeting-top-bar [data-bar-end]") |> render_click()
+    refute has_element?(view, "#meeting-top-bar [data-bar-end]")
+
+    view
+    |> element("#meeting-top-bar [data-bar-end-ask]", "End call for everyone")
+    |> render_click()
+
+    assert Repo.get!(Meeting, ctx.meeting.id).status != "ended"
+
+    confirm = "#meeting-bar-end-confirm"
+    assert has_element?(view, ~s(#{confirm}[role="group"]))
+
+    assert has_element?(
+             view,
+             "#{confirm} #meeting-bar-end-confirm-title",
+             "End the call for everyone in"
+           )
+
+    assert has_element?(view, "#{confirm} [data-bar-end-cancel]", "Keep the call")
+    assert view |> element("#{confirm} [data-bar-end-cancel]") |> render() =~ "focus"
+    assert view |> element("#{confirm} [data-bar-end]") |> render() =~ "meeting_presence_end"
+    refute has_element?(view, "#meeting-top-bar [data-bar-end-ask]")
+
+    view |> element("#meeting-bar-end-confirm [data-bar-end-cancel]") |> render_click()
+    refute has_element?(view, "#meeting-bar-end-confirm")
+    assert has_element?(view, "#meeting-top-bar [data-bar-end-ask]")
+    assert Repo.get!(Meeting, ctx.meeting.id).status != "ended"
+
+    view |> element("#meeting-top-bar [data-bar-end-ask]") |> render_click()
+
+    view
+    |> element("#meeting-bar-end-confirm [data-bar-end]", "End call for everyone")
+    |> render_click()
+
     _ = render(view)
 
     assert Repo.get!(Meeting, ctx.meeting.id).status == "ended"

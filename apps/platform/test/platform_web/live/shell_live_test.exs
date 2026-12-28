@@ -1440,9 +1440,6 @@ defmodule PlatformWeb.ShellLiveTest do
       assert doc |> LazyHTML.query("[data-role=meeting-return]") |> LazyHTML.attribute("href") ==
                ["/chat/general?call=open"]
 
-      assert doc |> LazyHTML.query("[data-role=meeting-strip-link]") |> LazyHTML.attribute("href") ==
-               ["/chat/general?call=open"]
-
       # "Back to call" on the still-in toast reads the same target.
       assert doc |> LazyHTML.query("#meeting-presence") |> LazyHTML.attribute("data-return-path") ==
                ["/chat/general?call=open"]
@@ -1491,9 +1488,10 @@ defmodule PlatformWeb.ShellLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/tasks")
 
-      # Default bar state: Mic on.
+      # Default bar state: mic on, so the control says Mute.
       render(view)
-      assert view |> element("[data-bar-mic]") |> render() =~ "on"
+      assert has_element?(view, "[data-bar-mic]", "Mute")
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone on")
       assert view |> element("[data-bar-mic]") |> render() =~ ~s(title="Mute mic")
 
       # Broadcast the authoritative post-toggle state. ShellLive's
@@ -1511,8 +1509,9 @@ defmodule PlatformWeb.ShellLiveTest do
       _ = render_settled(view)
 
       mic = view |> element("[data-bar-mic]") |> render()
-      assert mic =~ "off"
+      assert mic =~ "Unmute"
       assert mic =~ ~s(title="Unmute mic")
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone off")
       # Camera flipped on too.
       assert view |> element("[data-bar-camera]") |> render() =~ "Cam on"
 
@@ -1676,8 +1675,8 @@ defmodule PlatformWeb.ShellLiveTest do
       refute_push_event(view, "toggle-mic", %{})
 
       # The loopback repaints the bar from the confirmed pair.
-      html = view |> element("[data-bar-mic]") |> render()
-      assert html =~ "off"
+      assert has_element?(view, "[data-bar-mic]", "Unmute")
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone off")
       assert view |> element("[data-bar-camera]") |> render() =~ "Cam on"
 
       # A malformed payload is ignored, not a crash.
@@ -2018,13 +2017,17 @@ defmodule PlatformWeb.ShellLiveTest do
       end
     end
 
-    test "sits first in the main column, before the phone top strip", ctx do
+    # Task 01a2ba9f stage 2: below the app navigation (the phone top strip),
+    # above the notices and the page, which stack below it.
+    test "sits below the phone top strip and above the page's notices", ctx do
       join!(ctx)
       {:ok, _view, html} = live(ctx.conn, ~p"/calendar")
 
       {bar_at, _} = :binary.match(html, ~s(id="meeting-top-bar"))
       {strip_at, _} = :binary.match(html, ~s(id="phone-top-bar"))
-      assert bar_at < strip_at
+      {flash_at, _} = :binary.match(html, ~s(id="flash-group"))
+      assert strip_at < bar_at
+      assert bar_at < flash_at
 
       refute html =~ "--meeting-bar-height"
     end

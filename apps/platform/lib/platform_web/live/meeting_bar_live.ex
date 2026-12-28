@@ -4,8 +4,8 @@ defmodule PlatformWeb.MeetingBarLive do
   replaced the bottom mini-bar ribbon).
 
   Displayed at the top of the shell's main column whenever the current user
-  is in an active meeting, on every page except the call room. Manages local UI state for mic/camera toggles and the meeting
-  duration timer. The bar persists across page navigations because it
+  is in an active call, on every page except the call room. Renders the
+  server-confirmed mic/camera state and the call duration timer. The bar persists across page navigations because it
   lives in the shell layout, not inside any specific LiveView.
 
   ## Required assigns (from parent)
@@ -25,16 +25,18 @@ defmodule PlatformWeb.MeetingBarLive do
       by `PlatformWeb.MeetingBarPresence.in_call_room?/3`)
     * `:meeting_roster` — up to four `%{id, name, initials}` faces
     * `:meeting_here_count` — how many participants are in the call
-    * `:meeting_can_end` — the viewer hosts the meeting, so the desktop bar
-      offers "End for everyone" next to Leave (the server re-checks)
+    * `:meeting_can_end` — the viewer hosts the meeting. Only for a
+      `:meeting` call does the bar then offer "End call for everyone", behind
+      a confirmation (the server re-checks the host); a chat or DM call has
+      no host and never gets it
 
   ## The "Sound and video" panel (task 01a1f4c5 stage 4)
 
-  At `sm` and up the Mic and Cam chips are split buttons: a caret
+  At `sm` and up the Mute and Cam controls are split buttons: a caret
   (`data-bar-mic-devices` / `data-bar-camera-devices`) opens the shared
   `DevicePanel.device_panel/1` popover under the bar, on that section. Below
-  `sm` the bar is the phone strip, whose whole job is to return to the call
-  (where the room's own control is), so it gets NO device control.
+  `sm` the phone strip has Return, Mute and Leave (task 01a2ba9f stage 2)
+  but NO device control and no camera; those live in the call.
 
   The panel is a FUNCTION-COMPONENT child rendered inside this
   LiveComponent's template (`devices/1` below), and its markup carries no
@@ -72,7 +74,8 @@ defmodule PlatformWeb.MeetingBarLive do
      # waiting for the native call to confirm it. Both arrive with the
      # `:meeting_media_state` `send_update/2` from ShellLive.
      |> assign(:native, nil)
-     |> assign(:mic_pending, false)}
+     |> assign(:mic_pending, false)
+     |> assign(:confirm_end, false)}
   end
 
   @impl true
@@ -126,20 +129,29 @@ defmodule PlatformWeb.MeetingBarLive do
   end
 
   @impl true
-  # Task 01a1e82a stage 1, direction A of prototype 01a1e823: a green band at
-  # the top of the main column (right of the desktop sidebar) that pushes the
-  # page down, never overlays it. Below `sm` the same element is the phone
-  # strip: live dot, name, clock and "Tap to return ›", with a full-bleed
-  # link over it so the whole strip opens the call.
+  # Task 01a2ba9f stage 2 (direction canvas 01a2baa1, node `body`): a quiet
+  # base-100 strip that says, in words, which call you are in and what your
+  # microphone is doing, with Return, Mute and Leave at EVERY width.
+  #
+  #   phone (below `sm`), three rows:
+  #     ● In call · <call name>
+  #       Microphone on
+  #     [Return to call] [Mute] [Leave]
+  #   desktop, one row:
+  #     ● In call · <call name> · Microphone on   [Return to call] [Mute] [Leave]
+  #
+  # The dot (info) supports the words, never replaces them. The microphone
+  # line and the Mute label change only when the server confirms
+  # (`:meeting_media_state`); a native toggle still waiting on the call
+  # (`@mic_pending`) reads "Microphone status unavailable" and its button is
+  # pending, never done.
   #
   # One element for both widths, deliberately: the MeetingBar hook ticks the
-  # FIRST `[data-timer]` under its root and binds every `[data-bar-*]`, so a
-  # second copy of the clock would never tick.
+  # FIRST `[data-timer]` under its root and binds every `[data-bar-*]`.
   #
-  # `data-state` is the reconnect contract for stage 2: JS sets it to
-  # "reconnecting" and the `data-[state=reconnecting]:` / `group-data-…`
-  # variants repaint the bar in warning tokens. `JS.ignore_attributes/1`
-  # keeps a server patch from resetting it to "connected".
+  # `data-state` / `data-lost` are the reconnect contract (task 01a1e82a
+  # stage 2): JS sets them and `JS.ignore_attributes/1` keeps a server patch
+  # from resetting them. Stage 3 of task 01a2ba9f restyles those states.
   def render(assigns) do
     assigns =
       assigns
@@ -147,6 +159,7 @@ defmodule PlatformWeb.MeetingBarLive do
       |> assign_new(:roster, fn -> [] end)
       |> assign_new(:here_count, fn -> 0 end)
       |> assign_new(:can_end, fn -> false end)
+      |> assign_new(:confirm_end, fn -> false end)
       |> assign(
         :return_path,
         return_to_call_path(%{
@@ -156,6 +169,10 @@ defmodule PlatformWeb.MeetingBarLive do
           space_id: assigns[:space_id]
         })
       )
+      |> assign(:name, assigns[:space_name] || "Call")
+      |> assign(:mic_state, mic_state(assigns))
+      |> assign(:mute?, is_nil(assigns[:native]) or assigns[:native][:mic] == true)
+      |> assign(:end_for_everyone?, end_for_everyone?(assigns))
       |> assign(:devices_id, @devices_id)
       |> assign(:devices?, is_nil(assigns[:native]))
 
@@ -169,47 +186,74 @@ defmodule PlatformWeb.MeetingBarLive do
         data-state="connected"
         data-started-at={@started_at && DateTime.to_iso8601(@started_at)}
         data-bar-devices={@devices? && @devices_id}
+        role="region"
         aria-label="In call"
         class={[
-          "group relative flex shrink-0 items-center gap-2.5 px-3.5 py-2 text-sm",
-          "sm:h-11 sm:gap-3 sm:py-0 sm:pl-5 sm:pr-4",
-          "bg-success text-success-content",
+          "group relative flex shrink-0 flex-col gap-2 px-3.5 py-2.5 text-sm",
+          "sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3 sm:gap-y-2 sm:py-1.5 sm:pl-5 sm:pr-4",
+          "border-b border-edge bg-base-100 text-base-content",
           "data-[state=reconnecting]:bg-warning data-[state=reconnecting]:text-warning-content"
         ]}
       >
-        <span
-          aria-hidden="true"
-          class="size-2.5 shrink-0 rounded-full bg-current motion-safe:animate-pulse"
-        />
-        <span class="hidden shrink-0 sm:inline">In call</span>
-        <span data-role="meeting-name" class="min-w-0 truncate font-bold">
-          {@space_name || "Meeting"}
-        </span>
-        <%!-- Ticked by the MeetingBar hook from `data-started-at`. While
-             reconnecting (stage 2, meeting_presence.js) the clock gives way
-             to "Reconnecting… 0:07", and after 30s to "Connection lost". --%>
-        <span data-timer class="shrink-0 tabular-nums group-data-[state=reconnecting]:hidden">
-          0:00
-        </span>
-        <span
-          data-role="meeting-conn-status"
-          class="hidden shrink-0 tabular-nums group-data-[state=reconnecting]:inline"
+        <div
+          data-role="meeting-status"
+          class="flex min-w-0 flex-col gap-0.5 sm:flex-1 sm:flex-row sm:items-center sm:gap-2"
         >
-          <span class="group-data-[lost=true]:hidden">
-            Reconnecting… <span data-conn-timer>0:00</span>
-          </span>
-          <span class="hidden font-semibold group-data-[lost=true]:inline">Connection lost</span>
-        </span>
+          <p class="flex min-w-0 items-start gap-2 sm:items-center">
+            <span
+              aria-hidden="true"
+              class="mt-1.5 size-2.5 shrink-0 rounded-full bg-info motion-safe:animate-pulse sm:mt-0"
+            />
+            <%!-- Two lines on a phone, then the ellipsis; one at sm. The full
+                 name stays in `title` and in Return's accessible name (and on
+                 the return screen). No display utility here: it would undo
+                 the clamp's -webkit-box. --%>
+            <span
+              data-role="meeting-title"
+              title={@name}
+              class="min-w-0 line-clamp-2 [overflow-wrap:anywhere] sm:line-clamp-1"
+            >
+              In call <span aria-hidden="true">·</span> <span data-role="meeting-name">{@name}</span>
+            </span>
+          </p>
+          <p class="flex min-w-0 flex-wrap items-center gap-x-2 pl-[18px] sm:shrink-0 sm:pl-0">
+            <span aria-hidden="true" class="hidden sm:inline">·</span>
+            <span
+              data-role="meeting-mic-state"
+              data-mic={@mic_state}
+              role="status"
+              aria-live="polite"
+              class="font-medium"
+            >
+              {mic_copy(@mic_state)}
+            </span>
+            <%!-- Ticked by the MeetingBar hook from `data-started-at`. While
+                 reconnecting (meeting_presence.js) the clock gives way to
+                 "Reconnecting… 0:07", and after 30s to "Connection lost". --%>
+            <span
+              data-timer
+              class="hidden shrink-0 tabular-nums sm:inline group-data-[state=reconnecting]:hidden"
+            >
+              0:00
+            </span>
+            <span
+              data-role="meeting-conn-status"
+              class="hidden shrink-0 tabular-nums group-data-[state=reconnecting]:inline"
+            >
+              <span class="group-data-[lost=true]:hidden">
+                Reconnecting… <span data-conn-timer>0:00</span>
+              </span>
+              <span class="hidden font-semibold group-data-[lost=true]:inline">Connection lost</span>
+            </span>
+          </p>
+        </div>
 
-        <span :if={@roster != []} data-role="meeting-faces" class="hidden shrink-0 pl-1.5 sm:flex">
+        <span :if={@roster != []} data-role="meeting-faces" class="hidden shrink-0 pl-1.5 lg:flex">
           <span
             :for={face <- @roster}
             aria-hidden="true"
             title={face.name}
-            class={[
-              "-ml-1.5 grid size-[22px] place-items-center rounded-full border-2 text-[9px] font-bold",
-              "border-success bg-success-content/25 group-data-[state=reconnecting]:border-warning group-data-[state=reconnecting]:bg-warning-content/25"
-            ]}
+            class="-ml-1.5 grid size-[22px] place-items-center rounded-full border-2 border-base-100 bg-base-300 text-[9px] font-bold text-base-content"
           >
             {face.initials}
           </span>
@@ -217,191 +261,186 @@ defmodule PlatformWeb.MeetingBarLive do
         <span
           :if={@here_count > 0}
           data-role="meeting-here"
-          class="hidden shrink-0 opacity-85 sm:inline"
+          class="hidden shrink-0 lg:inline"
         >
           {@here_count} here
         </span>
 
-        <span class="flex-1" />
-
-        <%!-- Phone strip action. The link over the strip is what you tap. --%>
-        <span
-          aria-hidden="true"
-          class="shrink-0 text-[13px] font-semibold opacity-95 group-data-[lost=true]:hidden sm:hidden"
-        >
-          Tap to return ›
-        </span>
-        <.link
-          navigate={@return_path}
-          data-role="meeting-strip-link"
-          aria-label={"Return to call: " <> (@space_name || "Meeting")}
-          class="absolute inset-0 sm:hidden"
-        >
-        </.link>
-
-        <%!-- Mic. No `phx-click`: the MeetingBar hook binds `[data-bar-mic]`
-             and pushes `meeting_toggle_mic` to the active LiveView (task
-             019ee06b stage 4). In the iOS app the state is what the native
-             call CONFIRMED (task 01a13c62 stage 3): pending is disabled with
-             a warning ring, and a build whose page cannot drive the mic hides
-             it. Off is the inverted chip. --%>
-        <span
-          :if={is_nil(@native) or @native.mic}
-          class="hidden shrink-0 items-stretch sm:inline-flex"
-        >
-          <button
-            type="button"
-            data-bar-mic
-            phx-mounted={@devices? && JS.ignore_attributes(["title"])}
-            data-devices-toggle={@devices? && @devices_id}
-            data-on={@devices? && to_string(@mic_on)}
-            aria-label={@devices? && if(@mic_on, do: "Mic on", else: "Mic off")}
-            disabled={@mic_pending}
-            aria-busy={if @mic_pending, do: "true"}
-            aria-pressed={if @mic_on, do: "false", else: "true"}
-            class={[
-              control_class(),
-              toggle_class(@mic_on),
-              @mic_pending && "ring-2 ring-warning",
-              @devices? && "rounded-r-none"
-            ]}
-            title={if @mic_on, do: "Mute mic", else: "Unmute mic"}
+        <%!-- Actions. They wrap to another row before they crowd, and a
+             label never truncates (`whitespace-nowrap`). --%>
+        <div data-role="meeting-actions" class="flex flex-wrap items-center gap-2">
+          <.link
+            navigate={@return_path}
+            data-role="meeting-return"
+            aria-label={"Return to call: " <> @name}
+            class={[action_class(), "bg-primary text-primary-content"]}
           >
-            <span><b>Mic</b> {if @mic_on, do: "on", else: "off"}</span>
-          </button>
-          <.caret
-            :if={@devices?}
-            data-bar-mic-devices
-            devices_id={@devices_id}
-            kind="audioinput"
-            label="Choose microphone"
-            on={@mic_on}
-          />
-        </span>
+            Return to call
+          </.link>
 
-        <%!-- Camera. Same hook pathway as the mic. --%>
-        <span
-          :if={is_nil(@native) or @native.camera}
-          class="hidden shrink-0 items-stretch sm:inline-flex"
-        >
-          <button
-            type="button"
-            data-bar-camera
-            aria-pressed={if @camera_on, do: "true", else: "false"}
-            class={[control_class(), toggle_class(@camera_on), @devices? && "rounded-r-none"]}
-            title={if @camera_on, do: "Turn off camera", else: "Turn on camera"}
-          >
-            <span>{if @camera_on, do: "Cam on", else: "Cam off"}</span>
-          </button>
-          <.caret
-            :if={@devices?}
-            data-bar-camera-devices
-            devices_id={@devices_id}
-            kind="videoinput"
-            label="Choose camera"
-            on={@camera_on}
-          />
-        </span>
-
-        <.link
-          navigate={@return_path}
-          data-role="meeting-return"
-          class={[control_class(), toggle_class(true)]}
-        >
-          Return to call ↗
-        </.link>
-
-        <%!-- Connection lost (stage 2): Rejoin at both widths; on the phone
-             strip, Leave opens the Leave sheet (meeting_presence.js). Above
-             the strip link, so a tap reaches them. --%>
-        <span class="hidden group-data-[lost=true]:contents">
-          <button
-            type="button"
-            data-bar-rejoin
-            class="relative z-10 inline-flex shrink-0 items-center rounded-lg bg-warning-content/15 px-2.5 py-1 text-[13px] font-semibold lg:hover:opacity-90"
-          >
-            Rejoin
-          </button>
-          <span class="contents sm:hidden">
+          <%!-- Mute. No `phx-click`: the MeetingBar hook binds `[data-bar-mic]`
+               and pushes `meeting_toggle_mic` to the active LiveView (task
+               019ee06b stage 4). The label is the server-confirmed state; a
+               native toggle in flight is disabled and says so. A native build
+               whose page cannot drive the mic gets no Mute. --%>
+          <span :if={@mute?} data-role="meeting-mute" class="inline-flex shrink-0 items-stretch">
             <button
               type="button"
-              data-meeting-leave-sheet
-              class="relative z-10 inline-flex shrink-0 items-center rounded-lg bg-error px-2.5 py-1 text-[13px] font-semibold text-error-content"
+              data-bar-mic
+              phx-mounted={@devices? && JS.ignore_attributes(["title"])}
+              data-devices-toggle={@devices? && @devices_id}
+              data-on={@devices? && to_string(@mic_on)}
+              aria-label={@devices? && mute_label(@mic_on, @mic_pending)}
+              disabled={@mic_pending}
+              aria-busy={if @mic_pending, do: "true"}
+              class={[
+                action_class(),
+                neutral_class(),
+                "min-w-24",
+                @devices? && "sm:rounded-r-none"
+              ]}
+              title={if @mic_on, do: "Mute mic", else: "Unmute mic"}
             >
-              Leave
+              {mute_label(@mic_on, @mic_pending)}
+            </button>
+            <.caret
+              :if={@devices?}
+              data-bar-mic-devices
+              devices_id={@devices_id}
+              kind="audioinput"
+              label="Choose microphone"
+              on={@mic_on}
+            />
+          </span>
+
+          <%!-- Camera, desktop only. Same hook pathway as the mic. --%>
+          <span
+            :if={is_nil(@native) or @native.camera}
+            class="hidden shrink-0 items-stretch sm:inline-flex"
+          >
+            <button
+              type="button"
+              data-bar-camera
+              aria-pressed={if @camera_on, do: "true", else: "false"}
+              class={[action_class(), neutral_class(), @devices? && "rounded-r-none"]}
+              title={if @camera_on, do: "Turn off camera", else: "Turn on camera"}
+            >
+              {if @camera_on, do: "Cam on", else: "Cam off"}
+            </button>
+            <.caret
+              :if={@devices?}
+              data-bar-camera-devices
+              devices_id={@devices_id}
+              kind="videoinput"
+              label="Choose camera"
+              on={@camera_on}
+            />
+          </span>
+
+          <%!-- Connection lost: Rejoin at both widths (meeting_presence.js). --%>
+          <span class="hidden group-data-[lost=true]:contents">
+            <button
+              type="button"
+              data-bar-rejoin
+              class={[action_class(), neutral_class()]}
+            >
+              Rejoin
             </button>
           </span>
-        </span>
 
-        <%!-- Leave stays one click. For the host a split chevron beside it
-             opens a one-item menu, "End for everyone" (task 01a1e82a
-             remediation), which pushes the same host-checked
-             `meeting_presence_end` the phone Leave sheet uses. Desktop
-             only, like every bar control. --%>
-        <span class="hidden shrink-0 items-stretch sm:inline-flex">
+          <%!-- Leave: direct, one tap, every width. --%>
           <button
             type="button"
             phx-click="leave_meeting"
             phx-target={@myself}
             data-bar-leave
-            class={[
-              control_class(),
-              "bg-error text-error-content lg:hover:opacity-90",
-              @can_end && "rounded-r-none"
-            ]}
-            title="Leave meeting"
+            class={[action_class(), "bg-error text-error-content"]}
+            title="Leave call"
           >
             Leave
           </button>
-          <span :if={@can_end} class="relative inline-flex">
-            <button
-              type="button"
-              data-bar-end-menu
-              aria-haspopup="menu"
-              aria-expanded="false"
-              aria-controls="meeting-bar-end-menu"
-              title="More leave options"
-              phx-click={
-                JS.toggle(to: "#meeting-bar-end-menu")
-                |> JS.toggle_attribute({"aria-expanded", "true", "false"})
-              }
-              class={[
-                control_class(),
-                "rounded-l-none border-l border-error-content/30 bg-error px-1.5 text-error-content lg:hover:opacity-90"
-              ]}
-            >
-              <span class="hero-chevron-down size-3.5" aria-hidden="true" />
-              <span class="sr-only">More leave options</span>
-            </button>
-            <div
-              id="meeting-bar-end-menu"
-              role="menu"
-              phx-click-away={
-                JS.hide(to: "#meeting-bar-end-menu")
-                |> JS.set_attribute({"aria-expanded", "false"}, to: "[data-bar-end-menu]")
-              }
-              class="absolute right-0 top-full z-[60] mt-1.5 hidden min-w-44 rounded-xl border border-edge bg-base-100 p-1 text-base-content shadow-lg"
-            >
-              <button
-                type="button"
-                role="menuitem"
-                data-bar-end
-                phx-click={JS.hide(to: "#meeting-bar-end-menu") |> JS.push("meeting_presence_end")}
-                class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-semibold text-base-content lg:hover:bg-base-200"
-              >
-                <%!-- The room's palette rule (R3): the hue goes on the glyph,
-                     never on the label. --%>
-                <span class="hero-phone-x-mark size-4 shrink-0 text-error" aria-hidden="true" />
-                End for everyone
-              </button>
-            </div>
-          </span>
-        </span>
+
+          <%!-- Only a calendar meeting's host may end it for everyone, and
+               only through the confirmation below. Chat and DM calls have no
+               host: they never get it. --%>
+          <button
+            :if={@end_for_everyone? && !@confirm_end}
+            type="button"
+            data-bar-end-ask
+            phx-click="ask_end"
+            phx-target={@myself}
+            aria-expanded="false"
+            aria-controls="meeting-bar-end-confirm"
+            class={[action_class(), neutral_class()]}
+          >
+            <%!-- The palette rule (R3): the hue on the glyph, never the label. --%>
+            <span class="hero-phone-x-mark size-4 shrink-0 text-error" aria-hidden="true" />
+            End call for everyone
+          </button>
+        </div>
+
+        <div
+          :if={@end_for_everyone? && @confirm_end}
+          id="meeting-bar-end-confirm"
+          role="group"
+          aria-labelledby="meeting-bar-end-confirm-title"
+          class="flex flex-wrap items-center gap-2 rounded-box border border-edge bg-base-200 p-2.5 text-base-content sm:basis-full"
+        >
+          <p id="meeting-bar-end-confirm-title" class="min-w-0 flex-1 basis-56">
+            End the call for everyone in {@name}? Everyone is disconnected.
+          </p>
+          <button
+            type="button"
+            data-bar-end-cancel
+            phx-click="cancel_end"
+            phx-target={@myself}
+            phx-mounted={JS.focus()}
+            class={[action_class(), neutral_class()]}
+          >
+            Keep the call
+          </button>
+          <button
+            type="button"
+            data-bar-end
+            phx-click={JS.push("meeting_presence_end")}
+            class={[action_class(), "bg-error text-error-content"]}
+          >
+            End call for everyone
+          </button>
+        </div>
       </div>
       <.devices :if={@meeting_active && !@in_call_room && @devices?} id={@devices_id} />
     </div>
     """
   end
+
+  # "on" | "off" | "unknown". Unknown whenever the page cannot vouch for the
+  # microphone: a native toggle the call has not confirmed yet, or a native
+  # build whose page cannot read or drive the mic. Never imply privacy.
+  defp mic_state(assigns) do
+    native = assigns[:native]
+
+    cond do
+      assigns[:mic_pending] == true -> "unknown"
+      is_map(native) and native[:mic] != true -> "unknown"
+      assigns[:mic_on] == false -> "off"
+      true -> "on"
+    end
+  end
+
+  @doc false
+  def mic_copy("on"), do: "Microphone on"
+  def mic_copy("off"), do: "Microphone off"
+  def mic_copy(_), do: "Microphone status unavailable"
+
+  # Mute keeps its place and becomes Unmute; in flight it says so.
+  defp mute_label(true, true), do: "Muting…"
+  defp mute_label(false, true), do: "Unmuting…"
+  defp mute_label(true, _pending), do: "Mute"
+  defp mute_label(false, _pending), do: "Unmute"
+
+  defp end_for_everyone?(assigns),
+    do: assigns[:call_kind] == :meeting and assigns[:can_end] == true
 
   attr(:id, :string, required: true)
 
@@ -442,12 +481,11 @@ defmodule PlatformWeb.MeetingBarLive do
   attr(:on, :boolean, required: true)
   attr(:rest, :global, include: ~w(data-bar-mic-devices data-bar-camera-devices))
 
-  # The caret half of a split Mic / Cam chip: the chip's own ground (so the
-  # pair reads as one control, in success or, reconnecting, warning tokens)
-  # and a hairline in the band's content colour between them. Compact on
-  # the 44px band, with a full-height hit area from an `after:` box, so the
-  # touch target is 44px without growing the chip. `aria-expanded` and
-  # `hidden` belong to the hooks, so a LiveView patch (every mute) keeps them.
+  # The caret half of a split Mute / Cam control, desktop only (the phone
+  # strip carries no device control): the control's own neutral well, so the
+  # pair reads as one control, with a full-height hit area from an `after:`
+  # box. `aria-expanded` and `hidden` belong to the hooks, so a LiveView patch
+  # (every mute) keeps them.
   defp caret(assigns) do
     ~H"""
     <button
@@ -463,9 +501,9 @@ defmodule PlatformWeb.MeetingBarLive do
       aria-label={@label}
       title={@label}
       class={[
-        control_class(),
-        toggle_class(@on),
-        "relative rounded-l-none border-l border-current/30 px-1.5",
+        action_box(),
+        neutral_class(),
+        "relative hidden rounded-l-none border-l-0 px-1.5 sm:inline-flex",
         "after:absolute after:inset-x-0 after:-inset-y-2 after:content-['']"
       ]}
       {@rest}
@@ -475,21 +513,19 @@ defmodule PlatformWeb.MeetingBarLive do
     """
   end
 
-  # Desktop-only bar controls (the phone strip carries none).
-  defp control_class,
-    do:
-      "hidden shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[13px] font-semibold transition-opacity sm:inline-flex"
+  # Every bar action: field radius, medium Public Sans, never truncated, and
+  # at least 44px tall to tap. Only a fine pointer at `sm` and up gets the
+  # compact 36px row.
+  defp action_class, do: "inline-flex " <> action_box()
 
-  # An "on" control is a soft well on the band; an "off" one is the inverted
-  # chip (the band's content colour as fill, the band colour as text), in
-  # success tokens or, while reconnecting, warning tokens.
-  defp toggle_class(true),
+  # The same, with no display utility, for a control that sets its own.
+  defp action_box,
     do:
-      "bg-success-content/15 group-data-[state=reconnecting]:bg-warning-content/15 lg:hover:opacity-90"
+      "shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-field px-3 min-h-11 sm:pointer-fine:min-h-9 text-sm font-medium transition-opacity lg:hover:opacity-90 disabled:cursor-progress disabled:opacity-70"
 
-  defp toggle_class(false),
-    do:
-      "bg-success-content text-success group-data-[state=reconnecting]:bg-warning-content group-data-[state=reconnecting]:text-warning lg:hover:opacity-90"
+  # Mute, camera, Rejoin and the host's End call for everyone: a raised
+  # neutral well, so Return (primary) and Leave (error) stay the two hues.
+  defp neutral_class, do: "border border-edge bg-base-200 text-base-content"
 
   @doc """
   The ONE Return-to-call target (task 01a2ba9f stage 1). Every caller goes
@@ -554,6 +590,14 @@ defmodule PlatformWeb.MeetingBarLive do
   # live here were the source of the bar/in-chat drift this stage fixes.
   # Likewise, `mic_toggled`/`camera_toggled` arrived from the JS hook's
   # post-LiveKit `pushEventTo`, which is also gone.
+
+  # The host's End call for everyone asks first (task 01a2ba9f stage 2). The
+  # confirmation's own button pushes the host-checked `meeting_presence_end`
+  # to the parent LiveView; these two only open and close it.
+  def handle_event("ask_end", _params, socket), do: {:noreply, assign(socket, :confirm_end, true)}
+
+  def handle_event("cancel_end", _params, socket),
+    do: {:noreply, assign(socket, :confirm_end, false)}
 
   def handle_event("leave_meeting", _params, socket) do
     # Notify the parent LiveView to handle the actual leave logic
