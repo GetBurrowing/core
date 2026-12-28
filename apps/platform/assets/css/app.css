@@ -11895,15 +11895,18 @@ html.gaming-document body {
    (z 59-63) and their scrims. A tall bottom sheet is capped at the viewport
    minus `--call-strip-bottom` (the strip's bottom edge, set by
    js/lib/call_strip_inset.js while the strip is mounted), so its header sits
-   below the strip instead of under it. The More sheet keeps its own height:
-   the tab bar, not the strip, bounds it. Desktop is unchanged: the strip
+   below the strip instead of under it. The cap is zero-specificity
+   (`:where`) plus `.sheet-panel`, so a sheet that sets its own height (the
+   More sheet, which the tab bar bounds, and the attach sheet) keeps it; the
+   generic 90vh lives in @layer components, which this unlayered rule beats.
+   Desktop is unchanged: the strip
    heads the content column there and nothing covers it. `width < 64rem` is
    Tailwind's own `max-lg`, the breakpoint the strip's markup uses. */
 @media (width < 64rem) {
   #meeting-top-bar {
     z-index: 101;
   }
-  :root:has(#meeting-top-bar) .sheet:not(.more-sheet) .sheet-panel {
+  :where(:root:has(#meeting-top-bar) .sheet) .sheet-panel {
     max-height: min(90vh, calc(100dvh - var(--call-strip-bottom, 0px)));
   }
   :root:has(#meeting-top-bar) .cal-details {

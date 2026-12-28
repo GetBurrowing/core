@@ -79,7 +79,8 @@ describe("app.css keeps the strip above the phone's sheets", () => {
 
   it("caps a bottom sheet and the calendar details below the strip", () => {
     const b = block()
-    expect(b).toContain(":root:has(#meeting-top-bar) .sheet:not(.more-sheet) .sheet-panel")
+    // Zero-specificity scope: a sheet with its own height rule keeps it.
+    expect(b).toContain(":where(:root:has(#meeting-top-bar) .sheet) .sheet-panel")
     expect(b).toContain(":root:has(#meeting-top-bar) .cal-details")
     expect(b.match(/calc\(100dvh - var\(--call-strip-bottom, 0px\)\)/g).length).toBe(2)
   })
