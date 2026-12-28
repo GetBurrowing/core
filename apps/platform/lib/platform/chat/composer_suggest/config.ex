@@ -25,9 +25,9 @@ defmodule Platform.Chat.ComposerSuggest.Config do
   `:anthropic`, `model/1` answers `#{inspect("claude-haiku-5-5")}`; every
   other provider falls back to its adapter's own default.
 
-  `max_tokens` defaults to 256. The output is clamped to one line of 140
-  characters by `ComposerSuggest.shape_output/2` either way; the headroom is
-  for models that think by default (Haiku 5.5), where thinking tokens count
+  `max_tokens` defaults to 256. The output is clamped to one line of at most
+  280 characters, cut back to whole sentences, by
+  `ComposerSuggest.shape_output/2` either way; the headroom is for models that think by default (Haiku 5.5), where thinking tokens count
   toward `max_tokens` and a cap of 80 could be spent before any text. The
   call also passes `think: false` to the Anthropic adapter.
 

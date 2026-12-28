@@ -60,8 +60,13 @@ defmodule Platform.Chat.ComposerSuggest do
 
   ## Output
 
-  One line, at most #{140} characters, wrapping quotes and a leading
-  "Name:" stripped. A reply of `NONE` (the model's "nothing likely") or an
+  One line, wrapping quotes (or a lone opening quote) and a leading "Name:"
+  stripped. A line over 280 characters is cut back to its last whole
+  sentence (`.`, `!` or `?`, optionally closed by a quote or bracket, then
+  whitespace or the end); with no whole sentence inside the limit it is
+  empty. Nothing is ever cut mid-text and no "…" is added: the client
+  inserts the text verbatim. A reply that stopped at `max_tokens` keeps only
+  its complete sentences the same way. A reply of `NONE` (the model's "nothing likely") or an
   empty reply is `{:error, :no_suggestion}`. ADR 0037 mention tokens are
   flattened to plain `@Name` text: a suggestion the person sends unedited
   must not ping anyone through text the model wrote from channel content.
@@ -89,7 +94,7 @@ defmodule Platform.Chat.ComposerSuggest do
   alias Platform.Orchestration.ExecutionSpace
   alias Platform.Tasks
 
-  @max_chars 140
+  @max_chars 280
   @max_line_chars 500
   @own_samples 3
   @max_tasks 5
@@ -98,7 +103,7 @@ defmodule Platform.Chat.ComposerSuggest do
   @system_prompt """
   You predict the next chat message a person is most likely to send in a team chat channel.
   You are given who they are, the channel, some of their open work, and the latest messages, oldest first.
-  Reply with ONLY the message text they would most likely type next, written in their voice, under 25 words, on one line.
+  Reply with ONLY the message text they would most likely type next, written in their voice, under 25 words, on one line, at most #{@max_chars} characters.
   Prefer answering a question or mention aimed at them. Match the tone of their own recent messages.
   Do not invent facts, numbers, dates or commitments that are not in the context.
   If there is nothing they would plausibly say next, reply with exactly NONE.
@@ -412,7 +417,8 @@ defmodule Platform.Chat.ComposerSuggest do
 
   @doc """
   One line, quotes and a leading speaker label stripped, mention tokens
-  flattened, capped at #{@max_chars} characters. `NONE` and blank are `""`.
+  flattened, cut back to whole sentences within #{@max_chars} characters
+  (never mid-text, never with an added "…"). `NONE` and blank are `""`.
   Public for tests.
   """
   @spec shape_output(String.t(), String.t() | nil) :: String.t()
@@ -424,6 +430,7 @@ defmodule Platform.Chat.ComposerSuggest do
       |> Enum.find("", &(&1 != ""))
       |> strip_label(name)
       |> strip_quotes()
+      |> strip_lone_open_quote()
       |> String.replace(~r/@\[([^\]]*)\]/u, "@\\1")
       |> String.trim()
 
@@ -447,10 +454,56 @@ defmodule Platform.Chat.ComposerSuggest do
     end
   end
 
+  # A model that quotes its answer and is cut short leaves `"Sure, done.`:
+  # an opening quote with no closer after it is dropped. A single quote
+  # closes only at a word end, so the apostrophe in "I'll" is not a closer.
+  defp strip_lone_open_quote(line) do
+    case line do
+      <<q::utf8, rest::binary>> when q in [?", ?“] ->
+        if String.contains?(rest, ["\"", "”"]), do: line, else: String.trim(rest)
+
+      <<q::utf8, rest::binary>> when q in [?', ?‘] ->
+        if Regex.match?(~r/['’](?=[\s.,!?;:]|\z)/u, rest), do: line, else: String.trim(rest)
+
+      _ ->
+        line
+    end
+  end
+
+  # Never cuts mid-text and never appends "…": the client inserts this text
+  # verbatim on accept. Over the limit, keep the longest prefix within it
+  # that ends a sentence; with none, "" (which is :no_suggestion).
   defp cap(text) do
-    if String.length(text) > @max_chars,
-      do: String.slice(text, 0, @max_chars - 1) <> "…",
-      else: text
+    if String.length(text) <= @max_chars,
+      do: text,
+      else: complete_sentences(text, @max_chars)
+  end
+
+  # A sentence ends with . ! or ?, optionally followed by one closing quote
+  # or bracket, then whitespace or the end of the string.
+  @sentence_end ~r/[.!?]["'”’)\]]?(?=\s|\z)/u
+
+  # The longest prefix of `text` ending at a sentence end (and, given a
+  # limit, at most `limit` characters long); "" when there is none.
+  defp complete_sentences(text, limit \\ nil) do
+    @sentence_end
+    |> Regex.scan(text, return: :index)
+    |> Enum.map(fn [{at, len}] -> binary_part(text, 0, at + len) end)
+    |> Enum.filter(&(limit == nil or String.length(&1) <= limit))
+    |> List.last("")
+  end
+
+  # A reply that stopped at max_tokens WITH text may end mid-sentence: keep
+  # only its complete sentences, whatever its length.
+  defp truncated_reply(text) do
+    Logger.info("[ComposerSuggest] reply cut at max_tokens; keeping complete sentences",
+      composer_suggest_error: "max_tokens_text"
+    )
+
+    case complete_sentences(text) do
+      "" -> {:error, :no_suggestion}
+      kept -> {:ok, kept}
+    end
   end
 
   defp check_space(space, user_id) do
@@ -483,6 +536,13 @@ defmodule Platform.Chat.ComposerSuggest do
         )
 
         {:error, :no_suggestion}
+
+      {:ok, %{content: content, stop_reason: "max_tokens"}} when is_binary(content) ->
+        truncated_reply(content)
+
+      {:ok, %{content: [%{"text" => text} | _], stop_reason: "max_tokens"}}
+      when is_binary(text) ->
+        truncated_reply(text)
 
       {:ok, %{content: content}} when is_binary(content) ->
         {:ok, content}

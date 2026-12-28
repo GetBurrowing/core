@@ -327,6 +327,27 @@ defmodule PlatformWeb.ChatLiveComposerSuggestionTest do
     end
   end
 
+  # Task 01a2bd72: a long reply is rendered (and so inserted on accept) as
+  # whole sentences, never cut mid-text with an added "…".
+  test "a 400-character reply renders whole sentences with no trailing ellipsis", ctx do
+    configure!()
+    last = post!(ctx.space, ctx.other, "What's the plan?")
+    sentence = "We can ship the release after the last check passes."
+    reply = Enum.join(List.duplicate(sentence, 8), " ")
+    assert String.length(reply) > 400
+
+    expect(@mock, :chat, fn _c, _m, _o -> {:ok, %{content: reply}} end)
+
+    view = open(ctx.conn, ctx.space)
+    settle(view)
+
+    {text, key} = suggestion_attrs(view)
+    assert key == last.id
+    assert text == Enum.join(List.duplicate(sentence, 5), " ")
+    assert String.ends_with?(text, ".")
+    refute String.contains?(text, "…")
+  end
+
   describe "the per-user throttle" do
     test "two open pages for one user within 30 seconds make one request", ctx do
       configure!()
