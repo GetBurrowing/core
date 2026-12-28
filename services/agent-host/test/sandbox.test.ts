@@ -92,10 +92,12 @@ describe("Claude Code and Codex are byte-identical to main", () => {
     let i = 0;
     for (const line of now) if (i < main.length && line === main[i]) i++;
     expect(main.length - i).toBe(0);
-    // The added lines are the sandboxed branch, its import and its doc only.
+    // The added lines are the sandboxed branch, its import and its doc, and the
+    // effort of a Codex agent on credits (codex_models.ts, task 01a2ac68), and
+    // Claude Code's error reports switched off (task 01a2ad90) only.
     const added = now.length - main.length;
     expect(added).toBeGreaterThan(0);
-    expect(added).toBeLessThanOrEqual(12);
+    expect(added).toBeLessThanOrEqual(19);
   });
 
   test("the claude_code and codex env file and start parse are unchanged", () => {
