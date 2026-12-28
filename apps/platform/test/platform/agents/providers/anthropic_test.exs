@@ -223,6 +223,21 @@ defmodule Platform.Agents.Providers.AnthropicTest do
     end
   end
 
+  describe "small_cap_opts/1" do
+    test "adds think: false and raises max_tokens to the floor, keeping a larger cap" do
+      assert Anthropic.small_cap_floor() == 1024
+
+      opts = Anthropic.small_cap_opts(max_tokens: 256, temperature: 0.0, model: "m")
+      assert Keyword.get(opts, :think) == false
+      assert Keyword.get(opts, :max_tokens) == 1024
+      assert Keyword.get(opts, :temperature) == 0.0
+      assert Keyword.get(opts, :model) == "m"
+
+      assert Keyword.get(Anthropic.small_cap_opts(max_tokens: 4096), :max_tokens) == 4096
+      assert Keyword.get(Anthropic.small_cap_opts([]), :max_tokens) == 1024
+    end
+  end
+
   describe "response parsing" do
     defp stub_response(body) do
       Req.Test.stub(:anthropic_parse_test, fn conn -> Req.Test.json(conn, body) end)

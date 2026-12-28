@@ -50,6 +50,11 @@ defmodule Platform.Agents.Providers.Anthropic do
 
   @sampling_keys [{:temperature, "temperature"}, {:top_p, "top_p"}, {:top_k, "top_k"}]
 
+  # The least `max_tokens` a short, must-answer call gets on this adapter
+  # (`small_cap_opts/1`). See that function for why `think: false` alone is
+  # not enough.
+  @small_cap_floor 1024
+
   @type resolved_credentials :: %{
           token: String.t(),
           auth_mode: :oauth | :api_key,
@@ -195,6 +200,36 @@ defmodule Platform.Agents.Providers.Anthropic do
       is_binary(model) and Regex.match?(@thinking_disable_models, model) -> :disabled
       true -> :low_effort
     end
+  end
+
+  @doc """
+  The least `max_tokens` `small_cap_opts/1` leaves a call with.
+  """
+  @spec small_cap_floor() :: pos_integer()
+  def small_cap_floor, do: @small_cap_floor
+
+  @doc """
+  Opts for a short call that must come back with text (a classifier, a
+  labeler, a two-line summary): `think: false`, and `max_tokens` raised to
+  at least `small_cap_floor/0` (a larger value is kept).
+
+  Both halves are needed. On a model that thinks by default, thinking counts
+  toward `max_tokens`, so a cap of a few hundred can be spent before any
+  text. `think: false` turns thinking off where the model allows it
+  (`think_off_mode/1`), but a model that rejects `disabled` only drops to
+  low effort, which still spends some of the cap.
+
+  For callers whose call goes to THIS adapter only: other providers keep
+  their own opts.
+  """
+  @spec small_cap_opts(keyword()) :: keyword()
+  def small_cap_opts(opts) when is_list(opts) do
+    opts
+    |> Keyword.put(:think, false)
+    |> Keyword.update(:max_tokens, @small_cap_floor, fn
+      n when is_integer(n) -> max(n, @small_cap_floor)
+      _ -> @small_cap_floor
+    end)
   end
 
   @doc """
