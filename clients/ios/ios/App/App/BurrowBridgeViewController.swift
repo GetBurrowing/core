@@ -734,7 +734,7 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
                 #if DEBUG
                     let before = self.tabBarHost?.bar.overrideUserInterfaceStyle
                 #endif
-                let current = self.tabBarHost?.backdropStyle
+                let current = NativeTabBarBackdrop.tie(web: self.tabBarState.interfaceStyle, current: self.tabBarHost?.backdropStyle)
                 self.tabBarHost?.applyBackdrop(NativeTabBarBackdrop.style(forLuminance: luminance, current: current))
                 #if DEBUG
                     // Only the flat backdrop pages wait on the style; a report at
@@ -1116,6 +1116,7 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         let host = UIHostingController(rootView: picker)
         host.modalPresentationStyle = .fullScreen
         host.view.backgroundColor = BurrowColor.surface.uiColor
+        host.overrideUserInterfaceStyle = PageLook.interfaceStyle(for: PageLook.remembered)
         pickerHost = host
         Self.topPresenter(from: self).present(host, animated: currentInstall != nil)
     }
@@ -1215,23 +1216,45 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
 
     /// The status bar sits over the web UI's top bar, so its style follows
     /// the web theme (the person can pick a theme in Burrow that differs from
-    /// iOS). Without a readable theme it follows the system appearance.
+    /// iOS). Without a readable theme it takes the look last remembered.
     private func syncStatusBarWithWebTheme() {
         webView?.evaluateJavaScript("document.documentElement.getAttribute('data-theme')") { [weak self] value, _ in
             guard let self else { return }
             let theme = value as? String
-            let dark: Bool
+            let style: UIStatusBarStyle
             switch theme {
-            case "dark": dark = true
-            case "light": dark = false
-            default: dark = self.traitCollection.userInterfaceStyle == .dark
+            case "dark": style = .lightContent
+            case "light": style = .darkContent
+            default: style = PageLook.remembered
             }
-            let style: UIStatusBarStyle = dark ? .lightContent : .darkContent
             guard style != self.webStatusBarStyle else { return }
-            self.webStatusBarStyle = style
-            // Capacitor owns preferredStatusBarStyle; this is its setter.
             self.setStatusBarStyle(style)
         }
+    }
+
+    /// Capacitor's setter of the status bar style, and the one place the
+    /// page's light or dark reaches native: from the sync above, and from the
+    /// web on every theme change (`SystemBars.setStyle`, native_status_bar.js).
+    /// Everything native around the page takes that look, not the phone's:
+    /// the clock, the web view's ground, the app's own screens (the cover with
+    /// "Can't reach", the picker), and the Duo's side strip. The look is
+    /// remembered over a restart: `.default`, which Capacitor sets at start,
+    /// brings it back, and means the phone's look only before any page.
+    override func setStatusBarStyle(_ statusBarStyle: UIStatusBarStyle) {
+        PageLook.remember(statusBarStyle)
+        let style = statusBarStyle == .default ? PageLook.remembered : statusBarStyle
+        super.setStatusBarStyle(style)
+        webStatusBarStyle = style
+        let look = PageLook.interfaceStyle(for: style)
+        let surface = BurrowColor.surface.uiColor
+        let ground = look == .unspecified ? surface : surface.resolvedColor(with: UITraitCollection(userInterfaceStyle: look))
+        // Colours, not an interface style: the page reads the web view's
+        // style (`prefers-color-scheme`) for "System".
+        for view in [viewIfLoaded, webView, webView?.scrollView] { view?.backgroundColor = ground }
+        cover.overrideUserInterfaceStyle = look
+        pickerHost?.overrideUserInterfaceStyle = look
+        refresh.overrideUserInterfaceStyle = look
+        if #available(iOS 18, *) { (duoShell as? DuoShellController)?.setWebStyle(look) }
     }
 
     /// Capacitor reads the plist, whose iPhone list now carries landscape for
@@ -1247,6 +1270,40 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         #if DEBUG
             geometryProbe?.traitsChanged(traitCollection)
         #endif
+    }
+}
+
+// MARK: The page's look
+
+/// The light or dark the page last told the app, kept over a restart so the
+/// app's own screens match it before any page has loaded.
+enum PageLook {
+    static let key = "BurrowPageLook"
+    static var defaults = UserDefaults.standard
+
+    /// `.default` (the phone's look) until a page has said one.
+    static var remembered: UIStatusBarStyle {
+        switch defaults.string(forKey: key) {
+        case "dark": return .lightContent
+        case "light": return .darkContent
+        default: return .default
+        }
+    }
+
+    static func remember(_ style: UIStatusBarStyle) {
+        switch style {
+        case .lightContent: defaults.set("dark", forKey: key)
+        case .darkContent: defaults.set("light", forKey: key)
+        default: break
+        }
+    }
+
+    static func interfaceStyle(for style: UIStatusBarStyle) -> UIUserInterfaceStyle {
+        switch style {
+        case .lightContent: return .dark
+        case .darkContent: return .light
+        default: return .unspecified
+        }
     }
 }
 
