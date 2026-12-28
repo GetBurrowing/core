@@ -442,7 +442,8 @@ describe("(b) meeting_bar.js Leave", () => {
     hook.el = { querySelectorAll: () => [], querySelector: () => null, dataset: {} }
     hook.pushEvent = () => {}
     hook.pushEventTo = () => {}
-    hook.handleEvent = () => {}
+    const handlers = {}
+    hook.handleEvent = (event, fn) => (handlers[event] = fn)
     try {
       hook.mounted()
     } catch (_e) {
@@ -451,6 +452,10 @@ describe("(b) meeting_bar.js Leave", () => {
     }
     expect(typeof hook._leaveHandler).toBe("function")
     hook._leaveHandler()
+    // Task 01a2ba9f: the Room drops once the server has the leave (its
+    // `meeting_bar_left`), not in the click.
+    expect(room.disconnect).not.toHaveBeenCalled()
+    handlers.meeting_bar_left()
     return { room, win, fired }
   }
 

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { RoomEvent } from "livekit-client"
-import MeetingBar from "../../js/hooks/meeting_bar.js"
+import MeetingBar, { LEAVE_ACK_MS } from "../../js/hooks/meeting_bar.js"
 import { registerRoom, __resetForTests as resetDevices } from "../../js/lib/media_devices.js"
 import { asDeviceInfos } from "../lib/fake_media_devices.js"
 
@@ -264,6 +264,124 @@ describe("the bar's Mic / Cam on a shell page act on the real room", () => {
 
     expect(room.localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled()
     expect(serverPushes).toContainEqual(["meeting_toggle_mic", {}])
+  })
+})
+
+// ── the strip's Leave: the server first, then the media (task 01a2ba9f) ──
+//
+// The button's phx-click sends `leave_meeting` from LiveView's window
+// listener, AFTER the hook's own listener on the button. On a real click or
+// tap the browser runs microtasks between the two, so a disconnect started
+// in the hook's listener reached RTCPeerConnection.close() before LiveView
+// pushed, and Chrome for Testing 161 then held that push about 8 s. The hook
+// now drops the Room only on the server's `meeting_bar_left`, when the strip
+// goes, or after LEAVE_ACK_MS.
+
+function mountStrip() {
+  const leave = fakeButton()
+  const handlers = {}
+  const hook = Object.create(MeetingBar)
+  hook.el = {
+    dataset: {},
+    querySelector: () => null,
+    querySelectorAll: (sel) => (sel === "[data-bar-leave]" ? [leave] : []),
+  }
+  hook.pushEventTo = () => {}
+  hook.pushEvent = () => {}
+  hook.handleEvent = (event, fn) => (handlers[event] = fn)
+  hook.mounted()
+  return { hook, leave, handlers }
+}
+
+function leavingRoom() {
+  const room = fakeRoom({ mic: true, camera: false })
+  room.disconnect = vi.fn(() => Promise.resolve())
+  win.__livekit_room = room
+  win.__livekitRoom = room
+  return room
+}
+
+describe("the strip's Leave tells the server before it drops the media", () => {
+  afterEach(() => vi.useRealTimers())
+
+  it("the Room is still up when LiveView's click push runs; meeting_bar_left drops it", async () => {
+    const room = leavingRoom()
+    const { leave, handlers, hook } = mountStrip()
+
+    leave.click()
+    // A real click runs the microtask queue before LiveView's listener.
+    await flush()
+
+    expect(room.disconnect).not.toHaveBeenCalled()
+    expect(win.__livekit_room).toBe(room)
+
+    handlers.meeting_bar_left()
+
+    expect(room.disconnect).toHaveBeenCalledTimes(1)
+    expect(win.__livekit_room).toBe(null)
+    expect(win.__livekitRoom).toBe(null)
+
+    // The strip then goes: no second disconnect.
+    hook.destroyed()
+    expect(room.disconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("with no answer from the server the media drops after LEAVE_ACK_MS, once", async () => {
+    vi.useFakeTimers()
+    const room = leavingRoom()
+    const { leave, handlers } = mountStrip()
+
+    leave.click()
+    vi.advanceTimersByTime(LEAVE_ACK_MS - 1)
+    expect(room.disconnect).not.toHaveBeenCalled()
+
+    vi.advanceTimersByTime(1)
+    expect(room.disconnect).toHaveBeenCalledTimes(1)
+
+    handlers.meeting_bar_left()
+    expect(room.disconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("the strip going away (a navigation) drops the media at once", async () => {
+    vi.useFakeTimers()
+    const room = leavingRoom()
+    const { leave, hook } = mountStrip()
+
+    leave.click()
+    hook.destroyed()
+
+    expect(room.disconnect).toHaveBeenCalledTimes(1)
+    expect(win.__livekit_room).toBe(null)
+    vi.advanceTimersByTime(LEAVE_ACK_MS)
+    expect(room.disconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("a Room joined after the leave is never dropped by that leave's timer or the strip going", () => {
+    vi.useFakeTimers()
+    const room = leavingRoom()
+    const { leave, handlers, hook } = mountStrip()
+
+    leave.click()
+    handlers.meeting_bar_left()
+    expect(room.disconnect).toHaveBeenCalledTimes(1)
+
+    const next = leavingRoom()
+    vi.advanceTimersByTime(LEAVE_ACK_MS)
+    hook.destroyed()
+
+    expect(next.disconnect).not.toHaveBeenCalled()
+    expect(win.__livekit_room).toBe(next)
+  })
+
+  it("meeting_bar_left with no Leave pending drops nothing", () => {
+    const room = leavingRoom()
+    const { handlers, hook } = mountStrip()
+
+    handlers.meeting_bar_left()
+    hook.destroyed()
+
+    expect(room.disconnect).not.toHaveBeenCalled()
+    expect(win.__livekit_room).toBe(room)
   })
 })
 

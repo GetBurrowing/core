@@ -29,6 +29,18 @@ defmodule PlatformWeb.MeetingBarLive do
       `:meeting` call does the bar then offer "End call for everyone", behind
       a confirmation (the server re-checks the host); a chat or DM call has
       no host and never gets it
+    * `:current_user_id` — the viewer, for Leave (below)
+
+  ## Leave is durable in the event itself
+
+  The strip's Leave closes the participant row and clears `MeetingState` in
+  `handle_event("leave_meeting", ...)`, then sends the host its
+  `:meeting_bar_leave` for the toast and the shell reset. It must not rely
+  on that message alone: a navigation right after the tap queues the
+  channel's `phx_leave` ahead of it, the LiveView stops first, and the leave
+  was lost (the row stayed open and the next page showed the strip again).
+  The reply carries `meeting_bar_left`, which tells the MeetingBar hook the
+  server has the leave and the media can drop (hooks/meeting_bar.js).
 
   ## The "Sound and video" panel (task 01a1f4c5 stage 4)
 
@@ -58,6 +70,8 @@ defmodule PlatformWeb.MeetingBarLive do
 
   use PlatformWeb, :live_component
 
+  alias Platform.Meetings
+  alias Platform.Meetings.State, as: MeetingState
   alias PlatformWeb.Components.Meetings.DevicePanel
 
   # The panel root's DOM id; the bar names it in `data-bar-devices`.
@@ -116,6 +130,7 @@ defmodule PlatformWeb.MeetingBarLive do
           {:meeting_roster, :roster},
           {:meeting_here_count, :here_count},
           {:meeting_can_end, :can_end},
+          {:current_user_id, :user_id},
           {:id, :id},
           {:mic_on, :mic_on},
           {:camera_on, :camera_on},
@@ -783,9 +798,20 @@ defmodule PlatformWeb.MeetingBarLive do
   def handle_event("cancel_end", _params, socket),
     do: {:noreply, assign(socket, :confirm_end, false)}
 
+  # See "Leave is durable in the event itself" in the moduledoc. The host's
+  # message goes first, so it still finds the call and says "You left";
+  # the `:meeting_left` the broadcast loops back to this process comes after
+  # its reset and is not announced again.
   def handle_event("leave_meeting", _params, socket) do
-    # Notify the parent LiveView to handle the actual leave logic
     send(self(), :meeting_bar_leave)
-    {:noreply, socket}
+    space_id = socket.assigns[:space_id]
+    user_id = socket.assigns[:user_id]
+
+    if is_binary(space_id) and is_binary(user_id) do
+      Meetings.leave_for_user(space_id, user_id)
+      MeetingState.broadcast_left(user_id)
+    end
+
+    {:noreply, push_event(socket, "meeting_bar_left", %{})}
   end
 end

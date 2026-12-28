@@ -195,6 +195,69 @@ defmodule PlatformWeb.MeetingPresenceEventsTest do
     refute_push_event(view, @event, %{kind: "left"})
   end
 
+  # Task 01a2ba9f leave fix: the strip's Leave closes the row and the
+  # MeetingState entry in its own event. A navigation right after the tap
+  # puts the channel's `phx_leave` in the view's mailbox right behind the
+  # click, AHEAD of the `:meeting_bar_leave` the click's handler sends the
+  # view itself, so the view stops before that message runs. The test
+  # builds exactly that mailbox: the click and the `phx_leave` frames are
+  # sent to the view back to back, as the socket hands them over.
+  test "a strip Leave followed at once by a navigation still closes the row", ctx do
+    join!(ctx)
+    {:ok, view, html} = live(ctx.conn, ~p"/calendar")
+    assert has_element?(view, "#meeting-top-bar [data-bar-leave]")
+
+    [cid] =
+      html
+      |> LazyHTML.from_document()
+      |> LazyHTML.query("[data-phx-component]:has(#meeting-top-bar)")
+      |> LazyHTML.attribute("data-phx-component")
+
+    ref = Process.monitor(view.pid)
+    topic = "lv:#{view.id}"
+
+    send(view.pid, %Phoenix.Socket.Message{
+      topic: topic,
+      event: "event",
+      payload: %{
+        "type" => "click",
+        "event" => "leave_meeting",
+        "value" => %{},
+        "cid" => String.to_integer(cid)
+      },
+      ref: "98"
+    })
+
+    send(view.pid, %Phoenix.Socket.Message{
+      topic: topic,
+      event: "phx_leave",
+      payload: %{},
+      ref: "99"
+    })
+
+    assert_receive {:DOWN, ^ref, :process, _, _}, 2_000
+
+    refute is_nil(left_at(ctx.me))
+    assert MeetingState.get_for_user(ctx.user.id) == nil
+  end
+
+  test "a strip Leave answers meeting_bar_left, so the page drops the media after the server has it",
+       ctx do
+    join!(ctx)
+    {:ok, view, _html} = live(ctx.conn, ~p"/calendar")
+    _ = render(view)
+
+    view |> element("#meeting-top-bar [data-bar-leave]") |> render_click()
+
+    assert_push_event(view, "meeting_bar_left", %{})
+    refute is_nil(left_at(ctx.me))
+    assert_push_event(view, @event, %{kind: "left", names: ["Sam Example"], count: 1})
+    refute has_element?(view, "#meeting-top-bar")
+    # The event's own broadcast loops back after the reset: one "You left".
+    _ = render(view)
+    refute_push_event(view, @event, %{kind: "left"})
+  end
+
   # Task 01a2ba9f stage 1: for a chat call, Rejoin's target is the chat's
   # BARE path. meeting_presence.js compares it with `location.pathname` and
   # then pushes `join_meeting`, which ChatLive now answers; a `?call=open`

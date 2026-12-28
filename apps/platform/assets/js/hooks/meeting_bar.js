@@ -16,6 +16,9 @@ export const barNative = (win) => loadIsland("meeting_bar_native", "__burrow_mee
 // Whether the call is still reachable from this page (task 01a2ba9f stage 3):
 // js/meeting_bar_conn_island.js.
 export const barConn = (win) => loadIsland("meeting_bar_conn", "__burrow_meeting_bar_conn", null, win)
+// How long a strip Leave waits for the server's `meeting_bar_left` before it
+// drops the media anyway (offline, a lost reply): see `_leaveHandler`.
+export const LEAVE_ACK_MS = 1000
 
 /**
  * MeetingBar hook — bridges the in-call top bar controls to the LiveKit Room instance.
@@ -297,6 +300,7 @@ const MeetingBar = {
     window.addEventListener("livekit:room-connected", this._onConnected)
 
     this.handleEvent("meeting_bar_sync", () => this._syncState())
+    this.handleEvent("meeting_bar_left", () => this._drop?.())
 
     barConn(window).then((m) => this._gone || (this._stopConn = m.watch(window, document, (e, p) => this.pushEventTo(this.el, e, p), { native: () => nativeCallOwnsMedia(window) })), () => {})
 
@@ -315,6 +319,7 @@ const MeetingBar = {
 
   destroyed() {
     this._gone = true
+    this._drop?.()
     if (this._stopNative) this._stopNative()
     this._stopConn?.()
     this._stopTimer()
@@ -364,43 +369,46 @@ const MeetingBar = {
     // The one non-hook leave (task 01a20b3e stage 4): it disconnects (which
     // stops the local tracks) and nulls BOTH window pointers, so no later
     // mount finds the dead Room on window.__livekit_room.
+    //
+    // The server hears the leave BEFORE the media drops (task 01a2ba9f leave
+    // fix). The button's own phx-click sends `leave_meeting` from
+    // LiveView's window listener, which runs AFTER this one, and on a real
+    // click or tap the browser runs microtasks in between: a disconnect here
+    // got as far as closing the RTCPeerConnection first, and Chrome for
+    // Testing 161 then held every request the page sent for about 8 s, the
+    // leave included. So the Room is only marked here; it drops on the
+    // server's `meeting_bar_left` (MeetingBarLive), when the strip goes
+    // (`destroyed`), or after LEAVE_ACK_MS, whichever comes first.
     this._leaveHandler = () => {
       // The native call has no web Room: end it through the plugin.
       if (nativeCallOwnsMedia(window)) barNative(window).then((m) => m.leave(window), () => {})
       const room = window.__livekit_room || window.__livekitRoom
       if (!room) return
-      disconnectLiveKitRoom(window)
-      unregisterRoom(room)
+      // Any of the three may come, in any order: only the first, and only
+      // while this Room is still the page's, drops it (never a Room joined
+      // since).
+      const drop = () => {
+        if ((window.__livekit_room || window.__livekitRoom) !== room) return
+        disconnectLiveKitRoom(window)
+        unregisterRoom(room)
+      }
+      this._drop = drop
+      setTimeout(drop, LEAVE_ACK_MS)
     }
 
-    const el = this.el
-    el.querySelectorAll("[data-bar-mic]").forEach(btn =>
-      btn.addEventListener("click", this._micHandler)
-    )
-    el.querySelectorAll("[data-bar-camera]").forEach(btn =>
-      btn.addEventListener("click", this._cameraHandler)
-    )
-    el.querySelectorAll("[data-bar-leave]").forEach(btn =>
-      btn.addEventListener("click", this._leaveHandler)
-    )
+    for (const [sel, fn] of this._controls()) this.el.querySelectorAll(sel).forEach((b) => b.addEventListener("click", fn))
+  },
+
+  _controls() {
+    return [
+      ["[data-bar-mic]", this._micHandler],
+      ["[data-bar-camera]", this._cameraHandler],
+      ["[data-bar-leave]", this._leaveHandler],
+    ]
   },
 
   _unbindControls() {
-    if (this._micHandler) {
-      this.el.querySelectorAll("[data-bar-mic]").forEach(btn =>
-        btn.removeEventListener("click", this._micHandler)
-      )
-    }
-    if (this._cameraHandler) {
-      this.el.querySelectorAll("[data-bar-camera]").forEach(btn =>
-        btn.removeEventListener("click", this._cameraHandler)
-      )
-    }
-    if (this._leaveHandler) {
-      this.el.querySelectorAll("[data-bar-leave]").forEach(btn =>
-        btn.removeEventListener("click", this._leaveHandler)
-      )
-    }
+    for (const [sel, fn] of this._controls()) if (fn) this.el.querySelectorAll(sel).forEach((b) => b.removeEventListener("click", fn))
   },
 
   _startTimer() {
