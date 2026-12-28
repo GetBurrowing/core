@@ -1,0 +1,20 @@
+ ▐▛███▜▌   Claude Code v2.1.354
+▝▜█████▛▘  Opus 5.6 with medium effort · Claude Team
+  ▘▘ ▝▝    ~/work
+
+▎ --dangerously-load-development-channels blocked by org policy
+▎ (server:burrow-channel)
+▎ Inbound messages will be silently dropped
+▎ Have an administrator set channelsEnabled: true in managed settings to enable
+
+← burrow-channel: Recent context (last 11 turns in this space): Butter: @[Eli…
+  ⎿  Not logged in · Please run /login
+
+✻ Sautéed for 0s · done Monday 5:49 PM
+
+:: Your organization may apply global configuration to Claude Code. These
+   settings are centrally managed by your IT administrator.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
