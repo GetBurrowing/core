@@ -432,6 +432,105 @@ defmodule Platform.Chat.ContextSummaryTest do
     end
   end
 
+  # Through the REAL Anthropic adapter, HTTP stubbed by Req.Test.
+  describe "through the real Anthropic adapter" do
+    @key_env "CONTEXT_SUMMARY_TEST_KEY"
+    @canary "sk-ant-api03-CANARYKEY0123456789abcdefCANARY"
+
+    setup do
+      Stub.install!(Stub.text(@reply), %{provider: :anthropic, api_key_env: @key_env})
+      Application.delete_env(:platform, :chat_context_summary_provider)
+      System.put_env(@key_env, @canary)
+      prev_client = Application.get_env(:platform, :anthropic_req_client)
+
+      on_exit(fn ->
+        System.delete_env(@key_env)
+
+        if prev_client,
+          do: Application.put_env(:platform, :anthropic_req_client, prev_client),
+          else: Application.delete_env(:platform, :anthropic_req_client)
+      end)
+
+      :ok
+    end
+
+    defp stub_anthropic!(name, fun) do
+      Req.Test.stub(name, fun)
+      Application.put_env(:platform, :anthropic_req_client, Req.new(plug: {Req.Test, name}))
+    end
+
+    defp body_stub!(name) do
+      stub_anthropic!(name, fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+        send(self(), {:body, Jason.decode!(raw)})
+        Req.Test.json(conn, %{"content" => [%{"type" => "text", "text" => "Alex asked."}]})
+      end)
+    end
+
+    defp set_model!(model) do
+      cfg = Application.get_env(:platform, :chat_context_summary)
+      Application.put_env(:platform, :chat_context_summary, Map.put(cfg, :model, model))
+    end
+
+    test "a Claude 5 model gets no temperature; Sonnet 4.5 still gets 0.2", ctx do
+      post!(ctx.space.id, ctx.viewer.id, "earlier")
+      agent_msg = post!(ctx.space.id, ctx.agent_p.id, "the answer")
+
+      set_model!("claude-sonnet-5-5")
+      body_stub!(:summary_body_test_5)
+      assert {:ok, _} = ContextSummary.summarize(agent_msg, ctx.viewer)
+      assert_receive {:body, body}
+      assert body["model"] == "claude-sonnet-5-5"
+      refute Map.has_key?(body, "temperature")
+      refute Map.has_key?(body, "thinking")
+
+      ContextSummaryCache.clear()
+      set_model!("claude-sonnet-4-5-20250929")
+      body_stub!(:summary_body_test_45)
+      assert {:ok, _} = ContextSummary.summarize(agent_msg, ctx.viewer)
+      assert_receive {:body, body}
+      assert body["temperature"] == 0.2
+      refute Map.has_key?(body, "thinking")
+    end
+
+    test "a 400 logs status and error type only: no key, no prompt, no message text", ctx do
+      post!(ctx.space.id, ctx.viewer.id, "PROMPT-SENTINEL earlier")
+      agent_msg = post!(ctx.space.id, ctx.agent_p.id, "the answer")
+
+      stub_anthropic!(:summary_error_test, fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+        send(self(), {:request, raw, Plug.Conn.get_req_header(conn, "x-api-key")})
+
+        conn
+        |> Plug.Conn.put_status(400)
+        |> Req.Test.json(%{
+          "type" => "error",
+          "error" => %{
+            "type" => "some_new_error",
+            "message" => "MESSAGE-SENTINEL key #{@canary}"
+          }
+        })
+      end)
+
+      log =
+        capture_log(fn ->
+          assert {:error, {:api_error, 400, _}} =
+                   ContextSummary.summarize(agent_msg, ctx.viewer)
+        end)
+
+      assert_receive {:request, raw, [@canary]}
+      assert raw =~ "PROMPT-SENTINEL"
+
+      # An error type off the fixed list logs as "other".
+      assert log =~ "[ContextSummary] provider call failed kind=api_error status=400 type=other"
+      refute log =~ @canary
+      refute log =~ "CANARYKEY"
+      refute log =~ "PROMPT-SENTINEL"
+      refute log =~ "MESSAGE-SENTINEL"
+      refute log =~ "some_new_error"
+    end
+  end
+
   describe "cache and telemetry" do
     setup do
       Stub.install!(Stub.text(@reply))

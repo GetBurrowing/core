@@ -26,6 +26,30 @@ defmodule Platform.Agents.Providers.Anthropic do
     %{id: "claude-sonnet-4-5-20250929", provider: "anthropic", auth_mode: "api_key"}
   ]
 
+  # Models known to ACCEPT the sampling parameters (`temperature`, `top_p`,
+  # `top_k`). This is an allowlist on purpose: newer models (Opus 4.7 and
+  # 4.8, and the whole Claude 5 family: Haiku 5.5, Sonnet 5/5.5, Opus
+  # 5/5.5, Fable, Mythos) answer any non-default sampling parameter with a
+  # 400, so a model id NOT named here gets none, and a new model works by
+  # default instead of failing until someone adds it to a denylist. Matches
+  # the bare id and its dated form (`claude-sonnet-4-5-20250929`).
+  @sampling_models ~r/\A(?:claude-3[\w.-]*|claude-(?:opus-4-6|sonnet-4-6|haiku-4-5|sonnet-4-5)(?:-\d{8})?)\z/
+
+  # Models that accept `thinking: {"type": "disabled"}` for `think: false`.
+  # Haiku 5.5 thinks by default (adaptive) and allows disabled at its
+  # default effort. Other thinking-by-default models (Opus 5.5, Fable)
+  # reject disabled, so they get `output_config.effort: "low"` instead.
+  @thinking_disable_models ~r/\Aclaude-haiku-5-5(?:-\d{8})?\z/
+
+  # Anthropic error `type` values that may be logged verbatim. Anything else
+  # (including a non-Anthropic body) logs as "other": the type is the only
+  # field read from an error body, and the `message` text is never logged.
+  @loggable_error_types ~w(invalid_request_error authentication_error permission_error
+                           not_found_error request_too_large rate_limit_error api_error
+                           overloaded_error)
+
+  @sampling_keys [{:temperature, "temperature"}, {:top_p, "top_p"}, {:top_k, "top_k"}]
+
   @type resolved_credentials :: %{
           token: String.t(),
           auth_mode: :oauth | :api_key,
@@ -70,7 +94,8 @@ defmodule Platform.Agents.Providers.Anthropic do
         "messages" => Enum.map(messages, &normalize_message/1)
       }
       |> maybe_put("system", normalize_system_prompt(Keyword.get(opts, :system)))
-      |> maybe_put("temperature", Keyword.get(opts, :temperature))
+      |> put_sampling(model, opts)
+      |> put_thinking(model, Keyword.get(opts, :think))
       |> maybe_put("metadata", normalize_map(Keyword.get(opts, :metadata)))
 
     case Req.post(
@@ -144,6 +169,73 @@ defmodule Platform.Agents.Providers.Anthropic do
         {:error, {:request_failed, reason}}
     end
   end
+
+  @doc """
+  True when `model` is known to accept `temperature` / `top_p` / `top_k`
+  (see `@sampling_models`). False for every other id, including ids this
+  module has never heard of.
+  """
+  @spec sampling_allowed?(term()) :: boolean()
+  def sampling_allowed?(model) when is_binary(model), do: Regex.match?(@sampling_models, model)
+  def sampling_allowed?(_model), do: false
+
+  @doc """
+  What `think: false` becomes for `model`:
+
+    * `:none` — a model that does not think by default (the sampling
+      allowlist): nothing is sent.
+    * `:disabled` — `thinking: {"type": "disabled"}` (Haiku 5.5).
+    * `:low_effort` — no `thinking` key, `output_config.effort: "low"`
+      (a thinking-by-default model that rejects disabled, or an unknown one).
+  """
+  @spec think_off_mode(term()) :: :none | :disabled | :low_effort
+  def think_off_mode(model) do
+    cond do
+      sampling_allowed?(model) -> :none
+      is_binary(model) and Regex.match?(@thinking_disable_models, model) -> :disabled
+      true -> :low_effort
+    end
+  end
+
+  @doc """
+  The Anthropic error `type` carried in a provider error reason
+  (`{:api_error | :auth_error, status, body}` or `{:rate_limited, _, body}`),
+  as a string from a fixed list, or `"other"`. Never the error message, the
+  body or anything else from the response: safe to log.
+  """
+  @spec error_type(term()) :: String.t()
+  def error_type({:rate_limited, _retry, body}), do: body_error_type(body)
+
+  def error_type({tag, _status, body}) when tag in [:api_error, :auth_error],
+    do: body_error_type(body)
+
+  def error_type({:request_failed, _inner}), do: "other"
+  def error_type(_reason), do: "other"
+
+  defp body_error_type(%{"error" => %{"type" => type}}) when type in @loggable_error_types,
+    do: type
+
+  defp body_error_type(_body), do: "other"
+
+  defp put_sampling(body, model, opts) do
+    if sampling_allowed?(model) do
+      Enum.reduce(@sampling_keys, body, fn {opt, key}, acc ->
+        maybe_put(acc, key, Keyword.get(opts, opt))
+      end)
+    else
+      body
+    end
+  end
+
+  defp put_thinking(body, model, false) do
+    case think_off_mode(model) do
+      :none -> body
+      :disabled -> Map.put(body, "thinking", %{"type" => "disabled"})
+      :low_effort -> Map.put(body, "output_config", %{"effort" => "low"})
+    end
+  end
+
+  defp put_thinking(body, _model, _think), do: body
 
   defp resolve_credentials(credentials) when is_binary(credentials) do
     {:ok,
