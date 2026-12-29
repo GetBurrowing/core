@@ -1444,7 +1444,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   # app's Switch, or a ring answered on the phone that took this tab's
   # identity off the LiveKit room). See `left_own_call/2`.
   defp handle_event("meeting_left", params, socket) do
-    left_own_call(socket, disconnect_reason: left_reason(params))
+    left_own_call(socket, disconnect_reason: left_reason(params), room_name: left_room(params))
     {:halt, reset_meeting_state(socket)}
   end
 
@@ -2319,11 +2319,18 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   # ends its display and writes nothing.
   @doc false
   @spec left_own_call(Phoenix.LiveView.Socket.t(), keyword()) :: :ok
+  #
+  # `opts[:room_name]` (task 01a2bd9f, Moore's must (a)) is the Room the page
+  # says it left. It is used ONLY to compare with this view's own call: a
+  # leave naming another room (a tab that mounted after a move-over, so its
+  # own call is call 2, but adopted call 1's still-open Room) writes nothing.
+  # It never selects which call to close. No room name is the old behaviour.
   def left_own_call(socket, opts \\ []) do
     user_id = socket.assigns[:user_id]
     own = socket.assigns[:call_space_id] || socket.assigns[:mounted_call_space_id]
+    {room_name, opts} = Keyword.pop(opts, :room_name)
 
-    if is_binary(user_id) and is_binary(own) do
+    if is_binary(user_id) and is_binary(own) and left_this_call?(room_name, own) do
       Meetings.leave_for_user(own, user_id, opts)
 
       case MeetingState.get_for_user(user_id) do
@@ -2338,6 +2345,12 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
   defp left_reason(%{"reason" => reason}) when is_binary(reason), do: reason
   defp left_reason(_params), do: nil
+
+  defp left_room(%{"room_name" => name}) when is_binary(name), do: name
+  defp left_room(_params), do: nil
+
+  defp left_this_call?(nil, _own), do: true
+  defp left_this_call?(room_name, own), do: Meetings.space_id_for_room_name(room_name) == own
 
   # v4 stage 3: build the server-presence roster for the /chat quick-meet
   # rail. Delegates to `MeetingLive.build_meeting_participants/1` (the

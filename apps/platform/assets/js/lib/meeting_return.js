@@ -180,9 +180,46 @@ export function webCause(hook, win, payload) {
   return "remote"
 }
 
+// The web call Room this page holds, for `meeting_left`'s `room_name`
+// (Moore's must (a), task 01a2bd9f): the server compares it with the
+// person's own call and closes nothing else, so a tab that adopted call 1's
+// Room after a move-over cannot close call 2 with its late leave. Read when
+// a client attaches (an ADOPTED Room fires no connect event) and on every
+// connect; the call client clears `__livekit_room` before it pushes
+// `meeting_left`, so a disconnect keeps the name for exactly that one leave.
+function roomState(win) {
+  return (win.__burrow_left_room ||= { room: null, last: null, watched: false })
+}
+
+export function watchRoom(win) {
+  const rs = roomState(win)
+  const now = callRoomName(win.__livekit_room || win.__livekitRoom)
+  if (now) rs.room = now
+  if (rs.watched || typeof win.addEventListener !== "function") return rs
+  rs.watched = true
+  win.addEventListener("livekit:room-connected", (event) => {
+    const name = callRoomName(event && event.detail && event.detail.room)
+    if (name) rs.room = name
+  })
+  win.addEventListener("livekit:room-disconnected", () => {
+    if (rs.room) rs.last = rs.room
+    rs.room = null
+  })
+  return rs
+}
+
+// The room a `meeting_left` being pushed now is about, or null.
+export function leftRoom(win) {
+  const rs = roomState(win)
+  const name = rs.room || rs.last
+  rs.last = null
+  return name
+}
+
 // Wrap the call client's pushEvent once, so its `meeting_left` carries a
-// cause. A native call (one this client reported attached) waits for the
-// plugin's phase; anything that goes wrong sends it without a cause.
+// cause and, for a web Room, its `room_name`. A native call (one this client
+// reported attached) waits for the plugin's phase and sends no room name;
+// anything that goes wrong sends it without a cause.
 export function annotateLeaves(hook, win) {
   if (!hook || typeof hook.pushEvent !== "function" || hook.__burrow_left_cause) return
   hook.__burrow_left_cause = true
@@ -194,7 +231,11 @@ export function annotateLeaves(hook, win) {
     const base = payload && typeof payload === "object" ? payload : {}
     const wasNative = native
     native = false
-    if (!wasNative || hook._leaving) return push(event, { ...base, cause: webCause(hook, win, base) }, ...rest)
+    if (!wasNative || hook._leaving) {
+      const room = wasNative ? null : leftRoom(win)
+      const extra = room ? { cause: webCause(hook, win, base), room_name: room } : { cause: webCause(hook, win, base) }
+      return push(event, { ...base, ...extra }, ...rest)
+    }
     const p = plugin(win)
     if (!p || typeof p.state !== "function") return push(event, base, ...rest)
     return Promise.resolve()
@@ -207,9 +248,8 @@ export function annotateLeaves(hook, win) {
   }
 }
 
-// The status line's two reports, only on a page that has the line: the
-// leave cause on this call client, and the connection watcher (one per
-// window, reporting to whichever call client is current).
+// The status line's connection watcher, only on a page that has the line
+// (one per window, reporting to whichever call client is current).
 function watchStatus(hook, win, doc, state) {
   if (state.stopConn) {
     state.stopConn()
@@ -217,7 +257,6 @@ function watchStatus(hook, win, doc, state) {
   }
   const host = doc && typeof doc.getElementById === "function" && doc.getElementById(STATUS_HOST_ID)
   if (!host) return
-  annotateLeaves(hook, win)
   try {
     state.stopConn = watchConn(win, doc, (_event, payload) => {
       if (alive(state.hook)) state.hook.pushEvent(CONN_EVENT, payload)
@@ -234,6 +273,8 @@ export function attach(hook, win = typeof window !== "undefined" ? window : null
   watchMarker(win)
   const state = (win.__burrow_meeting_return_state ||= { hook: null, seq: 0, pluginWatched: false })
   state.hook = hook
+  watchRoom(win)
+  annotateLeaves(hook, win)
   watchStatus(hook, win, doc, state)
 
   const marker = readMarker(win)

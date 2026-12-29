@@ -903,6 +903,38 @@ defmodule PlatformWeb.ChatLiveCallViewTest do
       assert state_space(ctx.alice) == ctx.dm.id
     end
 
+    # Task 01a2bd9f, Moore's must (a): a tab opened AFTER the move-over mounts
+    # with call 2 as its own call (`:mounted_call_space_id`), but its client
+    # may adopt call 1's still-open Room. Its late leave names room 1, so it
+    # must write nothing; a leave naming call 2's room is still call 2's.
+    test "a tab opened after the move-over: a late leave naming room 1 spares call 2", ctx do
+      tab = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      %{room_name: room_1} = start_call(tab)
+      assert {:ok, _} = Platform.Mobile.NativeCall.join(ctx.alice, ctx.call.id)
+
+      late = open_as(ctx.conn, ctx.alice, ctx.other)
+      render_hook(late, "meeting_left", %{"room_name" => room_1, "cause" => "remote"})
+
+      assert active_rows(ctx.dm, ctx.alice) == 1
+      assert state_space(ctx.alice) == ctx.dm.id
+    end
+
+    test "a tab opened after the move-over: a leave naming call 2's room leaves call 2", ctx do
+      tab = open_as(ctx.conn, ctx.alice, ctx.call_space)
+      start_call(tab)
+      assert {:ok, _} = Platform.Mobile.NativeCall.join(ctx.alice, ctx.call.id)
+
+      late = open_as(ctx.conn, ctx.alice, ctx.other)
+
+      render_hook(late, "meeting_left", %{
+        "room_name" => Meetings.room_name_for_space(ctx.dm.id),
+        "cause" => "self"
+      })
+
+      assert active_rows(ctx.dm, ctx.alice) == 0
+      assert state_space(ctx.alice) == nil
+    end
+
     test "Switch in the app: call 1's late leaves (native, then the page) spare call 2", ctx do
       # Call 1 is a DM call the app's web page started and handed to the
       # native call (the join-meeting payload names its meeting).

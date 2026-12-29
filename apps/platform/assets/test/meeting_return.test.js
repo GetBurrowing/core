@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import {
   annotateLeaves,
+  leftRoom,
+  watchRoom,
   attach,
   CONN_EVENT,
   nativeCause,
@@ -70,8 +72,10 @@ function fakePlugin(initial = { phase: "connected", meetingId: "m-1", mic: false
   return plugin
 }
 
+// `push` is the spy; `pushEvent` is wrapped by the island on attach.
 function fakeHook() {
-  return { el: { isConnected: true }, pushEvent: vi.fn() }
+  const push = vi.fn()
+  return { el: { isConnected: true }, pushEvent: push, push }
 }
 
 const room = (name, identity = "user:u-1") => ({ name, localParticipant: { identity } })
@@ -91,7 +95,7 @@ describe("native_call_live: the page's own plugin", () => {
     const hook = fakeHook()
     await attach(hook, fakeWin({ plugin }), fakeDoc())
 
-    expect(hook.pushEvent).toHaveBeenCalledWith(NATIVE_EVENT, {
+    expect(hook.push).toHaveBeenCalledWith(NATIVE_EVENT, {
       meeting_id: "m-42",
       mic: false,
       camera: true,
@@ -107,7 +111,7 @@ describe("native_call_live: the page's own plugin", () => {
     it(`pushes nothing when the plugin's call is ${label}`, async () => {
       const hook = fakeHook()
       await attach(hook, fakeWin({ plugin: fakePlugin(s) }), fakeDoc())
-      expect(hook.pushEvent).not.toHaveBeenCalled()
+      expect(hook.push).not.toHaveBeenCalled()
     })
   }
 
@@ -118,14 +122,14 @@ describe("native_call_live: the page's own plugin", () => {
     const hook = fakeHook()
     await attach(hook, win, doc)
     expect(plugin.state).toHaveBeenCalledTimes(1)
-    expect(hook.pushEvent).not.toHaveBeenCalled()
+    expect(hook.push).not.toHaveBeenCalled()
 
     plugin.current = { phase: "connected", meetingId: "m-7", mic: true, camera: false }
     doc.visibilityState = "visible"
     doc.fire("visibilitychange")
     await flush()
     expect(plugin.state).toHaveBeenCalledTimes(2)
-    expect(hook.pushEvent).toHaveBeenLastCalledWith(NATIVE_EVENT, {
+    expect(hook.push).toHaveBeenLastCalledWith(NATIVE_EVENT, {
       meeting_id: "m-7",
       mic: true,
       camera: false,
@@ -134,7 +138,7 @@ describe("native_call_live: the page's own plugin", () => {
     plugin.emit("appStateChanged", { active: true })
     await flush()
     expect(plugin.state).toHaveBeenCalledTimes(3)
-    expect(hook.pushEvent).toHaveBeenCalledTimes(2)
+    expect(hook.push).toHaveBeenCalledTimes(2)
 
     // Going to the background reads nothing.
     plugin.emit("appStateChanged", { active: false })
@@ -156,8 +160,8 @@ describe("native_call_live: the page's own plugin", () => {
 
     doc.fire("visibilitychange")
     await flush()
-    expect(first.pushEvent).toHaveBeenCalledTimes(1)
-    expect(second.pushEvent).toHaveBeenCalledTimes(2)
+    expect(first.push).toHaveBeenCalledTimes(1)
+    expect(second.push).toHaveBeenCalledTimes(2)
     expect(plugin.addListener).toHaveBeenCalledTimes(1)
   })
 
@@ -167,7 +171,7 @@ describe("native_call_live: the page's own plugin", () => {
     await attach(hook, fakeWin(), doc)
     doc.fire("visibilitychange")
     await flush()
-    expect(hook.pushEvent).not.toHaveBeenCalled()
+    expect(hook.push).not.toHaveBeenCalled()
     expect(doc.listeners.visibilitychange).toBeUndefined()
   })
 })
@@ -216,13 +220,13 @@ describe("call_tab_held: the sessionStorage marker", () => {
     win.sessionStorage.setItem(MARKER_KEY, "space-abc")
     const hook = fakeHook()
     await attach(hook, win, fakeDoc())
-    expect(hook.pushEvent).toHaveBeenCalledWith(TAB_EVENT, { room_name: "space-abc" })
+    expect(hook.push).toHaveBeenCalledWith(TAB_EVENT, { room_name: "space-abc" })
   })
 
   it("a tab without the marker pushes nothing", async () => {
     const hook = fakeHook()
     await attach(hook, win, fakeDoc())
-    expect(hook.pushEvent).not.toHaveBeenCalled()
+    expect(hook.push).not.toHaveBeenCalled()
   })
 
   it("a window without sessionStorage pushes nothing and does not throw", async () => {
@@ -230,7 +234,7 @@ describe("call_tab_held: the sessionStorage marker", () => {
     const hook = fakeHook()
     await attach(hook, bare, fakeDoc())
     bare.fire("livekit:room-connected", { detail: { room: room("space-abc") } })
-    expect(hook.pushEvent).not.toHaveBeenCalled()
+    expect(hook.push).not.toHaveBeenCalled()
   })
 })
 
@@ -332,11 +336,11 @@ describe("the leave cause on meeting_left (confirmed drop vs Leave)", () => {
     expect(hook.calls.at(-1)).toEqual(["meeting_left", {}])
   })
 
-  it("only on a page with the status line: elsewhere attach leaves pushEvent alone", async () => {
-    const hook = fakeHook()
-    const original = hook.pushEvent
-    await attach(hook, fakeWin(), fakeDoc())
-    expect(hook.pushEvent).toBe(original)
+  it("is on every page (chat too), not only where the status line is", async () => {
+    const elsewhere = spyHook()
+    await attach(elsewhere, fakeWin(), fakeDoc())
+    elsewhere.pushEvent("meeting_left", {})
+    expect(elsewhere.calls.at(-1)).toEqual(["meeting_left", { cause: "remote" }])
 
     const onPage = spyHook()
     await attach(onPage, fakeWin(), statusDoc())
@@ -373,5 +377,59 @@ describe("meeting_call_conn: the strip's watcher, reused", () => {
     await attach(hook, fakeWin(), fakeDoc())
     vi.advanceTimersByTime(20_000)
     expect(hook.calls.filter(([e]) => e === CONN_EVENT)).toEqual([])
+  })
+})
+
+describe("meeting_left names its room (Moore's must (a))", () => {
+  it("a connected web Room: the leave carries its room name", () => {
+    const win = fakeWin()
+    const hook = spyHook()
+    watchRoom(win)
+    annotateLeaves(hook, win)
+    win.fire("livekit:room-connected", { detail: { room: room("space-room-1") } })
+    // The call client clears its Room (firing room-disconnected) BEFORE it
+    // pushes meeting_left.
+    win.fire("livekit:room-disconnected")
+    hook.pushEvent("meeting_left", {})
+    expect(hook.calls.at(-1)).toEqual(["meeting_left", { cause: "remote", room_name: "space-room-1" }])
+  })
+
+  it("an ADOPTED Room (no connect event) is read on attach", async () => {
+    const win = fakeWin()
+    win.__livekit_room = room("space-room-1")
+    const hook = spyHook()
+    await attach(hook, win, fakeDoc())
+    win.__livekit_room = null
+    win.fire("livekit:room-disconnected")
+    hook.pushEvent("meeting_left", {})
+    expect(hook.calls.at(-1)[1].room_name).toBe("space-room-1")
+  })
+
+  it("the name is used for one leave only, so a later failed join never names an old room", () => {
+    const win = fakeWin()
+    watchRoom(win)
+    win.fire("livekit:room-connected", { detail: { room: room("space-room-1") } })
+    win.fire("livekit:room-disconnected")
+    expect(leftRoom(win)).toBe("space-room-1")
+    expect(leftRoom(win)).toBe(null)
+  })
+
+  it("the companion video Room is not the call", () => {
+    const win = fakeWin()
+    watchRoom(win)
+    win.fire("livekit:room-connected", { detail: { room: room("space-room-1", "video:user:u-1") } })
+    expect(leftRoom(win)).toBe(null)
+  })
+
+  it("a native call's leave carries no room name", async () => {
+    const plugin = fakePlugin({ phase: "ended(remoteEnded)", meetingId: "m-1" })
+    const win = fakeWin({ plugin })
+    watchRoom(win)
+    win.fire("livekit:room-connected", { detail: { room: room("space-room-1") } })
+    const hook = spyHook()
+    annotateLeaves(hook, win)
+    hook.pushEvent("native_call_attached", {})
+    await hook.pushEvent("meeting_left", {})
+    expect(hook.calls.at(-1)).toEqual(["meeting_left", { cause: "remote" }])
   })
 })
