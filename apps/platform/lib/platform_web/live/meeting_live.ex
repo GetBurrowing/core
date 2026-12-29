@@ -3917,11 +3917,14 @@ defmodule PlatformWeb.MeetingLive do
 
   # This page's own iOS app plugin reports a live call in THIS meeting. The
   # plugin then answers the join's `join-meeting` with `already_in_call`, so
-  # nothing joins twice.
+  # nothing joins twice. The person must still hold a call here with an OPEN
+  # participant row (`Meetings.call_holder/2`, which after a restart reads
+  # closed rows for the holder): someone who left on purpose is never
+  # brought back (task 01a2bd9f, Moore's round 2).
   def handle_event("native_call_live", params, socket) do
     socket =
       if may_restore_held_call?(socket) and params["meeting_id"] == socket.assigns.meeting.id and
-           Meetings.join_permitted?(socket.assigns.meeting.chat_space_id, socket.assigns.user_id),
+           plugin_holds_call?(socket.assigns.meeting.chat_space_id, socket.assigns.user_id),
          do:
            socket
            |> restore_held_call(params, &MeetingHooks.join_keeping_native/1)
@@ -6298,6 +6301,12 @@ defmodule PlatformWeb.MeetingLive do
   # `MeetingHooks`' `call_tab_held` / `native_call_live`. A page that can
   # restore: a connected, signed-in viewer of a meeting that is not ended,
   # who is not already in it.
+  defp plugin_holds_call?(space_id, user_id) do
+    Meetings.join_permitted?(space_id, user_id) and
+      Meetings.call_holder(space_id, user_id) in [:native, :web] and
+      not is_nil(Meetings.active_participant_for_user_in_space(space_id, user_id))
+  end
+
   # `call_tab_held`'s restore, and its report kept when it did not restore.
   defp restore_tab(socket, params) do
     params = if is_map(params), do: params, else: %{}

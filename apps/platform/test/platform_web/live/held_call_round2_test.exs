@@ -280,6 +280,67 @@ defmodule PlatformWeb.HeldCallRound2Test do
     end
   end
 
+  # Moore's round 2 follow-up: `call_holder/2` reads closed rows for the
+  # holder, so every restore must still require an OPEN participant row. A
+  # person who left on purpose (their last row closed by Leave), with the
+  # call state wiped by a restart, is never brought back by a tab's report
+  # or by the plugin's.
+  describe "left on purpose, then a restart: nothing restores" do
+    defp left_on_purpose!(conn, user, meeting, how) do
+      case how do
+        :web ->
+          view = web_join!(conn, user, meeting)
+          render_hook(view, "meeting_leave", %{})
+          refute in_meeting?(view)
+          GenServer.stop(view.pid, :normal)
+
+        :native ->
+          assert {:ok, _} = NativeCall.join(user, meeting.id)
+          assert :ok = NativeCall.leave(user, meeting.id)
+      end
+
+      assert Meetings.active_participant_for_user_in_space(meeting.chat_space_id, user.id) == nil
+      restart_wipes_call_state!(user)
+    end
+
+    for how <- [:web, :native], page <- [:meeting, :chat] do
+      test "(a) after a #{how} Leave, the tab's report with has_room: true does not join (#{page} page)",
+           %{conn: conn, user: user, meeting: meeting} do
+        left_on_purpose!(conn, user, meeting, unquote(how))
+        view = open_page(unquote(page), conn, user, meeting)
+
+        tab_held(view, meeting, true)
+
+        refute in_meeting?(view)
+        refute_push_event(view, "join-meeting", %{})
+      end
+
+      test "(b) after a #{how} Leave, the plugin's native_call_live does not join (#{page} page)",
+           %{conn: conn, user: user, meeting: meeting} do
+        left_on_purpose!(conn, user, meeting, unquote(how))
+        view = open_page(unquote(page), conn, user, meeting)
+
+        native_live(view, meeting)
+
+        refute in_meeting?(view)
+        refute_push_event(view, "join-meeting", %{})
+      end
+    end
+
+    defp open_page(:meeting, conn, user, meeting), do: meeting_page(conn, user, meeting)
+
+    defp open_page(:chat, conn, user, meeting) do
+      {:ok, _} =
+        Platform.Meetings.Membership.ensure_chat_space_participant(
+          meeting.chat_space_id,
+          user.id,
+          user.name
+        )
+
+      chat_page(conn, user, meeting)
+    end
+  end
+
   # Survivor #1: the holder is the LATEST join's. The computer's web call
   # dropped and came back (a webhook row with no holder), then the phone
   # took it over natively on that row, then the phone's connection dropped
