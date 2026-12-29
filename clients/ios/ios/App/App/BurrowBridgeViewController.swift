@@ -1185,6 +1185,7 @@ final class BurrowBridgeViewController: CAPBridgeViewController {
         #endif
         annotateEntity(url)
         if let host = currentInstall?.host { wantedPage = WantedPage.next(wantedPage, seen: url, host: host) }
+        CallController.shared.webPageChanged(url)
         guard let scrollView = webView?.scrollView else { return }
         let allowed = url.map { NavigationPolicy.allowsPullToRefresh(path: $0.path) } ?? false
         if allowed, scrollView.refreshControl == nil {

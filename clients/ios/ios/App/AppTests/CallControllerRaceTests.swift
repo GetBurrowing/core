@@ -16,6 +16,8 @@ final class CallControllerRaceTests: XCTestCase {
     private let host = "race.example.com"
     private let dm = MeetingJoin.Meeting(
         id: "c1", slug: "call-abc123", name: "Call", spaceID: "s-dm", status: "live", kind: "dm_call", chatPath: "/chat/dm-seg")
+    private let meeting = MeetingJoin.Meeting(
+        id: "m1", slug: "design-review", name: "Design review", spaceID: "s1", status: "live", kind: "meeting")
 
     override func setUp() async throws {
         try XCTSkipIf(CallController.shared.meetingID != nil, "a call is up in the host app")
@@ -23,7 +25,8 @@ final class CallControllerRaceTests: XCTestCase {
         savedOnCallEnded = controller.onCallEnded
         savedAPI = controller.api
         ended = []
-        controller.openWeb = { _, _ in }
+        // The shell's web view: the page openWeb asks for is the page it shows.
+        controller.openWeb = { [weak self] host, path in self?.navigate(host, path) }
         controller.onCallEnded = { [weak self] in self?.ended.append($0) }
         StubURLProtocol.begin(self)
     }
@@ -31,6 +34,7 @@ final class CallControllerRaceTests: XCTestCase {
     override func tearDown() async throws {
         if controller.meetingID != nil { controller.endCallForTesting() }
         controller.dismissEnded()
+        controller.webPageChanged(nil)
         controller.enteredForeground()
         controller.openWeb = savedOpenWeb
         controller.onCallEnded = savedOnCallEnded
@@ -54,10 +58,75 @@ final class CallControllerRaceTests: XCTestCase {
         controller.reopen()
         XCTAssertFalse(controller.presented, "becoming active must not undo Open chat")
 
-        // The Lock Screen Burrow button / app switcher: back from the background.
+        // The Lock Screen Burrow button / app switcher, after moving on to
+        // another chat: back from the background shows the call. (Task
+        // 01a2bd9f: still on the call's own chat, it does not; see below.)
+        navigate(host, "/chat/elsewhere")
         controller.enteredForeground()
         controller.reopen()
         XCTAssertTrue(controller.presented)
+    }
+
+    private func navigate(_ host: String, _ path: String) {
+        controller.webPageChanged(URL(string: "https://\(host)\(path)"))
+    }
+
+    // MARK: Task 01a2bd9f: back from the background, still on the call's page
+
+    func testBackFromBackgroundOnTheMeetingPageDoesNotReopen() {
+        controller.setCallForTesting(meetingID: "m1", callUUID: nil)
+        controller.remember(meeting, host: host)
+        controller.reopen()
+        controller.openCallPage()
+        XCTAssertEqual(controller.webPage?.path, "/meetings/design-review", "control: Open full meeting opened the page")
+
+        controller.enteredForeground()
+        controller.reopen()
+        XCTAssertFalse(controller.presented, "still on the meeting page: the native screen must not come back over it")
+        XCTAssertTrue(controller.hiddenByUser)
+    }
+
+    func testBackFromBackgroundAfterLeavingTheMeetingPageReopens() {
+        controller.setCallForTesting(meetingID: "m1", callUUID: nil)
+        controller.remember(meeting, host: host)
+        controller.openCallPage()
+        navigate(host, "/chat")
+
+        controller.enteredForeground()
+        controller.reopen()
+        XCTAssertTrue(controller.presented, "navigated elsewhere in Burrow: back from the background shows the call")
+    }
+
+    func testTheSamePathOnAnotherInstallIsNotTheCallPage() {
+        controller.setCallForTesting(meetingID: "m1", callUUID: nil)
+        controller.remember(meeting, host: host)
+        controller.openCallPage()
+        navigate("other.example.com", "/meetings/design-review")
+
+        controller.enteredForeground()
+        controller.reopen()
+        XCTAssertTrue(controller.presented, "another install's page is not this call's page")
+    }
+
+    func testBackFromBackgroundOnTheDMChatDoesNotReopen() {
+        controller.setCallForTesting(meetingID: "c1", callUUID: nil)
+        controller.remember(dm, host: host)
+        controller.openCallPage()
+        XCTAssertEqual(controller.webPage?.path, "/chat/dm-seg", "control: Open chat opened the DM's chat")
+
+        controller.enteredForeground()
+        controller.reopen()
+        XCTAssertFalse(controller.presented, "still on the DM's chat: Open chat is not undone")
+    }
+
+    func testARingBannerShowsACallHiddenOnItsPage() {
+        controller.setCallForTesting(meetingID: "m1", callUUID: nil)
+        controller.remember(meeting, host: host)
+        controller.openCallPage()
+        controller.enteredForeground()
+        controller.show()
+        XCTAssertTrue(controller.presented)
+        XCTAssertFalse(controller.hiddenByUser)
     }
 
     func testARingBannerShowsAHiddenCall() {

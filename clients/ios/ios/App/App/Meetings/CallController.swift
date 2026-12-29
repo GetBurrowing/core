@@ -43,8 +43,14 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
     /// becoming active again (Control Center, the notification shade) must
     /// not bring it back. Cleared by an explicit return: Recents, the Lock
     /// Screen Burrow button or the app switcher (`enteredForeground()`), a
-    /// ring banner (`show()`), or a new call (task 01a28136).
+    /// ring banner (`show()`), or a new call (task 01a28136). A return from
+    /// the background while the web view still shows the call's own page
+    /// keeps it (task 01a2bd9f).
     @Published private(set) var hiddenByUser = false
+    /// The page the shell's web view is on (set by the shell as it
+    /// navigates), so a return from the background can tell whether the
+    /// person is still on the call's page.
+    private(set) var webPage: (host: String, path: String)?
     /// The call's duration when it ended, for the ended screen.
     @Published private(set) var endedElapsed: TimeInterval?
 
@@ -280,8 +286,30 @@ final class CallController: NSObject, ObservableObject, MeetingMediaControl {
     /// button, the app switcher): an explicit return, so the next
     /// `reopen()` shows the call again. Control Center and the
     /// notification shade never background the app.
+    ///
+    /// Except when the web view is still on the page "Open full meeting" /
+    /// "Open chat" opened (task 01a2bd9f, amending 01a28136 item 1 for
+    /// that case): the person is already looking at the call, and the
+    /// native screen's own "Open full meeting" would only reload that page.
     func enteredForeground() {
+        guard !onCallPage else { return }
         hiddenByUser = false
+    }
+
+    /// The shell's web view moved to `url` (nil: no page).
+    func webPageChanged(_ url: URL?) {
+        if let url, let host = url.host { webPage = (host, url.path) } else { webPage = nil }
+    }
+
+    /// The web view shows this call's page on this call's install.
+    private var onCallPage: Bool {
+        guard let page = webPage, let host = lastHost, let path = fullPagePath else { return false }
+        return page.host.lowercased() == host.lowercased() && Self.samePath(page.path, path)
+    }
+
+    private static func samePath(_ a: String, _ b: String) -> Bool {
+        func trimmed(_ path: String) -> String { path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path }
+        return trimmed(a) == trimmed(b)
     }
 
     /// Shows the screen whatever hid it (a ring banner must be seen).
