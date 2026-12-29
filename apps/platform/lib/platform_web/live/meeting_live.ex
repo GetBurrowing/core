@@ -3940,6 +3940,12 @@ defmodule PlatformWeb.MeetingLive do
     {:noreply, socket}
   end
 
+  # Neither this tab's marker nor the app's plugin (the island's report,
+  # task 01a2bd9f stage 3): nothing can restore, so Rejoin is offered now.
+  def handle_event("call_not_held", _params, socket) do
+    {:noreply, CallStatus.not_held(socket)}
+  end
+
   # The call status line (task 01a2bd9f stage 2, `CallStatus`). The browser
   # connection watcher's report, from the `meeting_return` island.
   def handle_event("meeting_call_conn", params, socket) when is_map(params) do

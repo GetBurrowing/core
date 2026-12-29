@@ -235,6 +235,51 @@ defmodule PlatformWeb.MeetingLiveReturnStatusTest do
       refute has?(view, "[data-role=meeting-rejoin]")
     end
 
+    # Stage 3 (Moore's item 3): a page that knows at once it can never
+    # restore (the island's `call_not_held`: no marker, no plugin) does not
+    # wait out the cap. The 15 s stays the limit only when no report comes.
+    test "in the call on the phone, the computer's page offers Rejoin at once",
+         %{conn: conn, user: user, meeting: m} do
+      held_native!(user, m)
+      view = meeting_page(conn, user, m)
+      timer = assigns(view).call_status_timer
+      assert is_reference(timer)
+
+      render_hook(view, "call_not_held", %{})
+
+      assert has?(view, "[data-role=meeting-rejoin]")
+      refute text(view, "[data-role=meeting-call-status-row]") =~ "Checking call status"
+      assert assigns(view).call_status_timer == nil
+      assert :erlang.read_timer(timer) == false
+      refute assigns(view)[:in_meeting]
+    end
+
+    test "a second tab with no marker gets Rejoin at once too",
+         %{conn: conn, user: user, meeting: m} do
+      held_web!(user, m)
+      view = meeting_page(conn, user, m)
+
+      render_hook(view, "call_not_held", %{})
+
+      assert has?(view, "[data-role=meeting-rejoin]")
+    end
+
+    test "the report changes nothing once the call is restored, or when nothing is held",
+         %{conn: conn, user: user, meeting: m} do
+      held_web!(user, m)
+      view = meeting_page(conn, user, m)
+      tab_held(view, m)
+      render_hook(view, "call_not_held", %{})
+
+      assert text(view, "[data-role=meeting-call-status]") == "In call · Mic on"
+      refute has?(view, "[data-role=meeting-rejoin]")
+
+      other = meeting_page(conn, member!(), m)
+      render_hook(other, "call_not_held", %{})
+      assert has?(other, "[data-role=meeting-join]")
+      refute has?(other, "[data-role=meeting-call-status-row]")
+    end
+
     test "the meeting ended before the cap: Rejoin unavailable, with Close",
          %{conn: conn, user: user, meeting: m} do
       held_web!(user, m)

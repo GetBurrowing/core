@@ -21,6 +21,11 @@
 //     reconnect, when the page becomes visible, and when the app comes back
 //     to the foreground.
 //
+// And, only on the meeting page (the status line's host), `call_not_held {}`
+// when this page has neither a marker nor a plugin (stage 3, Moore's item 3):
+// it can never restore, so the server offers Rejoin at once instead of
+// "Checking call status" for the full 15 s.
+//
 // The server decides whether either restores anything; it never joins a call
 // the person does not still hold. Nothing here joins or connects.
 //
@@ -43,6 +48,7 @@ import { watch as watchConn } from "./meeting_bar_conn.js"
 export const MARKER_KEY = "burrow:call-tab"
 export const TAB_EVENT = "call_tab_held"
 export const NATIVE_EVENT = "native_call_live"
+export const NOT_HELD_EVENT = "call_not_held"
 export const CONN_EVENT = "meeting_call_conn"
 export const STATUS_HOST_ID = "meeting-call-status-host"
 
@@ -307,6 +313,7 @@ export function attach(hook, win = typeof window !== "undefined" ? window : null
 function report(hook, win, doc, state) {
   const marker = readMarker(win)
   if (marker && alive(hook)) hook.pushEvent(TAB_EVENT, { room_name: marker })
+  else if (!plugin(win) && statusHost(doc) && alive(hook)) hook.pushEvent(NOT_HELD_EVENT, {})
   return state.check()
 }
 

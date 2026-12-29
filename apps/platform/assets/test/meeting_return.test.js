@@ -10,6 +10,7 @@ import {
   webCause,
   MARKER_KEY,
   NATIVE_EVENT,
+  NOT_HELD_EVENT,
   TAB_EVENT,
   readMarker,
   watchMarker,
@@ -434,7 +435,7 @@ describe("meeting_left names its room (Moore's must (a))", () => {
   })
 })
 
-// ── Stage 3 (Moore's item 1) ────────────────────────────────────
+// ── Stage 3 (Moore's items 1 and 3) ────────────────────────────────────
 
 // A call client hook as LiveView builds one: its own `reconnected`, which
 // LiveView calls on the instance after the socket rejoins.
@@ -486,5 +487,41 @@ describe("a socket reconnect re-reports, like a mount (item 1)", () => {
     await hook.reconnected()
     await flush()
     expect(hook.calls).toEqual([[NATIVE_EVENT, { meeting_id: "m-7", mic: true, camera: false }]])
+  })
+})
+
+describe("call_not_held: no marker, no plugin, said at once (item 3)", () => {
+  it("on the meeting page, with neither, reports it on mount", async () => {
+    const hook = spyHook()
+    await attach(hook, fakeWin(), statusDoc())
+    expect(hook.calls.filter(([e]) => e === NOT_HELD_EVENT)).toEqual([[NOT_HELD_EVENT, {}]])
+  })
+
+  it("and again on a reconnect", async () => {
+    const hook = reconnectingHook()
+    await attach(hook, fakeWin(), statusDoc())
+    hook.calls.length = 0
+    hook.reconnected()
+    expect(hook.calls.filter(([e]) => e === NOT_HELD_EVENT)).toEqual([[NOT_HELD_EVENT, {}]])
+  })
+
+  it("a tab with the marker does not report it", async () => {
+    const win = fakeWin()
+    win.sessionStorage.setItem(MARKER_KEY, "space-abc")
+    const hook = spyHook()
+    await attach(hook, win, statusDoc())
+    expect(hook.calls.filter(([e]) => e === NOT_HELD_EVENT)).toEqual([])
+  })
+
+  it("a page with the app's plugin does not report it (the plugin answers instead)", async () => {
+    const hook = spyHook()
+    await attach(hook, fakeWin({ plugin: fakePlugin({ phase: "idle" }) }), statusDoc())
+    expect(hook.calls.filter(([e]) => e === NOT_HELD_EVENT)).toEqual([])
+  })
+
+  it("a page without the status line (chat) does not report it", async () => {
+    const hook = spyHook()
+    await attach(hook, fakeWin(), fakeDoc())
+    expect(hook.calls.filter(([e]) => e === NOT_HELD_EVENT)).toEqual([])
   })
 })

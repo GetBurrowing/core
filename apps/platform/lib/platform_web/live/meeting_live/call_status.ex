@@ -32,7 +32,8 @@ defmodule PlatformWeb.MeetingLive.CallStatus do
       the person's own (`ended(local)`). "Call disconnected", "You are no
       longer in this call.", and Rejoin with the intended mic and camera,
       adjustable, never unmuted.
-    * `:rejoin_offer`: the 15 s cap ran out. Rejoin or Close.
+    * `:rejoin_offer`: the 15 s cap ran out, or the page said at once it
+      cannot restore (`not_held/1`). Rejoin or Close.
     * `:rejoin_unavailable`: the call is off, the meeting ended, or joining
       is not permitted. "Rejoin unavailable" and Close.
 
@@ -130,6 +131,23 @@ defmodule PlatformWeb.MeetingLive.CallStatus do
   end
 
   def held?(_socket), do: false
+
+  @doc """
+  The page reported it can never restore (`call_not_held`: the
+  `meeting_return` island found neither this tab's marker nor the iOS app's
+  plugin, task 01a2bd9f stage 3, Moore's item 3): "Checking call status"
+  resolves now, as the cap would, instead of after 15 s. The cap stays the
+  limit only for a page that sends no report.
+  """
+  @spec not_held(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def not_held(socket) do
+    if socket.assigns[:in_meeting] != true and socket.assigns[:call_status] == :checking do
+      if ref = socket.assigns[:call_status_timer], do: Process.cancel_timer(ref)
+      cap_reached(socket)
+    else
+      socket
+    end
+  end
 
   @doc "The cap's message arrived: a restore still pending becomes Rejoin or Close."
   @spec cap_reached(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
