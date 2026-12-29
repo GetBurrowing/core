@@ -2009,7 +2009,14 @@ defmodule Platform.RepoLookupBoundaryTest do
     # `m.id == ^meeting_id`, the native app's id, and is reached only from
     # `get_meeting_for_user/2` inside its `Platform.UUID.valid?/1` branch, so a
     # malformed id answers {:error, :not_found} before any query runs.
-    "platform/meetings.ex" => 29,
+    #
+    # 29 -> 30 with task 01a2bd9f (the holder kind): `last_holder/2` pins
+    # `p.room_id == ^room_id` from `get_active_room/1`'s row and
+    # `p.user_id == ^user_id`, and runs only inside `restore_call_state/2`
+    # after `active_participant_for_user_in_space/2` returned an open row for
+    # that same user id, so the id has already matched a uuid column. Its
+    # caller passes the participant row's `user_id` read out of the column.
+    "platform/meetings.ex" => 30,
     # Task01a17f00: row locks/retries pin persisted meeting/transcript FK ids;
     # legacy transcript hook resolves a schema space_id and capture timestamp.
     # Task01a1830b synthesis hook also locks its validated meeting identity.
