@@ -49,7 +49,9 @@ defmodule Platform.Meetings.DmCall do
   seconds (`@stale_grace_seconds`, `stale_grace_seconds/0`): it started
   before the cutoff and no HUMAN participant row of its space's room is
   un-left or left after the cutoff. Agent, transcriber and other worker
-  rows are ignored, exactly as in `ensure/2`.
+  rows are ignored, exactly as in `ensure/2`. Ending one releases the call
+  state (`Platform.Meetings.State`) of everyone who had a human row in it,
+  only where that state names the call's space (task 01a2bd9f stage 3).
 
   Both callers read the same predicate, the private builder
   `human_participant_rows/0` (rows with a non-nil `user_id`): it is the
@@ -200,7 +202,45 @@ defmodule Platform.Meetings.DmCall do
       where: not exists(subquery(human_recently_in_call))
     )
     |> Repo.all()
-    |> Enum.count(fn meeting -> match?({:ok, _}, end_call(meeting)) end)
+    |> Enum.count(fn meeting ->
+      people = call_people(meeting)
+
+      case end_call(meeting) do
+        {:ok, _} ->
+          release_people(meeting.chat_space_id, people)
+          true
+
+        _ ->
+          false
+      end
+    end)
+  end
+
+  # The people who had a HUMAN row in `meeting`'s call: un-left, or left
+  # after it started (task 01a2bd9f stage 3, Moore's item 4).
+  defp call_people(%Meeting{chat_space_id: space_id, started_at: started_at}) do
+    human_participant_rows()
+    |> where(
+      [participant: p, room: r],
+      r.space_id == ^space_id and (is_nil(p.left_at) or p.left_at >= ^started_at)
+    )
+    |> distinct(true)
+    |> select([participant: p], p.user_id)
+    |> Repo.all()
+  end
+
+  # The sweep ended the call, so each person's call state goes with it, by
+  # `release_call_state/2`'s space rule: only a state naming THIS space; one
+  # naming another space is that call's and is never touched. A row the
+  # sweep counted as gone (unconfirmed, aged out) is still un-left, so the
+  # open-row half of that rule does not apply here.
+  defp release_people(space_id, people) do
+    Enum.each(people, fn user_id ->
+      case Platform.Meetings.State.get_for_user(user_id) do
+        %{space_id: ^space_id} -> Platform.Meetings.State.broadcast_left(user_id)
+        _ -> :ok
+      end
+    end)
   end
 
   @doc """

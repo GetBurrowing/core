@@ -711,6 +711,66 @@ defmodule Platform.Meetings.DmCallStartTest do
       assert status(call) == "ended"
     end
 
+    # Task 01a2bd9f stage 3 (Moore's item 4): the sweep's end takes the
+    # call state of everyone who had a row in the call with it, by the same
+    # rule as `release_call_state/2`: only a state naming THIS space.
+    test "ending a stale call releases its people's call state naming this space", ctx do
+      grace = DmCall.stale_grace_seconds()
+      call = backdated_call!(ctx.dm, ctx.alice, ago(grace + 600))
+      participant!(ctx.room, ctx.alice, ago(grace + 599), ago(grace + 60))
+      participant!(ctx.room, ctx.bob, ago(grace + 500), ago(grace + 30))
+
+      Platform.Meetings.State.broadcast_joined(
+        ctx.alice.id,
+        ctx.dm.id,
+        "Call",
+        nil,
+        nil,
+        :dm_call
+      )
+
+      Platform.Meetings.State.broadcast_joined(ctx.bob.id, ctx.dm.id, "Call", nil, nil, :dm_call,
+        native: true
+      )
+
+      on_exit(fn ->
+        Platform.Meetings.State.broadcast_left(ctx.alice.id)
+        Platform.Meetings.State.broadcast_left(ctx.bob.id)
+      end)
+
+      Platform.Meetings.State.subscribe(ctx.alice.id)
+
+      assert Meetings.end_stale_dm_calls() == 1
+      assert status(call) == "ended"
+      assert Platform.Meetings.State.get_for_user(ctx.alice.id) == nil
+      assert Platform.Meetings.State.get_for_user(ctx.bob.id) == nil
+      alice_id = ctx.alice.id
+      assert_received {:meeting_left, %{user_id: ^alice_id}}
+    end
+
+    test "ending a stale call never touches a call state naming another space", ctx do
+      grace = DmCall.stale_grace_seconds()
+      call = backdated_call!(ctx.dm, ctx.alice, ago(grace + 600))
+      participant!(ctx.room, ctx.alice, ago(grace + 599), ago(grace + 60))
+      other = space!("channel")
+
+      Platform.Meetings.State.broadcast_joined(
+        ctx.alice.id,
+        other.id,
+        "Other",
+        nil,
+        nil,
+        :chat_call
+      )
+
+      on_exit(fn -> Platform.Meetings.State.broadcast_left(ctx.alice.id) end)
+
+      assert Meetings.end_stale_dm_calls() == 1
+      assert status(call) == "ended"
+      assert %{space_id: space_id} = Platform.Meetings.State.get_for_user(ctx.alice.id)
+      assert space_id == other.id
+    end
+
     test "leaves alone a call whose last participant left within the grace period", ctx do
       grace = DmCall.stale_grace_seconds()
       call = backdated_call!(ctx.dm, ctx.alice, ago(grace + 600))
