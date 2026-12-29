@@ -574,7 +574,8 @@ describe("a refused marker on a page with no Room is cleared", () => {
     const hook = replyingHook(false)
     await attach(hook, win, statusDoc())
 
-    expect(hook.calls[0]).toEqual([TAB_EVENT, { room_name: "space-abc", has_room: true }])
+    expect(hook.calls[0][0]).toBe(TAB_EVENT)
+    expect(hook.calls[0][1]).toMatchObject({ room_name: "space-abc", has_room: true })
     expect(readMarker(win)).toBe("space-abc")
     expect(hook.calls.map(([e]) => e)).toEqual([TAB_EVENT])
   })
@@ -593,5 +594,75 @@ describe("a refused marker on a page with no Room is cleared", () => {
     const hook = reconnectingHook()
     await attach(hook, win, statusDoc())
     expect(readMarker(win)).toBe("space-abc")
+  })
+})
+
+// Task 01a2bd9f round 2 browser check (7004 step 5): after a server restart
+// the restore had no committed mic (the call state is gone), so it entered
+// "Mic off" while this tab's Room was publishing the mic, and every toggle
+// after that was inverted. A page that still has its Room says what that
+// Room's mic and camera ARE.
+describe("a page with its Room reports that Room's mic and camera", () => {
+  function roomWith(mic, camera) {
+    return { name: "space-abc", localParticipant: { identity: "user:u-1", isMicrophoneEnabled: mic, isCameraEnabled: camera } }
+  }
+
+  it("mic on, camera off: sent with the marker", async () => {
+    const win = fakeWin()
+    win.sessionStorage.setItem(MARKER_KEY, "space-abc")
+    win.__livekit_room = roomWith(true, false)
+    const hook = spyHook()
+    await attach(hook, win, fakeDoc())
+    expect(hook.calls[0]).toEqual([TAB_EVENT, { room_name: "space-abc", has_room: true, mic: true, camera: false }])
+  })
+
+  it("mic off, camera on", async () => {
+    const win = fakeWin()
+    win.sessionStorage.setItem(MARKER_KEY, "space-abc")
+    win.__livekit_room = roomWith(false, true)
+    const hook = spyHook()
+    await attach(hook, win, fakeDoc())
+    expect(hook.calls[0][1]).toMatchObject({ mic: false, camera: true })
+  })
+
+  it("a page without its Room sends no mic or camera (nothing confirmed)", async () => {
+    const win = fakeWin()
+    win.sessionStorage.setItem(MARKER_KEY, "space-abc")
+    const hook = spyHook()
+    await attach(hook, win, fakeDoc())
+    expect(hook.calls[0][1]).toEqual({ room_name: "space-abc", has_room: false })
+  })
+})
+
+// Task 01a2bd9f round 2 probe (7005, plugin path): the native call came back
+// on its own before Rejoin, so the repeat join answered already_in_call.
+// The plugin sends no event for that (it emits only on mic/camera changes,
+// callEnded and app state), so the status line's watcher still held its
+// read from the drop and said unknown after its grace: "Checking call
+// status" for good while state() reported connected. The call client's
+// native_call_attached makes the watcher read the plugin again.
+describe("native_call_attached re-reads the plugin for the status line", () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+  const ticks = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  }
+
+  it("a call that came back with no event is connected after the attach, never unknown", async () => {
+    const plugin = fakePlugin({ phase: "ended(remoteEnded)", meetingId: null, mic: true, camera: false })
+    const win = fakeWin({ plugin })
+    win.Capacitor.isNativePlatform = () => true
+    const hook = spyHook()
+    await attach(hook, win, statusDoc())
+    await ticks()
+
+    // The call is back; nothing tells the page. The repeat join attaches.
+    plugin.current = { phase: "connected", meetingId: "m-1", mic: true, camera: false }
+    hook.pushEvent("native_call_attached", { capabilities: { mic: true }, mic: true, camera: false })
+    await ticks()
+    vi.advanceTimersByTime(20_000)
+    await ticks()
+
+    expect(hook.calls.filter(([e, p]) => e === CONN_EVENT && p.state === "unknown")).toEqual([])
   })
 })

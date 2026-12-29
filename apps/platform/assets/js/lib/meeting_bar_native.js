@@ -94,7 +94,7 @@ export function trackCall(win, doc, onRead) {
   const docEvents = !!(doc && typeof doc.addEventListener === "function")
   if (docEvents) doc.addEventListener("visibilitychange", onVisible)
   check()
-  return () => {
+  const stop = () => {
     stopped = true
     if (docEvents) doc.removeEventListener("visibilitychange", onVisible)
     for (const handle of handles)
@@ -102,6 +102,10 @@ export function trackCall(win, doc, onRead) {
         .then((h) => h && typeof h.remove === "function" && h.remove())
         .catch(() => {})
   }
+  // Read the plugin again on demand: a call that came back on its own sends
+  // no event (task 01a2bd9f round 2), and the call client's attach says so.
+  stop.check = check
+  return stop
 }
 
 async function readCaps(native) {

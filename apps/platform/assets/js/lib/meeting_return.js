@@ -239,7 +239,14 @@ export function annotateLeaves(hook, win) {
   const push = hook.pushEvent.bind(hook)
   let native = false
   hook.pushEvent = (event, payload, ...rest) => {
-    if (event === "native_call_attached") native = true
+    if (event === "native_call_attached") {
+      native = true
+      // The status line's watcher reads the plugin again: a call that came
+      // back on its own (an already_in_call join) sent no event, and a stale
+      // read from the drop would say "Checking call status" for good.
+      const conn = win.__burrow_meeting_return_state && win.__burrow_meeting_return_state.stopConn
+      if (conn && typeof conn.recheck === "function") conn.recheck()
+    }
     if (event !== "meeting_left") return push(event, payload, ...rest)
     const base = payload && typeof payload === "object" ? payload : {}
     const wasNative = native
@@ -325,8 +332,14 @@ export function attach(hook, win = typeof window !== "undefined" ? window : null
 function report(hook, win, doc, state) {
   const marker = readMarker(win)
   if (marker && alive(hook)) {
-    const hasRoom = !!callRoomName(win.__livekit_room || win.__livekitRoom)
-    hook.pushEvent(TAB_EVENT, { room_name: marker, has_room: hasRoom }, (reply) => {
+    const room = win.__livekit_room || win.__livekitRoom
+    const hasRoom = !!callRoomName(room)
+    // The Room's own mic and camera, so a restore with no committed state (a
+    // server restart wiped it) enters as the call IS, never "Mic off" over a
+    // live mic (7004 step 5).
+    const lp = hasRoom ? room.localParticipant || {} : null
+    const media = lp ? { mic: bool(lp.isMicrophoneEnabled), camera: bool(lp.isCameraEnabled) } : {}
+    hook.pushEvent(TAB_EVENT, { room_name: marker, has_room: hasRoom, ...media }, (reply) => {
       if (hasRoom || !reply || reply.held !== false) return
       clearMarker(win)
       if (!plugin(win) && statusHost(doc) && alive(hook)) hook.pushEvent(NOT_HELD_EVENT, {})

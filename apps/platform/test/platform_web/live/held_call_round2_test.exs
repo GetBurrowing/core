@@ -175,6 +175,33 @@ defmodule PlatformWeb.HeldCallRound2Test do
       refute MeetingState.native_join?(MeetingState.get_for_user(user.id))
     end
 
+    # 7004 step 5 in the browser: the restore entered "Mic off" while the
+    # tab's Room was publishing the mic. The tab now reports its Room's mic.
+    for page <- [:meeting, :chat] do
+      test "the restore enters with the tab's Room's own mic and camera (#{page} page)",
+           %{conn: conn, user: user, meeting: meeting} do
+        joined = web_join!(conn, user, meeting)
+        GenServer.stop(joined.pid, :normal)
+        restart_wipes_call_state!(user)
+
+        view =
+          if unquote(page) == :meeting,
+            do: meeting_page(conn, user, meeting),
+            else: chat_page(conn, user, meeting)
+
+        render_hook(view, "call_tab_held", %{
+          "room_name" => room_name(meeting),
+          "has_room" => true,
+          "mic" => true,
+          "camera" => false
+        })
+
+        assert in_meeting?(view)
+        assert :sys.get_state(view.pid).socket.assigns.mic_enabled == true
+        assert_push_event(view, "join-meeting", %{mic_enabled: true, camera_enabled: false})
+      end
+    end
+
     test "a computer tab still connected restores in chat",
          %{conn: conn, user: user, meeting: meeting} do
       joined = web_join!(conn, user, meeting)

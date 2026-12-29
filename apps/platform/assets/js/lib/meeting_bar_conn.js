@@ -94,7 +94,7 @@ export function classify(win, doc, { dropped = false, native = nativeCall(win) }
 // storage that cannot be read counts as a marker (the grace, as before).
 // On the meeting page's status line the strip is not mounted, so never.
 export function heldNowhereHere(win, doc) {
-  const strip = doc && typeof doc.getElementById === "function" && doc.getElementById("meeting-top-bar")
+  const strip = doc?.getElementById?.("meeting-top-bar")
   if (!strip || strip.getAttribute("data-tab-call") !== "false") return false
   try {
     return !win.sessionStorage.getItem("burrow:call-tab")
@@ -208,7 +208,7 @@ export function watch(win, doc, push, { grace = CONNECT_GRACE_MS, settle = SETTL
     else if (was) later(settle)
   })
 
-  return () => {
+  const stop = () => {
     stopped = true
     stopCall()
     clearTimeout(timer)
@@ -218,4 +218,9 @@ export function watch(win, doc, push, { grace = CONNECT_GRACE_MS, settle = SETTL
     win.removeEventListener("offline", onNetwork)
     if (doc && doc.removeEventListener) doc.removeEventListener("livekit:state", onState)
   }
+  // The native call's state read again (meeting_return.js, on the call
+  // client's native_call_attached): an already_in_call join after the call
+  // came back on its own sends no plugin event (task 01a2bd9f round 2).
+  stop.recheck = () => stopCall.check?.()
+  return stop
 }
