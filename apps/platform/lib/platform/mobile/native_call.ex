@@ -16,7 +16,9 @@ defmodule Platform.Mobile.NativeCall do
     * an `ended` or `cancelled` meeting is `{:error, :meeting_over}`;
     * a person still in a call in ANOTHER space is `{:error,
       :in_another_call}` (`Meetings.call_elsewhere/2`, the web join's
-      one-call-at-a-time guard), with nothing started or written;
+      one-call-at-a-time guard), with nothing started or written, unless
+      they were rung for this call: answering moves them over, closing the
+      held call only after this join succeeds (task 01a2ba9f);
     * a `scheduled` meeting is started, stamping `started_by_user_id`, exactly
       as MeetingLive's auto-join does;
     * a callee who holds a ring on a `dm_call` is answering it: the join
@@ -33,7 +35,9 @@ defmodule Platform.Mobile.NativeCall do
   alias Platform.Meetings.DmCall
   alias Platform.Meetings.Meeting
   alias Platform.Meetings.Ringing
-  alias Platform.Meetings.State, as: MeetingState
+  alias Platform.Meetings.State
+
+  require Logger
 
   @over_statuses ~w(ended cancelled)
 
@@ -77,7 +81,7 @@ defmodule Platform.Mobile.NativeCall do
          # own guard (`Meetings.call_elsewhere/2`): a person still in a call
          # in another space is refused before anything is started or
          # written, so no second room or participant row opens beside it.
-         :ok <- refuse_call_elsewhere(meeting, user),
+         {:ok, held} <- call_elsewhere(meeting, user),
          {:ok, meeting} <- ensure_started(meeting, user),
          {:ok, joined} <-
            Meetings.join_for_user(
@@ -86,10 +90,13 @@ defmodule Platform.Mobile.NativeCall do
              display_name(user),
              join_opts(meeting, user)
            ) do
-      # The row the join landed in, not the one loaded above: an emptied
-      # DM call is ended and replaced inside the join (task 01a285a2).
-      summary = meeting_summary(joined.dm_call || meeting, user)
-      record_call_state(user, summary)
+      # Only now, with every check passed and call 2 joined, is call 1
+      # touched: a failure above leaves it exactly as it was. Then the
+      # per-user call state row names call 2, marked native (task 01a2bd9f
+      # stage 1): the phone holds it, so no browser page takes it on load.
+      joined_meeting = joined.dm_call || meeting
+      move_over(held, user)
+      broadcast_joined(joined_meeting, user)
 
       {:ok,
        %{
@@ -97,69 +104,46 @@ defmodule Platform.Mobile.NativeCall do
          url: Meetings.livekit_url(),
          room_name: joined.room.livekit_room_name,
          identity: joined.identity,
-         meeting: summary
+         # The row the join landed in, not the one loaded above: an emptied
+         # DM call is ended and replaced inside the join (task 01a285a2).
+         meeting: meeting_summary(joined_meeting, user)
        }}
     end
   end
 
-  # The per-user call state the web join writes (task 01a2bd9f stage 1), so
-  # a page the person opens later (or reopens after the server restarted)
-  # knows they are in this call. Marked native: the phone holds the call, so
-  # no browser page may take it over on load (`MeetingState.native_join?/1`).
-  defp record_call_state(%User{id: user_id}, %{space_id: space_id} = summary)
-       when is_binary(space_id) do
-    {kind, slug} =
-      case summary.kind do
-        "dm_call" -> {:dm_call, nil}
-        _ -> {:meeting, summary.slug}
-      end
-
-    space = Chat.get_space(space_id)
-
-    MeetingState.broadcast_joined(
-      user_id,
-      space_id,
-      summary.name,
-      space && space.slug,
-      slug,
-      kind,
-      native: true
-    )
-  end
-
-  defp record_call_state(_user, _summary), do: :ok
-
   @doc """
   Leave meeting `meeting_id`'s call: stamps the user's live participant row
-  left through `Meetings.leave_for_user/3`, the web leave's own helper.
+  left through `Meetings.leave_for_user/3`, the web leave's own helper, and
+  clears the user's `MeetingState` entry while it names this meeting's space.
 
   `opts[:disconnect_reason]` is the app's LiveKit disconnect reason, when it
   has one. `"duplicate_identity"` means the user's other connection (a
-  browser tab) replaced this one and is still in the call, so the row stays
-  open (task 01a2391c stage 6).
-
-  The per-user call state row follows the same rule (task 01a2bd9f stage 1):
-  a `"duplicate_identity"` leave keeps it, because the person is still in
-  the call elsewhere; every other leave of THIS meeting's call clears it
-  through `MeetingState.broadcast_left/1`, so every open tab hears the leave.
-  A row for another space's call is not this leave's to clear.
+  browser tab) replaced this one and is still in the call, so the row and
+  the state entry stay (task 01a2391c stage 6).
   """
   @spec leave(User.t(), term(), keyword()) :: :ok | {:error, :not_found}
   def leave(%User{} = user, meeting_id, opts \\ []) do
     with {:ok, meeting} <- Meetings.get_meeting_for_user(user, meeting_id) do
-      result = Meetings.leave_for_user(meeting.chat_space_id, user.id, opts)
-      clear_call_state(user, meeting, opts[:disconnect_reason])
-      result
+      :ok = Meetings.leave_for_user(meeting.chat_space_id, user.id, opts)
+      leave_state(meeting.chat_space_id, user.id, Keyword.get(opts, :disconnect_reason))
     end
   end
 
-  defp clear_call_state(_user, _meeting, "duplicate_identity"), do: :ok
-
-  defp clear_call_state(%User{id: user_id}, %Meeting{chat_space_id: space_id}, _reason) do
-    case MeetingState.get_for_user(user_id) do
-      %{space_id: ^space_id} -> MeetingState.broadcast_left(user_id)
-      _ -> :ok
+  # The person's `MeetingState` entry goes with the call it names (task
+  # 01a2ba9f, brought forward from 01a2bd9f). After a move-over the entry is
+  # the one the native join wrote (`broadcast_joined/2`), and no web page holds
+  # that call, so nothing else would delete it: every page kept "In call"
+  # after the phone hung up. Deleted (with the left broadcast the web leave
+  # sends) only while it still names this meeting's space, so call 1's late
+  # leave never takes call 2's entry; and kept on a `duplicate_identity`
+  # leave, whose other connection is still in the call.
+  defp leave_state(space_id, user_id, reason) do
+    with false <- Meetings.replaced_connection?(reason),
+         %{space_id: ^space_id} <- State.get_for_user(user_id) do
+      State.broadcast_left(user_id)
     end
+
+    :ok
   end
 
   defp refuse_over(%Meeting{status: status}) when status in @over_statuses,
@@ -167,11 +151,85 @@ defmodule Platform.Mobile.NativeCall do
 
   defp refuse_over(%Meeting{}), do: :ok
 
-  defp refuse_call_elsewhere(%Meeting{chat_space_id: space_id}, %User{id: user_id}) do
+  # One call at a time, with one exception (task 01a2ba9f, the Switch
+  # finding): a person answering a ring for THIS call while holding a call
+  # in another space moves over to it. The app's Switch ends call 1 and sends
+  # this join at once, while call 1's leave waits for its media to close, so
+  # the held call is usually still there; refusing left the person in
+  # neither call. Every other join while a call is held (Join tapped on the
+  # phone during a call on a computer) is still refused.
+  #
+  # `{:ok, nil}` is a free join; `{:ok, held}` moves over from `held` (the
+  # `MeetingState` entry) once the join succeeds, see `move_over/2`.
+  defp call_elsewhere(%Meeting{id: id, chat_space_id: space_id}, %User{id: user_id}) do
     case Meetings.call_elsewhere(user_id, space_id) do
-      nil -> :ok
-      _held -> {:error, :in_another_call}
+      nil ->
+        {:ok, nil}
+
+      held ->
+        if Ringing.rung?(id, user_id), do: {:ok, held}, else: {:error, :in_another_call}
     end
+  end
+
+  # Close call 1 for the person (participant row, then the state entry's
+  # left broadcast; the join's `broadcast_joined/2` right after names call 2,
+  # so every banner follows to it), then
+  # take their own identity off call 1's LiveKit room. Closing the row alone
+  # would leave a computer tab connected with its mic live while Burrow says
+  # the call is over. The removal is asynchronous: the answer is not held
+  # up by LiveKit, and a failure is logged.
+  defp move_over(nil, _user), do: :ok
+
+  defp move_over(%{space_id: held_space_id}, %User{id: user_id}) do
+    held_room = Meetings.get_active_room(held_space_id)
+
+    :ok = Meetings.leave_for_user(held_space_id, user_id)
+    State.broadcast_left(user_id)
+
+    with %{livekit_room_name: room_name} when is_binary(room_name) <- held_room do
+      remove_own_identity(room_name, "user:" <> user_id)
+    end
+
+    :ok
+  end
+
+  defp broadcast_joined(%Meeting{chat_space_id: space_id} = meeting, %User{id: user_id} = user) do
+    space = Chat.get_space(space_id)
+
+    {kind, slug} =
+      if meeting.kind == "dm_call", do: {:dm_call, nil}, else: {:meeting, meeting.slug}
+
+    # Marked native (task 01a2bd9f stage 1): the phone holds this call, so a
+    # browser page restores it only on its own plugin's report
+    # (`State.native_join?/1`).
+    State.broadcast_joined(
+      user_id,
+      space_id,
+      summary_name(meeting, user),
+      space && space.slug,
+      slug,
+      kind,
+      native: true
+    )
+  end
+
+  defp remove_own_identity(room_name, identity) do
+    Task.Supervisor.start_child(Platform.TaskSupervisor, fn ->
+      case Meetings.remove_livekit_participant(room_name, identity) do
+        :ok ->
+          :ok
+
+        # Already gone (the held connection closed first): nothing to do.
+        {:error, :not_found} ->
+          :ok
+
+        {:error, reason} ->
+          Logger.warning(
+            "[NativeCall] could not remove #{identity} from #{room_name} on move-over: " <>
+              inspect(reason)
+          )
+      end
+    end)
   end
 
   defp refuse_call_off(%Meeting{} = meeting),

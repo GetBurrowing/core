@@ -356,6 +356,165 @@ defmodule PlatformWeb.CanvasLiveTest do
     end
   end
 
+  # ── The phone Back (task 01a2ba1f stage 3) ────────────────────────────────
+  #
+  # On a phone the bar's exit is a labelled Back that no embed can cover: the
+  # bar stacks at z-20, above an embed's z-10 expand button. From lg up the
+  # x-mark above is unchanged. Elements are found with LazyHTML `query/2`
+  # (it descends the whole tree), never `filter/2`.
+
+  defp query(html, selector) do
+    html |> LazyHTML.from_fragment() |> LazyHTML.query(selector)
+  end
+
+  defp classes(node) do
+    node |> LazyHTML.attribute("class") |> List.first("") |> String.split()
+  end
+
+  describe "the phone Back" do
+    test "the provenance bar stacks at z-20, above an embed's expand button", %{
+      conn: conn,
+      org: org
+    } do
+      space = channel!(%{org_id: org.id})
+      canvas = canvas_with_heading!(space, "Body")
+      {conn, _user} = member_conn(conn, space)
+
+      {:ok, view, html} = live(conn, ~p"/canvases/#{canvas.id}")
+
+      bar = query(html, ~s|header[data-role="canvas-provenance-bar"]|)
+      assert Enum.count(bar) == 1
+      assert "z-20" in classes(bar)
+      refute "z-10" in classes(bar)
+      assert has_element?(view, ~s|header.z-20[data-role="canvas-provenance-bar"]|)
+    end
+
+    test "is a labelled Back with the arrow, at least 44x44, leading to the close path", %{
+      conn: conn,
+      org: org
+    } do
+      space = channel!(%{org_id: org.id})
+      canvas = canvas_with_heading!(space, "Body")
+      {conn, _user} = member_conn(conn, space)
+
+      {:ok, view, html} = live(conn, ~p"/canvases/#{canvas.id}")
+
+      back = query(html, ~s|header a[data-role="canvas-back"]|)
+      assert Enum.count(back) == 1
+      assert LazyHTML.attribute(back, "aria-label") == ["Back from canvas"]
+      assert LazyHTML.text(back) |> String.trim() == "Back"
+      assert Enum.count(LazyHTML.query(back, "span.hero-arrow-left")) == 1
+      assert LazyHTML.attribute(back, "data-native-back") == ["close"]
+      assert LazyHTML.attribute(back, "phx-hook") == ["CanvasBack"]
+
+      assert LazyHTML.attribute(back, "href") ==
+               ["/chat/#{PlatformWeb.ChatLive.space_nav_target(space)}"]
+
+      assert LazyHTML.attribute(back, "href") ==
+               LazyHTML.attribute(query(html, ~s|a[data-role="canvas-close"]|), "href")
+
+      back_classes = classes(back)
+
+      for class <-
+            ~w(min-h-11 min-w-11 shrink-0 bg-base-100 border border-edge rounded-field
+               text-base-content font-medium focus-visible:ring-2 lg:hidden) do
+        assert class in back_classes, "phone Back is missing #{class}"
+      end
+
+      refute Enum.any?(back_classes, &String.contains?(&1, "primary"))
+      assert has_element?(view, ~s|a[data-role="canvas-back"][aria-label="Back from canvas"]|)
+    end
+
+    test "the desktop control is still the x-mark Close, shown from lg up only", %{
+      conn: conn,
+      org: org
+    } do
+      space = channel!(%{org_id: org.id})
+      canvas = canvas_with_heading!(space, "Body")
+      {conn, _user} = member_conn(conn, space)
+
+      {:ok, view, html} = live(conn, ~p"/canvases/#{canvas.id}")
+
+      close = query(html, ~s|header a[data-role="canvas-close"]|)
+      assert Enum.count(close) == 1
+      assert LazyHTML.attribute(close, "aria-label") == ["Close canvas"]
+      assert LazyHTML.attribute(close, "title") == ["Close canvas"]
+      assert Enum.count(LazyHTML.query(close, "span.hero-x-mark.size-4")) == 1
+
+      close_classes = classes(close)
+
+      for class <-
+            ~w(btn btn-ghost btn-xs text-neutral hover:text-base-content hidden lg:inline-flex) do
+        assert class in close_classes, "desktop Close is missing #{class}"
+      end
+
+      assert has_element?(view, ~s|a.btn-xs[data-role="canvas-close"]|)
+    end
+
+    test "the Copy link markup is unchanged", %{conn: conn, org: org} do
+      space = channel!(%{org_id: org.id})
+      canvas = canvas_with_heading!(space, "Body")
+      {conn, _user} = member_conn(conn, space)
+
+      {:ok, _view, html} = live(conn, ~p"/canvases/#{canvas.id}")
+
+      copy = query(html, ~s|header button[data-role="canvas-copy-link"]|)
+      assert Enum.count(copy) == 1
+
+      assert classes(copy) ==
+               ~w(btn btn-ghost btn-xs order-3 shrink-0 text-neutral hover:text-primary active:text-primary sm:order-4)
+
+      assert LazyHTML.attribute(copy, "aria-label") == ["Copy link to this canvas"]
+      assert LazyHTML.attribute(copy, "phx-hook") == ["CopyToClipboard"]
+      assert Enum.count(LazyHTML.query(copy, "span.hero-link.size-4")) == 1
+      assert Enum.count(LazyHTML.query(copy, "span.hidden.sm\\:inline")) == 1
+    end
+
+    test "Back case, bottom bar: the nav is on the page and the scroller's end clears it", %{
+      conn: conn,
+      org: org
+    } do
+      space = channel!(%{org_id: org.id})
+      canvas = canvas_with_heading!(space, "Body")
+      {conn, _user} = member_conn(conn, space)
+
+      html = conn |> get(~p"/canvases/#{canvas.id}") |> html_response(200)
+
+      nav = query(html, "#bottom-nav")
+      assert Enum.count(nav) == 1
+      assert LazyHTML.query(nav, "a[href]") |> Enum.count() > 0
+
+      scroller = query(html, ~s|[data-role="canvas-standalone-scroller"]|)
+      assert "clears-tab-bar" in classes(scroller)
+
+      # The bar lives INSIDE the scroller, so the fixed bottom nav (z-30, a
+      # sibling of <main>) always stacks over it and over every embed.
+      assert Enum.count(LazyHTML.query(scroller, ~s|[data-role="canvas-back"]|)) == 1
+    end
+
+    test "Back case, sign-in: a direct link goes through sign-in, then Back leads to the space",
+         %{conn: conn, org: org} do
+      space = channel!(%{org_id: org.id})
+      canvas = canvas_with_heading!(space, "Body")
+      path = ~p"/canvases/#{canvas.id}"
+
+      # Unauthenticated: sign-in, remembering where it was going.
+      anon = get(conn, path)
+      assert redirected_to(anon) == "/auth/login"
+      assert get_session(anon, PlatformWeb.ReturnPath.session_key()) == path
+
+      # Signed in and landed: Back's href is the space, never a sign-in page.
+      # (CanvasBack also refuses `history.back()` to an /auth referrer; see
+      # assets/test/hooks/canvas_back.test.js.)
+      {conn, _user} = member_conn(conn, space)
+      {:ok, _view, html} = live(conn, path)
+
+      [href] = query(html, ~s|a[data-role="canvas-back"]|) |> LazyHTML.attribute("href")
+      assert href == "/chat/#{PlatformWeb.ChatLive.space_nav_target(space)}"
+      refute String.starts_with?(href, "/auth")
+    end
+  end
+
   # ── Delegated rendering (citation parity) ─────────────────────────────────
 
   describe "body rendering delegates to CanvasRenderer" do

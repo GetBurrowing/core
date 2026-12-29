@@ -104,7 +104,7 @@ PRE_STAGE2_SHA256 = {
     (
         "do-droplet-meetings",
         "user-data",
-    ): "c32345e347ae0c160b7bba7323673b374005a079f95797eb37a0c3df88bc19ff",
+    ): "f4d08a83e7b5ffaf803d253834d0b39e44265cd4e064f5b9e1cb5dd294e1885e",
 }
 RENDER_NAMES = (
     "MEETINGS_TRANSCRIPTION",

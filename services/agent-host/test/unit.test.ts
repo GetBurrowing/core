@@ -31,12 +31,12 @@ import { KNOWN_MODELS, KNOWN_MODELS_VERSION, MANAGED_SETTINGS, loggable, modelAr
 import { READ_SCRIPT, detectDrift, isFileKey, parseFiles, redactForRead, sha256Hex, writeAgentFiles } from "../src/files.ts";
 import type { Runner } from "../src/exec.ts";
 import { LOGIN_MARKERS, captureArgv, redactPane, scrubLine } from "../src/pane.ts";
-import { Host, subscriptionClaude, withAuth, type AuthDeps } from "../src/host.ts";
+import { Host, subscriptionClaude, withAuth, withChannelsBlocked, type AuthDeps } from "../src/host.ts";
 import { BUILD_TREE_PATH, readBuildTree } from "../src/build.ts";
 import { carriesReplyRule, FALLBACK, HEADER, loadBurrowConventions, renderUserMemory, userMemoryPath, writeUserMemory } from "../src/conventions.ts";
 import { ensureAgentUser } from "../src/users.ts";
 import { homeDir } from "../src/ids.ts";
-import { PANE_AUTH_ERRORS, checkApiKey, paneAuthFailure, parseEnvFile, type Fetch } from "../src/auth.ts";
+import { PANE_AUTH_ERRORS, checkApiKey, paneAuthFailure, paneChannelsBlocked, parseEnvFile, type Fetch } from "../src/auth.ts";
 import { writeConventions } from "../src/agents.ts";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1419,5 +1419,50 @@ describe("a subscription login's expiry, read from the pane (task 01a27560)", ()
     expect(captures.length).toBeGreaterThan(0);
     expect(captures[0]).toEqual(captureArgv(A, 60));
     expect(seen.flat().some((a) => a === "send-keys")).toBe(false);
+  });
+});
+
+// legacypie 2026-12-28: a Claude Team sign-in was accepted, and Claude Code
+// started with channels blocked by the org's managed settings. burrow-cli read
+// the dropped turn's "Not logged in" as auth_error, and the owner was sent to
+// sign in again. The fix is the org owner's, and the state must say so.
+describe("channels blocked by org policy", () => {
+  const fixture = (name: string): string => readFileSync(resolve(import.meta.dir, "fixtures/pane-auth", name), "utf8");
+
+  test("the measured 2.1.354 pane reads blocked; an auth-error pane does not", () => {
+    expect(paneChannelsBlocked(fixture("channels-blocked-2.1.354.120.txt"))).toBe(true);
+    expect(paneChannelsBlocked(fixture("login-expired-turn.120.txt"))).toBe(false);
+    expect(paneChannelsBlocked("")).toBe(false);
+  });
+
+  test("the notice outranks a login step and a live observation; stopped and crashed stay", () => {
+    const live = observe(A, { active: "active", sub: "running" }, { state: "ready" });
+    const expected = { state: "needs_login", detail: "channels_blocked", login: { step: "channels_blocked" } };
+    expect(withChannelsBlocked(live, true)).toMatchObject(expected);
+    expect(withChannelsBlocked(withAuth(live, true), true)).toMatchObject(expected);
+    expect(withChannelsBlocked(live, false)).toEqual(live);
+    const stopped = observe(A, { active: "inactive", sub: "dead" }, null);
+    expect(withChannelsBlocked(stopped, true)).toEqual(stopped);
+  });
+
+  test("check_auth on a subscription agent whose pane shows the notice reports channels_blocked, not rejected", async () => {
+    const runner: Runner = { run: async () => ({ exitCode: 0, stdout: "ActiveState=active\nSubState=running\n", stderr: "" }) };
+    const pushed: [string, Record<string, unknown>][] = [];
+    const logs: string[] = [];
+    const pane = fixture("channels-blocked-2.1.354.120.txt");
+    const host = new Host(
+      { runner, secrets: new SecretRegistry(), runnerCommand: ["x"], log: (l) => logs.push(l) },
+      { push: async (e, p) => (pushed.push([e, p]), "ok") },
+      "contained",
+      { readEnv: () => ({}), fetch: async () => ({ status: 500 }), readPane: async () => pane },
+    );
+
+    await host.handleCheckAuth({ agent_id: A, ref: "r1" });
+    expect(pushed.map(([e]) => e)).toEqual(["agent.auth", "agent.state"]);
+    expect(pushed[0]![1]).toEqual({ ref: "r1", agent_id: A, result: "unknown" });
+    expect(pushed[1]![1]).toMatchObject({ agent_id: A, state: "needs_login", detail: "channels_blocked", login: { step: "channels_blocked" } });
+    expect(logs.some((l) => l.includes("channels blocked by org policy"))).toBe(true);
+    // The pane text itself never reaches a log.
+    expect(logs.join("\n")).not.toContain("burrow-channel");
   });
 });

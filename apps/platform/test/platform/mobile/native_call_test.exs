@@ -331,4 +331,261 @@ defmodule Platform.Mobile.NativeCallTest do
       assert space_id == other.chat_space_id
     end
   end
+
+  # Task 01a2ba9f, Moore's Switch finding. An answered ring MOVES the person
+  # over from a call held in another space; every other native join while a
+  # call is held is still refused. Call 1 is the call the person holds: a
+  # project meeting joined on the web page (the state entry) and handed to
+  # the native call (the participant row). Call 2 is a DM call that rings
+  # them.
+  describe "join/2 answering a ring while in a call in another space" do
+    setup ctx do
+      _ = start_supervised(Platform.Meetings.State)
+      meetings_enabled = Application.get_env(:platform, :meetings_enabled)
+      Application.put_env(:platform, :meetings_enabled, true)
+      Application.put_env(:platform, :notifications_module, Recorder)
+      Application.put_env(:platform, :voip_push_module, Recorder)
+
+      on_exit(fn ->
+        Application.put_env(:platform, :meetings_enabled, meetings_enabled)
+        Application.delete_env(:platform, :notifications_module)
+        Application.delete_env(:platform, :voip_push_module)
+      end)
+
+      held = meeting!(ctx.org)
+      {:ok, _} = NativeCall.join(ctx.user, held.id)
+
+      Platform.Meetings.State.broadcast_joined(
+        ctx.user.id,
+        held.chat_space_id,
+        "Design sync",
+        nil,
+        held.slug,
+        :meeting
+      )
+
+      on_exit(fn -> Platform.Meetings.State.broadcast_left(ctx.user.id) end)
+
+      caller = create_user!()
+      plain_member!(caller, ctx.org)
+      {:ok, dm} = Chat.find_or_create_dm(caller.id, "user", ctx.user.id)
+      assert {:ok, _} = Meetings.join_for_user(dm.id, caller.id, caller.name)
+
+      assert [call] =
+               Repo.all(
+                 from(m in Meeting, where: m.chat_space_id == ^dm.id and m.kind == "dm_call")
+               )
+
+      ring!(call, ctx.user, caller)
+      assert Platform.Meetings.Ringing.rung?(call.id, ctx.user.id)
+
+      %{held: held, call: call, dm: dm, caller: caller, removals: stub_removals()}
+    end
+
+    test "moves over: in call 2, call 1's row closed, the state names call 2", ctx do
+      assert {:ok, %{meeting: %{id: call_id}}} = NativeCall.join(ctx.user, ctx.call.id)
+      assert call_id == ctx.call.id
+
+      assert open_row?(ctx.dm.id, ctx.user)
+      refute open_row?(ctx.held.chat_space_id, ctx.user)
+
+      assert %{space_id: space_id, call_kind: :dm_call} =
+               Platform.Meetings.State.get_for_user(ctx.user.id)
+
+      assert space_id == ctx.dm.id
+    end
+
+    # Task 01a2bd9f: the row the move-over leaves names call 2 AND is the
+    # native join's own, so no browser page takes the phone's call on load.
+    test "moves over: call 2's row is native-marked, written after call 1's left", ctx do
+      Platform.Meetings.State.subscribe(ctx.user.id)
+      assert {:ok, _} = NativeCall.join(ctx.user, ctx.call.id)
+
+      row = Platform.Meetings.State.get_for_user(ctx.user.id)
+      assert row.space_id == ctx.dm.id
+      assert Platform.Meetings.State.native_join?(row)
+
+      user_id = ctx.user.id
+      assert_received {:meeting_left, %{user_id: ^user_id}}
+      assert_received {:meeting_joined, %{user_id: ^user_id}}
+    end
+
+    test "Switch: call 1's leave arriving AFTER the join for call 2 leaves call 2 alone", ctx do
+      assert {:ok, _} = NativeCall.join(ctx.user, ctx.call.id)
+
+      # The app's late leave for call 1, sent once its media closed.
+      assert :ok = NativeCall.leave(ctx.user, ctx.held.id)
+
+      assert open_row?(ctx.dm.id, ctx.user)
+      assert %{space_id: space_id} = Platform.Meetings.State.get_for_user(ctx.user.id)
+      assert space_id == ctx.dm.id
+    end
+
+    test "after Switch, hanging up call 2 on the phone clears the state row and says left",
+         ctx do
+      assert {:ok, _} = NativeCall.join(ctx.user, ctx.call.id)
+      :ok = Platform.Meetings.State.subscribe(ctx.user.id)
+
+      assert :ok = NativeCall.leave(ctx.user, ctx.call.id)
+
+      assert Platform.Meetings.State.get_for_user(ctx.user.id) == nil
+      user_id = ctx.user.id
+      assert_receive {:meeting_left, %{user_id: ^user_id}}
+      refute open_row?(ctx.dm.id, ctx.user)
+    end
+
+    test "call 1's late leave, then call 2's hang-up: the row survives the first, not the second",
+         ctx do
+      assert {:ok, _} = NativeCall.join(ctx.user, ctx.call.id)
+      :ok = Platform.Meetings.State.subscribe(ctx.user.id)
+
+      assert :ok = NativeCall.leave(ctx.user, ctx.held.id)
+      assert %{space_id: space_id} = Platform.Meetings.State.get_for_user(ctx.user.id)
+      assert space_id == ctx.dm.id
+      refute_receive {:meeting_left, _}, 50
+
+      assert :ok = NativeCall.leave(ctx.user, ctx.call.id)
+      assert Platform.Meetings.State.get_for_user(ctx.user.id) == nil
+    end
+
+    test "a duplicate_identity leave of call 2 keeps the state row", ctx do
+      assert {:ok, _} = NativeCall.join(ctx.user, ctx.call.id)
+      :ok = Platform.Meetings.State.subscribe(ctx.user.id)
+
+      assert :ok =
+               NativeCall.leave(ctx.user, ctx.call.id, disconnect_reason: "duplicate_identity")
+
+      assert %{space_id: space_id} = Platform.Meetings.State.get_for_user(ctx.user.id)
+      assert space_id == ctx.dm.id
+      assert open_row?(ctx.dm.id, ctx.user)
+      refute_receive {:meeting_left, _}, 50
+    end
+
+    test "the caller hangs up first: the callee is still in call 2 and keeps the row", ctx do
+      assert {:ok, _} = NativeCall.join(ctx.user, ctx.call.id)
+
+      # The other person leaves; a DM call stays live while anyone is in it
+      # (`DmCall.human_in_call?/1`), and the phone does not end a call when
+      # the far side leaves, only when its room goes.
+      :ok = Meetings.leave_for_user(ctx.dm.id, ctx.caller.id)
+
+      assert %{space_id: space_id} = Platform.Meetings.State.get_for_user(ctx.user.id)
+      assert space_id == ctx.dm.id
+      assert open_row?(ctx.dm.id, ctx.user)
+      assert Repo.get!(Meeting, ctx.call.id).status == "live"
+    end
+
+    test "call 2 ended from the server: the phone's leave for it still clears the row", ctx do
+      assert {:ok, _} = NativeCall.join(ctx.user, ctx.call.id)
+
+      # The room emptied or the call was ended elsewhere (`end_meeting/1`, as
+      # the `room_finished` webhook does). A dm_call has no project topic, so
+      # no shell hears it; the row goes when the phone, disconnected by the
+      # room ending, reports its leave.
+      {:ok, _} = Meetings.end_meeting(Repo.get!(Meeting, ctx.call.id))
+      assert %{space_id: _} = Platform.Meetings.State.get_for_user(ctx.user.id)
+
+      assert :ok = NativeCall.leave(ctx.user, ctx.call.id)
+      assert Platform.Meetings.State.get_for_user(ctx.user.id) == nil
+    end
+
+    test "removes the person's own identity from call 1's LiveKit room", ctx do
+      room_1 = Meetings.get_active_room(ctx.held.chat_space_id).livekit_room_name
+
+      assert {:ok, _} = NativeCall.join(ctx.user, ctx.call.id)
+
+      identity = "user:#{ctx.user.id}"
+      assert_receive {:livekit_remove, ^room_1, ^identity}, 2_000
+      refute_receive {:livekit_remove, _, _}, 100
+    end
+
+    test "a failed join for call 2 leaves call 1 fully in place", ctx do
+      # Call 2's own call is switched off: the join fails before any write.
+      ctx.call |> Ecto.Changeset.change(call_enabled: false) |> Repo.update!()
+
+      assert {:error, _} = NativeCall.join(ctx.user, ctx.call.id)
+
+      assert open_row?(ctx.held.chat_space_id, ctx.user)
+      refute open_row?(ctx.dm.id, ctx.user)
+
+      assert %{space_id: space_id} = Platform.Meetings.State.get_for_user(ctx.user.id)
+      assert space_id == ctx.held.chat_space_id
+      refute_receive {:livekit_remove, _, _}, 200
+    end
+
+    test "a join for call 2 that fails at its token leaves call 1 fully in place", ctx do
+      # Every check passes and call 2's join itself fails (no LiveKit
+      # credentials to mint its token). A non-empty list, so no env fallback.
+      Application.put_env(:platform, :livekit, url: "wss://livekit.test", api_key: nil)
+
+      assert {:error, :livekit_not_configured} = NativeCall.join(ctx.user, ctx.call.id)
+
+      assert open_row?(ctx.held.chat_space_id, ctx.user)
+
+      assert %{space_id: space_id} = Platform.Meetings.State.get_for_user(ctx.user.id)
+      assert space_id == ctx.held.chat_space_id
+      refute_receive {:livekit_remove, _, _}, 200
+    end
+
+    test "ringing is unchanged: the ring still names call 2 and nothing new rings", ctx do
+      rings_before = Repo.aggregate(Platform.Meetings.Ring, :count)
+      assert {:ok, _} = NativeCall.join(ctx.user, ctx.call.id)
+
+      assert Repo.aggregate(Platform.Meetings.Ring, :count) == rings_before
+      assert [_one_call] = Repo.all(from(m in Meeting, where: m.chat_space_id == ^ctx.dm.id))
+    end
+
+    test "a join that was NOT rung is still refused, and call 1 is untouched", ctx do
+      other = meeting!(ctx.org)
+
+      assert {:error, :in_another_call} = NativeCall.join(ctx.user, other.id)
+
+      assert open_row?(ctx.held.chat_space_id, ctx.user)
+      assert live_rows(other.chat_space_id) == []
+      refute_receive {:livekit_remove, _, _}, 200
+    end
+  end
+
+  defp ring!(%Meeting{} = call, user, inviter) do
+    Repo.delete_all(
+      from(r in Platform.Meetings.Ring, where: r.meeting_id == ^call.id and r.user_id == ^user.id)
+    )
+
+    %Platform.Meetings.Ring{}
+    |> Platform.Meetings.Ring.changeset(%{
+      meeting_id: call.id,
+      user_id: user.id,
+      inviter_user_id: inviter.id,
+      trigger: "meeting_started",
+      state: "ringing"
+    })
+    |> Repo.insert!()
+  end
+
+  defp open_row?(space_id, user) do
+    Enum.any?(live_rows(space_id), &(&1.user_id == user.id and is_nil(&1.left_at)))
+  end
+
+  # The existing LiveKit test seam (`:livekit_req_client` with a `Req.Test`
+  # plug): every RemoveParticipant is reported to the test as
+  # `{:livekit_remove, room, identity}`.
+  defp stub_removals do
+    {:ok, _} = Application.ensure_all_started(:req)
+    test_pid = self()
+    Application.put_env(:platform, :livekit_req_client, Req.new(plug: {Req.Test, :native_move}))
+
+    Req.Test.stub(:native_move, fn conn ->
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+
+      if conn.request_path == "/twirp/livekit.RoomService/RemoveParticipant" do
+        %{"room" => room, "identity" => identity} = Jason.decode!(raw)
+        send(test_pid, {:livekit_remove, room, identity})
+      end
+
+      Req.Test.json(conn, %{})
+    end)
+
+    on_exit(&Platform.LivekitStubPlug.restore_default_req_client/0)
+    :ok
+  end
 end

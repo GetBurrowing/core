@@ -73,9 +73,11 @@ defmodule Platform.Federation.PlayToolsTest do
   # 01a246ee stage 1).
   # 152 with `plugin_call` after `react` in `messaging` (task 01a249a1 stage
   # 2), the one generic entry for plugin-declared tools.
+  # 153 with read-only `canvas_responses_list` after `canvas_versions` (task
+  # 01a2b8c9).
   @main_tool_names ~w(
     canvas_create canvas_patch canvas_describe canvas_list_kinds canvas_template canvas_versions
-    canvas_restore send_media react plugin_call blocker_recheck blocker_verify project_list org_list_descendants project_update project_create
+    canvas_responses_list canvas_restore send_media react plugin_call blocker_recheck blocker_verify project_list org_list_descendants project_update project_create
     epic_list epic_update epic_create task_create task_get task_transition_list runtime_event_list
     execution_lease_list task_list task_complete task_close_as_delivered task_delivery_candidate_list task_update task_start
     task_ack alarm_silence task_dependencies task_attach_canvas task_design_decline
@@ -185,7 +187,7 @@ defmodule Platform.Federation.PlayToolsTest do
 
   describe "GUARD: with GAME_STREAM_ENABLED unset the tool list is main's" do
     test "tool_definitions/0 names include the two Calendar tools in order" do
-      assert length(@main_tool_names) == 152
+      assert length(@main_tool_names) == 153
       assert catalogue_names() == @main_tool_names
     end
 

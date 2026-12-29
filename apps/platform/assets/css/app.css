@@ -1144,6 +1144,31 @@ html {
   color: inherit;
 }
 
+/* Tall html embeds on a touch screen (task 01a2ba1f stage 1). A swipe begun
+   over an inline embed iframe went to the iframe's own document, so a
+   2000px-tall embed stopped the canvas from scrolling past it and could
+   leave the person with no visible way out. On a coarse pointer the INLINE,
+   non-scripted embed frame takes no pointer events, so the swipe scrolls the
+   page or panel behind it; the expand control is the explicit way into the
+   embed (pinch-zoom lives in the expand overlay) and is fully opaque with a
+   44x44 target here. Scripted embeds (no data-srcdoc) and the prototype kind
+   keep their pointer events because their content owns its gestures. A fine
+   pointer (desktop) is unchanged. Guarded by
+   assets/test/hooks/embed_canvas_scale.test.js. */
+@media (pointer: coarse) {
+  [phx-hook="EmbedCanvasScale"][data-srcdoc] > iframe {
+    pointer-events: none;
+  }
+  [data-embed-expand] {
+    opacity: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}
+
 .sidebar-resizing {
   user-select: none;
   cursor: col-resize;
@@ -5328,6 +5353,20 @@ body, .font-suite {
    panel ends at the bar's top edge (.more-sheet .sheet-panel below). */
 :root:has(#more-sheet.sheet-open) .bottom-nav {
   z-index: 110;
+}
+
+/* The phone Live Canvas panel in chat (#canvas-mobile-overlay, fixed z-50,
+   live/chat/partials.ex canvas_overlay/1; task 01a2ba1f stage 2) covered the
+   bar, so Chat, Tasks and Meetings were unreachable while it was open. The
+   bar now rises above the panel; the panel's scroller pads its end with
+   --phone-chrome-bottom (.clears-tab-bar) so the last content clears the
+   glass, and its mobile version-history sheet already ends at the bar's top
+   edge. Phone widths only: from lg up nothing changes. Guarded by
+   assets/test/hooks/canvas_mobile_panel.test.js. */
+@media (max-width: 1023.98px) {
+  :root:has(#canvas-mobile-overlay) .bottom-nav {
+    z-index: 60;
+  }
 }
 
 /* Inside the iOS app with the native tab bar (task 01a1557b stage 3). The
@@ -11911,6 +11950,26 @@ html.gaming-document body {
   }
   :root:has(#meeting-top-bar) .cal-details {
     max-height: min(78dvh, calc(100dvh - var(--call-strip-bottom, 0px)));
+  }
+  /* The full-window panels start below the strip (Moore's review after the
+     canvas merge): the phone Live Canvas panel and its version history, the
+     picture viewer and the file detail drawer are fixed from the top at
+     z 40-50, so the strip (z 101) covered their top bar and the content
+     under it. While the strip is mounted each starts at
+     `--call-strip-bottom`, and a close bar does not add the top safe-area
+     inset a second time: the strip already clears it. */
+  :root:has(#meeting-top-bar) #canvas-mobile-overlay,
+  :root:has(#meeting-top-bar) #chat-viewer,
+  :root:has(#meeting-top-bar) [data-role="files-detail-mobile"] {
+    top: var(--call-strip-bottom, 0px);
+  }
+  :root:has(#meeting-top-bar) #canvas-mobile-overlay > .overlay-close-bar,
+  :root:has(#meeting-top-bar) #chat-viewer > .overlay-close-bar {
+    height: 3.5rem;
+    padding-top: 0;
+  }
+  :root:has(#meeting-top-bar) [id^="canvas-versions-panel-mobile-"] {
+    top: calc(var(--call-strip-bottom, 0px) + 3.5rem);
   }
 }
 

@@ -84,6 +84,35 @@ describe("app.css keeps the strip above the phone's sheets", () => {
     expect(b).toContain(":root:has(#meeting-top-bar) .cal-details")
     expect(b.match(/calc\(100dvh - var\(--call-strip-bottom, 0px\)\)/g).length).toBe(2)
   })
+
+  // Moore's review after the canvas merge: the phone Live Canvas panel
+  // (`fixed inset-0 z-50`) sat under the strip (z 101), which covered its top
+  // bar and the content below it. Measured at 390x844 with a 59px notch:
+  // panel Close, version-history Close, viewer Back and the file drawer's
+  // Close all hit the strip before this rule, their own control after it.
+  const rule = (b, sel) => {
+    const at = b.indexOf(sel)
+    expect(at, `${sel} is in the block`).toBeGreaterThan(-1)
+    return b.slice(at, b.indexOf("}", at) + 1)
+  }
+
+  it("starts the phone canvas panel, the viewer and the file drawer below the strip", () => {
+    const r = rule(block(), ":root:has(#meeting-top-bar) #canvas-mobile-overlay,")
+    expect(r).toContain(":root:has(#meeting-top-bar) #chat-viewer,")
+    expect(r).toContain(':root:has(#meeting-top-bar) [data-role="files-detail-mobile"]')
+    expect(r).toMatch(/\{\s*top: var\(--call-strip-bottom, 0px\);\s*\}$/)
+  })
+
+  it("drops the close bar's second safe-area inset under the strip", () => {
+    const r = rule(block(), ":root:has(#meeting-top-bar) #canvas-mobile-overlay > .overlay-close-bar,")
+    expect(r).toContain(":root:has(#meeting-top-bar) #chat-viewer > .overlay-close-bar")
+    expect(r).toMatch(/\{\s*height: 3\.5rem;\s*padding-top: 0;\s*\}$/)
+  })
+
+  it("moves the panel's version history down with it", () => {
+    const r = rule(block(), ':root:has(#meeting-top-bar) [id^="canvas-versions-panel-mobile-"]')
+    expect(r).toMatch(/\{\s*top: calc\(var\(--call-strip-bottom, 0px\) \+ 3\.5rem\);\s*\}$/)
+  })
 })
 
 // Stage 4 re-review: a top toast (the refusal flash, the reconnect toasts,

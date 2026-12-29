@@ -528,6 +528,19 @@ config :esbuild,
     cd: Path.expand("../assets", __DIR__)
   ]
 
+# The expanded embed view (task 01a2ba1f), fetched by
+# js/hooks/embed_canvas_scale.js (through js/lib/load_island.js) on the first
+# tap of an embed's expand control. Separate so app.js stays under its byte
+# ceiling (test/no_excalidraw_in_app_bundle_test.mjs); same reasoning as the
+# islands above. test/no_embed_expand_in_app_bundle_test.mjs asserts on the
+# built bytes, and that the island carries no copy of dismissable_overlay.js.
+config :esbuild,
+  embed_expand: [
+    args:
+      ~w(js/embed_expand_island.js --bundle --target=es2022 --outdir=../priv/static/assets/js),
+    cd: Path.expand("../assets", __DIR__)
+  ]
+
 # The Voice tab's on-device half (task 01a20dc5 stage 3): the BurrowVoice
 # bridge and its capability seam, built SEPARATELY from js/app.js and fetched
 # by js/hooks/voice_tab.js only inside the iOS app with the plugin present.
