@@ -331,10 +331,16 @@ defmodule PlatformWeb.ChatLive.MeetingHooksTest do
   describe "maybe_restore_on_reconnect/2 (stage 2)" do
     setup [:put_livekit_env]
 
-    test "a reconnect mount with an active participant row re-joins and sets :in_meeting" do
+    # Task 01a2bd9f stage 3 (Moore's item 1): a reconnect mount ALONE never
+    # restores. A computer that had the space open would otherwise take the
+    # call from the phone or another tab after a sleep. The tab's own marker
+    # (`call_tab_held`, which the island re-sends after `reconnected()`)
+    # restores, through `restore_tab/2`.
+    test "a reconnect mount alone, with a web row and an open participant row, does NOT re-join" do
       space = create_space()
       user = create_user("Ada Lovelace")
       _room = seed_live_meeting(space, user)
+      web_row!(user, space)
 
       socket =
         build_socket(%{
@@ -350,8 +356,35 @@ defmodule PlatformWeb.ChatLive.MeetingHooksTest do
 
       restored = MeetingHooks.maybe_restore_on_reconnect(socket, space)
 
-      # The reconnect re-established :in_meeting (do_join ran) and the
-      # one-shot flag was consumed.
+      assert restored.assigns.in_meeting == false
+      assert restored.assigns.meeting_reconnect? == false
+    end
+
+    test "the reconnected tab's marker re-joins and sets :in_meeting" do
+      space = create_space()
+      user = create_user("Ada Lovelace")
+      _room = seed_live_meeting(space, user)
+      web_row!(user, space)
+
+      socket =
+        build_socket(%{
+          user_id: user.id,
+          active_space: space,
+          current_participant: nil,
+          in_meeting: false,
+          meeting_reconnect?: true,
+          mic_enabled: true,
+          camera_enabled: true,
+          screen_share_enabled: false
+        })
+
+      restored =
+        socket
+        |> MeetingHooks.maybe_restore_on_reconnect(space)
+        |> MeetingHooks.restore_tab(marker(space))
+
+      # The marker re-established :in_meeting and the one-shot flag was
+      # consumed.
       assert restored.assigns.in_meeting == true
       assert restored.assigns.meeting_reconnect? == false
     end
@@ -360,6 +393,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooksTest do
       space = create_space()
       user = create_user("Dev Alice")
       _room = seed_live_meeting(space, user)
+      web_row!(user, space)
 
       socket =
         build_socket(%{
@@ -374,7 +408,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooksTest do
           screen_share_enabled: false
         })
 
-      restored = MeetingHooks.maybe_restore_on_reconnect(socket, space)
+      restored = MeetingHooks.restore_tab(socket, marker(space))
 
       # The full chain works because stage 1 made the room active: the
       # active participant row is findable → :in_meeting restored → do_join
@@ -458,6 +492,15 @@ defmodule PlatformWeb.ChatLive.MeetingHooksTest do
       socket = build_socket(%{user_id: Ecto.UUID.generate(), meeting_reconnect?: true})
       assert MeetingHooks.maybe_restore_on_reconnect(socket, nil) == socket
     end
+  end
+
+  # This tab's sessionStorage marker, as the island reports it.
+  defp marker(space), do: %{"room_name" => Platform.Meetings.room_name_for_space(space.id)}
+
+  # The per-user call state row a web join writes.
+  defp web_row!(user, space) do
+    Platform.Meetings.State.broadcast_joined(user.id, space.id, space.name, space.slug, nil)
+    on_exit(fn -> Platform.Meetings.State.broadcast_left(user.id) end)
   end
 
   describe "on_terminate/1 (stage 2)" do
@@ -1514,6 +1557,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooksTest do
         |> Phoenix.Component.assign(:current_participant, nil)
         |> Phoenix.Component.assign(:meeting_reconnect?, true)
         |> MeetingHooks.maybe_restore_on_reconnect(space)
+        |> MeetingHooks.restore_tab(marker(space))
 
       assert restored.assigns.in_meeting == true
       assert restored.assigns.mic_enabled == false
@@ -1570,6 +1614,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooksTest do
           |> Phoenix.Component.assign(:current_participant, nil)
           |> Phoenix.Component.assign(:meeting_reconnect?, true)
           |> MeetingHooks.maybe_restore_on_reconnect(space)
+          |> MeetingHooks.restore_tab(marker(space))
 
         assert restored.assigns.in_meeting == not native?
         assert restored.assigns.meeting_reconnect? == false

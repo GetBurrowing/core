@@ -615,6 +615,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooksJoinGateTest do
         |> build_socket(ctx.space)
         |> Phoenix.Component.assign(:meeting_reconnect?, true)
         |> MeetingHooks.maybe_restore_on_reconnect(ctx.space)
+        |> MeetingHooks.restore_tab(%{"room_name" => Meetings.room_name_for_space(ctx.space.id)})
 
       refute remounted.assigns.in_meeting
 
@@ -633,6 +634,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooksJoinGateTest do
         |> build_socket(ctx.space)
         |> Phoenix.Component.assign(:meeting_reconnect?, true)
         |> MeetingHooks.maybe_restore_on_reconnect(ctx.space)
+        |> MeetingHooks.restore_tab(%{"room_name" => Meetings.room_name_for_space(ctx.space.id)})
 
       assert remounted.assigns.in_meeting == true
 
@@ -663,6 +665,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooksJoinGateTest do
         |> build_socket(space_b)
         |> Phoenix.Component.assign(:meeting_reconnect?, true)
         |> MeetingHooks.maybe_restore_on_reconnect(space_b)
+        |> MeetingHooks.restore_tab(%{"room_name" => Meetings.room_name_for_space(space_b.id)})
 
       assert restored.assigns.call_space_id == space_b.id
       %{restored: restored, space_b: space_b}

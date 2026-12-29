@@ -433,3 +433,58 @@ describe("meeting_left names its room (Moore's must (a))", () => {
     expect(hook.calls.at(-1)).toEqual(["meeting_left", { cause: "remote" }])
   })
 })
+
+// ── Stage 3 (Moore's item 1) ────────────────────────────────────
+
+// A call client hook as LiveView builds one: its own `reconnected`, which
+// LiveView calls on the instance after the socket rejoins.
+function reconnectingHook() {
+  const hook = spyHook()
+  hook.ownReconnected = vi.fn()
+  hook.reconnected = hook.ownReconnected
+  return hook
+}
+
+describe("a socket reconnect re-reports, like a mount (item 1)", () => {
+  it("a tab holding the marker pushes call_tab_held again, after its own reconnected()", async () => {
+    const win = fakeWin()
+    win.sessionStorage.setItem(MARKER_KEY, "space-abc")
+    const hook = reconnectingHook()
+    await attach(hook, win, fakeDoc())
+    hook.calls.length = 0
+
+    hook.reconnected()
+    expect(hook.ownReconnected).toHaveBeenCalledTimes(1)
+    expect(hook.calls).toEqual([[TAB_EVENT, { room_name: "space-abc" }]])
+  })
+
+  it("a tab without the marker pushes no call_tab_held on reconnect", async () => {
+    const hook = reconnectingHook()
+    await attach(hook, fakeWin(), fakeDoc())
+    hook.reconnected()
+    expect(hook.calls.filter(([e]) => e === TAB_EVENT)).toEqual([])
+    expect(hook.ownReconnected).toHaveBeenCalledTimes(1)
+  })
+
+  it("the wrap happens once per hook", async () => {
+    const win = fakeWin()
+    win.sessionStorage.setItem(MARKER_KEY, "space-abc")
+    const hook = reconnectingHook()
+    await attach(hook, win, fakeDoc())
+    await attach(hook, win, fakeDoc())
+    hook.calls.length = 0
+    hook.reconnected()
+    expect(hook.calls.filter(([e]) => e === TAB_EVENT)).toHaveLength(1)
+    expect(hook.ownReconnected).toHaveBeenCalledTimes(1)
+  })
+
+  it("re-reads the plugin on reconnect", async () => {
+    const plugin = fakePlugin({ phase: "connected", meetingId: "m-7", mic: true, camera: false })
+    const hook = reconnectingHook()
+    await attach(hook, fakeWin({ plugin }), fakeDoc())
+    hook.calls.length = 0
+    await hook.reconnected()
+    await flush()
+    expect(hook.calls).toEqual([[NATIVE_EVENT, { meeting_id: "m-7", mic: true, camera: false }]])
+  })
+})

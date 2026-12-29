@@ -383,7 +383,9 @@ defmodule PlatformWeb.MeetingLiveRejoinTokenTest do
       assert window_size(view) == before + 1
     end
 
-    test ":auto_join with a full window changes nothing and flashes", ctx do
+    # The held-call restore (task 01a2bd9f): since stage 3 the reconnect
+    # restore is the tab's own `call_tab_held`, not `:auto_join`.
+    test "a held-call restore with a full window changes nothing and flashes", ctx do
       view = joined_view(ctx)
 
       :sys.replace_state(view.pid, fn state ->
@@ -394,8 +396,9 @@ defmodule PlatformWeb.MeetingLiveRejoinTokenTest do
 
       writes =
         count_writes(fn ->
-          send(view.pid, :auto_join)
-          render(view)
+          render_hook(view, "call_tab_held", %{
+            "room_name" => Meetings.room_name_for_space(ctx.meeting.chat_space_id)
+          })
         end)
 
       assert writes == []

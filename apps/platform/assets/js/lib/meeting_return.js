@@ -13,10 +13,13 @@
 //   * this TAB held the call: a sessionStorage marker (one tab's, never
 //     shared) set when the call client's Room connects and cleared when it
 //     disconnects, except by the page going away, so a reload keeps it.
-//     Pushed as `call_tab_held {room_name}` once per mount.
+//     Pushed as `call_tab_held {room_name}` on mount and again after a
+//     LiveView socket reconnect (stage 3, Moore's item 1: a reconnected page
+//     restores only with its own marker, never on the server's rows alone).
 //   * this page's own iOS app plugin reports a LIVE call (`liveCall`): pushed
-//     as `native_call_live {meeting_id, mic, camera}` on mount, when the page
-//     becomes visible, and when the app comes back to the foreground.
+//     as `native_call_live {meeting_id, mic, camera}` on mount, after a
+//     reconnect, when the page becomes visible, and when the app comes back
+//     to the foreground.
 //
 // The server decides whether either restores anything; it never joins a call
 // the person does not still hold. Nothing here joins or connects.
@@ -248,6 +251,8 @@ export function annotateLeaves(hook, win) {
   }
 }
 
+const statusHost = (doc) => !!(doc && typeof doc.getElementById === "function" && doc.getElementById(STATUS_HOST_ID))
+
 // The status line's connection watcher, only on a page that has the line
 // (one per window, reporting to whichever call client is current).
 function watchStatus(hook, win, doc, state) {
@@ -255,8 +260,7 @@ function watchStatus(hook, win, doc, state) {
     state.stopConn()
     state.stopConn = null
   }
-  const host = doc && typeof doc.getElementById === "function" && doc.getElementById(STATUS_HOST_ID)
-  if (!host) return
+  if (!statusHost(doc)) return
   try {
     state.stopConn = watchConn(win, doc, (_event, payload) => {
       if (alive(state.hook)) state.hook.pushEvent(CONN_EVENT, payload)
@@ -277,9 +281,6 @@ export function attach(hook, win = typeof window !== "undefined" ? window : null
   annotateLeaves(hook, win)
   watchStatus(hook, win, doc, state)
 
-  const marker = readMarker(win)
-  if (marker && alive(hook)) hook.pushEvent(TAB_EVENT, { room_name: marker })
-
   state.check = () => {
     const native = plugin(win)
     if (!native || typeof native.state !== "function") return Promise.resolve()
@@ -298,5 +299,25 @@ export function attach(hook, win = typeof window !== "undefined" ? window : null
   }
 
   watchPlugin(win, doc, state)
+  watchReconnect(hook, () => report(hook, win, doc, state))
+  return report(hook, win, doc, state)
+}
+
+// What this page holds, said on mount and after every socket reconnect.
+function report(hook, win, doc, state) {
+  const marker = readMarker(win)
+  if (marker && alive(hook)) hook.pushEvent(TAB_EVENT, { room_name: marker })
   return state.check()
+}
+
+// LiveView calls `reconnected` on the hook instance once its socket has
+// rejoined (the new server process is mounted). Wrapped once per hook.
+function watchReconnect(hook, again) {
+  if (!hook || hook.__burrow_reconnect) return
+  hook.__burrow_reconnect = true
+  const own = hook.reconnected
+  hook.reconnected = function (...args) {
+    if (typeof own === "function") own.apply(this, args)
+    return again()
+  }
 }

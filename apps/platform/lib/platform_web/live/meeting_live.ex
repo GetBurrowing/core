@@ -1038,7 +1038,7 @@ defmodule PlatformWeb.MeetingLive do
   # The gate has to precede the whole success body, not just the row read:
   # that body subscribes the viewer to the meeting's chat PubSub, presence and
   # room topics, builds the participant list, loads the canvas, attaches
-  # MeetingHooks, and sends `:auto_join`, which mints a LiveKit token. A denied
+  # MeetingHooks, and can restore a held call, which mints a LiveKit token. A denied
   # mount must reach none of that.
   def handle_params(%{"slug" => slug} = params, _url, socket) do
     chrome_mode = socket.assigns[:chrome_mode]
@@ -1438,11 +1438,12 @@ defmodule PlatformWeb.MeetingLive do
         # route, a history entry or a query flag is never join intent.
         #
         # The one thing that still joins without a click is restoring a call
-        # the viewer ALREADY joined and has not left (`holds_joined_call?/2`):
-        # a socket reconnect or a navigation back to the page re-pushes
-        # `join-meeting` so the server re-adopts the LiveKit room the client
-        # kept connected. That intent is server-held, written only by an
-        # explicit join, and cleared by every leave.
+        # this PAGE holds, on its own report: `call_tab_held` (this tab's
+        # sessionStorage marker) or `native_call_live` (its iOS app plugin),
+        # sent by the `meeting_return` island on mount and after a socket
+        # reconnect. A reconnect mount alone restores nothing (task 01a2bd9f
+        # stage 3, Moore's item 1): it used to send `:auto_join` on the
+        # server's rows alone, so any page that reconnected took the call.
         #
         # `?no_autojoin=true` keeps its meaning as the test/deep-link escape
         # hatch: skip the lobby and the restore. `:in_meeting` guards a
@@ -1458,18 +1459,6 @@ defmodule PlatformWeb.MeetingLive do
 
             socket.assigns[:meeting].status == "ended" ->
               # Viewing a past meeting must not enter its call lifecycle.
-              socket
-
-            # A RECONNECT mount only (task 01a2bd9f stage 1, Moore's must 1):
-            # the same LiveView session, so the same tab. A fresh mount (a
-            # second tab, another device, a navigation back) restores only
-            # when its page says the call is its own: `call_tab_held` or
-            # `native_call_live`, below.
-            connected?(socket) and socket.assigns[:meeting_reconnect?] == true and
-                holds_joined_call?(socket, meeting) ->
-              # Defer one tick so the LV is fully mounted before
-              # MeetingHooks reads `:active_space`.
-              send(self(), :auto_join)
               socket
 
             socket.assigns[:chrome_mode] == :none ->
@@ -3888,7 +3877,7 @@ defmodule PlatformWeb.MeetingLive do
   # state, which the call-shell member identity badge (`is_nil(@state)`)
   # keys on — then runs the SAME
   # `maybe_start_meeting_if_permitted |> MeetingHooks.join()` path the
-  # `:auto_join` handler's live branch runs, so a scheduled meeting is
+  # held-call restore runs (`restore_held_call/3`), so a scheduled meeting is
   # flipped `live` on entry (for a joiner the invite gate admits; a refused
   # joiner changes nothing) and the `:mic_enabled`/`:camera_enabled` the
   # lobby toggles committed ride into the room via `do_join/1`. Guarded on a
@@ -3942,7 +3931,10 @@ defmodule PlatformWeb.MeetingLive do
     socket =
       if may_restore_held_call?(socket) and params["meeting_id"] == socket.assigns.meeting.id and
            Meetings.join_permitted?(socket.assigns.meeting.chat_space_id, socket.assigns.user_id),
-         do: socket |> restore_held_call(params) |> CallStatus.note_media(params),
+         do:
+           socket
+           |> restore_held_call(params, &MeetingHooks.join_keeping_native/1)
+           |> CallStatus.note_media(params),
          else: socket
 
     {:noreply, socket}
@@ -5255,67 +5247,10 @@ defmodule PlatformWeb.MeetingLive do
 
   # ── PubSub ───────────────────────────────────────────────────────────────
 
-  # Restore-a-joined-call trigger from handle_params/3. Delegates straight
-  # into MeetingHooks' public `join/1` so the LiveKit lifecycle (token mint,
-  # MeetingClient push_event, MeetingState broadcast) stays a single
-  # source of truth — same code path as the manual "Join meeting" CTA.
-  #
-  # Since task 01a18d0a stage 2 this only ever RESTORES a call the viewer
-  # already joined: the message carries no intent of its own, so it is
-  # re-checked against `holds_joined_call?/2` when it is handled. A message
-  # queued before a leave, or sent to an ordinary visit, does nothing.
   # Moore's cap on "Checking call status" (task 01a2bd9f stage 2).
   @impl true
   def handle_info(:call_status_cap, socket) do
     {:noreply, CallStatus.cap_reached(socket)}
-  end
-
-  def handle_info(:auto_join, socket) do
-    cond do
-      socket.assigns[:in_meeting] ->
-        {:noreply, socket}
-
-      socket.assigns[:meeting] && socket.assigns.meeting.status == "ended" ->
-        # Also reject an auto-join already queued before the meeting ended.
-        {:noreply, socket}
-
-      not is_binary(socket.assigns[:user_id]) ->
-        # Guest ingress (task 019f498d stage 3): mount already minted the
-        # bundle and pushed `join-meeting`. MeetingHooks.join/1 assumes a
-        # binary `:user_id` (see `do_join/1`), which the guest surface
-        # doesn't have — so auto-join is a no-op on the guest path.
-        #
-        # NARROWED from `chrome_mode == :none` (task 019fb955-f8b1 stage
-        # 5). That test conflated "chrome-less" with "guest", which held
-        # only while the `meet.` host served guests exclusively. The
-        # `:meet_member` live_session is chrome-less AND carries a real
-        # binary `:user_id`, and it must auto-join like any other signed-in
-        # viewer — under the old test it loaded the room and never entered
-        # the call. The stated reason for the skip was always the missing
-        # user_id, so this asks that question directly. `MeetingHooks`
-        # carries its own invite gate (stage 4), so widening the auto-join
-        # path does not widen who may join.
-        {:noreply, socket}
-
-      not holds_joined_call?(socket, socket.assigns[:meeting]) ->
-        # An ordinary visit, or a restore whose call was left before this
-        # message arrived. Joining needs the explicit Join.
-        {:noreply, socket}
-
-      MeetingHooks.join_throttled?(socket) ->
-        # Checked before the start for a permitted join only (see
-        # "join_meeting"): a gate-refused join with a full window passes this
-        # clause and `join/1` refuses it, the meeting untouched. The viewer
-        # keeps the page they have.
-        {:noreply, put_flash(socket, :error, MeetingHooks.join_throttled_message())}
-
-      true ->
-        # The same `maybe_start_meeting_if_permitted |> MeetingHooks.join()`
-        # pair every explicit Join runs (lobby Join, call-shell Join), so the
-        # restore cannot drift from a first join.
-        socket = socket |> maybe_start_meeting_if_permitted() |> MeetingHooks.join()
-        {:noreply, socket}
-    end
   end
 
   def handle_info({:participant_joined, _participant}, socket) do
@@ -6342,7 +6277,7 @@ defmodule PlatformWeb.MeetingLive do
   # and the native app all leave an ended meeting ended.
   #
   # Ended meetings reach this only through an explicit Join. Both the
-  # mount scheduler and :auto_join handler keep past-page views out.
+  # mount scheduler and the held-call restore keep past-page views out.
   defp maybe_start_meeting(%{assigns: %{meeting: %{status: "ended"} = m}} = socket) do
     case Meetings.resume_meeting(m, started_by_user_id: socket.assigns[:user_id]) do
       {:ok, resumed} -> assign(socket, :meeting, resumed)
@@ -6351,39 +6286,6 @@ defmodule PlatformWeb.MeetingLive do
   end
 
   defp maybe_start_meeting(socket), do: socket
-
-  # Whether the viewer has already joined THIS meeting's call and is still
-  # in it (task 01a18d0a stages 2 and 4). Two facts, both required:
-  #
-  #   * intent: `Platform.Meetings.State` holds one row per user, written
-  #     only by an explicit join (`MeetingHooks.join/1` via
-  #     `broadcast_joined/5`) and deleted by every leave path, and it names
-  #     this meeting's chat space;
-  #   * presence: the viewer still has an ACTIVE participant row
-  #     (`left_at` nil) in that space's active room.
-  #
-  # The State row alone is not enough. It has no TTL and only an explicit
-  # leave deletes it, so a browser closed without Leave keeps it after the
-  # LiveKit `participant_left` webhook has stamped `left_at`; a later bare
-  # visit would then auto-join a call the viewer had already dropped out of.
-  # The participant row is what the webhook retires. Together they let a
-  # reconnect or a navigation back re-adopt a call still in progress, and
-  # nothing else auto-joins.
-  defp holds_joined_call?(socket, %{chat_space_id: space_id}) when is_binary(space_id) do
-    user_id = socket.assigns[:user_id]
-
-    # A native-marked row is the phone's call (task 01a2bd9f stage 1): the
-    # web restore never takes it. The app's own page uses `native_call_live`.
-    with %{space_id: ^space_id} = row <- Platform.Meetings.State.get_for_user(user_id),
-         false <- Platform.Meetings.State.native_join?(row),
-         %{} <- Meetings.active_participant_for_user_in_space(space_id, user_id) do
-      true
-    else
-      _ -> false
-    end
-  end
-
-  defp holds_joined_call?(_socket, _meeting), do: false
 
   # Coming back to a held call (task 01a2bd9f stage 1), MeetingLive's half of
   # `MeetingHooks`' `call_tab_held` / `native_call_live`. A page that can
@@ -6399,7 +6301,9 @@ defmodule PlatformWeb.MeetingLive do
 
   # The explicit Join's own path (`"join_meeting"`), entered with the call's
   # last confirmed mic and camera (`MeetingHooks.restore_media/2`).
-  defp restore_held_call(socket, params) do
+  # `join` is `MeetingHooks.join/1`, or for the plugin's report
+  # `MeetingHooks.join_keeping_native/1` (the phone still holds that call).
+  defp restore_held_call(socket, params, join \\ &MeetingHooks.join/1) do
     if MeetingHooks.join_throttled?(socket) do
       put_flash(socket, :error, MeetingHooks.join_throttled_message())
     else
@@ -6407,7 +6311,7 @@ defmodule PlatformWeb.MeetingLive do
       |> then(&if(&1.assigns[:state] == :lobby, do: assign(&1, :state, nil), else: &1))
       |> MeetingHooks.restore_media(params)
       |> maybe_start_meeting_if_permitted()
-      |> MeetingHooks.join()
+      |> join.()
     end
   end
 

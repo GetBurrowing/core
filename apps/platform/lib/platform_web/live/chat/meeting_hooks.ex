@@ -470,56 +470,30 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   end
 
   @doc """
-  Reconnect-aware meeting restore. Call from the host LiveView once the
-  active space is established (`ChatLive.handle_params/3`), passing the
-  active space struct.
+  The reconnect mount's one-shot flag. Call from the host LiveView once the
+  active space is established (`ChatLive.handle_params/3`).
 
-  When this mount is a reconnect (`attach/1` recorded `:meeting_reconnect?`
-  via the `_mounts` connect param) AND the user still has an active live
-  participant row in the space's current meeting, we treat it as a
-  reconnect-into-live-meeting: re-assign `:in_meeting=true` and re-push
-  `join-meeting` via `do_join/1` so the JS hook (stage 1) adopts the
-  surviving room or reconnects with a fresh token. A fresh first mount, or
-  a user who is not in the meeting, is left untouched (still requires the
-  explicit Join button).
+  A reconnect mount ALONE never restores the call (task 01a2bd9f stage 3,
+  Moore's item 1). It used to: any reconnected page with an open participant
+  row re-joined, so a computer that merely had the call's space open took the
+  call back from the phone or another tab after a sleep or a network loss.
+  The restore after a socket reconnect is now the tab's own report: the
+  `meeting_return` island re-sends `call_tab_held` (this tab's
+  sessionStorage marker) from the call client's `reconnected()`, and
+  `restore_tab/2` restores only on that (`tab_holds_call?/3`). The page's
+  own iOS app plugin re-sends `native_call_live` the same way.
 
-  Idempotent: a no-op when already `:in_meeting`, when not a reconnect, or
-  when no active participant row exists. The `:meeting_reconnect?` flag is
-  consumed (cleared) after the first attempt so a later `handle_params`
-  (space switch) does not re-trigger it.
+  This consumes `:meeting_reconnect?` so a later `handle_params` (a space
+  switch) never reads it as a reconnect.
   """
   @spec maybe_restore_on_reconnect(Phoenix.LiveView.Socket.t(), map() | nil) ::
           Phoenix.LiveView.Socket.t()
   def maybe_restore_on_reconnect(socket, space)
 
-  def maybe_restore_on_reconnect(socket, %{id: space_id} = _space) do
-    user_id = socket.assigns[:user_id]
-
-    cond do
-      socket.assigns[:meeting_reconnect?] != true ->
-        socket
-
-      socket.assigns[:in_meeting] ->
-        assign(socket, :meeting_reconnect?, false)
-
-      not is_binary(user_id) ->
-        assign(socket, :meeting_reconnect?, false)
-
-      # The phone's native call (task 01a2bd9f stage 1, Moore's must 1): a
-      # tab whose socket dropped while the app took the call over must not
-      # take it back. The app's own page restores through
-      # `native_call_live` instead.
-      native_row_for?(user_id, space_id) ->
-        assign(socket, :meeting_reconnect?, false)
-
-      Meetings.active_participant_for_user_in_space(space_id, user_id) ->
-        socket
-        |> assign(:meeting_reconnect?, false)
-        |> do_join()
-
-      true ->
-        assign(socket, :meeting_reconnect?, false)
-    end
+  def maybe_restore_on_reconnect(socket, %{id: _space_id} = _space) do
+    if socket.assigns[:meeting_reconnect?] == true,
+      do: assign(socket, :meeting_reconnect?, false),
+      else: socket
   end
 
   def maybe_restore_on_reconnect(socket, _space), do: socket
@@ -607,16 +581,46 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   defp confirmed(_reported, current, true) when is_boolean(current), do: current
   defp confirmed(_reported, _current, _seeded?), do: false
 
+  @doc """
+  ChatLive's `call_tab_held {room_name}`: restore the call when this tab's
+  marker holds it (`tab_holds_call?/3`), on a fresh mount and after a socket
+  reconnect alike (the island sends it from both). Public for the unit tests
+  that drive a reconnect without a LiveView.
+  """
+  @spec restore_tab(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
+  def restore_tab(socket, params) do
+    params = if is_map(params), do: params, else: %{}
+    restore_if_held(socket, &tab_holds_call?(&1, &2, params["room_name"]), params, &join/1)
+  end
+
+  @doc """
+  `join/1` for a restore on the page's own plugin report (`native_call_live`):
+  the phone still holds that call, so a native-marked call state row stays
+  native when the web join rewrites it (task 01a2bd9f stage 3, Moore's item
+  1). Without this, the next reconnect of any tab read the phone's call as a
+  web row. A web row stays web.
+  """
+  @spec join_keeping_native(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def join_keeping_native(socket) do
+    space = socket.assigns[:active_space]
+    native? = is_map(space) and native_row_for?(socket.assigns[:user_id], space.id)
+
+    socket
+    |> assign(:join_keeps_native, native?)
+    |> join()
+    |> assign(:join_keeps_native, false)
+  end
+
   # Throttled `join/1`, not the remount's `do_join/1`: these are client
   # pushes, and a page that keeps sending them must not mint without limit.
-  defp restore_if_held(socket, held?, params) do
+  defp restore_if_held(socket, held?, params, join) do
     space = socket.assigns[:active_space]
     user_id = socket.assigns[:user_id]
 
     cond do
       socket.assigns[:in_meeting] == true -> socket
       not is_binary(user_id) or is_nil(space) -> socket
-      held?.(user_id, space.id) -> socket |> restore_media(params) |> join()
+      held?.(user_id, space.id) -> socket |> restore_media(params) |> join.()
       true -> socket
     end
   end
@@ -1402,13 +1406,12 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   # Coming back to a held call (task 01a2bd9f stage 1), ChatLive's half. See
   # `tab_holds_call?/3`. MeetingLive handles both events itself.
   defp handle_event("call_tab_held", params, %{view: PlatformWeb.ChatLive} = socket) do
-    held? = &tab_holds_call?(&1, &2, params["room_name"])
-    {:halt, restore_if_held(socket, held?, params)}
+    {:halt, restore_tab(socket, params)}
   end
 
   defp handle_event("native_call_live", params, %{view: PlatformWeb.ChatLive} = socket) do
     held? = &native_call_holds?(&1, &2, params["meeting_id"])
-    {:halt, restore_if_held(socket, held?, params)}
+    {:halt, restore_if_held(socket, held?, params, &join_keeping_native/1)}
   end
 
   # The call view's "Chat" (minimize). The call carries on behind the
@@ -2793,7 +2796,8 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
         call_name(space, user_id),
         space.slug,
         meeting_slug,
-        call_kind
+        call_kind,
+        native: socket.assigns[:join_keeps_native] == true
       )
 
       # A fresh bar mount that just adopted us on `:meeting_joined` has no

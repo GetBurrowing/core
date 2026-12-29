@@ -263,33 +263,66 @@ defmodule PlatformWeb.HeldCallReturnTest do
       refute in_meeting?(view)
     end
 
-    # Moore's stage 1 review: the reconnect-path restore (`:auto_join`,
-    # re-checked against `holds_joined_call?/2` when handled) must never take
-    # the phone's call. With only a native-marked row it joins nothing.
-    test "the reconnect restore (:auto_join) never takes a native-only row",
+    # Stage 3 (Moore's item 1): a reconnect restores only on the tab's own
+    # report. The reconnect mount used to send itself `:auto_join` on the
+    # server's rows alone; the message is no longer handled, so one sent
+    # to a reconnected tab (as the old mount did) joins nothing.
+    test "two tabs reconnect: only the one with the marker restores",
+         %{conn: conn, user: user, meeting: meeting} do
+      in_call!(user, meeting)
+      web_row!(user, meeting, false)
+
+      marked = meeting_page(conn, user, meeting)
+      other = meeting_page(conn, user, meeting)
+
+      # What a reconnect mount did before stage 3, then what the island
+      # sends after its `reconnected()`.
+      for view <- [marked, other], do: send(view.pid, :auto_join)
+      tab_held(marked, meeting)
+      render(other)
+
+      assert in_meeting?(marked)
+      assert_push_event(marked, "join-meeting", %{mic_enabled: false})
+      refute in_meeting?(other)
+      refute_push_event(other, "join-meeting", %{})
+    end
+
+    test "a reconnected tab with the marker never takes a native-only row",
          %{conn: conn, user: user, meeting: meeting} do
       in_call!(user, meeting)
       native_row!(user, meeting)
 
       view = meeting_page(conn, user, meeting)
       send(view.pid, :auto_join)
-      render(view)
+      tab_held(view, meeting)
 
       refute in_meeting?(view)
       refute_push_event(view, "join-meeting", %{})
+      assert MeetingState.native_join?(MeetingState.get_for_user(user.id))
     end
 
-    test "the reconnect restore (:auto_join) does restore a web row",
+    test "a plugin restore keeps the phone's native mark on the call state row",
          %{conn: conn, user: user, meeting: meeting} do
       in_call!(user, meeting)
-      web_row!(user, meeting, false)
+      native_row!(user, meeting)
 
       view = meeting_page(conn, user, meeting)
-      send(view.pid, :auto_join)
-      render(view)
+      native_live(view, meeting.id)
 
       assert in_meeting?(view)
-      assert_push_event(view, "join-meeting", %{mic_enabled: false})
+      assert MeetingState.native_join?(MeetingState.get_for_user(user.id))
+    end
+
+    test "a plugin restore of a web row leaves it web",
+         %{conn: conn, user: user, meeting: meeting} do
+      in_call!(user, meeting)
+      web_row!(user, meeting)
+
+      view = meeting_page(conn, user, meeting)
+      native_live(view, meeting.id)
+
+      assert in_meeting?(view)
+      refute MeetingState.native_join?(MeetingState.get_for_user(user.id))
     end
 
     test "a second tab without the marker does not auto-join",
@@ -408,6 +441,32 @@ defmodule PlatformWeb.HeldCallReturnTest do
       native_live(view, other.id)
 
       refute in_meeting?(view)
+    end
+
+    test "two tabs reconnect: only the one with the marker restores",
+         %{conn: conn, user: user, meeting: meeting} do
+      in_call!(user, meeting)
+      web_row!(user, meeting, false)
+
+      marked = chat_page(conn, user, meeting)
+      other = chat_page(conn, user, meeting)
+      tab_held(marked, meeting)
+      render(other)
+
+      assert in_meeting?(marked)
+      refute in_meeting?(other)
+    end
+
+    test "a plugin restore keeps the phone's native mark on the call state row",
+         %{conn: conn, user: user, meeting: meeting} do
+      in_call!(user, meeting)
+      native_row!(user, meeting)
+
+      view = chat_page(conn, user, meeting)
+      native_live(view, meeting.id)
+
+      assert in_meeting?(view)
+      assert MeetingState.native_join?(MeetingState.get_for_user(user.id))
     end
   end
 end
