@@ -1423,11 +1423,16 @@ defmodule PlatformWeb.Components.Meetings.CallShell do
         class={["contents", @devices? && "sm:pointer-fine:inline-flex sm:pointer-fine:items-stretch"]}
         data-role={@devices? && "call-control-mic-split"}
       >
+        <%!-- An unknown mic is a NEW node (its own id; task 01a2bd9f stage
+             4, F4): the device panel owns a known toggle's `title`
+             (`JS.ignore_attributes`, sticky on the node it mounted on), which
+             dropped the unknown state's reason on the same node. --%>
         <button
           type="button"
+          id={@mic_unknown && @devices_id && "#{@devices_id}-mic-unknown"}
           phx-click={@mic_event}
-          phx-mounted={@devices? && JS.ignore_attributes(["title"])}
-          data-devices-toggle={@devices? && @devices_id}
+          phx-mounted={@devices? && !@mic_unknown && JS.ignore_attributes(["title"])}
+          data-devices-toggle={@devices? && !@mic_unknown && @devices_id}
           data-role={@mic_role}
           data-active={to_string(@mic_on)}
           data-on={if @mic_unknown, do: "unknown", else: to_string(@mic_on)}

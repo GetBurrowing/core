@@ -1425,7 +1425,7 @@ const MeetingClient = {
     return (plugins && (plugins.BurrowMeetings || plugins.SuiteMeetings)) || null
   },
 
-  async _joinNative(native, meetingId) {
+  async _joinNative(native, meetingId, mic) {
     this._nativeMeetingId = meetingId
     if (!this._nativeEndedHandle && typeof native.addListener === "function") {
       // The same `meeting_left` the Disconnected handler pushes, so the
@@ -1437,16 +1437,24 @@ const MeetingClient = {
         this.pushEvent("meeting_left", {})
       })
     }
+    let r
     try {
       // A call already up for this meeting ("Open full meeting") resolves
       // `already_in_call` natively: a no-op.
-      await native.join({ meetingId })
+      r = await native.join({ meetingId })
     } catch (error) {
       console.error("[MeetingClient] native join failed", error && error.message)
       this._nativeMeetingId = null
       this.pushEvent("meeting_left", {})
       return
     }
+    // A join meant muted (the lobby's choice, a Rejoin's intent) mutes at
+    // once, while the call connects: the app keeps a mute set then
+    // (`wantsMic`). `already_in_call` leaves that call's mic alone. The
+    // attach below reads the outcome; a timeout or an older build without
+    // setMuted is not a failure (task 01a2bd9f stage 4, F3a).
+    if (mic === false && r?.status !== "already_in_call")
+      await Promise.resolve(native.setMuted?.({ muted: true })).catch(() => {})
     await this._attachNativeMedia(native)
   },
 
@@ -1562,7 +1570,7 @@ const MeetingClient = {
   async _join({ token, url, room_name, mic_enabled, camera_enabled, meeting_id }) {
     const native = this._nativeMeetings()
     if (native && meeting_id) {
-      await this._joinNative(native, meeting_id)
+      await this._joinNative(native, meeting_id, mic_enabled)
       return
     }
 

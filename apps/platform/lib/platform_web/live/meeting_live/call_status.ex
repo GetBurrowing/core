@@ -70,6 +70,7 @@ defmodule PlatformWeb.MeetingLive.CallStatus do
     |> assign(:media_unknown, MapSet.new())
     |> assign(:rejoin_media, %{mic: false, camera: false})
     |> assign(:call_status_timer, nil)
+    |> assign(:rejoin_reason, nil)
     |> attach_hook(:call_status, :handle_event, &on_event/3)
   end
 
@@ -118,15 +119,22 @@ defmodule PlatformWeb.MeetingLive.CallStatus do
   end
 
   @doc """
-  Whether the viewer holds this meeting's call server-side: a call state row
-  for its space (web OR native: the phone's own page restores a native row
-  on its plugin's report) and a live participant row.
+  Whether the viewer holds this meeting's call server-side: a live
+  participant row in its space, and a call state row for that space (web OR
+  native: the phone's own page restores a native row on its plugin's report)
+  or none at all.
+
+  None at all is still held (task 01a2bd9f stage 4, F1): the call state is
+  in memory and a server restart wipes it while LiveKit and the participant
+  row still have the person in the call. The first (static) render then
+  said Join until the page's report restored the call. A row naming another
+  space is that call's, and is not held here.
   """
   @spec held?(Phoenix.LiveView.Socket.t()) :: boolean()
   def held?(%{assigns: %{user_id: user_id, meeting: %{chat_space_id: space_id} = meeting}})
       when is_binary(user_id) and is_binary(space_id) do
     meeting.status != "ended" and
-      match?(%{space_id: ^space_id}, MeetingState.get_for_user(user_id)) and
+      match?(%{space_id: ^space_id}, MeetingState.get_for_user(user_id) || %{space_id: space_id}) and
       not is_nil(Meetings.active_participant_for_user_in_space(space_id, user_id))
   end
 
@@ -143,7 +151,7 @@ defmodule PlatformWeb.MeetingLive.CallStatus do
   def not_held(socket) do
     if socket.assigns[:in_meeting] != true and socket.assigns[:call_status] == :checking do
       if ref = socket.assigns[:call_status_timer], do: Process.cancel_timer(ref)
-      cap_reached(socket)
+      socket |> cap_reached() |> assign(:rejoin_reason, :not_held)
     else
       socket
     end
@@ -156,6 +164,7 @@ defmodule PlatformWeb.MeetingLive.CallStatus do
 
     if socket.assigns[:in_meeting] != true and socket.assigns[:call_status] == :checking do
       socket
+      |> assign(:rejoin_reason, :cap)
       |> assign(:rejoin_media, committed_media(socket))
       |> assign(
         :call_status,
@@ -272,6 +281,16 @@ defmodule PlatformWeb.MeetingLive.CallStatus do
   defp in_call_status("lost"), do: :interrupted
   defp in_call_status(_conn), do: :in_call
 
+  @doc """
+  "Checking call status" before a restore (task 01a2bd9f stage 4, F1): the
+  page does not know the call's mic or camera yet, so its controls say so
+  (unknown, disabled) instead of the first-join default "Mic on" while the
+  phone may hold the mic off.
+  """
+  @spec checking_restore?(map()) :: boolean()
+  def checking_restore?(assigns),
+    do: assigns[:in_meeting] != true and status(assigns) == :checking
+
   @doc "Whether the status replaces the room header's Join."
   @spec replaces_join?(map()) :: boolean()
   def replaces_join?(assigns), do: status(assigns) not in [nil, :in_call]
@@ -326,6 +345,16 @@ defmodule PlatformWeb.MeetingLive.CallStatus do
   attr(:native, :boolean, default: false)
   attr(:rejoin_media, :map, default: %{mic: false, camera: false})
 
+  attr(:rejoin_reason, :atom,
+    default: nil,
+    doc: """
+    Why Rejoin is offered (task 01a2bd9f stage 4, Moore's ruling on F2):
+    `:not_held` when the page said it holds nothing (`not_held/1`: no marker,
+    no plugin), read "You're not in this call on this tab"; otherwise the
+    cap ran out with no report, "Call status unavailable".
+    """
+  )
+
   @doc """
   The status line (N1-N4) and, below it, the recovery block (N6/N7 and the
   cap's choice). Tokens only: base-100/base-content surface, `info` for the
@@ -355,7 +384,7 @@ defmodule PlatformWeb.MeetingLive.CallStatus do
           aria-hidden="true"
         >
         </span>
-        <span class="min-w-0">{line(@status, @mic_on, @mic_unknown)}</span>
+        <span class="min-w-0">{line(@status, @mic_on, @mic_unknown, @rejoin_reason)}</span>
       </p>
 
       <%!-- N4/N5: a device the call has not confirmed is said to be
@@ -490,13 +519,20 @@ defmodule PlatformWeb.MeetingLive.CallStatus do
   def device_help(_native),
     do: "Check this site's microphone and camera permissions in your browser, or Sound and video."
 
-  @doc "The status line's words."
-  @spec line(atom(), boolean(), boolean()) :: String.t()
-  def line(:in_call, _mic_on, true), do: "In call · Microphone status unavailable"
-  def line(:in_call, true, _unknown), do: "In call · Mic on"
-  def line(:in_call, _mic_on, _unknown), do: "In call · Mic off"
-  def line(:checking, _mic_on, _unknown), do: "Checking call status"
-  def line(:interrupted, _mic_on, _unknown), do: "Call connection interrupted"
-  def line(:rejoin_offer, _mic_on, _unknown), do: "Call status unavailable"
-  def line(_status, _mic_on, _unknown), do: ""
+  @doc "The status line's words; a Rejoin offered on the page's own report says why."
+  @spec line(atom(), boolean(), boolean(), atom()) :: String.t()
+  def line(status, mic_on, unknown, reason \\ nil)
+
+  def line(:rejoin_offer, _mic_on, _unknown, :not_held),
+    do: "You're not in this call on this tab"
+
+  def line(status, mic_on, unknown, _reason), do: line_for(status, mic_on, unknown)
+
+  defp line_for(:in_call, _mic_on, true), do: "In call · Microphone status unavailable"
+  defp line_for(:in_call, true, _unknown), do: "In call · Mic on"
+  defp line_for(:in_call, _mic_on, _unknown), do: "In call · Mic off"
+  defp line_for(:checking, _mic_on, _unknown), do: "Checking call status"
+  defp line_for(:interrupted, _mic_on, _unknown), do: "Call connection interrupted"
+  defp line_for(:rejoin_offer, _mic_on, _unknown), do: "Call status unavailable"
+  defp line_for(_status, _mic_on, _unknown), do: ""
 end

@@ -246,6 +246,7 @@
       meeting_can_end={assigns[:meeting_can_end] == true}
       meeting_ended={assigns[:meeting_ended]}
       current_user_id={assigns[:current_user_id]}
+      tab_in_call={assigns[:in_meeting] == true}
     />
     <div
       :if={gaming? && @current_path not in ["/studio", "/studio/chat", "/studio/playtest"]}

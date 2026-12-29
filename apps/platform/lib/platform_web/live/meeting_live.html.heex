@@ -1668,6 +1668,7 @@
           camera_unknown={MapSet.member?(@media_unknown, :camera)}
           native={not is_nil(@native_call)}
           rejoin_media={@rejoin_media}
+          rejoin_reason={assigns[:rejoin_reason]}
         />
       </div>
       <p
@@ -2659,8 +2660,14 @@
             mic_on={@mic_enabled}
             camera_on={@camera_enabled}
             state_labels={Map.has_key?(assigns, :media_unknown)}
-            mic_unknown={MapSet.member?(assigns[:media_unknown] || MapSet.new(), :mic)}
-            camera_unknown={MapSet.member?(assigns[:media_unknown] || MapSet.new(), :camera)}
+            mic_unknown={
+              MapSet.member?(assigns[:media_unknown] || MapSet.new(), :mic) or
+                CallStatus.checking_restore?(assigns)
+            }
+            camera_unknown={
+              MapSet.member?(assigns[:media_unknown] || MapSet.new(), :camera) or
+                CallStatus.checking_restore?(assigns)
+            }
             sharing={@screen_share_enabled}
             native={@native_call}
             mic_pending={@mic_pending}

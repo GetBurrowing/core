@@ -163,7 +163,11 @@ defmodule PlatformWeb.HeldCallReturnTest do
     test "with this meeting's id restores the call", %{conn: conn, user: user, meeting: meeting} do
       in_call!(user, meeting)
       view = meeting_page(conn, user, meeting)
-      assert has?(view, "[data-role=meeting-join]")
+      # An open participant row with no call state (as after a server
+      # restart) is a held call: "Checking call status", never Join (task
+      # 01a2bd9f stage 4, F1).
+      assert has?(view, "[data-role=meeting-call-status]")
+      refute has?(view, "[data-role=meeting-join]")
 
       native_live(view, meeting.id)
 
@@ -182,7 +186,8 @@ defmodule PlatformWeb.HeldCallReturnTest do
       native_live(view, other.id)
 
       refute in_meeting?(view)
-      assert has?(view, "[data-role=meeting-join]")
+      refute_push_event(view, "join-meeting", %{})
+      assert has?(view, "[data-role=meeting-call-status]")
     end
 
     test "an ended meeting changes nothing", %{conn: conn, user: user, meeting: meeting} do

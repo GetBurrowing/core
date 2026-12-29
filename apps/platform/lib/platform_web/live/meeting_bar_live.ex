@@ -137,6 +137,7 @@ defmodule PlatformWeb.MeetingBarLive do
           {:native, :native},
           {:mic_pending, :mic_pending},
           {:conn, :conn},
+          {:tab_in_call, :tab_in_call},
           {:reconnect, :reconnect},
           {:meeting_ended, :ended}
         ],
@@ -221,6 +222,7 @@ defmodule PlatformWeb.MeetingBarLive do
         data-conn={@conn}
         data-started-at={@started_at && DateTime.to_iso8601(@started_at)}
         data-bar-devices={@devices? && @devices_id}
+        data-tab-call={to_string(assigns[:tab_in_call] == true)}
         role="region"
         aria-label="In call"
         class={[

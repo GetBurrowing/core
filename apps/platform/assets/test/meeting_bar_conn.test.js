@@ -362,3 +362,81 @@ describe("the island", () => {
     expect(removeDoc.mock.calls.map(([e]) => e)).toEqual(["livekit:state"])
   })
 })
+
+// Task 01a2bd9f stage 4 (F2, Moore's ruling): a NEW tab (a crashed tab
+// reopened) while the call is held elsewhere showed "In call" with Mute for
+// the whole 15 s grace although no Room could ever come. A tab with no call
+// marker, whose LiveView is not in or joining the call (the strip's
+// `data-tab-call="false"`), and with no live native call, says unknown at
+// once. A tab that is joining keeps the grace, so a normal join never
+// flashes it.
+describe("a tab that holds nothing", () => {
+  function stripDoc(tabCall) {
+    const doc = fakeDoc()
+    const strip = { getAttribute: (name) => (name === "data-tab-call" ? tabCall : null) }
+    doc.getElementById = (id) => (id === "meeting-top-bar" ? strip : null)
+    return doc
+  }
+  function withMarker(win, marker) {
+    win.sessionStorage = { getItem: (key) => (key === "burrow:call-tab" ? marker : null) }
+    return win
+  }
+
+  it("no marker, not joining, no plugin: unknown at once", () => {
+    const win = withMarker(fakeWin(), null)
+    const { pushes, stop } = run(win, stripDoc("false"))
+    vi.advanceTimersByTime(0)
+    expect(pushes).toEqual([["meeting_bar_conn", { state: "unknown" }]])
+    stop()
+  })
+
+  it("a tab that is joining (data-tab-call true) keeps the 15 s grace", () => {
+    const win = withMarker(fakeWin(), null)
+    const { pushes, stop } = run(win, stripDoc("true"))
+    vi.advanceTimersByTime(CONNECT_GRACE_MS - 1)
+    expect(pushes).toEqual([])
+    vi.advanceTimersByTime(1)
+    expect(pushes).toEqual([["meeting_bar_conn", { state: "unknown" }]])
+    stop()
+  })
+
+  it("a tab with its call marker keeps the grace (its Room may be coming back)", () => {
+    const win = withMarker(fakeWin(), "space-1")
+    const { pushes, stop } = run(win, stripDoc("false"))
+    vi.advanceTimersByTime(CONNECT_GRACE_MS - 1)
+    expect(pushes).toEqual([])
+    stop()
+  })
+
+  it("an unreadable sessionStorage keeps the grace", () => {
+    const win = fakeWin()
+    Object.defineProperty(win, "sessionStorage", {
+      get() {
+        throw new Error("blocked")
+      },
+    })
+    const { pushes, stop } = run(win, stripDoc("false"))
+    vi.advanceTimersByTime(CONNECT_GRACE_MS - 1)
+    expect(pushes).toEqual([])
+    stop()
+  })
+
+  it("with the plugin and no live call: unknown on its first read, not before", async () => {
+    const win = withMarker(fakeWin({ native: true, call: IDLE }), null)
+    const { pushes, stop } = run(win, stripDoc("false"))
+    expect(pushes).toEqual([])
+    await flush()
+    vi.advanceTimersByTime(0)
+    expect(pushes).toEqual([["meeting_bar_conn", { state: "unknown" }]])
+    stop()
+  })
+
+  it("with a live native call: connected, never unknown", async () => {
+    const win = withMarker(fakeWin({ native: true, call: LIVE }), null)
+    const { pushes, stop } = run(win, stripDoc("false"))
+    await flush()
+    vi.advanceTimersByTime(CONNECT_GRACE_MS * 2)
+    expect(pushes.some(([, p]) => p.state === "unknown")).toBe(false)
+    stop()
+  })
+})

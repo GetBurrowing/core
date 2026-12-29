@@ -85,6 +85,24 @@ export function classify(win, doc, { dropped = false, native = nativeCall(win) }
   return null
 }
 
+// This tab cannot be holding the call (task 01a2bd9f stage 4, Moore's
+// ruling on F2): the strip is mounted (`#meeting-top-bar`), it says this
+// tab's LiveView is not in the call or joining it (`data-tab-call`, the
+// server's `in_meeting`), and the tab has no call marker (meeting_return.js
+// `burrow:call-tab`). The same knowledge as the meeting page's
+// `call_not_held`: no Room is coming, so the connect grace is not owed. A
+// storage that cannot be read counts as a marker (the grace, as before).
+// On the meeting page's status line the strip is not mounted, so never.
+export function heldNowhereHere(win, doc) {
+  const strip = doc && typeof doc.getElementById === "function" && doc.getElementById("meeting-top-bar")
+  if (!strip || strip.getAttribute("data-tab-call") !== "false") return false
+  try {
+    return !win.sessionStorage.getItem("burrow:call-tab")
+  } catch (_) {
+    return false
+  }
+}
+
 // A deliberate leave the page already noted (the strip's Leave, the guard,
 // the phone sheet, a host's end): a disconnect after it is not a loss.
 function leftOnPurpose(win) {
@@ -168,15 +186,22 @@ export function watch(win, doc, push, { grace = CONNECT_GRACE_MS, settle = SETTL
   win.addEventListener("offline", onNetwork)
   if (doc && doc.addEventListener) doc.addEventListener("livekit:state", onState)
 
+  // No marker, not joining, and no live native call: unknown at once. With
+  // the plugin, "no live call" is known only after its first read.
+  const quick = heldNowhereHere(win, doc)
+  let firstRead = !!plugin(win)
   const now = classify(win, doc, { native: native() })
   if (now && now.state === "connected") report(now)
-  else later(grace)
+  else later(quick && !firstRead ? 0 : grace)
 
   const stopCall = trackCall(win, doc, (state) => {
     const was = native()
     live = state.live
     if (stopped) return
+    const first = firstRead
+    firstRead = false
     if (native()) onConnected()
+    else if (first && quick) later(0)
     // A native call that ended (or a killed app's that is gone): the call is
     // over, so the grace is not owed again; say what the page sees once the
     // server has had its round trip to take the strip away.

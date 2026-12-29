@@ -523,6 +523,105 @@ describe("MeetingClient native media (stage 3)", () => {
     expect(events(hook, "active_speakers")).toEqual([])
   })
 
+  // Task 01a2bd9f stage 4 (F3a, Moore): `_joinNative` passed only the
+  // meeting id, so a Join or Rejoin chosen with the mic off entered the
+  // native call unmuted and the page read "In call · Mic on". The fake models
+  // the app: `join` resolves while the call is still CONNECTING, and a mute
+  // set then is kept (`wantsMic`); its confirmation comes only on connect.
+  function connectingPlugin({ status = "starting", mic = true } = {}) {
+    const plugin = stage2Plugin({ mic })
+    plugin.phase = "idle"
+    plugin.log = []
+    plugin.join = (args) => {
+      plugin.joins.push(args)
+      plugin.log.push("join")
+      if (status !== "already_in_call") plugin.phase = "connecting"
+      return Promise.resolve({ status })
+    }
+    plugin.setMutedImpl = ({ muted }) => {
+      plugin.log.push(`setMuted:${muted}@${plugin.phase}`)
+      plugin.wantsMic = !muted
+      return Promise.resolve({ mic: !muted })
+    }
+    const state = plugin.state
+    plugin.state = () => {
+      plugin.log.push("state")
+      return state()
+    }
+    // The call connects: the mic is what the page asked for while connecting.
+    plugin.connect = () => {
+      plugin.phase = "connected"
+      if (plugin.wantsMic !== undefined) plugin.media.mic = plugin.wantsMic
+    }
+    return plugin
+  }
+
+  for (const [name, payload] of [
+    ["a lobby Join with the mic off", { ...PAYLOAD, mic_enabled: false, meeting_id: "m1" }],
+    ["a Rejoin whose intent is mic off", { ...PAYLOAD, mic_enabled: false, camera_enabled: false, meeting_id: "m1" }],
+  ]) {
+    it(`${name}: setMuted({muted:true}) goes out as soon as join resolves, before the call connects`, async () => {
+      const plugin = connectingPlugin()
+      window.Capacitor = { Plugins: { BurrowMeetings: plugin } }
+      const hook = buildHook()
+
+      await hook._join(payload)
+
+      expect(plugin.log.slice(0, 2)).toEqual(["join", "setMuted:true@connecting"])
+      expect(plugin.log.indexOf("setMuted:true@connecting")).toBeLessThan(plugin.log.indexOf("state"))
+      plugin.connect()
+      expect(plugin.media.mic).toBe(false)
+    })
+  }
+
+  it("a join with the mic on sends no setMuted", async () => {
+    const plugin = connectingPlugin()
+    window.Capacitor = { Plugins: { BurrowMeetings: plugin } }
+    const hook = buildHook()
+
+    await hook._join({ ...PAYLOAD, mic_enabled: true, meeting_id: "m1" })
+
+    expect(plugin.setMutedCalls).toEqual([])
+  })
+
+  it("already_in_call leaves the call's mic alone, whatever the page's intent", async () => {
+    const plugin = connectingPlugin({ status: "already_in_call", mic: true })
+    window.Capacitor = { Plugins: { BurrowMeetings: plugin } }
+    const hook = buildHook()
+
+    await hook._join({ ...PAYLOAD, mic_enabled: false, meeting_id: "m1" })
+
+    expect(plugin.setMutedCalls).toEqual([])
+    expect(events(hook, "native_call_attached")[0].mic).toBe(true)
+  })
+
+  it("a setMuted that times out (no confirmation yet) is not a failure: the attach reads state()", async () => {
+    const plugin = connectingPlugin()
+    plugin.setMutedImpl = () => Promise.reject(Object.assign(new Error("Couldn't change the mic"), { code: "MIC_FAILED" }))
+    plugin.media.mic = false
+    window.Capacitor = { Plugins: { BurrowMeetings: plugin } }
+    const hook = buildHook()
+
+    await hook._join({ ...PAYLOAD, mic_enabled: false, meeting_id: "m1" })
+
+    expect(events(hook, "meeting_left")).toEqual([])
+    expect(events(hook, "native_call_attached")).toEqual([
+      { capabilities: { mic: true, camera: false, activeSpeakers: true }, mic: false, camera: false },
+    ])
+  })
+
+  it("an older build with no setMuted still joins and attaches", async () => {
+    const plugin = connectingPlugin()
+    delete plugin.setMuted
+    window.Capacitor = { Plugins: { SuiteMeetings: plugin } }
+    const hook = buildHook()
+
+    await hook._join({ ...PAYLOAD, mic_enabled: false, meeting_id: "m1" })
+
+    expect(events(hook, "meeting_left")).toEqual([])
+    expect(events(hook, "native_call_attached").length).toBe(1)
+  })
+
   it("no plugin at all: toggle-mic takes the browser Room path, untouched by want", async () => {
     window.Capacitor = { Plugins: {} }
     const hook = buildHook()
