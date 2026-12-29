@@ -621,6 +621,9 @@ defmodule PlatformWeb.LivekitWebhookController do
             )
 
             note_service_presence(room, p, true)
+            # Back after its call state was released (task 01a2bd9f stage 3,
+            # Moore's item 2): only when the person has none at all.
+            Meetings.restore_call_state(room.space_id, p.user_id)
 
             conn |> put_status(:ok) |> json(%{status: "ok", participant_id: p.id})
 

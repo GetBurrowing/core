@@ -5896,6 +5896,49 @@ defmodule Platform.Meetings do
   def release_call_state(_space_id, _user_id), do: :ok
 
   @doc """
+  LiveKit reports `user_id` joined in `space_id` again (`participant_joined`)
+  after their call state was released (task 01a2bd9f stage 3, Moore's item
+  2): after a longer network loss `participant_left` closed the phone's row
+  and `release_call_state/2` cleared the state, so the banner went while the
+  person was still talking. Written back, marked native (the restore's
+  rule: a browser tab never takes a native row on its own), only when the
+  person has NO call state at all and now has an open participant row in
+  this space. A state naming any space, this one included, is left as it
+  is.
+  """
+  @spec restore_call_state(binary() | nil, binary() | nil) :: :ok
+  def restore_call_state(space_id, user_id) when is_binary(space_id) and is_binary(user_id) do
+    with nil <- Platform.Meetings.State.get_for_user(user_id),
+         %Participant{} <- active_participant_for_user_in_space(space_id, user_id),
+         %Chat.Space{} = space <- Chat.get_space(space_id) do
+      {kind, slug, name} = restored_call(space, user_id)
+
+      Platform.Meetings.State.broadcast_joined(user_id, space_id, name, space.slug, slug, kind,
+        native: true
+      )
+    end
+
+    :ok
+  end
+
+  def restore_call_state(_space_id, _user_id), do: :ok
+
+  # The kind, meeting slug and name the native join writes
+  # (`Platform.Mobile.NativeCall`), or a quick call's.
+  defp restored_call(%Chat.Space{} = space, user_id) do
+    case get_live_meeting_for_space(space.id) do
+      %Meeting{slug: slug, name: name} when is_binary(slug) ->
+        {:meeting, slug, name}
+
+      _ when space.kind in ["dm", "group"] ->
+        {:dm_call, nil, Platform.Meetings.DmCall.name_for_viewer(space, user_id)}
+
+      _ ->
+        {:chat_call, nil, space.name}
+    end
+  end
+
+  @doc """
   Fire-and-forget durable cleanup for an explicit user-initiated leave,
   callable from any surface (in-chat MeetingHooks event handler OR the
   persistent meeting mini-bar in `ShellLive`) without depending on the

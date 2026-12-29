@@ -132,6 +132,87 @@ defmodule PlatformWeb.LivekitWebhookCallStateTest do
     end
   end
 
+  # Stage 3 (Moore's item 2): after a longer network loss the phone's
+  # connection is reported gone, its row closes and its call state goes
+  # (above). When it reconnects, participant_joined reopens the row, and
+  # the call state must come back too, or the banner disappears while the
+  # person is still talking.
+  describe "participant_joined after the call state went" do
+    defp joined(room, user, sid) do
+      %{
+        "event" => "participant_joined",
+        "room" => %{"name" => room.livekit_room_name},
+        "participant" => %{"identity" => "user:#{user.id}", "name" => user.name, "sid" => sid}
+      }
+    end
+
+    test "left, then joined with a new sid: the call state comes back, marked native", ctx do
+      in_room!(ctx.room, ctx.user, "PA_1")
+      state_for!(ctx.user, ctx.space.id)
+      post(ctx.conn, @path, left(ctx.room, ctx.user, %{"sid" => "PA_1"}))
+      assert state_space(ctx.user) == nil
+      State.subscribe(ctx.user.id)
+
+      conn = post(ctx.conn, @path, joined(ctx.room, ctx.user, "PA_2"))
+      assert %{"status" => "ok"} = json_response(conn, 200)
+
+      row = State.get_for_user(ctx.user.id)
+      assert %{space_id: space_id, call_kind: :chat_call} = row
+      assert space_id == ctx.space.id
+      assert State.native_join?(row)
+      user_id = ctx.user.id
+      assert_received {:meeting_joined, %{user_id: ^user_id}}
+    end
+
+    test "a call state naming another space is never touched", ctx do
+      {:ok, other} =
+        Platform.Chat.create_space(%{
+          name: "Other",
+          slug: "call-state-other-#{System.unique_integer([:positive])}",
+          kind: "channel"
+        })
+
+      state_for!(ctx.user, other.id)
+      post(ctx.conn, @path, joined(ctx.room, ctx.user, "PA_2"))
+
+      assert state_space(ctx.user) == other.id
+      refute State.native_join?(State.get_for_user(ctx.user.id))
+    end
+
+    test "a call state already naming this space is left as it is (a web row stays web)", ctx do
+      state_for!(ctx.user, ctx.space.id)
+      post(ctx.conn, @path, joined(ctx.room, ctx.user, "PA_2"))
+
+      assert state_space(ctx.user) == ctx.space.id
+      refute State.native_join?(State.get_for_user(ctx.user.id))
+    end
+
+    test "in a meeting's space the call state names the meeting", ctx do
+      n = System.unique_integer([:positive])
+
+      {:ok, project} =
+        Platform.Tasks.create_project(%{
+          name: "Call State #{n}",
+          org_id: Platform.TenancyFixtures.acme_org_id()
+        })
+
+      {:ok, meeting} =
+        Meetings.create_meeting(%{project_id: project.id, name: "Standup #{n}", slug: "cs-#{n}"})
+
+      {:ok, meeting} = Meetings.start_meeting(meeting)
+      {:ok, room} = Meetings.ensure_room(meeting.chat_space_id)
+      {:ok, room} = Meetings.activate_room(room)
+
+      post(ctx.conn, @path, joined(room, ctx.user, "PA_9"))
+
+      assert %{space_id: space_id, call_kind: :meeting, meeting_slug: slug} =
+               State.get_for_user(ctx.user.id)
+
+      assert space_id == meeting.chat_space_id
+      assert slug == meeting.slug
+    end
+  end
+
   describe "room_finished" do
     test "clears the call state of everyone whose row it closes", ctx do
       in_room!(ctx.room, ctx.user, "PA_1")
@@ -172,6 +253,15 @@ defmodule PlatformWeb.LivekitWebhookCallStateTest do
 
       assert :ok = Meetings.release_call_state(ctx.space.id, ctx.user.id)
       assert state_space(ctx.user) == ctx.space.id
+    end
+
+    test "restore_call_state/2 writes nothing without an open row in the space", ctx do
+      assert :ok = Meetings.restore_call_state(ctx.space.id, ctx.user.id)
+      assert State.get_for_user(ctx.user.id) == nil
+
+      in_room!(ctx.room, ctx.user, "PA_1")
+      assert :ok = Meetings.restore_call_state(ctx.space.id, ctx.user.id)
+      assert State.native_join?(State.get_for_user(ctx.user.id))
     end
 
     test "clears it once no open row is left there", ctx do
