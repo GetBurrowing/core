@@ -44,17 +44,25 @@ defmodule PlatformWeb.MeetingLiveCompletionTest do
     }
   end
 
-  test "normal connected views and repeated auto-join preserve a genuinely filed run", ctx do
+  # This tab's marker report (`call_tab_held`), the one client push that can
+  # restore a call on a fresh mount since `:auto_join` went (task 01a2bd9f).
+  defp tab_held(view, meeting) do
+    render_hook(view, "call_tab_held", %{
+      "room_name" => Meetings.room_name_for_space(meeting.chat_space_id)
+    })
+  end
+
+  test "normal connected views and repeated tab reports preserve a genuinely filed run", ctx do
     {meeting, filed} = file_completion!(ctx)
     {:ok, view, _} = live(ctx.conn, ~p"/meetings/#{meeting.slug}")
     assert_preserved!(meeting, filed)
     assert has_element?(view, ~s([data-role="meeting-join"]))
     refute_push_event(view, "join-meeting", %{}, 50)
 
-    # Exercise the handler independently of the mount scheduler guard.
-    send(view.pid, :auto_join)
-    send(view.pid, :auto_join)
-    render(view)
+    # The tab's restore report, twice: nobody holds this past call.
+    tab_held(view, meeting)
+    tab_held(view, meeting)
+    refute_push_event(view, "join-meeting", %{}, 50)
     assert_preserved!(meeting, filed)
 
     # A new connected navigation models reconnect/remount without no_autojoin.
@@ -103,11 +111,10 @@ defmodule PlatformWeb.MeetingLiveCompletionTest do
     {:ok, view, _} = live(ctx.conn, ~p"/meetings/#{ctx.meeting.slug}")
     assert_unjoined_visit!(view, ctx, "scheduled")
 
-    # A bare `:auto_join` carries no intent of its own: stale, duplicate or
-    # forged, it cannot join an ordinary visit.
-    send(view.pid, :auto_join)
-    send(view.pid, :auto_join)
-    render(view)
+    # A tab's report with no call held (stale, duplicate or forged) cannot
+    # join an ordinary visit.
+    tab_held(view, ctx.meeting)
+    tab_held(view, ctx.meeting)
     assert_unjoined_visit!(view, ctx, "scheduled")
 
     # Nor does a remount, nor an arbitrary query flag.
@@ -126,8 +133,7 @@ defmodule PlatformWeb.MeetingLiveCompletionTest do
     {:ok, view, _} = live(ctx.conn, ~p"/meetings/#{ctx.meeting.slug}")
     assert_unjoined_visit!(view, ctx, "live")
 
-    send(view.pid, :auto_join)
-    render(view)
+    tab_held(view, ctx.meeting)
     assert_unjoined_visit!(view, ctx, "live")
     assert Repo.get!(Meeting, ctx.meeting.id).started_at == started_at
   end
@@ -146,9 +152,8 @@ defmodule PlatformWeb.MeetingLiveCompletionTest do
     assert [%Participant{}] = active_participants(ctx)
     refute has_element?(view, ~s([data-role="meeting-join"]))
 
-    # A queued restore on a joined socket pushes nothing more.
-    send(view.pid, :auto_join)
-    render(view)
+    # A tab's restore report on a joined socket pushes nothing more.
+    tab_held(view, ctx.meeting)
     refute_push_event(view, "join-meeting", %{}, 50)
 
     # A duplicate Join event (a double tap that beat the re-render) re-pushes
@@ -180,7 +185,7 @@ defmodule PlatformWeb.MeetingLiveCompletionTest do
     assert [%Participant{}] = active_participants(ctx)
   end
 
-  test "a restore queued before the viewer left does not rejoin them", ctx do
+  test "a tab's restore report after the viewer left does not rejoin them", ctx do
     {:ok, view, _} = live(ctx.conn, ~p"/meetings/#{ctx.meeting.slug}")
     view |> element(~s([data-role="meeting-join"])) |> render_click()
     assert_push_event(view, "join-meeting", %{})
@@ -189,8 +194,7 @@ defmodule PlatformWeb.MeetingLiveCompletionTest do
     refute :sys.get_state(view.pid).socket.assigns.in_meeting
     assert MeetingState.get_for_user(ctx.user.id) == nil
 
-    send(view.pid, :auto_join)
-    render(view)
+    tab_held(view, ctx.meeting)
     refute_push_event(view, "join-meeting", %{}, 50)
     refute :sys.get_state(view.pid).socket.assigns.in_meeting
     assert has_element?(view, ~s([data-role="meeting-join"]))

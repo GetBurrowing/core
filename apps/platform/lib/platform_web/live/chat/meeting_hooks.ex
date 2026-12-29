@@ -597,7 +597,30 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   @spec restore_tab(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
   def restore_tab(socket, params) do
     params = if is_map(params), do: params, else: %{}
-    restore_if_held(socket, &tab_holds_call?(&1, &2, params["room_name"]), params, &join/1)
+
+    socket
+    |> restore_if_held(&tab_holds_call?(&1, &2, params["room_name"]), params, &join/1)
+    |> keep_tab_report(params)
+  end
+
+  @doc """
+  Keep a `call_tab_held` report that did not restore, as `:held_tab_report`
+  (task 01a2bd9f, Moore's review of stage 3 item 2). The tab sends it once,
+  on mount or after a reconnect; when it lands before LiveKit's
+  `participant_joined` has restored the call state there is no row yet and
+  it is refused. The restore's `{:call_state_restored, _}` then re-runs the
+  kept report (ChatLive here, MeetingLive in its own clause), and the same
+  checks decide again. A page in the call, or a report with no room, keeps
+  none; a join clears it (`attempt_join/1`).
+  """
+  @spec keep_tab_report(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
+  def keep_tab_report(socket, params) do
+    report =
+      if socket.assigns[:in_meeting] != true and is_map(params) and
+           is_binary(params["room_name"]),
+         do: params
+
+    assign(socket, :held_tab_report, report)
   end
 
   @doc """
@@ -2027,6 +2050,16 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     end
   end
 
+  # The call state came back (`Meetings.restore_call_state/2`, task
+  # 01a2bd9f): ChatLive re-evaluates its tab's refused report. MeetingLive
+  # has its own clause (its restore starts a scheduled meeting first).
+  defp handle_info({:call_state_restored, _payload}, %{view: PlatformWeb.ChatLive} = socket) do
+    case socket.assigns[:held_tab_report] do
+      %{} = report -> {:halt, restore_tab(socket, report)}
+      _ -> {:halt, socket}
+    end
+  end
+
   defp handle_info(_msg, socket), do: {:cont, socket}
 
   defp dm_call_member_name(socket, callee_id, report) do
@@ -2724,8 +2757,12 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
          user_id when is_binary(user_id) <- socket.assigns[:user_id],
          nil <- call_elsewhere(user_id, space.id),
          display_name = resolve_display_name(socket),
+         # Who holds the call, kept on the live participant row so a
+         # LiveKit reconnect after the release restores the same kind
+         # (task 01a2bd9f): the web, unless this join keeps the phone's.
+         holder = if(socket.assigns[:join_keeps_native] == true, do: :native, else: :web),
          {:ok, %{token: token, room: room, participant: participant}} <-
-           Meetings.join_for_user(space.id, user_id, display_name) do
+           Meetings.join_for_user(space.id, user_id, display_name, holder: holder) do
       # ONE lookup, three consumers. The mini-bar's Return-to-call deep
       # link needs the slug; the call shell needs the whole row (its id
       # is the PubSub topic and the key to every rail-facing query); and
@@ -2793,6 +2830,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
       socket =
         socket
+        |> assign(:held_tab_report, nil)
         |> join_call_shell(live_meeting)
         |> hold_dm_call_topic(if(is_nil(live_meeting), do: call_meeting))
         |> PlatformWeb.ChatLive.MeetingServiceHooks.enter(room)

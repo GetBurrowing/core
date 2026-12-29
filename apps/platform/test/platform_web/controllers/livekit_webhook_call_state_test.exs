@@ -146,7 +146,11 @@ defmodule PlatformWeb.LivekitWebhookCallStateTest do
       }
     end
 
-    test "left, then joined with a new sid: the call state comes back, marked native", ctx do
+    # No join recorded a holder on these rows (`in_room!/3` is the webhook's
+    # upsert alone), so the restore falls back to native. A recorded web
+    # holder comes back web: `PlatformWeb.HeldCallHolderTest`.
+    test "left, then joined with a new sid: the call state comes back, native with no holder",
+         ctx do
       in_room!(ctx.room, ctx.user, "PA_1")
       state_for!(ctx.user, ctx.space.id)
       post(ctx.conn, @path, left(ctx.room, ctx.user, %{"sid" => "PA_1"}))

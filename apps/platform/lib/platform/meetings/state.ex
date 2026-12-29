@@ -28,6 +28,7 @@ defmodule Platform.Meetings.State do
   |------------------------|------------------------------------------------------------------------------------------------------|
   | `:meeting_joined`      | `%{user_id, space_id, space_name, space_slug, meeting_slug, call_kind, started_at}`                  |
   | `:meeting_left`        | `%{user_id}`                                                                                         |
+  | `:call_state_restored` | `%{user_id, space_id}` — after a restore's `:meeting_joined`; see `broadcast_restored/2`             |
   | `:meeting_media_state` | `%{user_id, mic_enabled, camera_enabled}` — authoritative post-toggle media state; plus `native`, `mic_pending` when the iOS app's native call owns the media |
 
   ## Media state
@@ -224,6 +225,26 @@ defmodule Platform.Meetings.State do
       @pubsub,
       topic(user_id),
       {:meeting_joined, Map.put(state, :user_id, user_id)}
+    )
+  end
+
+  @doc """
+  Tell `user_id`'s views that `Platform.Meetings.restore_call_state/2` wrote
+  their call state back for `space_id` (task 01a2bd9f). A page whose tab
+  reported its marker (`call_tab_held`) before the row existed was refused
+  then and does not ask again; this is its cue to re-evaluate that report.
+  Sent after the `:meeting_joined` the restore's `broadcast_joined/7` sends.
+
+  Subscribers receive:
+
+      {:call_state_restored, %{user_id: user_id, space_id: space_id}}
+  """
+  @spec broadcast_restored(binary(), binary()) :: :ok
+  def broadcast_restored(user_id, space_id) when is_binary(user_id) and is_binary(space_id) do
+    Phoenix.PubSub.broadcast(
+      @pubsub,
+      topic(user_id),
+      {:call_state_restored, %{user_id: user_id, space_id: space_id}}
     )
   end
 

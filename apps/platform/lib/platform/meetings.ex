@@ -5314,7 +5314,8 @@ defmodule Platform.Meetings do
           required(:name) => String.t() | nil,
           optional(:sid) => String.t() | nil,
           optional(:livekit_seen_at) => String.t() | nil,
-          optional(:refresh_joined_at) => boolean()
+          optional(:refresh_joined_at) => boolean(),
+          optional(:holder) => :native | :web | nil
         }) ::
           {:ok, Participant.t()} | {:error, Ecto.Changeset.t() | :companion_identity}
   def upsert_live_participant(%Room{} = room, %{identity: identity} = attrs) do
@@ -5364,6 +5365,13 @@ defmodule Platform.Meetings do
     metadata =
       case Map.get(attrs, :livekit_seen_at) do
         seen when is_binary(seen) and seen != "" -> Map.put(metadata, "livekit_seen_at", seen)
+        _ -> metadata
+      end
+
+    # Task 01a2bd9f: who holds the call (`join_for_user/4`'s `:holder`).
+    metadata =
+      case Map.get(attrs, :holder) do
+        holder when holder in [:native, :web] -> Map.put(metadata, "holder", to_string(holder))
         _ -> metadata
       end
 
@@ -5609,6 +5617,13 @@ defmodule Platform.Meetings do
   `Platform.Mobile.NativeCall.join/2`): when that call is over the join
   fails with `{:error, :meeting_over}` before the joiner's live
   participant row or token exist, and nothing is created or rung.
+
+  `opts[:holder]` (`:native` or `:web`) names who holds the call: the
+  native app's join passes `:native`, the web join `:web` (or `:native`
+  when a page joins on its own plugin's report). It is kept on the live
+  participant row as `metadata["holder"]`, which outlives
+  `release_call_state/2`, so `restore_call_state/2` writes back the kind
+  the call had (task 01a2bd9f, Moore's review of stage 3 item 2).
   """
   @spec join_for_user(binary(), binary(), String.t() | nil, keyword()) ::
           {:ok,
@@ -5664,7 +5679,8 @@ defmodule Platform.Meetings do
            upsert_live_participant(room, %{
              identity: identity,
              name: name,
-             refresh_joined_at: true
+             refresh_joined_at: true,
+             holder: Keyword.get(opts, :holder)
            }),
          {:ok, token} <- generate_token(room, %{identity: identity, name: name}) do
       # Ring only a call this join CREATED, and only now that the token step
@@ -5898,13 +5914,19 @@ defmodule Platform.Meetings do
   @doc """
   LiveKit reports `user_id` joined in `space_id` again (`participant_joined`)
   after their call state was released (task 01a2bd9f stage 3, Moore's item
-  2): after a longer network loss `participant_left` closed the phone's row
-  and `release_call_state/2` cleared the state, so the banner went while the
-  person was still talking. Written back, marked native (the restore's
-  rule: a browser tab never takes a native row on its own), only when the
-  person has NO call state at all and now has an open participant row in
-  this space. A state naming any space, this one included, is left as it
-  is.
+  2): after a longer network loss `participant_left` closed the row and
+  `release_call_state/2` cleared the state, so the banner went while the
+  person was still talking. Written back only when the person has NO call
+  state at all and now has an open participant row in this space. A state
+  naming any space, this one included, is left as it is.
+
+  Written back as the kind the call had: the holder the last join recorded
+  on this person's participant rows in the room (`join_for_user/4`'s
+  `:holder`), so a computer tab's call comes back web and the phone's
+  native. With no recorded holder it is native (a browser tab never takes
+  a native row on its own). Then `State.broadcast_restored/2` tells the
+  person's views, so a page whose tab reported its marker before this row
+  existed re-evaluates that report.
   """
   @spec restore_call_state(binary() | nil, binary() | nil) :: :ok
   def restore_call_state(space_id, user_id) when is_binary(space_id) and is_binary(user_id) do
@@ -5914,14 +5936,38 @@ defmodule Platform.Meetings do
       {kind, slug, name} = restored_call(space, user_id)
 
       Platform.Meetings.State.broadcast_joined(user_id, space_id, name, space.slug, slug, kind,
-        native: true
+        native: last_holder(space_id, user_id) != "web"
       )
+
+      Platform.Meetings.State.broadcast_restored(user_id, space_id)
     end
 
     :ok
   end
 
   def restore_call_state(_space_id, _user_id), do: :ok
+
+  # The holder the latest join recorded on `user_id`'s rows in the space's
+  # active room, closed rows included: a reconnect's new row (written by the
+  # webhook) carries none, the row the release closed does.
+  defp last_holder(space_id, user_id) do
+    case get_active_room(space_id) do
+      %Room{id: room_id} ->
+        Repo.one(
+          from(p in Participant,
+            where:
+              p.room_id == ^room_id and p.user_id == ^user_id and
+                fragment("(?->>'holder') IS NOT NULL", p.metadata),
+            order_by: [desc: p.joined_at],
+            limit: 1,
+            select: fragment("?->>'holder'", p.metadata)
+          )
+        )
+
+      nil ->
+        nil
+    end
+  end
 
   # The kind, meeting slug and name the native join writes
   # (`Platform.Mobile.NativeCall`), or a quick call's.

@@ -3911,17 +3911,7 @@ defmodule PlatformWeb.MeetingLive do
   # This tab held the call (its sessionStorage marker names the room). See
   # `MeetingHooks.tab_holds_call?/3`.
   def handle_event("call_tab_held", params, socket) do
-    socket =
-      if may_restore_held_call?(socket) and
-           MeetingHooks.tab_holds_call?(
-             socket.assigns.user_id,
-             socket.assigns.meeting.chat_space_id,
-             params["room_name"]
-           ),
-         do: restore_held_call(socket, params),
-         else: socket
-
-    {:noreply, socket}
+    {:noreply, restore_tab(socket, params)}
   end
 
   # This page's own iOS app plugin reports a live call in THIS meeting. The
@@ -6058,6 +6048,16 @@ defmodule PlatformWeb.MeetingLive do
      |> assign(:show_cohost?, profile != nil and !!socket.assigns[:show_cohost?])}
   end
 
+  # The call state came back (`Meetings.restore_call_state/2`, task
+  # 01a2bd9f): re-evaluate this tab's refused report, if it sent one
+  # (`MeetingHooks.keep_tab_report/2`).
+  def handle_info({:call_state_restored, _payload}, socket) do
+    case socket.assigns[:held_tab_report] do
+      %{} = report -> {:noreply, restore_tab(socket, report)}
+      _ -> {:noreply, socket}
+    end
+  end
+
   def handle_info(_event, socket), do: {:noreply, socket}
 
   # The install's meeting cohost profile (task 01a22de1 stage 2): nil means
@@ -6297,6 +6297,23 @@ defmodule PlatformWeb.MeetingLive do
   # `MeetingHooks`' `call_tab_held` / `native_call_live`. A page that can
   # restore: a connected, signed-in viewer of a meeting that is not ended,
   # who is not already in it.
+  # `call_tab_held`'s restore, and its report kept when it did not restore.
+  defp restore_tab(socket, params) do
+    params = if is_map(params), do: params, else: %{}
+
+    socket =
+      if may_restore_held_call?(socket) and
+           MeetingHooks.tab_holds_call?(
+             socket.assigns.user_id,
+             socket.assigns.meeting.chat_space_id,
+             params["room_name"]
+           ),
+         do: restore_held_call(socket, params),
+         else: socket
+
+    MeetingHooks.keep_tab_report(socket, params)
+  end
+
   defp may_restore_held_call?(socket) do
     a = socket.assigns
 

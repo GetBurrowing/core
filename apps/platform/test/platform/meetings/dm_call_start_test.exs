@@ -748,6 +748,24 @@ defmodule Platform.Meetings.DmCallStartTest do
       assert_received {:meeting_left, %{user_id: ^alice_id}}
     end
 
+    # Moore's survivor 4: `call_people/1`'s `started_at` bound. Bob was only
+    # in an EARLIER call in this DM (his row closed before this call
+    # started), so this call's end is not his to release.
+    test "ending a stale call never releases someone who was only in an earlier call", ctx do
+      grace = DmCall.stale_grace_seconds()
+      call = backdated_call!(ctx.dm, ctx.alice, ago(grace + 600))
+      participant!(ctx.room, ctx.bob, ago(grace + 900), ago(grace + 700))
+      participant!(ctx.room, ctx.alice, ago(grace + 599), ago(grace + 60))
+
+      Platform.Meetings.State.broadcast_joined(ctx.bob.id, ctx.dm.id, "Call", nil, nil, :dm_call)
+      on_exit(fn -> Platform.Meetings.State.broadcast_left(ctx.bob.id) end)
+
+      assert Meetings.end_stale_dm_calls() == 1
+      assert status(call) == "ended"
+      assert %{space_id: space_id} = Platform.Meetings.State.get_for_user(ctx.bob.id)
+      assert space_id == ctx.dm.id
+    end
+
     test "ending a stale call never touches a call state naming another space", ctx do
       grace = DmCall.stale_grace_seconds()
       call = backdated_call!(ctx.dm, ctx.alice, ago(grace + 600))

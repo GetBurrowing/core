@@ -264,9 +264,8 @@ defmodule PlatformWeb.HeldCallReturnTest do
     end
 
     # Stage 3 (Moore's item 1): a reconnect restores only on the tab's own
-    # report. The reconnect mount used to send itself `:auto_join` on the
-    # server's rows alone; the message is no longer handled, so one sent
-    # to a reconnected tab (as the old mount did) joins nothing.
+    # report. The reconnect mount used to restore on the server's rows
+    # alone; now only the island's `call_tab_held` after `reconnected()` does.
     test "two tabs reconnect: only the one with the marker restores",
          %{conn: conn, user: user, meeting: meeting} do
       in_call!(user, meeting)
@@ -275,9 +274,7 @@ defmodule PlatformWeb.HeldCallReturnTest do
       marked = meeting_page(conn, user, meeting)
       other = meeting_page(conn, user, meeting)
 
-      # What a reconnect mount did before stage 3, then what the island
-      # sends after its `reconnected()`.
-      for view <- [marked, other], do: send(view.pid, :auto_join)
+      # What the island sends after its `reconnected()`, from the marked tab.
       tab_held(marked, meeting)
       render(other)
 
@@ -293,7 +290,6 @@ defmodule PlatformWeb.HeldCallReturnTest do
       native_row!(user, meeting)
 
       view = meeting_page(conn, user, meeting)
-      send(view.pid, :auto_join)
       tab_held(view, meeting)
 
       refute in_meeting?(view)

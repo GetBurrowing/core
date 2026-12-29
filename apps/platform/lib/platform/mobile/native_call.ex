@@ -240,11 +240,15 @@ defmodule Platform.Mobile.NativeCall do
   # never creates a new call that would ring the caller back. The caller's
   # own join and the web-to-native hand-off hold no ring and keep the
   # create-or-reuse path.
+  # The phone holds this call (`Meetings.join_for_user/4`'s `:holder`, task
+  # 01a2bd9f): a LiveKit reconnect after the release restores it native.
   defp join_opts(%Meeting{kind: "dm_call", id: meeting_id}, %User{id: user_id}) do
-    if Ringing.rung?(meeting_id, user_id), do: [dm_call: [only: meeting_id]], else: []
+    if Ringing.rung?(meeting_id, user_id),
+      do: [holder: :native, dm_call: [only: meeting_id]],
+      else: [holder: :native]
   end
 
-  defp join_opts(%Meeting{}, %User{}), do: []
+  defp join_opts(%Meeting{}, %User{}), do: [holder: :native]
 
   defp ensure_started(%Meeting{status: "scheduled"} = meeting, %User{id: user_id}) do
     Meetings.start_meeting(meeting, started_by_user_id: user_id)

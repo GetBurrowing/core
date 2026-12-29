@@ -235,7 +235,8 @@ defmodule PlatformWeb.MeetingLive.JoinGateStartTest do
     end
   end
 
-  test "a refused :auto_join on a held call leaves the meeting unchanged", %{conn: conn} do
+  test "a refused restore of a held call (the tab's report) leaves the meeting unchanged",
+       %{conn: conn} do
     %{user: ext, meeting: meeting, invite: invite} = external_with_invite(:scheduled)
 
     # A call this user held while the invite was live: a State row naming the
@@ -250,8 +251,9 @@ defmodule PlatformWeb.MeetingLive.JoinGateStartTest do
 
     {_, queries} =
       capture_queries(fn ->
-        send(view.pid, :auto_join)
-        render(view)
+        render_hook(view, "call_tab_held", %{
+          "room_name" => Meetings.room_name_for_space(meeting.chat_space_id)
+        })
       end)
 
     assert reload(meeting).status == "scheduled"
