@@ -4960,11 +4960,23 @@ defmodule Platform.Meetings do
   def finish_room(%Room{} = room) do
     now = DateTime.utc_now()
 
+    # The people whose rows this closes (task 01a2bd9f, Moore's must (b)):
+    # each one's call state goes with the call, below.
+    people =
+      from(p in Participant,
+        where: p.room_id == ^room.id and is_nil(p.left_at) and not is_nil(p.user_id),
+        distinct: true,
+        select: p.user_id
+      )
+      |> Repo.all()
+
     # Mark all active participants as left
     from(p in Participant,
       where: p.room_id == ^room.id and is_nil(p.left_at)
     )
     |> Repo.update_all(set: [left_at: now])
+
+    Enum.each(people, &release_call_state(room.space_id, &1))
 
     result =
       room
@@ -5858,6 +5870,30 @@ defmodule Platform.Meetings do
     do: true
 
   def replaced_connection?(_reason), do: false
+
+  @doc """
+  The server closed `user_id`'s participant row in `space_id` (the LiveKit
+  `participant_left` / `room_finished` webhooks), so their per-user call
+  state (`Platform.Meetings.State`) goes with it (task 01a2bd9f, Moore's must
+  (b)): otherwise every page keeps "In call" and a later page restores a call
+  that is over. Cleared, with the left broadcast every tab hears, only while
+  the state names THIS space and the person has no open participant row left
+  there: a late webhook for an old connection never takes the call they are
+  back in, and a row naming another call is that call's. A replaced
+  connection (`duplicate_identity`) never reaches here: its leave is
+  superseded and closes no row.
+  """
+  @spec release_call_state(binary() | nil, binary() | nil) :: :ok
+  def release_call_state(space_id, user_id) when is_binary(space_id) and is_binary(user_id) do
+    with %{space_id: ^space_id} <- Platform.Meetings.State.get_for_user(user_id),
+         nil <- active_participant_for_user_in_space(space_id, user_id) do
+      Platform.Meetings.State.broadcast_left(user_id)
+    end
+
+    :ok
+  end
+
+  def release_call_state(_space_id, _user_id), do: :ok
 
   @doc """
   Fire-and-forget durable cleanup for an explicit user-initiated leave,

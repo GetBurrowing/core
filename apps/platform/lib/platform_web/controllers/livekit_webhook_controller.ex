@@ -652,6 +652,10 @@ defmodule PlatformWeb.LivekitWebhookController do
              }) do
           {:ok, p} ->
             note_service_presence(room, p, false)
+            # The person's call state goes with the row (task 01a2bd9f,
+            # Moore's must (b)), only while it names this space and they
+            # have no open row left there.
+            Meetings.release_call_state(room.space_id, p.user_id)
             conn |> put_status(:ok) |> json(%{status: "ok", participant_id: p.id})
 
           # An older LiveKit session of an identity that has since rejoined
