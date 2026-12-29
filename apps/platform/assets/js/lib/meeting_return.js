@@ -314,10 +314,24 @@ export function attach(hook, win = typeof window !== "undefined" ? window : null
 }
 
 // What this page holds, said on mount and after every socket reconnect.
+//
+// The marker goes with whether this page still has its own call Room
+// (`has_room`). A page without one (a reload, which usually lands on Join)
+// that the server refuses (`held: false`) clears its marker and says
+// `call_not_held`: left behind, the marker would take the call the person
+// later joins on another computer, at this tab's next reload or reconnect
+// (task 01a2bd9f, Moore's round 2 must 2). A page that still has its Room
+// keeps it; the server keeps that report for a restore.
 function report(hook, win, doc, state) {
   const marker = readMarker(win)
-  if (marker && alive(hook)) hook.pushEvent(TAB_EVENT, { room_name: marker })
-  else if (!plugin(win) && statusHost(doc) && alive(hook)) hook.pushEvent(NOT_HELD_EVENT, {})
+  if (marker && alive(hook)) {
+    const hasRoom = !!callRoomName(win.__livekit_room || win.__livekitRoom)
+    hook.pushEvent(TAB_EVENT, { room_name: marker, has_room: hasRoom }, (reply) => {
+      if (hasRoom || !reply || reply.held !== false) return
+      clearMarker(win)
+      if (!plugin(win) && statusHost(doc) && alive(hook)) hook.pushEvent(NOT_HELD_EVENT, {})
+    })
+  } else if (!plugin(win) && statusHost(doc) && alive(hook)) hook.pushEvent(NOT_HELD_EVENT, {})
   return state.check()
 }
 

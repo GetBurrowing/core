@@ -5947,6 +5947,39 @@ defmodule Platform.Meetings do
 
   def restore_call_state(_space_id, _user_id), do: :ok
 
+  @doc """
+  Who holds `user_id`'s call in `space_id`: `:native` (the phone's iOS app),
+  `:web` (a browser tab), or nil when they hold no call there (task
+  01a2bd9f, Moore's round 2 must 1).
+
+  The per-user call state (`Platform.Meetings.State`) answers when it names
+  this space; one naming another space is that call's, so nil. With no call
+  state at all (it lives in memory, and every server restart wipes it while
+  LiveKit and the open participant row still have the person in the call),
+  the open participant row answers: the holder the latest join recorded in
+  the room (`join_for_user/4`'s `:holder`, closed rows included, as
+  `restore_call_state/2` reads it). An open row with no recorded holder (one
+  written before holders were recorded) is native: a browser tab never takes
+  a call it cannot show is its own.
+  """
+  @spec call_holder(binary() | nil, binary() | nil) :: :native | :web | nil
+  def call_holder(space_id, user_id) when is_binary(space_id) and is_binary(user_id) do
+    case Platform.Meetings.State.get_for_user(user_id) do
+      %{space_id: ^space_id} = row ->
+        if Platform.Meetings.State.native_join?(row), do: :native, else: :web
+
+      %{} ->
+        nil
+
+      nil ->
+        with %Participant{} <- active_participant_for_user_in_space(space_id, user_id) do
+          if last_holder(space_id, user_id) == "web", do: :web, else: :native
+        end
+    end
+  end
+
+  def call_holder(_space_id, _user_id), do: nil
+
   # The holder the latest join recorded on `user_id`'s rows in the space's
   # active room, closed rows included: a reconnect's new row (written by the
   # webhook) carries none, the row the release closed does.

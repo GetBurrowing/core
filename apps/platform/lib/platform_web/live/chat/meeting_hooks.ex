@@ -512,7 +512,10 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   # gone, and `Meetings.release_call_state/2` clears their call state before
   # the new page is up, so the marker finds no row and the page shows Join.
   # Only a page back before that leave lands restores. A page the phone
-  # discarded or a server restart closes no Room and does restore.
+  # discarded closes no Room and restores from the call state. After a server
+  # restart the call state is gone (it lives in memory) and LiveKit sends no
+  # new `participant_joined`, so the open participant row's recorded holder
+  # answers instead (`Meetings.call_holder/2`, Moore's round 2 must 1).
   #
   #   * `call_tab_held {room_name}`: this browser tab's own sessionStorage
   #     marker, written when its Room connected. `tab_holds_call?/3`.
@@ -525,17 +528,18 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
   @doc """
   Whether `call_tab_held`'s `room_name` (this tab's marker) restores the call
-  in `space_id` for `user_id`: the room is that space's, the per-user call
-  state is this space's WEB row, and the user still has an active
-  participant row there. A native row is the phone's call, and another
-  space's row is another call; neither is restored from a tab. No row, no
+  in `space_id` for `user_id`: the room is that space's, a browser tab holds
+  that call (`Meetings.call_holder/2` is `:web`: the call state, or after a
+  server restart the open participant row's recorded holder), and the user
+  still has an active participant row there. The phone's call (`:native`)
+  and another space's call are never restored from a tab. No open row, no
   restore: the call was left.
   """
   @spec tab_holds_call?(binary() | nil, binary() | nil, term()) :: boolean()
   def tab_holds_call?(user_id, space_id, room_name)
       when is_binary(user_id) and is_binary(space_id) and is_binary(room_name) do
     Meetings.space_id_for_room_name(room_name) == space_id and
-      web_row_for?(user_id, space_id) and
+      Meetings.call_holder(space_id, user_id) == :web and
       not is_nil(Meetings.active_participant_for_user_in_space(space_id, user_id))
   end
 
@@ -544,9 +548,10 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   @doc """
   Whether `native_call_live`'s `meeting_id` (this page's own plugin reports a
   live call) restores the call in `space_id` for `user_id`: it names the
-  space's live meeting or DM call, the join gate admits the user, the
-  per-user call state is this space's (native or web), and they still have
-  an active participant row there.
+  space's live meeting or DM call, the join gate admits the user, they hold
+  a call in this space (`Meetings.call_holder/2`, native or web, so a server
+  restart that wiped the call state still restores), and they still have an
+  active participant row there.
   """
   @spec native_call_holds?(binary() | nil, binary() | nil, term()) :: boolean()
   def native_call_holds?(user_id, space_id, meeting_id)
@@ -556,7 +561,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
         Meetings.get_live_dm_call_for_space(space_id)
 
     match?(%{id: ^meeting_id}, call) and Meetings.join_permitted?(space_id, user_id) and
-      match?(%{space_id: ^space_id}, MeetingState.get_for_user(user_id)) and
+      Meetings.call_holder(space_id, user_id) in [:native, :web] and
       not is_nil(Meetings.active_participant_for_user_in_space(space_id, user_id))
   end
 
@@ -604,20 +609,33 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   end
 
   @doc """
+  `call_tab_held`'s reply: whether this page holds the call now. The island
+  clears a marker the server refused on a page with no Room of its own.
+  """
+  @spec tab_reply(Phoenix.LiveView.Socket.t()) :: %{held: boolean()}
+  def tab_reply(socket), do: %{held: socket.assigns[:in_meeting] == true}
+
+  @doc """
   Keep a `call_tab_held` report that did not restore, as `:held_tab_report`
   (task 01a2bd9f, Moore's review of stage 3 item 2). The tab sends it once,
   on mount or after a reconnect; when it lands before LiveKit's
   `participant_joined` has restored the call state there is no row yet and
   it is refused. The restore's `{:call_state_restored, _}` then re-runs the
   kept report (ChatLive here, MeetingLive in its own clause), and the same
-  checks decide again. A page in the call, or a report with no room, keeps
-  none; a join clears it (`attempt_join/1`).
+  checks decide again. A join clears it (`attempt_join/1`).
+
+  Only a page that still has its own Room keeps one (`has_room: true`, Moore's
+  round 2 must 2). A page without one (a reload, which usually lands on
+  Join) is refused for good: the island clears its marker on the refusal
+  (`held: false` in the reply), so a marker left behind by a reload can never
+  take the call the person later joins on another computer. A page in the
+  call, or a report with no room name, keeps none either.
   """
   @spec keep_tab_report(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
   def keep_tab_report(socket, params) do
     report =
       if socket.assigns[:in_meeting] != true and is_map(params) and
-           is_binary(params["room_name"]),
+           is_binary(params["room_name"]) and params["has_room"] == true,
          do: params
 
     assign(socket, :held_tab_report, report)
@@ -633,7 +651,9 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   @spec join_keeping_native(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def join_keeping_native(socket) do
     space = socket.assigns[:active_space]
-    native? = is_map(space) and native_row_for?(socket.assigns[:user_id], space.id)
+
+    native? =
+      is_map(space) and Meetings.call_holder(space.id, socket.assigns[:user_id]) == :native
 
     socket
     |> assign(:join_keeps_native, native?)
@@ -652,20 +672,6 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       not is_binary(user_id) or is_nil(space) -> socket
       held?.(user_id, space.id) -> socket |> restore_media(params) |> join.()
       true -> socket
-    end
-  end
-
-  defp web_row_for?(user_id, space_id) do
-    case MeetingState.get_for_user(user_id) do
-      %{space_id: ^space_id} = row -> not MeetingState.native_join?(row)
-      _ -> false
-    end
-  end
-
-  defp native_row_for?(user_id, space_id) do
-    case MeetingState.get_for_user(user_id) do
-      %{space_id: ^space_id} = row -> MeetingState.native_join?(row)
-      _ -> false
     end
   end
 
@@ -1436,7 +1442,8 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   # Coming back to a held call (task 01a2bd9f stage 1), ChatLive's half. See
   # `tab_holds_call?/3`. MeetingLive handles both events itself.
   defp handle_event("call_tab_held", params, %{view: PlatformWeb.ChatLive} = socket) do
-    {:halt, restore_tab(socket, params)}
+    socket = restore_tab(socket, params)
+    {:halt, tab_reply(socket), socket}
   end
 
   defp handle_event("native_call_live", params, %{view: PlatformWeb.ChatLive} = socket) do

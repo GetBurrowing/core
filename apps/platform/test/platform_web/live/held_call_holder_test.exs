@@ -117,8 +117,14 @@ defmodule PlatformWeb.HeldCallHolderTest do
 
   defp room_name(meeting), do: Meetings.room_name_for_space(meeting.chat_space_id)
 
+  # The computer's Room is still up across the network loss (it reconnects
+  # to LiveKit as a new sid), so its report says it has its Room.
   defp tab_held(view, meeting),
-    do: render_hook(view, "call_tab_held", %{"room_name" => room_name(meeting)})
+    do:
+      render_hook(view, "call_tab_held", %{
+        "room_name" => room_name(meeting),
+        "has_room" => true
+      })
 
   defp webhook(event, meeting, user, sid) do
     room = Meetings.get_active_room(meeting.chat_space_id)

@@ -471,14 +471,20 @@ defmodule PlatformWeb.HeldCallReturnTest do
       refute in_meeting?(view)
     end
 
-    test "no call state row means no restore", %{conn: conn, user: user, meeting: meeting} do
+    # No call state row with the participant row still open is a server
+    # restart (Moore's round 2 must 1): the row answers who holds the call.
+    # This row recorded no holder, so it counts as the phone's: the tab's
+    # marker does not restore it, the page's own plugin does.
+    test "no call state row: the marker does not restore an unrecorded holder, the plugin does",
+         %{conn: conn, user: user, meeting: meeting} do
       in_call!(user, meeting)
 
       view = chat_page(conn, user, meeting)
       tab_held(view, meeting)
-      native_live(view, meeting.id)
-
       refute in_meeting?(view)
+
+      native_live(view, meeting.id)
+      assert in_meeting?(view)
     end
 
     test "a plugin report for another meeting restores nothing",

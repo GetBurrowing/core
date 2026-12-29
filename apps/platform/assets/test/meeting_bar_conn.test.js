@@ -431,6 +431,24 @@ describe("a tab that holds nothing", () => {
     stop()
   })
 
+  // Moore's round 2 (survivor S13): the plugin answers over the Capacitor
+  // bridge, later than a timer. A phone with a live call must never see
+  // "unavailable" while that first read is still in flight.
+  it("a live native call whose first read is slow is never unknown in the meantime", async () => {
+    const win = withMarker(fakeWin({ native: true, call: LIVE }), null)
+    let answer
+    win.plugin.state = vi.fn(() => new Promise((resolve) => (answer = resolve)))
+    const { pushes, stop } = run(win, stripDoc("false"))
+    vi.advanceTimersByTime(1000)
+    await flush()
+    expect(pushes).toEqual([])
+    answer(LIVE)
+    await flush()
+    vi.advanceTimersByTime(CONNECT_GRACE_MS * 2)
+    expect(pushes.some(([, p]) => p.state === "unknown")).toBe(false)
+    stop()
+  })
+
   it("with a live native call: connected, never unknown", async () => {
     const win = withMarker(fakeWin({ native: true, call: LIVE }), null)
     const { pushes, stop } = run(win, stripDoc("false"))

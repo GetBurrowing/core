@@ -221,7 +221,7 @@ describe("call_tab_held: the sessionStorage marker", () => {
     win.sessionStorage.setItem(MARKER_KEY, "space-abc")
     const hook = fakeHook()
     await attach(hook, win, fakeDoc())
-    expect(hook.push).toHaveBeenCalledWith(TAB_EVENT, { room_name: "space-abc" })
+    expect(hook.push).toHaveBeenCalledWith(TAB_EVENT, { room_name: "space-abc", has_room: false }, expect.any(Function))
   })
 
   it("a tab without the marker pushes nothing", async () => {
@@ -456,7 +456,7 @@ describe("a socket reconnect re-reports, like a mount (item 1)", () => {
 
     hook.reconnected()
     expect(hook.ownReconnected).toHaveBeenCalledTimes(1)
-    expect(hook.calls).toEqual([[TAB_EVENT, { room_name: "space-abc" }]])
+    expect(hook.calls).toEqual([[TAB_EVENT, { room_name: "space-abc", has_room: false }]])
   })
 
   it("a tab without the marker pushes no call_tab_held on reconnect", async () => {
@@ -523,5 +523,75 @@ describe("call_not_held: no marker, no plugin, said at once (item 3)", () => {
     const hook = spyHook()
     await attach(hook, fakeWin(), fakeDoc())
     expect(hook.calls.filter(([e]) => e === NOT_HELD_EVENT)).toEqual([])
+  })
+})
+
+// Task 01a2bd9f, Moore's round 2 must 2: a reload keeps the marker and
+// usually lands on Join. Left there, the marker took the call the person
+// later joined on computer B, at tab A's next reload or reconnect. A page
+// without its own Room that the server refuses clears its marker.
+describe("a refused marker on a page with no Room is cleared", () => {
+  // The call client as LiveView builds it, answering `call_tab_held` with
+  // the server's reply (`held`).
+  function replyingHook(held) {
+    const hook = reconnectingHook()
+    hook.held = held
+    hook.pushEvent = (event, payload, onReply) => {
+      hook.calls.push([event, payload])
+      if (event === TAB_EVENT && typeof onReply === "function") onReply({ held: hook.held })
+    }
+    return hook
+  }
+
+  it("A reloads and lands on Join, B joins, A reconnects, A reloads: A never reports the marker again", async () => {
+    const win = fakeWin()
+    win.sessionStorage.setItem(MARKER_KEY, "space-abc")
+
+    // A's reload: no Room on the page; the server refuses (the leave landed).
+    const a = replyingHook(false)
+    await attach(a, win, statusDoc())
+    expect(a.calls[0]).toEqual([TAB_EVENT, { room_name: "space-abc", has_room: false }])
+    expect(readMarker(win)).toBe(null)
+    // It can never restore, so the page offers Rejoin at once.
+    expect(a.calls.map(([e]) => e)).toEqual([TAB_EVENT, NOT_HELD_EVENT])
+
+    // B joins on another computer (the server would now accept the marker).
+    a.held = true
+    a.calls.length = 0
+    a.reconnected()
+    expect(a.calls.filter(([e]) => e === TAB_EVENT)).toEqual([])
+
+    // A reloads again: a new call client on the same tab.
+    const again = replyingHook(true)
+    await attach(again, win, statusDoc())
+    expect(again.calls.filter(([e]) => e === TAB_EVENT)).toEqual([])
+  })
+
+  it("a page that still has its Room keeps its marker when refused (its report is kept for a restore)", async () => {
+    const win = fakeWin()
+    win.sessionStorage.setItem(MARKER_KEY, "space-abc")
+    win.__livekit_room = room("space-abc")
+    const hook = replyingHook(false)
+    await attach(hook, win, statusDoc())
+
+    expect(hook.calls[0]).toEqual([TAB_EVENT, { room_name: "space-abc", has_room: true }])
+    expect(readMarker(win)).toBe("space-abc")
+    expect(hook.calls.map(([e]) => e)).toEqual([TAB_EVENT])
+  })
+
+  it("an accepted restore keeps the marker", async () => {
+    const win = fakeWin()
+    win.sessionStorage.setItem(MARKER_KEY, "space-abc")
+    const hook = replyingHook(true)
+    await attach(hook, win, statusDoc())
+    expect(readMarker(win)).toBe("space-abc")
+  })
+
+  it("no reply (an older server) clears nothing", async () => {
+    const win = fakeWin()
+    win.sessionStorage.setItem(MARKER_KEY, "space-abc")
+    const hook = reconnectingHook()
+    await attach(hook, win, statusDoc())
+    expect(readMarker(win)).toBe("space-abc")
   })
 })

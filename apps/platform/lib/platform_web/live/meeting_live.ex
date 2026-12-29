@@ -3911,7 +3911,8 @@ defmodule PlatformWeb.MeetingLive do
   # This tab held the call (its sessionStorage marker names the room). See
   # `MeetingHooks.tab_holds_call?/3`.
   def handle_event("call_tab_held", params, socket) do
-    {:noreply, restore_tab(socket, params)}
+    socket = restore_tab(socket, params)
+    {:reply, MeetingHooks.tab_reply(socket), socket}
   end
 
   # This page's own iOS app plugin reports a live call in THIS meeting. The

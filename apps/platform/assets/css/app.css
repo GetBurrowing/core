@@ -3090,11 +3090,12 @@ body, .font-suite {
 /* Task 01a2bd9f stage 4 (F4, fidelity N5): on a narrow bar the labels
    collapse and the mic and camera toggles shrank to their icon, 42x28 at
    390. A touch target is at least 44x44: the state toggles (mic, camera
-   and share, the controls here carrying `data-on`) get that as a minimum
-   size. The bar is
-   46px tall (`min-h-[46px]`), so the row height does not change. */
+   and share, the controls here carrying `data-on`) and Leave (Moore's round
+   2) get that as a minimum size. The bar is 46px tall (`min-h-[46px]`), so
+   the row height does not change. */
 @container (max-width: 389px) {
-  [data-component="call-controls"] button[data-on] {
+  [data-component="call-controls"] button[data-on],
+  [data-component="call-controls"] button[aria-label="Leave the call"] {
     min-width: 2.75rem;
     min-height: 2.75rem;
   }

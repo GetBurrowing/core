@@ -180,6 +180,35 @@ defmodule Platform.Mobile.NativeCallTest do
       end
     end
 
+    # Task 01a2bd9f (Moore's round 2, survivor #4): the phone's join records
+    # itself as the holder on the participant row, which is what answers
+    # who holds the call after a server restart wipes the call state. Both
+    # DM-call branches: a join that was rung and one that was not.
+    test "a DM call joined natively, not rung (the caller): the participant row's holder is native",
+         ctx do
+      refute Platform.Meetings.Ringing.rung?(ctx.call.id, ctx.user.id)
+      assert {:ok, _} = NativeCall.join(ctx.user, ctx.call.id)
+
+      assert [%Participant{metadata: %{"holder" => "native"}}] =
+               Enum.filter(
+                 live_rows(ctx.dm.id),
+                 &(&1.user_id == ctx.user.id and is_nil(&1.left_at))
+               )
+
+      Platform.Meetings.State.broadcast_left(ctx.user.id)
+      assert Meetings.call_holder(ctx.dm.id, ctx.user.id) == :native
+    end
+
+    test "a DM call answered natively after a ring: the participant row's holder is native",
+         ctx do
+      ring!(ctx.call, ctx.callee, ctx.user)
+      assert Platform.Meetings.Ringing.rung?(ctx.call.id, ctx.callee.id)
+      assert {:ok, _} = NativeCall.join(ctx.callee, ctx.call.id)
+
+      assert [%Participant{metadata: %{"holder" => "native"}}] =
+               Enum.filter(live_rows(ctx.dm.id), &(&1.user_id == ctx.callee.id))
+    end
+
     test "a project meeting: kind meeting, its slug unchanged, and its space's chat path",
          ctx do
       assert {:ok, %{meeting: meeting}} = NativeCall.join(ctx.user, ctx.meeting.id)
