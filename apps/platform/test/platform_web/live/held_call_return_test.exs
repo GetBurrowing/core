@@ -338,6 +338,9 @@ defmodule PlatformWeb.HeldCallReturnTest do
       refute has?(view, "[data-role=meeting-join]")
     end
 
+    # "Reloaded" with the server still holding the call: a page the phone
+    # discarded, or a reload back before LiveKit's leave (see "a reload,
+    # with the webhooks" for the usual order, which lands on Join).
     test "the same tab reloaded with the marker restores, still muted",
          %{conn: conn, user: user, meeting: meeting} do
       in_call!(user, meeting)
@@ -363,6 +366,52 @@ defmodule PlatformWeb.HeldCallReturnTest do
       tab_held(view, other)
 
       refute in_meeting?(view)
+    end
+  end
+
+  # ── A reload, with the LiveKit webhooks (stage 3, Moore's CHECK) ───────
+  #
+  # A reload's `pagehide` disconnects the page's Room (meeting_client.js
+  # `_onPageHide`), so LiveKit reports the person gone, and stage 2's must
+  # (b) clears their call state when that leave closes their only open row.
+  # Which arrives first decides the reload:
+
+  describe "a reload, with the webhooks" do
+    defp leave_webhook(conn, meeting, user) do
+      room = Meetings.get_active_room(meeting.chat_space_id)
+
+      post(conn, "/api/webhooks/livekit", %{
+        "event" => "participant_left",
+        "room" => %{"name" => room.livekit_room_name},
+        "participant" => %{"identity" => "user:#{user.id}", "name" => user.name}
+      })
+    end
+
+    test "LiveKit's leave first (the usual order): the reloaded tab gets Join, not a restore",
+         %{conn: conn, user: user, meeting: meeting} do
+      in_call!(user, meeting)
+      web_row!(user, meeting, false)
+
+      assert %{"status" => "ok"} = json_response(leave_webhook(conn, meeting, user), 200)
+      assert MeetingState.get_for_user(user.id) == nil
+
+      view = meeting_page(conn, user, meeting)
+      tab_held(view, meeting)
+
+      refute in_meeting?(view)
+      assert has?(view, "[data-role=meeting-join]")
+      refute has?(view, "[data-role=meeting-call-status]")
+    end
+
+    test "the reloaded page first: its marker restores the call",
+         %{conn: conn, user: user, meeting: meeting} do
+      in_call!(user, meeting)
+      web_row!(user, meeting, false)
+
+      view = meeting_page(conn, user, meeting)
+      tab_held(view, meeting)
+
+      assert in_meeting?(view)
     end
   end
 

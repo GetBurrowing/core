@@ -12,7 +12,10 @@
 //
 //   * this TAB held the call: a sessionStorage marker (one tab's, never
 //     shared) set when the call client's Room connects and cleared when it
-//     disconnects, except by the page going away, so a reload keeps it.
+//     disconnects, except by the page going away, so a reload keeps it. (A
+//     reload's pagehide still disconnects the Room, and LiveKit's report of
+//     that usually clears the server's call state first, so a reload
+//     usually lands on Join; see MeetingHooks "Coming back to a held call".)
 //     Pushed as `call_tab_held {room_name}` on mount and again after a
 //     LiveView socket reconnect (stage 3, Moore's item 1: a reconnected page
 //     restores only with its own marker, never on the server's rows alone).
@@ -106,7 +109,8 @@ function callRoomName(room) {
 // client element, so a leave on a page with no client mounted still clears.
 // A page exit (pagehide, or a beforeunload nobody cancelled) tears the Room
 // down too (meeting_client.js `_onPageHide`); that disconnect must KEEP the
-// marker, or a reload could never restore. `pageshow` from the back-forward
+// marker, or a reload back before LiveKit reports that leave could never
+// restore. `pageshow` from the back-forward
 // cache is the same page living on.
 export function watchMarker(win) {
   if (!win || typeof win.addEventListener !== "function" || win.__burrow_call_tab_watch) return

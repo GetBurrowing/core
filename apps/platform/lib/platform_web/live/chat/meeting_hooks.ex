@@ -507,6 +507,13 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   # provably THIS page's, and only then is it restored (Moore's must 1:
   # opening a page never takes the call from another device or tab):
   #
+  # A RELOAD usually does not restore (task 01a2bd9f stage 3, Moore's
+  # CHECK): its `pagehide` disconnects the Room, LiveKit reports the person
+  # gone, and `Meetings.release_call_state/2` clears their call state before
+  # the new page is up, so the marker finds no row and the page shows Join.
+  # Only a page back before that leave lands restores. A page the phone
+  # discarded or a server restart closes no Room and does restore.
+  #
   #   * `call_tab_held {room_name}`: this browser tab's own sessionStorage
   #     marker, written when its Room connected. `tab_holds_call?/3`.
   #   * `native_call_live {meeting_id, mic, camera}`: this page's own iOS app
