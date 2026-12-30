@@ -8383,7 +8383,7 @@ defmodule Platform.Chat do
   """
   @spec people_only_group?(Space.t(), [Participant.t()]) :: boolean()
   def people_only_group?(%Space{kind: "group"}, participants) when is_list(participants) do
-    not Enum.any?(participants, &match?(%Participant{participant_type: "agent"}, &1))
+    Enum.any?(participants, &match?(%Participant{participant_type: "agent"}, &1))
   end
 
   def people_only_group?(_space, _participants), do: false
