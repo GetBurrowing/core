@@ -1725,11 +1725,7 @@ defmodule Platform.Chat.AttentionRouter do
          message,
          true
        ) do
-    if Participant.notification_mode_chosen?(participant) do
-      decide_human(participant, message)
-    else
-      decide_human(participant, message) || :all
-    end
+    decide_human(participant, message) || :all
   end
 
   defp decide_human_in_space(_space, participant, message, _people_only?),
