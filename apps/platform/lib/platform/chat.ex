@@ -8313,7 +8313,43 @@ defmodule Platform.Chat do
   """
   @spec set_notification_mode(user_id :: binary(), space_id :: binary(), mode :: String.t()) ::
           {:ok, Participant.t()} | {:error, :invalid_mode | :not_found | Ecto.Changeset.t()}
+  #
+  # Every successful set also writes the explicit-choice marker
+  # (`Participant.notification_mode_chosen_key/0`, task 01a2c911) into the
+  # row's `attention_config`, merged so other keys ("keywords") survive. It is
+  # written in every space kind but only read in a people-only group, where a
+  # "mention" row WITHOUT it follows that kind's every-message default.
   def set_notification_mode(user_id, space_id, mode) when mode in @notification_modes do
+    update_own_notification_row(user_id, space_id, fn row ->
+      key = Participant.notification_mode_chosen_key()
+      config = Map.put(row.attention_config || %{}, key, true)
+      %{attention_mode: mode, attention_config: config}
+    end)
+  end
+
+  def set_notification_mode(_user_id, _space_id, _mode), do: {:error, :invalid_mode}
+
+  @doc """
+  Return the calling person's own notification mode for one space to the
+  space's default: `attention_mode` back to `"mention"` and the explicit-choice
+  marker removed from `attention_config` (other keys kept). In a people-only
+  group that means following the every-message default again.
+
+  Same own-row-only lookup, `{:error, :not_found}` rules and
+  `broadcast_sidebar_changed/1` as `set_notification_mode/3`. Called only by
+  the per-chat picker's Undo.
+  """
+  @spec reset_notification_mode(user_id :: binary(), space_id :: binary()) ::
+          {:ok, Participant.t()} | {:error, :not_found | Ecto.Changeset.t()}
+  def reset_notification_mode(user_id, space_id) do
+    update_own_notification_row(user_id, space_id, fn row ->
+      key = Participant.notification_mode_chosen_key()
+      config = Map.delete(row.attention_config || %{}, key)
+      %{attention_mode: "mention", attention_config: config}
+    end)
+  end
+
+  defp update_own_notification_row(user_id, space_id, attrs_fun) do
     with {:ok, user_id} <- Platform.UUID.cast(user_id),
          {:ok, space_id} <- Platform.UUID.cast(space_id),
          %Participant{} = row <-
@@ -8324,7 +8360,7 @@ defmodule Platform.Chat do
                    p.participant_type == "user"
              )
            ),
-         {:ok, updated} <- row |> Participant.changeset(%{attention_mode: mode}) |> Repo.update() do
+         {:ok, updated} <- row |> Participant.changeset(attrs_fun.(row)) |> Repo.update() do
       ChatPubSub.broadcast_sidebar_changed(user_id)
       {:ok, updated}
     else
@@ -8334,7 +8370,52 @@ defmodule Platform.Chat do
     end
   end
 
-  def set_notification_mode(_user_id, _space_id, _mode), do: {:error, :invalid_mode}
+  @doc """
+  Whether `space` is a group chat between people only (task 01a2c911): kind
+  `"group"` and no row in `participants` with `participant_type` `"agent"`.
+  A silenced agent still counts as an agent; user and system rows do not
+  disqualify. Pure: `participants` is every row of the space, already loaded
+  by the caller. The one predicate shared by `Platform.Chat.AttentionRouter`
+  and the per-chat Notifications picker, so the two cannot drift.
+
+  Evaluated per call, so adding an agent to a group makes it stop being
+  people-only at once, and removing the last agent makes it people-only again.
+  """
+  @spec people_only_group?(Space.t(), [Participant.t()]) :: boolean()
+  def people_only_group?(%Space{kind: "group"}, participants) when is_list(participants) do
+    not Enum.any?(participants, &match?(%Participant{participant_type: "agent"}, &1))
+  end
+
+  def people_only_group?(_space, _participants), do: false
+
+  @doc """
+  The notification mode that is actually in effect for `participant` in
+  `space`, and whether it is the space's default or an explicit choice:
+  `{mode, :default | :chosen}`. Pure, no query.
+
+  In a people-only group (`people_only_group?/2`) a user row on `"mention"`
+  without the explicit-choice marker follows that kind's default and is
+  `{"all", :default}`. Every other row returns its stored mode, `:chosen`
+  when the marker is set or the mode is not `"mention"`, else `:default`.
+  """
+  @spec effective_notification_mode(Participant.t(), Space.t(), [Participant.t()]) ::
+          {String.t() | nil, :default | :chosen}
+  def effective_notification_mode(%Participant{} = row, %Space{} = space, participants) do
+    chosen? = Participant.notification_mode_chosen?(row)
+    mode = row.attention_mode
+    user? = row.participant_type == "user"
+
+    cond do
+      user? and mode == "mention" and not chosen? and people_only_group?(space, participants) ->
+        {"all", :default}
+
+      chosen? or mode != "mention" ->
+        {mode, :chosen}
+
+      true ->
+        {mode, :default}
+    end
+  end
 
   @doc """
   The ids of the spaces where `user_id` has set notifications to `"off"`.

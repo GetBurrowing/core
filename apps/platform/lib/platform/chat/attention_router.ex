@@ -96,8 +96,13 @@ defmodule Platform.Chat.AttentionRouter do
   Every gate that decides whether a person is interrupted runs in this order.
   A new gate EXTENDS this list at its slot; it is never added beside it.
 
-  1. **The per-space `attention_mode`**, applied by `decide_human_in_space/3`
-     (`"all"`, `"active"`, `"mention"`, `"heartbeat"`, plus the DM rule).
+  1. **The per-space `attention_mode`**, applied by `decide_human_in_space/4`
+     (`"all"`, `"active"`, `"mention"`, `"heartbeat"`, plus the DM rule and,
+     beside it, the people-only group rule: in a group with no agent
+     participant (`Chat.people_only_group?/2`, evaluated per message) a
+     member on `"mention"` who never chose it (no
+     `attention_config["notification_mode_chosen"]` marker) gets `:all` for
+     an un-mentioned message, like a DM recipient; task 01a2c911).
   2. **The user notification level.** Its "all" floor runs here, right after
      step 1: a recipient step 1 left undecided whose level is `"all"` gets
      `:all` (levels are read once per message, `Accounts.notification_levels/1`).
@@ -561,9 +566,13 @@ defmodule Platform.Chat.AttentionRouter do
           # level, read ONCE per message for every human recipient.
           levels = human_notification_levels(human_recipients)
 
+          # Step 1's people-only group rule (task 01a2c911): decided ONCE per
+          # message from the rows already loaded (agents included), no query.
+          people_only? = Chat.people_only_group?(space, participants)
+
           Enum.flat_map(human_recipients, fn participant ->
             space
-            |> decide_human_in_space(participant, message)
+            |> decide_human_in_space(participant, message, people_only?)
             |> apply_level_floor(participant, levels)
             |> case do
               nil -> []
@@ -1700,10 +1709,30 @@ defmodule Platform.Chat.AttentionRouter do
   # timeout fallback relies on that reply arriving as an ordinary chat push.
   # `:all` is a human-only reason: AgentResponder does not route it, and
   # `send_push?/2` pushes it only to an offline recipient.
-  defp decide_human_in_space(%Space{kind: "dm"}, participant, message),
+  defp decide_human_in_space(%Space{kind: "dm"}, participant, message, _people_only?),
     do: decide_human(participant, message) || :all
 
-  defp decide_human_in_space(_space, participant, message),
+  # A group chat between people only (task 01a2c911,
+  # `Chat.people_only_group?/2`, decided once per message by the caller) is
+  # essentially a DM between three or more people, so a member who never
+  # chose a mode (stored "mention", no explicit-choice marker) attends to
+  # every message like a DM recipient. A direct mention still yields
+  # `:mention`. An explicit "mention" (marker set) stays mention-only; every
+  # other stored mode decides as it always has. Off still wins at gate 3.
+  defp decide_human_in_space(
+         %Space{kind: "group"},
+         %Participant{attention_mode: "mention"} = participant,
+         message,
+         true
+       ) do
+    if Participant.notification_mode_chosen?(participant) do
+      decide_human(participant, message)
+    else
+      decide_human(participant, message) || :all
+    end
+  end
+
+  defp decide_human_in_space(_space, participant, message, _people_only?),
     do: decide_human(participant, message)
 
   defp decide_human(%Participant{attention_mode: "all"}, _message), do: :all
