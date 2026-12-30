@@ -1693,7 +1693,7 @@ defmodule Platform.Chat.AttentionRouter do
       decisions
     else
       Enum.filter(decisions, fn %{participant_id: pid, reason: reason} ->
-        reason == :mention or not MapSet.member?(off_ids, pid)
+        reason in [:mention, :all] or not MapSet.member?(off_ids, pid)
       end)
     end
   end
