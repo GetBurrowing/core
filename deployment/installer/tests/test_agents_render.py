@@ -38,9 +38,12 @@ INSTALLER = os.path.dirname(HERE)
 REPO = os.path.dirname(os.path.dirname(INSTALLER))
 EXAMPLE = os.path.join(REPO, "deployment", "examples", "single-host.install.toml")
 MAC = os.path.join(REPO, "deployment", "examples", "mac.install.toml")
+MAC_LITE = os.path.join(REPO, "deployment", "examples", "mac-lite.install.toml")
 FIXTURES = os.path.join(HERE, "render_fixtures")
 FULL = os.path.join(FIXTURES, "single-host-agents-full.toml")
 CONTAINED = os.path.join(FIXTURES, "single-host-agents-contained.toml")
+MAC_CUSTOMER = os.path.join(FIXTURES, "mac-customer.env")
+MAC_REGISTRY_AUTH = os.path.join(FIXTURES, "mac-registry-auth.json")
 AGENT_HOST_DIR = os.path.join(REPO, "services", "agent-host")
 CI_WORKFLOW = os.path.join(REPO, ".github", "workflows", "ci.yml")
 
@@ -49,7 +52,7 @@ sys.path.insert(0, HERE)
 
 from migrate_embed import cut_migrate_script, cut_updater_script
 
-from burrow_install import agents
+from burrow_install import agents, registry
 from burrow_install.manifest import load
 from burrow_install.render import RenderError, build
 from burrow_install.validate import validate
@@ -185,18 +188,35 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(absent["agents"]["profile"], "off")
         self.assertEqual(empty["agents"]["profile"], "full_machine")
 
-    def test_mac_refuses_an_agents_profile_but_accepts_off_or_none(self):
+    def test_mac_accepts_contained_or_off_and_refuses_full_machine(self):
+        # Task 01a2c931: a Mac runs the contained agent host. full_machine (a
+        # root service on a VM we provision), and the empty table that means
+        # full_machine, stay refused.
         for table, ok in (
             (None, True),
             ({"profile": "off"}, True),
+            ({"profile": "contained"}, True),
             ({"profile": "full_machine"}, False),
-            ({"profile": "contained"}, False),
             ({}, False),
         ):
             with self.subTest(table=table):
                 errors, _m = validate(with_agents(MAC, table))
                 codes = [(e.code, e.path) for e in errors]
                 self.assertEqual(codes, [] if ok else [("field_not_applicable", "agents.profile")])
+                if not ok:
+                    self.assertIn('"contained"', errors[0].message)
+
+    def test_mac_refuses_full_root(self):
+        # Unmeasured on any Mac runtime: refused rather than rendered.
+        errors, _m = validate(with_agents(MAC, {"profile": "contained", "full_root": True}))
+        self.assertEqual(
+            [(e.code, e.path) for e in errors], [("field_not_applicable", "agents.full_root")]
+        )
+        # Positive control: full_root = false, and single-host full_root, validate.
+        errors, _m = validate(with_agents(MAC, {"profile": "contained", "full_root": False}))
+        self.assertEqual(errors, [])
+        errors, _m = validate(with_agents(EXAMPLE, {"profile": "contained", "full_root": True}))
+        self.assertEqual(errors, [])
 
 
 class OffTest(unittest.TestCase):
@@ -609,6 +629,98 @@ class ContainedTest(unittest.TestCase):
         self.assertEqual(cut, 1)  # bin/burrow-migrate (migrate_embed.py)
         self.assertNotIn("sudoers", user_data)
         self.assertNotIn("NOPASSWD", user_data)
+
+
+def mac_build(raw):
+    errors, normalized = validate(raw)
+    if errors:
+        raise AssertionError(f"mac manifest is invalid: {errors}")
+    return build(normalized, customer_secrets=MAC_CUSTOMER, registry_auth=MAC_REGISTRY_AUTH)
+
+
+class MacContainedTest(unittest.TestCase):
+    """Task 01a2c931: target mac renders the contained agent host.
+
+    The same shape as ContainedTest (single-host), on mac.py's output layer,
+    which used to drop every service's networks and wrote no own env file.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls._detectors = dict(registry.MEDIA_IP_DETECTORS)
+        registry.MEDIA_IP_DETECTORS["lan"] = lambda: "192.0.2.10"  # RFC 5737
+        cls.addClassCleanup(registry.MEDIA_IP_DETECTORS.update, cls._detectors)
+        cls.rendered = mac_build(with_agents(MAC_LITE, {"profile": "contained"}))
+        cls.compose = cls.rendered.files["compose.yaml"][0]
+        cls.services = compose_services(cls.compose)
+
+    def test_agent_host_is_on_the_agents_network_only(self):
+        block = self.services["agent-host"]
+        self.assertIn("    networks:\n      agents: {}\n", block)
+        self.assertNotIn("default", block)
+        self.assertIn("\nnetworks:\n  agents: {}\n", self.compose)
+
+    def test_core_platform_is_the_only_service_on_both_networks(self):
+        self.assertIn(
+            "    networks:\n      default: {}\n      agents: {}\n", self.services["core-platform"]
+        )
+        on_agents = sorted(s for s, b in self.services.items() if "      agents: {}" in b)
+        self.assertEqual(on_agents, ["agent-host", "core-platform"])
+        # Postgres stays on the default network only, and Caddy keeps no
+        # single-host alias block (core's OIDC discovery goes through the edge).
+        self.assertNotIn("networks:", self.services["core-postgres"])
+        self.assertNotIn("networks:", self.services["caddy"])
+        self.assertNotIn("aliases", self.compose)
+
+    def test_agent_host_env_is_0600_and_holds_only_the_token(self):
+        block = self.services["agent-host"]
+        self.assertIn('    env_file:\n      - "agent-host.env"\n', block)
+        self.assertNotIn("secrets.env", block)
+        text, mode = self.rendered.files["agent-host.env"]
+        self.assertEqual(mode, 0o600)
+        token = self.rendered.generated["AGENT_HOST_TOKEN"]
+        lines = [ln for ln in text.splitlines() if ln and not ln.startswith("#")]
+        self.assertEqual(lines, [f"AGENT_HOST_TOKEN={token}"])
+        # core-platform still reads the token from secrets.env.
+        self.assertIn(f"AGENT_HOST_TOKEN={token}\n", self.rendered.files["secrets.env"][0])
+
+    def test_compose_holds_no_secret_value(self):
+        values = list(self.rendered.generated.values()) + list(self.rendered.customer.values())
+        self.assertIn("AGENT_HOST_TOKEN", self.rendered.generated)  # control
+        self.assertTrue(values)
+        self.assertFalse([v for v in values if v and v in self.compose])
+        # Positive control: the same search finds them in secrets.env.
+        secrets_text = self.rendered.files["secrets.env"][0]
+        self.assertIn(self.rendered.generated["AGENT_HOST_TOKEN"], secrets_text)
+
+    def test_agent_host_runs_systemd_with_persistent_homes(self):
+        block = self.services["agent-host"]
+        self.assertIn("burrow-agent-host", block)
+        self.assertIn('cgroup: "host"', block)
+        self.assertIn('stop_signal: "SIGRTMIN+3"', block)
+        self.assertIn('- "/sys/fs/cgroup:/sys/fs/cgroup:rw"', block)
+        self.assertIn('- "agent-homes:/home"', block)
+        self.assertIn('AGENT_HOST_PROFILE: "contained"', block)
+        self.assertIn('BURROW_CORE_URL: "http://core-platform:4000"', block)
+        self.assertIn(
+            'AGENT_HOST_CORE_URL: "http://core-platform:4000"', self.services["core-platform"]
+        )
+        # full_root is refused on mac, so no runtime socket is ever mounted.
+        self.assertNotIn(registry.RUNTIME_SOCKET, self.compose)
+
+    def test_off_and_absent_render_byte_identical_files_with_no_agent_host(self):
+        for source in (MAC, MAC_LITE):
+            with self.subTest(source=os.path.basename(source)):
+                absent = mac_build(with_agents(source, None)).redacted()
+                off = mac_build(with_agents(source, {"profile": "off"})).redacted()
+                self.assertEqual(sorted(absent), sorted(off))
+                for rel in absent:
+                    self.assertEqual(absent[rel], off[rel], rel)
+                self.assertNotIn("agent-host.env", absent)
+                self.assertNotIn("agent-host", absent["compose.yaml"])
+                self.assertNotIn("\nnetworks:", absent["compose.yaml"])
+        # Positive control: the contained render has both.
+        self.assertIn("agent-host.env", self.rendered.files)
 
 
 class LoginModeTest(unittest.TestCase):

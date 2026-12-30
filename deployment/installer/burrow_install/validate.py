@@ -84,6 +84,9 @@ MEETINGS_INTENT_ERROR_CODES = (
 # 01a10322; absent means no native agents at all.
 AGENTS_ABSENT_PROFILE = "off"
 
+# The profiles target mac accepts (task 01a2c931): contained, or none.
+MAC_AGENT_PROFILES = ("contained", AGENTS_ABSENT_PROFILE)
+
 # A hosted install with no [backup] target gets this one.
 HOSTED_BACKUP_TARGET = "local-path"
 HOSTED_BACKUP_PATH = "/var/backups/burrow"
@@ -597,18 +600,27 @@ def _rules(m, bad, errors, present=frozenset()):
             'only used when native agents are on (profile is not "off")',
         )
 
-    # [agents] (task 01a10322): packaged for single-host only in v1.
-    # An [agents] table that omits `profile` means full_machine, so it counts.
-    if (
-        mac
-        and m["agents"]["profile"] != AGENTS_ABSENT_PROFILE
-        and not _is_bad("agents.profile", bad)
-    ):
-        add(
-            "field_not_applicable",
-            "agents.profile",
-            'native agents are packaged for target = "single-host" only in v1',
-        )
+    # [agents] on target mac (task 01a2c931): the contained agent host runs in
+    # the Mac's container runtime; full_machine needs a VM we provision (a root
+    # systemd service on the host, cloud-init), which a Mac has none of. An
+    # [agents] table that omits `profile` means full_machine, so it is refused.
+    if mac and not _is_bad("agents.profile", bad):
+        if m["agents"]["profile"] not in MAC_AGENT_PROFILES:
+            add(
+                "field_not_applicable",
+                "agents.profile",
+                'target = "mac" runs native agents as profile = "contained" (or "off"); '
+                'full_machine is target = "single-host" only',
+            )
+        elif m["agents"]["profile"] == "contained" and m["agents"]["full_root"] is True:
+            # The runtime socket mount full_root adds has not been measured on
+            # any Mac runtime (OrbStack, Docker Desktop, Colima).
+            add(
+                "field_not_applicable",
+                "agents.full_root",
+                'not supported on target = "mac" (the container runtime socket mount '
+                "is unmeasured on any Mac runtime)",
+            )
 
 
 def _mac_local_embeddings(m, present):

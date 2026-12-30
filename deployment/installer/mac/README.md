@@ -180,6 +180,60 @@ on the same image, because the string changed. To move to the new image on
 purpose, follow
 [`docs/runbooks/installer-postgres-image-upgrade.md`](../../../docs/runbooks/installer-postgres-image-upgrade.md).
 
+### Native agents (the contained agent host)
+
+Without an agent host, "Connect your AI" in Burrow cannot succeed. A Mac runs
+`[agents] profile = "contained"` (core task 01a2c931): the `agent-host`
+container, systemd as PID 1, with the agents' home folders in the
+`agent-homes` volume. It is on a dedicated `agents` network only, and
+`core-platform` is the one service on both that network and the default one,
+so the agent host reaches core and the internet but not Postgres or any other
+service. It reads its own `agent-host.env` (0600, `AGENT_HOST_TOKEN` only),
+not `secrets.env`.
+
+- **A new install** gets it by default: `setup init` writes
+  `[agents] profile = "contained"` when the `--from` manifest has no `[agents]`
+  table. To opt out, put `[agents] profile = "off"` in the `--from` manifest.
+- **An existing install** (made before this default) has no `[agents]` table,
+  and re-running `setup init` never adds one. To turn agents on, add these two
+  lines to `~/burrow/<name>/install.toml`. `setup init` has no flag for this,
+  so this is the one edit made by hand. Every step validates the file, so a
+  mistake fails with `manifest_invalid`.
+
+  ```toml
+  [agents]
+  profile = "contained"
+  ```
+
+  Then run `$S setup run render` and `$S setup run up`. The render keeps
+  every existing secret, adds `AGENT_HOST_TOKEN`, and writes `agent-host.env`.
+  `up` starts `agent-host` and recreates `core-platform` on both networks.
+  To turn agents off again, set `profile = "off"` and run the same two steps.
+  The `agent-homes` volume stays until teardown.
+- `profile = "full_machine"` is refused on a Mac (`field_not_applicable`); it
+  is the profile for a VM we provision. So is `full_root = true`, because the
+  container runtime socket mount it adds has not been measured on any Mac
+  runtime.
+
+Measured runtime: **OrbStack on Apple Silicon** (2026-12-30, with the same
+compose keys this render writes; core reported the agent host connected).
+Docker Desktop and Colima have not been tested with the agent host.
+
+Two limits to know:
+
+- **Backups cover the databases, not the agents' home folders.** The nightly
+  `backup.sh` dumps core, memory and pocket-id with `pg_dump`. The
+  `agent-homes` volume (each agent's files, logins and work) is not backed up.
+  `setup teardown` (`docker compose down -v`) deletes it.
+- **The contained profile is not a privilege boundary under rootful Docker.**
+  Docker Desktop and OrbStack both run rootful Docker in their VM. systemd in
+  the container needs the host cgroup namespace (`cgroup: host`, with
+  `/sys/fs/cgroup` mounted read-write), so `contained` is network and
+  filesystem containment (no Postgres, no install files, no docker socket),
+  not a privilege boundary (see `../burrow_install/agents.py`,
+  `systemd_init_compose`). Agents are root inside the container, over every
+  agent's home. An install is one trust group.
+
 ## Secrets: what travels where
 
 - **Inputs are references.** They take one of three forms: `@/path` (a file,

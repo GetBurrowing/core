@@ -257,6 +257,58 @@ class InitSharingTest(Base):
         self.assertIs(self.manifest()["sharing"]["friction_reports"], False)
 
 
+class InitAgentsPresetTest(Base):
+    """Core task 01a2c931: a NEW mac manifest gets the contained agent host;
+    an explicit off, an existing install and single-host are left alone."""
+
+    def manifest(self):
+        return load(os.path.join(self.dir, "install.toml"))
+
+    def source_with(self, base, agents):
+        raw = load(base)
+        raw.pop("agents", None)
+        if agents is not None:
+            raw["agents"] = agents
+        path = os.path.join(self.tmp, "src.toml")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(dumps_toml(raw))
+        return path
+
+    def test_a_new_mac_install_gets_contained(self):
+        self.assertNotIn("agents", load(MAC_LITE))  # control: the example says nothing
+        doc = self.init()
+        self.assertIn("agents.profile", doc["changed"])
+        self.assertEqual(self.manifest()["agents"], {"profile": "contained"})
+
+    def test_an_explicit_off_in_the_source_is_kept(self):
+        self.init(self.source_with(MAC_LITE, {"profile": "off"}))
+        self.assertEqual(self.manifest()["agents"], {"profile": "off"})
+
+    def test_an_existing_install_without_agents_is_never_given_them(self):
+        self.init(MAC)
+        raw = self.manifest()
+        del raw["agents"]  # an install made before task 01a2c931
+        with open(os.path.join(self.dir, "install.toml"), "w", encoding="utf-8") as handle:
+            handle.write(dumps_toml(raw))
+        doc = self.init(MAC, "--meetings", "off")
+        self.assertEqual(doc["changed"], ["services.meetings"])
+        self.assertNotIn("agents", self.manifest())
+        # And re-running init with no flags changes nothing at all.
+        code, doc, _ = run_cli(self.env, "init", "--dir", self.dir)
+        self.assertEqual((code, doc["changed"]), (0, []), doc)
+        self.assertNotIn("agents", self.manifest())
+
+    def test_a_new_single_host_manifest_is_unchanged(self):
+        single = os.path.join(os.path.dirname(MAC), "single-host.install.toml")
+        self.assertNotIn("agents", load(single))
+        code, doc, _ = run_cli(
+            self.env, "init", "--from", single, "--dir", self.dir, "--name", "burrow-01a2c931",
+        )  # fmt: skip
+        self.assertEqual(code, 0, doc)
+        self.assertNotIn("agents.profile", doc["changed"])
+        self.assertNotIn("agents", self.manifest())
+
+
 class SecretCommandTest(Base):
     def test_secret_stores_in_keychain_and_records_only_the_reference(self):
         self.init()
@@ -394,6 +446,50 @@ class MeetingsFlipTest(RenderIdempotenceTest):
         self.assertIn("POSTGRES_PASSWORD", shared)
         self.assertEqual({k: before[k] for k in shared}, {k: after[k] for k in shared})
         self.assertNotIn("LIVEKIT_API_SECRET", after)
+
+
+class MacAgentsOnExistingInstallTest(RenderIdempotenceTest):
+    """Core task 01a2c931: an EXISTING mac install (no [agents]) turns agents on
+    by adding [agents] profile = "contained" to its install.toml and running
+    `setup run render`. Every secret is kept, AGENT_HOST_TOKEN is added, and
+    agent-host.env is written 0600 with that token only."""
+
+    def test_second_render_keeps_every_secret(self):
+        pass  # covered by the parent
+
+    def write_agents(self, agents):
+        path = os.path.join(self.dir, "install.toml")
+        raw = load(path)
+        raw.pop("agents", None)
+        if agents is not None:
+            raw["agents"] = agents
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(dumps_toml(raw))
+
+    def test_adding_contained_keeps_secrets_and_adds_the_token(self):
+        # The install as it was before task 01a2c931: no [agents] table.
+        self.write_agents(None)
+        first_doc, before = self.render()
+        self.assertNotIn("AGENT_HOST_TOKEN", before)
+        self.assertNotIn("agent-host.env", first_doc["outputs"]["files"])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "agent-host.env")))
+
+        self.write_agents({"profile": "contained"})
+        doc, after = self.render()
+        self.assertEqual(doc["outputs"]["secrets_new"], ["AGENT_HOST_TOKEN"])
+        self.assertEqual(doc["outputs"]["secrets_changed"], [])
+        self.assertEqual({k: after[k] for k in before}, before)
+        self.assertIn("agent-host.env", doc["outputs"]["files"])
+        self.assertIn("agent-host", doc["outputs"]["services"])
+        own = os.path.join(self.dir, "agent-host.env")
+        self.assertEqual(os.stat(own).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(self.dir + "/secrets.env").st_mode & 0o777, 0o600)
+        token = parse_env_file(os.path.join(self.dir, "secrets.env"))["AGENT_HOST_TOKEN"]
+        self.assertEqual(parse_env_file(own), {"AGENT_HOST_TOKEN": token})
+        with open(os.path.join(self.dir, "compose.yaml"), encoding="utf-8") as handle:
+            compose = handle.read()
+        self.assertIn('      - "agent-host.env"', compose)
+        self.assertNotIn(token, compose)
 
 
 class BackupScriptTest(unittest.TestCase):

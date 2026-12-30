@@ -234,7 +234,7 @@ the bootstrap command for an existing install are described in `docs/burrow/inst
 
 `candidate` is a vendor-only rehearsal channel for delayed release batches. It holds the automatically cut batch while `edge` follows main. Customers stay on `stable`; see [delayed stable batches](../release/BATCHES.md).
 
-## `[agents]` (native agents, target `single-host`)
+## `[agents]` (native agents; target `single-host`, and `contained` on target `mac`)
 
 The capability profile of the install's native agents (core task 01a10322). It is install
 config, realised by packaging: core never branches on it, and only displays the profile the
@@ -242,9 +242,9 @@ agent host reports.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `profile` | `full_machine` \| `contained` \| `off` | `full_machine` when the table is present, `off` when it is absent | A manifest without `[agents]` renders exactly as it did before the table existed. On `target = "mac"` any profile other than `off` is `field_not_applicable`. |
+| `profile` | `full_machine` \| `contained` \| `off` | `full_machine` when the table is present, `off` when it is absent | A manifest without `[agents]` renders exactly as it did before the table existed. On `target = "mac"` only `contained` and `off` are accepted (core task 01a2c931): `full_machine`, and an `[agents]` table without `profile`, are `field_not_applicable`. `setup init` writes `profile = "contained"` into a NEW mac manifest whose `--from` has no `[agents]` table. |
 | `login` | `api_key` \| `operator` | `api_key` | How native agents log in to Claude (core task 01a17b10). Rendered into core-platform's env as `NATIVE_AGENT_LOGIN` whenever the profile is not `off`. `operator`: core sends no API key and a person attaches to the agent's pane to log in to Claude Code there (services/agent-host/README.md, "Operator login"). |
-| `full_root` | bool | `false` | Lets the `admin_restart`, `admin_deploy` and `admin_rollback` tools act (core task 01a17b10). Off: nothing is mounted and those tools return `requires_full_root` naming `agents.full_root`. On, `contained`: exactly one mount, the container runtime socket, into the agent-host container, plus `AGENT_HOST_FULL_ROOT=true`. On, `full_machine`: no mount (the host is already root); the host env file gets `AGENT_HOST_FULL_ROOT=true`. The host advertises `full_root` in its hello. Ignored when `profile = "off"`. Note: `admin_rpc` evaluates code in the running core release and is NOT gated by this key. |
+| `full_root` | bool | `false` | Lets the `admin_restart`, `admin_deploy` and `admin_rollback` tools act (core task 01a17b10). Off: nothing is mounted and those tools return `requires_full_root` naming `agents.full_root`. On, `contained`: exactly one mount, the container runtime socket, into the agent-host container, plus `AGENT_HOST_FULL_ROOT=true`. On, `full_machine`: no mount (the host is already root); the host env file gets `AGENT_HOST_FULL_ROOT=true`. The host advertises `full_root` in its hello. Ignored when `profile = "off"`. `field_not_applicable` on `target = "mac"`: the socket mount has not been measured on any Mac runtime. Note: `admin_rpc` evaluates code in the running core release and is NOT gated by this key. |
 | `starter_api_key_ref` | secret ref | none | Optional. The name of an Anthropic API key in `--customer-secrets`, like `auth.client_secret_ref`. Rendered into core-platform's `secrets.env` (never `compose.yaml`) as `STARTER_ANTHROPIC_API_KEY`, and never printed. With it, core creates Burrow on the owner's first hand-over sign-in and lands them in the Getting started conversation instead of the subscription picker, until the owner connects their own plan or key, which retires the starter key for that install. `field_not_applicable` when `profile = "off"`. **The spend cap is NOT enforced by Burrow or this renderer.** Create the key as a dedicated key with a monthly spend limit in the Anthropic console; that limit is the only cap. |
 
 - **`full_machine`** (the default for a VM we provision): the agent host is a root systemd
@@ -256,7 +256,7 @@ agent host reports.
   `/etc/burrow-agent-host.env` (0600 root) and `/etc/sudoers.d/burrow-agents`
   (`%burrow-agents ALL=(ALL) NOPASSWD:ALL`, mode 0440). Agents reach core at the install's public
   URL through Caddy; with `tls = "internal"` the install root is added to the system trust store.
-- **`contained`** (shared hosts): the agent host is the `agent-host` container
+- **`contained`** (shared hosts, and the only profile on a Mac): the agent host is the `agent-host` container
   (`<registry>/burrow-agent-host`, systemd as PID 1) on a dedicated `agents` network.
   `core-platform` is the only service on both networks, so the agent host reaches core and the
   internet and not Postgres or any other service. It reads its own `agent-host.env` (0600, only
@@ -518,7 +518,9 @@ internal-only `:4080` listener that sets `X-Forwarded-Proto: https`, because cor
 redirects a plain internal POST from LiveKit's webhook or the transcriber), `secrets.env`, `customer-secrets.env`,
 `services.txt`, `postgres-init/*.sql`, `models.json` and `registry-auth.json` as above, plus
 `livekit.yaml` (meetings; no secret, the key pair arrives as `LIVEKIT_KEYS`), `tailscale/*.json`
-(tailscale serve configs) and `secrets/<REF>` (0600 key files mounted into one container). It
+(tailscale serve configs), `secrets/<REF>` (0600 key files mounted into one container) and,
+with `[agents] profile = "contained"`, `agent-host.env` (0600, `AGENT_HOST_TOKEN` only) with
+the same `agents` network layout as `single-host`. It
 writes no `user-data`/`meta-data`, publishes no port on Caddy, and renders no auth-host alias and
 no CA-bundle mount: core reaches `https://<auth_host>` through public DNS and the edge. pocket-id
 runs on the bundled postgres (`20-pocket-id.sql`, `DB_CONNECTION_STRING`) with a generated

@@ -19,6 +19,10 @@ has no public TLS of its own, so:
 - The only host ports are LiveKit's single-port media listeners (7881/tcp,
   7882/udp), and only with meetings on.
 - No cloud-init: the files are the install directory itself.
+- ``[agents] profile = "contained"`` (task 01a2c931) renders the agent host as
+  on single-host: ``agent-host`` on the ``agents`` network only,
+  core-platform on default + agents, and ``agent-host.env`` (0600,
+  AGENT_HOST_TOKEN only).
 
 A target class exposes
 ``files(plan, secret_lines, customer_secrets, registry_auth) -> {path: (text, mode)}``.
@@ -32,9 +36,13 @@ HEADER = templates.HEADER
 
 def _service(plan, svc):
     out = templates._compose_service(plan, svc)
-    # The single-host layer aliases every routed host to Caddy. Here that
-    # would point core's OIDC discovery at Caddy's plain-http listener.
-    out.pop("networks", None)
+    if svc.container == "caddy":
+        # The single-host layer aliases every routed host to Caddy. Here that
+        # would point core's OIDC discovery at Caddy's plain-http listener.
+        # Every other service keeps its networks: with [agents] contained the
+        # agent host is on `agents` only and core-platform on default + agents
+        # (task 01a2c931), so the agent host cannot reach core-postgres.
+        out.pop("networks", None)
     health = out.get("healthcheck")
     if health and health["test"][:2] == ["CMD", "pg_isready"]:
         # First boot runs initdb plus the postgres-init scripts, then a
@@ -59,6 +67,9 @@ def compose(plan):
     volumes = sorted({v for svc in plan.services.values() for v in svc.volumes})
     if volumes:
         doc["volumes"] = {v: {} for v in volumes}
+    networks = sorted({n for svc in plan.services.values() for n in svc.networks if n != "default"})
+    if networks:
+        doc["networks"] = {n: {} for n in networks}
     return yaml_doc(
         doc,
         [
@@ -122,6 +133,15 @@ class Mac:
             files[rel] = (text, FILE_MODE)
         for rel, value in sorted(plan.secret_file_values.items()):
             files[rel] = (value, SECRET_MODE)
+        for svc in plan.services.values():
+            # A service that must not see the rest of secrets.env (the
+            # contained agent host: AGENT_HOST_TOKEN only) reads its own file.
+            if svc.own_env_file and svc.secret_env():
+                own = {k: secret_lines[k] for k in sorted(svc.secret_env())}
+                files[templates.own_env_file(svc)] = (
+                    templates.secrets_env(plan, own),
+                    SECRET_MODE,
+                )
         if plan.endpoints:
             files["models.json"] = (templates.models_json(plan), FILE_MODE)
         if registry_auth is not None:

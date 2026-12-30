@@ -347,6 +347,21 @@ def _preset_meetings(raw, put):
         put(["services", "voice"], registry.local_speech_fits(tier))
 
 
+def _preset_agents(raw, put):
+    """The contained agent host pre-set on a NEW mac manifest (core task 01a2c931).
+
+    Without an agent host "Connect your AI" can never succeed, so a new mac
+    install gets ``[agents] profile = "contained"``. Same rule as
+    ``_preset_meetings``: only a manifest with NO ``[agents]`` table is given
+    one, so an explicit ``profile = "off"`` still opts out, and an existing
+    install's manifest is never touched. single-host keeps its own defaults.
+    """
+    if raw.get("install", {}).get("target", "single-host") != "mac":
+        return
+    if "agents" not in raw:
+        put(["agents", "profile"], "contained")
+
+
 def _init(args, env, out):
     install_dir = args.dir
     existing = None
@@ -425,6 +440,7 @@ def _init(args, env, out):
     install = Install(path)
     if not install.exists():
         _preset_meetings(raw, put)
+        _preset_agents(raw, put)
         errors, normalized = validate(raw)
         if errors:
             raise SetupError(
@@ -448,6 +464,13 @@ def _init(args, env, out):
             raw.setdefault("sharing", {})[key] = True
         elif key in current:
             raw.setdefault("sharing", {})[key] = current[key]
+    if install.exists() and "agents" not in raw:
+        # Core task 01a2c931: a --from manifest that says nothing about agents
+        # (the examples never do) keeps the install's own [agents] table, so a
+        # re-init never takes the preset agent host away or adds one.
+        current_agents = install.raw_manifest().get("agents")
+        if current_agents is not None:
+            raw["agents"] = copy.deepcopy(current_agents)
     if install.exists():
         # Report what changed against the install, not against --from.
         changed = _diff_keys(install.raw_manifest(), raw)
