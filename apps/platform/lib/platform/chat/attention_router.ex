@@ -1719,19 +1719,6 @@ defmodule Platform.Chat.AttentionRouter do
   # every message like a DM recipient. A direct mention still yields
   # `:mention`. An explicit "mention" (marker set) stays mention-only; every
   # other stored mode decides as it always has. Off still wins at gate 3.
-  defp decide_human_in_space(
-         %Space{kind: "group"},
-         %Participant{attention_mode: "mention"} = participant,
-         message,
-         true
-       ) do
-    if Participant.notification_mode_chosen?(participant) do
-      decide_human(participant, message)
-    else
-      decide_human(participant, message) || :all
-    end
-  end
-
   defp decide_human_in_space(_space, participant, message, _people_only?),
     do: decide_human(participant, message)
 
