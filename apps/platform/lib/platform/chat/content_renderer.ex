@@ -2,15 +2,19 @@ defmodule Platform.Chat.ContentRenderer do
   @moduledoc """
   Renders chat message content from markdown to sanitized HTML.
 
-  Pipeline: raw markdown -> Earmark parse -> sanitize HTML -> syntax highlight
-  code blocks -> decorate @-mentions -> Phoenix.HTML.raw()
+  `Platform.Markdown` parses the content, keeps what is on its allow-list and
+  writes the HTML. This module changes the tree in between (heading levels,
+  link attributes, code block wrappers) and then edits the written string:
+  path-relative links, lines a card replaces, @-mentions and link chips. The
+  string holds escaped text and escaped, double-quoted values only; a step
+  that takes a value out of it reads it with `Platform.Markdown.unescape/1` and
+  puts one back with `Platform.Markdown.escape/1`.
   """
 
   import Phoenix.HTML, only: [raw: 1]
 
   alias Platform.Chat.LinkTargets
-
-  @dangerous_url_schemes ~w(javascript: vbscript: data:text/html)
+  alias Platform.Markdown
 
   @doc """
   Renders a message content string as sanitized HTML safe for LiveView rendering.
@@ -43,11 +47,12 @@ defmodule Platform.Chat.ContentRenderer do
 
   def render_message(content, opts) when is_binary(content) do
     content
-    |> sanitized_html(Keyword.get(opts, :headings, :chat))
+    |> sanitized_tree(Keyword.get(opts, :headings, :chat))
+    |> Markdown.map_elements(&wrap_code_block/1)
+    |> Markdown.to_html()
     |> relativize_path_links()
-    |> Platform.Chat.LinkTargets.strip_bare_lines(Keyword.get(opts, :cards, []), [])
+    |> LinkTargets.strip_bare_lines(Keyword.get(opts, :cards, []), [])
     |> decorate_mentions()
-    |> wrap_code_blocks()
     |> chip_links(Keyword.get(opts, :chips, %{}))
     |> raw()
   end
@@ -61,107 +66,71 @@ defmodule Platform.Chat.ContentRenderer do
   def sanitized_html(content, headings \\ :chat)
 
   def sanitized_html(content, headings) when is_binary(content) and content != "" do
-    content
-    |> parse_markdown()
-    |> sanitize_html(headings)
+    content |> sanitized_tree(headings) |> Markdown.to_html()
   end
 
   def sanitized_html(_content, _headings), do: ""
 
-  # ── Markdown Parsing ────────────────────────────────────────────────
+  # ── The tree ────────────────────────────────────────────────────────
 
-  defp parse_markdown(content) do
-    options = %Earmark.Options{
-      code_class_prefix: "language-",
-      smartypants: false,
-      breaks: true
-    }
-
-    case Earmark.as_html(content, options) do
-      {:ok, html, _warnings} ->
-        html
-
-      {:error, _html, _errors} ->
-        Phoenix.HTML.html_escape(content) |> Phoenix.HTML.safe_to_string()
-    end
-  end
-
-  # ── HTML Sanitization ──────────────────────────────────────────────
-
-  defp sanitize_html(html, headings) do
-    html
-    |> downgrade_headings(headings)
-    |> strip_dangerous_tags()
-    |> strip_dangerous_attributes()
-    |> neutralize_dangerous_urls()
-    |> add_link_attributes()
-    |> mark_raw_urls()
+  defp sanitized_tree(content, headings) do
+    content
+    |> Markdown.to_tree()
+    |> Markdown.map_elements(fn element ->
+      element |> downgrade_heading(headings) |> add_link_attributes()
+    end)
   end
 
   # Cap headings at h3 — no h1/h2 in chat
-  defp downgrade_headings(html, :keep), do: html
+  defp downgrade_heading({tag, attrs, children, layout}, :chat) when tag in ~w(h1 h2),
+    do: {"h3", attrs, children, layout}
 
-  defp downgrade_headings(html, :chat) do
-    html
-    |> String.replace(~r/<h1(\s|>)/i, "<h3\\1")
-    |> String.replace(~r/<\/h1>/i, "</h3>")
-    |> String.replace(~r/<h2(\s|>)/i, "<h3\\1")
-    |> String.replace(~r/<\/h2>/i, "</h3>")
-  end
-
-  defp strip_dangerous_tags(html) do
-    # Remove script, iframe, object, embed, form, style tags and their content
-    html
-    |> String.replace(~r/<script\b[^>]*>.*?<\/script>/is, "")
-    |> String.replace(~r/<iframe\b[^>]*>.*?<\/iframe>/is, "")
-    |> String.replace(~r/<object\b[^>]*>.*?<\/object>/is, "")
-    |> String.replace(~r/<embed\b[^>]*\/?>/is, "")
-    |> String.replace(~r/<form\b[^>]*>.*?<\/form>/is, "")
-    |> String.replace(~r/<style\b[^>]*>.*?<\/style>/is, "")
-  end
-
-  defp strip_dangerous_attributes(html) do
-    # Remove on* event handlers (onclick, onerror, etc.)
-    String.replace(html, ~r/\s+on\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/i, "")
-  end
-
-  defp neutralize_dangerous_urls(html) do
-    # Neutralize javascript: and other dangerous URL schemes in href/src
-    Enum.reduce(@dangerous_url_schemes, html, fn scheme, acc ->
-      String.replace(
-        acc,
-        ~r/(href|src)\s*=\s*["']?\s*#{Regex.escape(scheme)}/i,
-        "\\1=\"#blocked:"
-      )
-    end)
-  end
+  defp downgrade_heading(element, _headings), do: element
 
   # A link to anything on this install (canvas, prototype, or any other
   # path-relative / endpoint-host / alias-host href) is an in-app link: no
   # target, and `data-in-app-link` ("canvas" / "prototype" / "path"). Every
-  # other link (external, and the `#blocked:` hrefs
-  # `neutralize_dangerous_urls/1` left) keeps target="_blank"
-  # rel="noopener noreferrer".
-  defp add_link_attributes(html) do
-    Regex.replace(
-      ~r/<a\s+href=("[^"]*"|'[^']*'|[^\s>]*)/i,
-      html,
-      fn _whole, quoted ->
-        href = quoted |> String.trim("\"") |> String.trim("'")
+  # other link (external, and the `#blocked:` hrefs `Platform.Markdown` left)
+  # keeps target="_blank" rel="noopener noreferrer".
+  defp add_link_attributes({"a", attrs, children, layout} = element) do
+    case List.keytake(attrs, "href", 0) do
+      {{"href", href}, rest} ->
+        {added, href} = link_attributes(href)
+        mono = if raw_url_text?(children, href, added), do: [{"class", "font-mono"}], else: []
+        {"a", mono ++ added ++ [{"href", href} | rest], children, layout}
 
-        case Platform.Chat.LinkTargets.classify(href) do
-          {kind, _id, _version} when kind in [:canvas, :prototype] ->
-            ~s(<a data-in-app-link="#{kind}" href=#{relative_if_same_install(href, quoted)})
+      nil ->
+        element
+    end
+  end
 
-          _ ->
-            if Platform.Chat.LinkTargets.same_install?(href) do
-              ~s(<a data-in-app-link="path" href=#{quoted})
-            else
-              ~s(<a target="_blank" rel="noopener noreferrer" href=#{quoted})
-            end
-        end
-      end
-    )
+  defp add_link_attributes(element), do: element
+
+  defp link_attributes(href) do
+    case LinkTargets.classify(href) do
+      {kind, _id, _version} when kind in [:canvas, :prototype] ->
+        {[{"data-in-app-link", Atom.to_string(kind)}], LinkTargets.relative_href(href)}
+
+      _ ->
+        if LinkTargets.same_install?(href),
+          do: {[{"data-in-app-link", "path"}], href},
+          else: {[{"target", "_blank"}, {"rel", "noopener noreferrer"}], href}
+    end
+  end
+
+  # Rung 13 stage 1: a raw URL that stays as text (the anchor's text IS its
+  # href, the Earmark autolink shape) is set in the mono face. A link whose
+  # text is the sender's own words keeps the body face. An alias-host in-app
+  # link was made path-relative above; its text is still the raw URL typed.
+  defp raw_url_text?(children, href, added) do
+    with true <- Enum.all?(children, &is_binary/1),
+         "http" <> _ = text <- children |> Enum.join() |> String.trim() do
+      text == String.trim(href) or
+        (List.keymember?(added, "data-in-app-link", 0) and String.starts_with?(href, "/") and
+           String.ends_with?(text, href))
+    else
+      _ -> false
+    end
   end
 
   # A same-install canvas / prototype link is made path-relative while the
@@ -175,56 +144,11 @@ defmodule Platform.Chat.ContentRenderer do
       ~r/(<a\b[^>]*\bdata-in-app-link="path"[^>]*\bhref=")([^"]*)(")/,
       html,
       fn _whole, pre, href, post ->
-        relative = href |> unescape() |> Platform.Chat.LinkTargets.relative_href()
-        pre <> (Phoenix.HTML.html_escape(relative) |> Phoenix.HTML.safe_to_string()) <> post
+        relative = href |> Markdown.unescape() |> LinkTargets.relative_href()
+        pre <> Markdown.escape(relative) <> post
       end
     )
   end
-
-  # An in-app canvas / prototype link on this install becomes path-relative.
-  defp relative_if_same_install(href, quoted) do
-    unescaped = href |> unescape() |> String.trim()
-
-    if String.starts_with?(unescaped, "/") do
-      quoted
-    else
-      relative = Platform.Chat.LinkTargets.relative_href(unescaped)
-      ~s("#{Phoenix.HTML.html_escape(relative) |> Phoenix.HTML.safe_to_string()}")
-    end
-  end
-
-  # Rung 13 stage 1: a raw URL that stays as text (the anchor's text IS its
-  # href, the Earmark autolink shape) is set in the mono face. A link whose
-  # text is the sender's own words keeps the body face.
-  defp mark_raw_urls(html) do
-    Regex.replace(~r/<a ([^>]*)>([^<]*)<\/a>/, html, fn whole, attrs, text ->
-      href =
-        case Regex.run(~r/\bhref="([^"]*)"/, attrs) do
-          [_, href] -> href
-          _ -> nil
-        end
-
-      if (href && not String.contains?(attrs, "class=")) and
-           (raw_text?(text, href) or rewritten_alias?(attrs, text, href)) do
-        ~s(<a class="font-mono" #{attrs}>#{text}</a>)
-      else
-        whole
-      end
-    end)
-  end
-
-  defp raw_text?(text, href),
-    do: unescape(text) == unescape(href) and String.starts_with?(href, "http")
-
-  # An alias-host in-app link was made path-relative above; its text is
-  # still the raw URL the sender typed.
-  defp rewritten_alias?(attrs, text, href) do
-    String.contains?(attrs, "data-in-app-link=") and String.starts_with?(href, "/") and
-      String.starts_with?(unescape(text), "http") and
-      String.ends_with?(unescape(text), unescape(href))
-  end
-
-  defp unescape(s), do: s |> String.replace("&amp;", "&") |> String.trim()
 
   # ── Inline chips (link previews stage 1) ───────────────────────────
 
@@ -233,23 +157,14 @@ defmodule Platform.Chat.ContentRenderer do
   defp chip_links(html, chips) do
     Regex.replace(~r/<a\b([^>]*)>(.*?)<\/a>/s, html, fn whole, attrs, inner ->
       with [_, href] <- Regex.run(~r/\bhref="([^"]*)"/, attrs),
-           href = decode_entities(href),
+           href = Markdown.unescape(href),
            render when is_function(render, 1) <- Map.get(chips, LinkTargets.key(href)) do
-        text = inner |> String.replace(~r/<[^>]*>/, "") |> decode_entities() |> String.trim()
+        text = inner |> String.replace(~r/<[^>]*>/, "") |> Markdown.unescape() |> String.trim()
         render.(if(text == "" or text == href, do: nil, else: text))
       else
         _ -> whole
       end
     end)
-  end
-
-  defp decode_entities(s) do
-    s
-    |> String.replace("&quot;", "\"")
-    |> String.replace("&#39;", "'")
-    |> String.replace("&lt;", "<")
-    |> String.replace("&gt;", ">")
-    |> String.replace("&amp;", "&")
   end
 
   # ── @-mention decoration ───────────────────────────────────────────
@@ -303,8 +218,8 @@ defmodule Platform.Chat.ContentRenderer do
 
   # An email address typed in a message is an address, not an @-mention:
   # it renders as a mailto link in the body face (tap to email), never with
-  # the mention pill. The text is post-Earmark and already html-escaped, and
-  # the address charset below holds nothing that needs escaping again.
+  # the mention pill. The text is already html-escaped, and the address charset
+  # below holds nothing that needs escaping again.
   @email_in_text ~r/(?<![\w.%+-])([A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})(?![\w-])/
 
   defp link_emails(text) do
@@ -313,8 +228,7 @@ defmodule Platform.Chat.ContentRenderer do
     end)
   end
 
-  # `text` arrives post-Earmark, which has already HTML-escaped content and
-  # (together with `sanitize_html/1`) stripped anything dangerous — so the
+  # `text` arrives html-escaped from `Platform.Markdown.to_html/1`, so the
   # captured name/word is already safe to inline. Re-escaping double-encodes
   # entities (e.g. `&lt;` → `&amp;lt;`).
   defp decorate_bracketed_mentions(text) do
@@ -337,47 +251,37 @@ defmodule Platform.Chat.ContentRenderer do
   defp mention_span("here"), do: @broadcast_mention_span
   defp mention_span(_name), do: @mention_span
 
-  # ── Code Block Post-Processing ─────────────────────────────────────
+  # ── Code blocks ────────────────────────────────────────────────────
 
-  defp wrap_code_blocks(html) do
-    # Wrap pre>code blocks with a phx-hook div for the CodeBlock JS hook.
-    # Earmark uses class="elixir language-elixir" or class="language-elixir".
-    # Each wrapper MUST carry a unique DOM id — Phoenix LiveView hooks log
-    # "no DOM ID for hook" otherwise. A process-unique integer suffix is
-    # stable within a single render and avoids the hook-attach warning.
-    Regex.replace(~r/<pre><code(\s+class="([^"]*)")?>/, html, fn _full, class_attr, classes ->
-      lang = extract_language(classes)
-      id = "code-block-#{System.unique_integer([:positive])}"
+  # Wrap pre>code blocks with a phx-hook div for the CodeBlock JS hook.
+  # Earmark uses class="elixir language-elixir".
+  # Each wrapper MUST carry a unique DOM id — Phoenix LiveView hooks log
+  # "no DOM ID for hook" otherwise. A process-unique integer suffix is
+  # stable within a single render and avoids the hook-attach warning.
+  defp wrap_code_block({"pre", attrs, [{"code", code_attrs, _, _}] = code, _layout}) do
+    id = "code-block-#{System.unique_integer([:positive])}"
 
-      cond do
-        lang != nil ->
-          ~s(<div id="#{id}" phx-hook="CodeBlock" data-language="#{lang}" class="code-block-wrapper"><pre><code#{class_attr}>)
-
-        class_attr != "" ->
-          ~s(<div id="#{id}" phx-hook="CodeBlock" class="code-block-wrapper"><pre><code#{class_attr}>)
-
-        true ->
-          ~s(<div id="#{id}" phx-hook="CodeBlock" class="code-block-wrapper"><pre><code>)
+    language =
+      case extract_language(code_attrs) do
+        nil -> []
+        language -> [{"data-language", language}]
       end
-    end)
-    |> close_code_block_wrappers()
+
+    {"div",
+     [{"id", id}, {"phx-hook", "CodeBlock"}] ++ language ++ [{"class", "code-block-wrapper"}],
+     [{"pre", attrs, code, :inline}], :inline}
   end
 
-  defp extract_language(""), do: nil
+  defp wrap_code_block(element), do: element
 
-  defp extract_language(classes) do
-    case Regex.run(~r/(?:^|\s)language-(\w+)/, classes) do
-      [_, lang] ->
-        lang
-
-      _ ->
-        # Earmark sometimes puts the language as the first class directly
-        classes |> String.split() |> List.first()
+  defp extract_language(attrs) do
+    with {"class", classes} <- List.keyfind(attrs, "class", 0) do
+      case Regex.run(~r/(?:^|\s)language-(\w+)/, classes) do
+        [_, language] -> language
+        # Earmark puts the language as the first class too.
+        _ -> classes |> String.split() |> List.first()
+      end
     end
-  end
-
-  defp close_code_block_wrappers(html) do
-    String.replace(html, "</code></pre>", "</code></pre></div>")
   end
 
   # ── Syntax Highlighting (Makeup) ───────────────────────────────────
