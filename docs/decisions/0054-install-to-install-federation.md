@@ -404,6 +404,14 @@ the answer goes back to another company. The mention neither arms nor clears the
 listening agent. A silenced agent, or one in a channel whose agents are asleep, still answers, as
 it does for a local mention.
 
+**The answer wakes nobody else.** A local mention makes the named agent the channel's listening
+agent, so its answer has no other agent to reach. A peer's mention does not, so the answer would
+reach whichever agent is listening, which would take it for a local agent's message and answer
+too. For 30 minutes after a peer named an agent, what that agent writes in the shared channel is
+not handed to the listening agent (`InboundMentions.answering?/2`). Naming another agent still
+works. Found on the two-install rig, where every setting was run
+([runbook](../runbooks/federation-two-install-rig.md#mentions-between-installs)).
+
 **Limits.** A message naming more than 5 recipients, people and agents together, notifies nobody.
 Agent wakes are limited to 6 per channel in 10 minutes, all agents and senders together; over that
 the agents are left out and the people are still notified. `Peers.MentionLimit` allows
