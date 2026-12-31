@@ -199,6 +199,46 @@ defmodule Platform.Chat.AgentResponderAttentionFunnelTest do
       assert roster(space.id) == before
     end
 
+    test "a peer's message carries from_other_install true, a local one false" do
+      %{agent: agent} = online_agent()
+      %{space: space, agent_participant: agent_participant, human: human} = channel_with(agent)
+
+      # A system author of THIS install, named like a peer's: neither its type
+      # nor its name may count.
+      [peer_author, local_system] =
+        for name <- ["Pat (via Remote)", "Robin (via Remote)"] do
+          {:ok, participant} =
+            Chat.add_participant(space.id, %{
+              participant_type: "system",
+              participant_id: Ecto.UUID.generate(),
+              display_name: name,
+              joined_at: DateTime.utc_now()
+            })
+
+          participant
+        end
+
+      for {author, metadata, expected} <- [
+            {peer_author, %{"source" => "federation_inbound"}, true},
+            {local_system, %{"source" => "task_router"}, false},
+            {human, %{}, false}
+          ] do
+        {:ok, message} =
+          Chat.post_message(%{
+            space_id: space.id,
+            participant_id: author.id,
+            content_type: "text",
+            content: "take a look",
+            metadata: metadata
+          })
+
+        assert :ok = AgentResponder.respond(chat_signal(space, agent_participant, message))
+        assert_receive %Phoenix.Socket.Broadcast{event: "attention", payload: payload}, 1_000
+        assert payload.signal.message_id == message.id
+        assert payload.signal.from_other_install === expected
+      end
+    end
+
     test "a DM dispatch is refused as :direct_space and still delivers" do
       ref = attach_invite_telemetry()
       %{agent: agent} = online_agent()

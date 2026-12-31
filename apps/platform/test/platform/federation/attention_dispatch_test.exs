@@ -39,6 +39,8 @@ defmodule Platform.Federation.AttentionDispatchTest do
   alias Platform.Chat
   alias Platform.Chat.Participant
   alias Platform.Federation.AttentionDispatch
+  alias Platform.Federation.Peers.SharedSpace
+  alias Platform.FederationPeerFixtures
   alias Platform.Repo
 
   @invite_event [:platform, :chat, :dispatch_auto_invite]
@@ -120,6 +122,27 @@ defmodule Platform.Federation.AttentionDispatchTest do
 
   defp signal_payload(overrides \\ %{}) do
     %{signal: Map.merge(%{reason: "funnel_probe"}, overrides)}
+  end
+
+  defp share!(space, status \\ "active") do
+    peer = FederationPeerFixtures.peer_for!(FederationPeerFixtures.remote_install())
+
+    %SharedSpace{}
+    |> SharedSpace.create_changeset(%{
+      peer_id: peer.id,
+      local_space_id: space.id,
+      remote_space_id: Ecto.UUID.generate(),
+      role: "owner",
+      status: status
+    })
+    |> Repo.insert!()
+  end
+
+  # The signal of the frame `payload` becomes on the wire.
+  defp sent_signal(payload) do
+    assert :ok = AttentionDispatch.broadcast(subscribed_runtime_id(), payload, agent_id: nil)
+    assert_receive %Phoenix.Socket.Broadcast{event: "attention", payload: sent}, 1000
+    sent[:signal] || sent["signal"]
   end
 
   # ── Ordering ───────────────────────────────────────────────────────────────
@@ -289,6 +312,65 @@ defmodule Platform.Federation.AttentionDispatchTest do
                        payload: %{space_id: ^space_id, signal: %{space_id: ^space_id}}
                      },
                      1000
+    end
+  end
+
+  # ── signal.space_shared (task 01a2caea) ────────────────────────────────────
+
+  describe "signal.space_shared" do
+    test "space_shared is true for an actively shared channel" do
+      space = space!()
+      share!(space)
+
+      assert %{space_shared: true} = sent_signal(signal_payload(%{space_id: space.id}))
+
+      # A replayed dead letter: string keys, and a stored value that is stale.
+      replayed = %{"signal" => %{"space_id" => space.id, "space_shared" => false}}
+      signal = sent_signal(replayed)
+      assert signal["space_shared"] == true
+      refute Map.has_key?(signal, :space_shared)
+    end
+
+    test "space_shared is false for an unshared and a revoked one" do
+      revoked = space!()
+      share!(revoked, "revoked")
+
+      for space <- [space!(), revoked] do
+        assert %{space_shared: false} = sent_signal(signal_payload(%{space_id: space.id}))
+        assert %{"space_shared" => false} = sent_signal(%{"signal" => %{"space_id" => space.id}})
+      end
+    end
+
+    test "a frame without a top-level space_id gets no space_shared" do
+      space = space!()
+      share!(space)
+
+      # The shared channel is named everywhere but at the signal's top level.
+      payload =
+        %{metadata: %{space_id: space.id}, target_space_id: space.id}
+        |> signal_payload()
+        |> Map.put(:space_id, space.id)
+
+      signal = sent_signal(payload)
+      refute Map.has_key?(signal, :space_shared)
+      refute Map.has_key?(signal, :space_id)
+
+      signal = sent_signal(%{"signal" => %{"metadata" => %{"space_id" => space.id}}})
+      refute Map.has_key?(signal, "space_shared")
+      refute Map.has_key?(signal, "space_id")
+    end
+
+    test "a failed lookup says shared, and the frame still goes out" do
+      space = space!()
+      Platform.DatabaseFaults.unreadable!("federation_shared_spaces")
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert %{space_shared: true} = sent_signal(signal_payload(%{space_id: space.id}))
+        end)
+
+      assert log =~ "lookup failed, counted as shared"
+      refute log =~ "secret row value"
     end
   end
 
