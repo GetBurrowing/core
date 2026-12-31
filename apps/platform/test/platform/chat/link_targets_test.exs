@@ -258,4 +258,16 @@ defmodule Platform.Chat.LinkTargetsTest do
     assert targets("`/chat/attachments/#{id}`") == []
     assert targets("```\n/chat/attachments/#{id}\n```") == []
   end
+
+  describe "web_href/1" do
+    test "a web address or a path is a link, anything else is not" do
+      for url <- ["https://example.com/a", "HTTP://example.com", "/canvases/x", "a/b"] do
+        assert LinkTargets.web_href(url) == url
+      end
+
+      for value <- ["mailto:a@example.com", "java\nscript:x", " data:x", "", "  ", nil, %{}, 7] do
+        assert LinkTargets.web_href(value) == nil, inspect(value)
+      end
+    end
+  end
 end

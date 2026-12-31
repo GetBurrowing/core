@@ -106,6 +106,24 @@ defmodule PlatformWeb.Components.RollupComponents do
   def limit_count(1), do: "1 limit"
   def limit_count(n), do: "#{n} limits"
 
+  attr(:source, :map, required: true)
+
+  # An address that is not one (`LinkTargets.web_href/1`) leaves the name.
+  defp source_link(assigns) do
+    assigns = assign(assigns, :href, Platform.Chat.LinkTargets.web_href(assigns.source.href))
+
+    ~H"""
+    <a
+      :if={@href}
+      href={@href}
+      class="underline text-base-content"
+      aria-label={"From #{@source.name}"}
+      data-role="source-link"
+      phx-no-format
+    >{@source.name}</a><span :if={!@href} data-role="source-name">{@source.name}</span>
+    """
+  end
+
   attr(:sources, :list, required: true, doc: "[%{name, href}] one per location")
   attr(:as_of, :any, default: nil)
   attr(:prefix, :string, default: "From")
@@ -116,12 +134,7 @@ defmodule PlatformWeb.Components.RollupComponents do
       {@prefix}
       <ul class="inline" aria-label={"#{@prefix} locations"}>
         <li :for={{source, i} <- Enum.with_index(@sources)} class="inline">
-          <a
-            href={source.href}
-            class="underline text-base-content"
-            aria-label={"From #{source.name}"}
-            data-role="source-link"
-          >{source.name}</a>{if i < length(@sources) - 1, do: ","}
+          <.source_link source={source} />{if i < length(@sources) - 1, do: ","}
         </li>
       </ul>
       <span :if={@as_of} class="text-secondary">· as of {date(@as_of)}</span>

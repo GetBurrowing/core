@@ -2923,14 +2923,7 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
             >
               <span class={"size-3 #{stage_status_icon(v.status)}"}></span>
               <span class="break-words">{MarkDoneCopy.check_label(v)}</span>
-              <a
-                :if={validation_evidence_link(v)}
-                href={Platform.Chat.LinkTargets.open_href(validation_evidence_link(v))}
-                {Platform.Chat.LinkTargets.open_attrs(validation_evidence_link(v))}
-                class="link link-hover ml-1 text-[10px] uppercase tracking-wide"
-              >
-                evidence
-              </a>
+              <.evidence_link value={validation_evidence_link(v)} class="ml-1" />
             </span>
             <.left_chip v={v} />
           </span>
@@ -2987,14 +2980,7 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
             >
               Amended · {length(amendments)}
             </span>
-            <a
-              :if={validation_evidence_link(v)}
-              href={Platform.Chat.LinkTargets.open_href(validation_evidence_link(v))}
-              {Platform.Chat.LinkTargets.open_attrs(validation_evidence_link(v))}
-              class="link link-hover ml-auto text-[10px] uppercase tracking-wide"
-            >
-              evidence
-            </a>
+            <.evidence_link value={validation_evidence_link(v)} class="ml-auto" />
           </div>
 
           <%= for {label, key} <- [
@@ -3146,6 +3132,32 @@ defmodule PlatformWeb.Tasks.TaskDetailComponent do
   end
 
   defp validation_evidence_link(_), do: nil
+
+  attr(:value, :any, required: true)
+  attr(:class, :string, required: true)
+
+  # A value that is not a web address is shown as the text it is.
+  defp evidence_link(assigns) do
+    assigns = assign(assigns, :href, Platform.Chat.LinkTargets.web_href(assigns.value))
+
+    ~H"""
+    <a
+      :if={@href}
+      href={Platform.Chat.LinkTargets.open_href(@href)}
+      {Platform.Chat.LinkTargets.open_attrs(@href)}
+      class={["link link-hover text-[10px] uppercase tracking-wide", @class]}
+    >
+      evidence
+    </a>
+    <span
+      :if={is_nil(@href) and is_binary(@value) and @value != ""}
+      data-role="evidence-text"
+      class={["min-w-0 break-all text-[10px]", @class]}
+    >
+      {@value}
+    </span>
+    """
+  end
 
   # Pull a single string field from an e2e_behavior evaluation_payload,
   # tolerant of string or atom keys.
