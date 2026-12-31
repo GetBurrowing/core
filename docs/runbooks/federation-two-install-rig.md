@@ -433,9 +433,10 @@ before this task, and B at `a102e8c8d` on people_and_agents.
 
 ## Measured run: permission requests
 
-On the test-rig host, 2026-12-31, task `01a2caea`. Core and scripts at
-`bee1bcda3`, the new client at `618920e3d` (0.5.2), the old one at `6ea49cdaa`
-(0.5.1), the older core at `559999262`. The agent is on B, and B's setting for A
+On the test-rig host, 2026-12-31, task `01a2caea`. Core and scripts of core PR
+#587, before #530 and later changes on main were merged into it. The new client
+was 0.5.2, with the same files as `9898721c9` on its main; the old one was
+`6ea49cdaa` (0.5.1), the older core `559999262`. The agent is on B, and B's setting for A
 is People and agents. Ids are B's unless A is named. No request was on A in any
 run but the two marked "not protected".
 
