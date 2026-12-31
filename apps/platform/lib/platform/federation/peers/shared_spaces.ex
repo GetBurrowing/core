@@ -31,9 +31,9 @@ defmodule Platform.Federation.Peers.SharedSpaces do
   ## Replay (`replay_messages/3`)
 
   The messages a restarted connection re-sends: top-level, not deleted,
-  `text`, not `federation_inbound`, with an id after the cursor, oldest
-  first. The `federation_inbound` filter is in SQL, so a run of ingested
-  messages can never fill a replay page and stall the cursor. Chat message
+  `text`, not `federation_inbound`, no permission request, with an id after the
+  cursor, oldest first. Both filters are in SQL, so a run of ingested messages or
+  requests can never fill a replay page and stall the cursor. Chat message
   ids are UUIDv7 with a per-node monotonic counter, so id order is post
   order on one node.
 
@@ -453,7 +453,8 @@ defmodule Platform.Federation.Peers.SharedSpaces do
       where:
         m.space_id == ^local_space_id and is_nil(m.thread_id) and is_nil(m.deleted_at) and
           m.content_type == "text" and not is_nil(m.content) and
-          fragment("coalesce(?->>'source', '') <> 'federation_inbound'", m.metadata),
+          fragment("coalesce(?->>'source', '') <> 'federation_inbound'", m.metadata) and
+          fragment("coalesce(?->>'permission_request', '') <> 'true'", m.metadata),
       order_by: [asc: m.id],
       limit: ^limit
     )
