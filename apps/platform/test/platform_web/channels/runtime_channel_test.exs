@@ -12,8 +12,10 @@ defmodule PlatformWeb.RuntimeChannelTest do
   alias Platform.Federation.DeadLetter
   alias Platform.Federation.DeadLetterReplay
   alias Platform.Federation.DeadLetters
+  alias Platform.Federation.Peers.SharedSpace
   alias Platform.Federation.ToolAuthorization
   alias Platform.Federation.ToolSurface
+  alias Platform.FederationPeerFixtures
   alias Platform.Meetings.IntentQueue
   alias Platform.Orchestration.ExecutionSpace
   alias Platform.Repo
@@ -1792,6 +1794,113 @@ defmodule PlatformWeb.RuntimeChannelTest do
                "Access denied: agent is not a participant in space #{unknown_space_id}"
 
       refute Enum.any?(Chat.list_messages(other_space.id, limit: 10), &(&1.content == "x"))
+    end
+
+    # Task 01a2caea: a permission request names commands and paths of this
+    # install, so it is never posted where another install reads.
+    defp share!(space, status \\ "active") do
+      peer = FederationPeerFixtures.peer_for!(FederationPeerFixtures.remote_install())
+
+      %SharedSpace{}
+      |> SharedSpace.create_changeset(%{
+        peer_id: peer.id,
+        local_space_id: space.id,
+        remote_space_id: Ecto.UUID.generate(),
+        role: "owner",
+        status: status
+      })
+      |> Repo.insert!()
+    end
+
+    defp request(space, marker \\ true) do
+      %{
+        "space_id" => space.id,
+        "content" => "May I run make deploy?",
+        "permission_request" => marker
+      }
+    end
+
+    defp contents(space), do: space.id |> Chat.list_messages(limit: 10) |> Enum.map(& &1.content)
+
+    test "a permission request to a shared channel is refused and posts nothing", ctx do
+      share!(ctx.space)
+      listening = Ecto.UUID.generate()
+      Chat.ActiveAgentStore.set_active(ctx.space.id, listening)
+      socket = joined_socket(ctx)
+
+      ref = push(socket, "reply", request(ctx.space))
+
+      assert_reply ref, :error, %{error: error, code: "space_shared", recoverable: false}
+      assert error =~ "shared with another install"
+      assert contents(ctx.space) == []
+      assert Chat.ActiveAgentStore.get_active(ctx.space.id) == listening
+    end
+
+    test "a normal reply to a shared channel posts", ctx do
+      share!(ctx.space)
+      socket = joined_socket(ctx)
+
+      ref = push(socket, "reply", %{"space_id" => ctx.space.id, "content" => "the answer"})
+      assert_reply ref, :ok, %{message_id: message_id}
+
+      # Only the literal `true` marks a request.
+      ref = push(socket, "reply", request(ctx.space, "true"))
+      assert_reply ref, :ok, %{message_id: other_id}
+
+      for id <- [message_id, other_id] do
+        refute Map.has_key?(Repo.get!(Chat.Message, id).metadata, "permission_request")
+      end
+
+      assert Chat.ActiveAgentStore.get_active(ctx.space.id) == ctx.agent_participant.id
+    end
+
+    test "a permission request to an unshared channel posts", ctx do
+      revoked = create_space()
+      {:ok, _} = Chat.add_agent_participant(revoked.id, ctx.agent, display_name: ctx.agent.name)
+      share!(revoked, "revoked")
+      socket = joined_socket(ctx)
+
+      for space <- [ctx.space, revoked] do
+        ref = push(socket, "reply", request(space))
+        assert_reply ref, :ok, %{message_id: message_id}
+        message = Repo.get!(Chat.Message, message_id)
+        assert message.content == "May I run make deploy?"
+        assert message.metadata["permission_request"] == true
+        assert message.metadata["source"] == "external_runtime"
+      end
+    end
+
+    test "a channel shared after its last frame refuses the next permission request", ctx do
+      socket = joined_socket(ctx)
+      ref = push(socket, "reply", request(ctx.space))
+      assert_reply ref, :ok, %{message_id: _}
+
+      share!(ctx.space)
+
+      ref = push(socket, "reply", request(ctx.space))
+      assert_reply ref, :error, %{code: "space_shared"}
+      assert length(contents(ctx.space)) == 1
+    end
+
+    test "a permission request is refused when sharing cannot be looked up", ctx do
+      socket = joined_socket(ctx)
+      Platform.DatabaseFaults.unreadable!("federation_shared_spaces")
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        ref = push(socket, "reply", request(ctx.space))
+        assert_reply ref, :error, %{code: "space_shared"}
+      end)
+
+      assert contents(ctx.space) == []
+    end
+
+    test "an agent outside a shared channel is told only that it has no access", ctx do
+      other = create_space()
+      share!(other)
+      ref = push(joined_socket(ctx), "reply", request(other))
+      assert_reply ref, :error, error
+      assert error.error =~ "Access denied"
+      refute Map.get(error, :code) == "space_shared"
     end
 
     # Task 01a1655c stage 2: `attachment_ids` links already-uploaded rows.

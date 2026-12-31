@@ -15,6 +15,13 @@ defmodule Platform.Federation.Peers.Relay do
   stage 2): it belongs to a mailbox, and no mailbox owner shared it with
   another install.
 
+  An agent's permission request (`metadata["permission_request"] == true`) never
+  crosses (task 01a2caea). It names commands and paths of this install.
+  `RuntimeChannel` refuses one in a shared channel, but a channel can become
+  shared between that check and the relay: `Peers.share_space/3` reads its
+  cursor first and writes the shared row last. This rule, and the same one in
+  `SharedSpaces.replay_messages/3`, close that gap.
+
   ## Direction
 
   The owner sends `message.replicate`, the replica sends `message.submit`
@@ -55,6 +62,7 @@ defmodule Platform.Federation.Peers.Relay do
   # it belongs to a mailbox, and no mailbox owner shared it with another
   # install, even when its channel is a shared space.
   def relayable?(%Message{metadata: %{"source" => "email_inbound"}}), do: false
+  def relayable?(%Message{metadata: %{"permission_request" => true}}), do: false
 
   def relayable?(%Message{
         thread_id: nil,

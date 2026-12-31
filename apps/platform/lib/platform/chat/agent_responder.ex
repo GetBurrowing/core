@@ -454,7 +454,7 @@ defmodule Platform.Chat.AgentResponder do
             author_participant = Chat.get_participant(context.message.participant_id)
 
             payload = %{
-              signal: build_external_signal(signal, space_id, context.agent),
+              signal: build_external_signal(signal, space_id, context),
               message: external_message(context, author_participant),
               history: Enum.map(context.history, &external_history_entry/1),
               context: bundle,
@@ -1184,8 +1184,19 @@ defmodule Platform.Chat.AgentResponder do
   defp skip_elsewhere?(%Agent{id: agent_id}, author, message) do
     task_router_post?(message) or
       Platform.Chat.AttentionRouter.untrusted_inbound?(message) or
+      permission_answer?(message) or
       match?(%Participant{participant_type: "agent", participant_id: ^agent_id}, author)
   end
+
+  # The channel client takes an answer to a permission request only when it is
+  # the WHOLE text, so nothing may stand in front of it. This is the client's
+  # own pattern (`PERMISSION_REPLY_RE`); keep the two the same.
+  @permission_answer ~r/\A\s*(y|yes|n|no)\s+[a-km-z]{5}\s*\z/i
+
+  defp permission_answer?(%{content: content}) when is_binary(content),
+    do: Regex.match?(@permission_answer, content)
+
+  defp permission_answer?(_message), do: false
 
   defp build_elsewhere(agent, agent_participant, message, history) do
     with %Space{kind: kind} = space when kind in @elsewhere_kinds <-
@@ -1475,12 +1486,16 @@ defmodule Platform.Chat.AgentResponder do
   # the refactor that made the agent always available on the dispatch context —
   # not a call that went missing. `/3` still tolerates a nil agent via
   # `Map.get(agent || %{}, …)`, so the nil case remains expressible.
-  defp build_external_signal(signal, space_id, agent) do
+  defp build_external_signal(signal, space_id, %{agent: agent, message: message}) do
     {task_id, task_status} = execution_task_context(space_id)
 
     %{}
     |> Map.put(:reason, signal.reason)
     |> Map.put(:space_id, space_id)
+    # Whether another install wrote the message. A client must not have to
+    # guess it from `author_type`, which is "system" for other authors too, or
+    # from a name anyone can choose (task 01a2caea).
+    |> Map.put(:from_other_install, from_other_install?(message))
     |> maybe_put(:task_id, task_id)
     |> maybe_put(:task_status, task_status)
     |> maybe_put(:agent_id, Map.get(agent || %{}, :id))
@@ -1507,6 +1522,9 @@ defmodule Platform.Chat.AgentResponder do
     |> maybe_put(:feature, responsibility_field(signal, :feature))
     |> maybe_put(:trigger_kind, responsibility_field(signal, :trigger_kind))
   end
+
+  defp from_other_install?(%Message{metadata: %{"source" => "federation_inbound"}}), do: true
+  defp from_other_install?(_message), do: false
 
   defp responsibility_field(signal, key) do
     case Map.get(signal, :metadata) do

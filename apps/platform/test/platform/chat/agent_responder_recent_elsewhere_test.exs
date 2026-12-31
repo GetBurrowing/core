@@ -315,6 +315,29 @@ defmodule Platform.Chat.AgentResponderRecentElsewhereTest do
     refute Chat.get_message(message.id).content =~ @header
   end
 
+  # ── a permission answer (task 01a2caea) ───────────────────────────────
+
+  test "a permission answer reaches the runtime without the elsewhere block" do
+    agent = external_agent!()
+    asker = user!("asker")
+    _channel = taught_channel!(agent, asker)
+    {dm, human} = dm!(agent, asker)
+
+    # The client takes an answer only when it is the whole text.
+    for answer <- ["yes abcde", "  N  FGHJK "] do
+      {_message, [payload | _]} = post_and_capture(dm, human, answer)
+      assert payload.message.content == String.trim(answer)
+    end
+
+    # POSITIVE CONTROL: anything else still gets the block. `l` is in no
+    # request id, and an answer with more text is no answer.
+    for ordinary <- ["yes about iOS builds", "yes abcdl", "yes abcde please"] do
+      {_message, [payload | _]} = post_and_capture(dm, human, ordinary)
+      assert String.starts_with?(payload.message.content, @header <> "\n")
+      assert String.ends_with?(payload.message.content, ordinary)
+    end
+  end
+
   # ── (2) nothing elsewhere ─────────────────────────────────────────────
 
   test "(2) with no activity elsewhere message.content is the plain trimmed body" do
