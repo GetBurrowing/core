@@ -76,9 +76,7 @@ Elixir.DNSCluster
 Elixir.Date
 Elixir.DateTime
 Elixir.DynamicSupervisor
-Elixir.Earmark
 Elixir.Earmark.EarmarkParserProxy
-Elixir.Earmark.Internal
 Elixir.Earmark.Parser
 Elixir.Earmark.Parser.Ast.Emitter
 Elixir.Earmark.Parser.Ast.Inline
@@ -119,6 +117,7 @@ Elixir.Ecto.Multi
 Elixir.Ecto.Query
 Elixir.Ecto.Query.Builder
 Elixir.Ecto.Query.Builder.Combination
+Elixir.Ecto.Query.Builder.Distinct
 Elixir.Ecto.Query.Builder.Dynamic
 Elixir.Ecto.Query.Builder.Filter
 Elixir.Ecto.Query.Builder.From
@@ -549,8 +548,10 @@ Elixir.Platform.Federation.Peers
 Elixir.Platform.Federation.Peers.Boot
 Elixir.Platform.Federation.Peers.Config
 Elixir.Platform.Federation.Peers.InboundMentions
+Elixir.Platform.Federation.Peers.Ingest
 Elixir.Platform.Federation.Peers.MentionLimit
 Elixir.Platform.Federation.Peers.MentionListSync
+Elixir.Platform.Federation.Peers.MentionNames
 Elixir.Platform.Federation.Peers.NonceCache
 Elixir.Platform.Federation.Peers.Peer
 Elixir.Platform.Federation.Peers.SharedSpace
@@ -602,12 +603,14 @@ Elixir.Platform.Goals.RuntimeConfig
 Elixir.Platform.Habits
 Elixir.Platform.Habits.LearnedAttention
 Elixir.Platform.Habits.Pruner
+Elixir.Platform.Habits.Signal
 Elixir.Platform.Habits.TelemetryHandler
 Elixir.Platform.Hosting.AgentGuard
 Elixir.Platform.Hosting.AgentUsage
 Elixir.Platform.Hosting.AgentUsage.Gateway
 Elixir.Platform.Hosting.AgentUsage.Gateway.Live
 Elixir.Platform.Hosting.CloudLink
+Elixir.Platform.Hosting.CutAnswerLimit
 Elixir.Platform.Hosting.GatewayRoute
 Elixir.Platform.Hosting.PushRelay
 Elixir.Platform.Hosting.SystemMail
@@ -627,6 +630,7 @@ Elixir.Platform.Mail.InboundAccess
 Elixir.Platform.Mail.InboundMessage
 Elixir.Platform.Mail.Ownership
 Elixir.Platform.Mail.System
+Elixir.Platform.Markdown
 Elixir.Platform.Meetings
 Elixir.Platform.Meetings.AgentActivity
 Elixir.Platform.Meetings.AgentActivity.Store
@@ -779,6 +783,7 @@ Elixir.Platform.Rollup.Link
 Elixir.Platform.Rollup.Pusher
 Elixir.Platform.Rollup.Sweeper
 Elixir.Platform.Rollup.ToolHandlers
+Elixir.Platform.Security.ExternalContent
 Elixir.Platform.Security.Sweeper
 Elixir.Platform.Sharing
 Elixir.Platform.Sharing.InstallSharing
@@ -795,6 +800,7 @@ Elixir.Platform.Skills.Skill
 Elixir.Platform.Skills.SkillAttachment
 Elixir.Platform.Social
 Elixir.Platform.Social.Account
+Elixir.Platform.Social.Analytics.AccountScope
 Elixir.Platform.Social.AnalyticsSync
 Elixir.Platform.Social.Application
 Elixir.Platform.Social.CalendarDayEntries
@@ -809,6 +815,7 @@ Elixir.Platform.Social.Extension
 Elixir.Platform.Social.Post
 Elixir.Platform.Social.Profile
 Elixir.Platform.Social.PublishRetry
+Elixir.Platform.Social.Publisher
 Elixir.Platform.Social.Publisher.Fake
 Elixir.Platform.Social.RateLimit
 Elixir.Platform.Social.RenderQueue
@@ -863,6 +870,7 @@ Elixir.Platform.Terminal
 Elixir.Platform.Theming
 Elixir.Platform.Theming.OrgTheme
 Elixir.Platform.Theming.OrgThemeCss
+Elixir.Platform.Types.TSVector
 Elixir.Platform.Types.UUIDv7
 Elixir.Platform.UUID
 Elixir.Platform.Updates
@@ -1121,6 +1129,7 @@ Elixir.Postgrex.Extensions.Array
 Elixir.Postgrex.Extensions.Multirange
 Elixir.Postgrex.Extensions.Range
 Elixir.Postgrex.Extensions.Record
+Elixir.Postgrex.Extensions.TSVector
 Elixir.Postgrex.Extensions.Timestamp
 Elixir.Postgrex.Messages
 Elixir.Postgrex.Parameters
