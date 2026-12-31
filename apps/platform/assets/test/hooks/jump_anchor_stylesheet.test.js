@@ -279,6 +279,9 @@ describe("app.css — the jump-to-latest control is unconditional", () => {
       // Still no `.chat-jump` selector.
       "#chat-drop-zone:has(> .chat-dock--glass) #thread-activity-region",
       ":root:has([data-bottom-rail])",
+      // Task 01a2ba1f stage 2: the bar rises above the phone Live Canvas
+      // panel while it is open. Still the bottom nav, still no `.chat-jump`.
+      ":root:has(#canvas-mobile-overlay) .bottom-nav",
       // Task 01a1557b stage 3: inside the iOS app the clearance tracks the
       // native tab bar, and the hide rules restate the drop to 0. Still the
       // bottom nav's clearance, still no `.chat-jump` selector.
