@@ -7,6 +7,10 @@ defmodule Platform.Design.SpaceSheetContrastGuardTest do
   The sheet is base-100 and a pressed row is base-200 (the designer's canvas
   01a160ea: on a base-100 sheet, pressed is the other step).
 
+  The Notifications picker's "Default for groups of people" line (task
+  01a2c911, direction canvas 01a2c914) is `text-info`, so info is held as
+  text on both grounds; the canvas allows muted if it failed, and it does not.
+
   ## Pairs and floors
 
   | pair                                                  | floor |
@@ -21,6 +25,8 @@ defmodule Platform.Design.SpaceSheetContrastGuardTest do
   | scope switch track on: primary on base-100             | 3     |
   | scope switch track on, pressed: primary on base-200    | 3     |
   | header Call icon: primary on base-100                  | 3     |
+  | default reason: info on base-100                       | 4.5   |
+  | default reason pressed / panel: info on base-200       | 4.5   |
 
   No row is disabled: the Agents row stopped toggling the mutex and opens
   the Agents sheet (task 01a1557a-8f80 stage 2), so the `disabled:` variant
@@ -128,7 +134,9 @@ defmodule Platform.Design.SpaceSheetContrastGuardTest do
       {"switch on / base-100", ratio(b, "--color-primary", "--color-base-100"), @non_text},
       {"switch on pressed / base-200", ratio(b, "--color-primary", "--color-base-200"),
        @non_text},
-      {"Call icon / base-100", ratio(b, "--color-primary", "--color-base-100"), @non_text}
+      {"Call icon / base-100", ratio(b, "--color-primary", "--color-base-100"), @non_text},
+      {"default reason / base-100", ratio(b, "--color-info", "--color-base-100"), @aa_text},
+      {"default reason / base-200", ratio(b, "--color-info", "--color-base-200"), @aa_text}
     ]
   end
 
@@ -169,6 +177,7 @@ defmodule Platform.Design.SpaceSheetContrastGuardTest do
     assert src =~ ~s(do: "border-base-content bg-base-200 font-medium")
     assert src =~ ~s(else: "border-subtle")
     assert src =~ ~S|if(@on?, do: "bg-primary", else: "bg-base-300")|
+    assert src =~ ~s(class="text-xs text-info")
   end
 
   test "no hover, no error colour, no colour literal, no theme qualifier", %{source: src} do

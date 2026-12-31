@@ -1541,4 +1541,39 @@ defmodule PlatformWeb.ChatLiveSpaceSheetTest do
       "/files?highlight=#{w.canvas.id}&space=#{w.canvas.space_id}&type=canvas"
     )
   end
+
+  # Task 01a2c911 stage 2: the Notifications row previews the mode IN EFFECT.
+  # A people-only group (no agent) notifies on every message by default; the
+  # same group with an agent seated keeps Mentions. No slug, so nothing seats
+  # an agent on create.
+  test "the Notifications row reads All in a people-only group, Mentions with an agent",
+       %{conn: conn} do
+    user = user!("notif-group")
+    attrs = %{name: "Sheet Group #{System.unique_integer([:positive])}", kind: "group"}
+    {:ok, group} = Chat.create_space(Map.put(attrs, :is_direct, false))
+    seat_user(group, user)
+    seat_user(group, user!("notif-group-other"))
+
+    {:ok, view, _html} =
+      conn
+      |> init_test_session(current_user_id: user.id)
+      |> live(~p"/chat/#{Chat.space_path_segment(group)}")
+
+    open_sheet(view)
+    assert notifications_row(view) == "Notifications All"
+
+    seat_agent(group, agent!("Helper"))
+
+    assert notifications_row(view) == "Notifications Mentions"
+  end
+
+  defp notifications_row(view) do
+    view
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("#space-sheet button[data-role='space-sheet-notifications']")
+    |> LazyHTML.text()
+    |> String.replace(~r/\s+/, " ")
+    |> String.trim()
+  end
 end

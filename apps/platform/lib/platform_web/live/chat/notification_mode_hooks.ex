@@ -24,16 +24,23 @@ defmodule PlatformWeb.ChatLive.NotificationModeHooks do
   no participant id. A forged event can therefore change only the viewer's
   own row in the space on screen.
 
-  Choosing the value already stored writes nothing and shows no toast. An
-  invalid mode, or a viewer with no row, flashes an error and changes
-  nothing.
+  Choosing the value already IN EFFECT writes nothing and shows no toast.
+  "In effect" is `SpaceSheet.effective_notification/3`, the same
+  `Chat.effective_notification_mode/3` the picker shows (task 01a2c911): a
+  member of a people-only group who never chose is on All, so choosing All
+  writes nothing and they stay on the default. An invalid mode, or a viewer
+  with no row, flashes an error and changes nothing.
 
   ## Undo
 
   A successful change arms a toast for 6 seconds (`Process.send_after/3`,
   mirroring `PinnedReorderHooks`). Undo writes `previous` back through the
-  same writer, for the space the change was made in. A previous value the
-  writer cannot take (a legacy "heartbeat" or "active" row) offers no Undo.
+  same writer, for the space the change was made in. When the viewer was
+  following the space's default (no explicit-choice marker), `previous` is
+  `:default` and Undo calls `Chat.reset_notification_mode/2` instead, so it
+  returns to following the default rather than to an explicit Mentions. A
+  previous value the writer cannot take (a legacy "heartbeat" or "active"
+  row) offers no Undo.
 
   ## Other windows
 
@@ -50,7 +57,8 @@ defmodule PlatformWeb.ChatLive.NotificationModeHooks do
   alias PlatformWeb.ChatLive.Partials.SpaceSheet
 
   @undo_ms 6_000
-  @restorable ~w(all mention off)
+  # `:default`: the viewer followed the default; Undo resets to it.
+  @restorable ["all", "mention", "off", :default]
   @failed "Couldn't change notifications. Try again."
 
   @doc "How long the undo toast stays, in milliseconds."
@@ -90,13 +98,14 @@ defmodule PlatformWeb.ChatLive.NotificationModeHooks do
   defp set(socket, mode) do
     user_id = socket.assigns[:user_id]
     space = socket.assigns[:active_space]
-    previous = own_mode(socket)
+    {current, source} = own_mode(socket)
+    previous = if source == :default, do: :default, else: current
 
     cond do
       is_nil(space) or not is_binary(user_id) ->
         socket
 
-      is_binary(mode) and mode == previous ->
+      is_binary(mode) and mode == current ->
         socket
 
       true ->
@@ -118,7 +127,7 @@ defmodule PlatformWeb.ChatLive.NotificationModeHooks do
 
     case socket.assigns[:notification_undo] do
       %{space_id: space_id, previous: previous, undoable?: true} when is_binary(user_id) ->
-        case Chat.set_notification_mode(user_id, space_id, previous) do
+        case restore(user_id, space_id, previous) do
           {:ok, participant} ->
             socket
             |> maybe_assign_participant(participant)
@@ -135,6 +144,9 @@ defmodule PlatformWeb.ChatLive.NotificationModeHooks do
         socket
     end
   end
+
+  defp restore(user_id, space_id, :default), do: Chat.reset_notification_mode(user_id, space_id)
+  defp restore(user_id, space_id, mode), do: Chat.set_notification_mode(user_id, space_id, mode)
 
   defp arm_undo(socket, space_id, previous, mode) do
     ref = make_ref()
@@ -185,10 +197,19 @@ defmodule PlatformWeb.ChatLive.NotificationModeHooks do
     end
   end
 
+  # The viewer's mode in effect and its source, `{mode, :default | :chosen}`,
+  # the same pair the picker renders (task 01a2c911).
   defp own_mode(socket) do
     case socket.assigns[:current_participant] do
-      %Participant{participant_type: "user", attention_mode: mode} -> mode
-      _ -> nil
+      %Participant{participant_type: "user"} = participant ->
+        SpaceSheet.effective_notification(
+          participant,
+          socket.assigns[:active_space],
+          socket.assigns[:space_participants] || []
+        )
+
+      _ ->
+        {nil, nil}
     end
   end
 

@@ -341,4 +341,53 @@ defmodule Platform.Chat.AttentionRouterPeopleGroupTest do
     assert reasons_for(decisions, b_row) == [:all]
     assert pushes_for(b.id) == ["chat_message"]
   end
+
+  # ── router and picker agree (task 01a2c911 stage 2) ───────────────────────
+  #
+  # The router matches the people-only default itself rather than calling
+  # `Chat.effective_notification_mode/3`, which the picker shows. This table
+  # runs both over the same rows so they cannot drift: for a plain message,
+  # router :all <=> effective "all"; no decision <=> "mention" or "off".
+
+  @agreement [
+    # {viewer's setup, group kind, effective mode the picker shows}
+    {:default, :people, "all"},
+    {:default, :agent, "mention"},
+    {"mention", :people, "mention"},
+    {"mention", :agent, "mention"},
+    {"all", :people, "all"},
+    {"all", :agent, "all"},
+    {"off", :people, "off"},
+    {"off", :agent, "off"}
+  ]
+
+  test "router decision and effective_notification_mode/3 agree on every row" do
+    for {setup, kind, expected} <- @agreement do
+      w = three_people()
+      if kind == :agent, do: add_agent!(w.space)
+
+      case setup do
+        :default -> :ok
+        mode -> {:ok, _} = Chat.set_notification_mode(w.b.id, w.space.id, mode)
+      end
+
+      decisions = plain!(w)
+      _ = pushes_for(w.b.id)
+      _ = pushes_for(w.c.id)
+
+      participants = Chat.list_participants(w.space.id)
+      row = Enum.find(participants, &(&1.id == w.b_row.id))
+      {effective, _source} = Chat.effective_notification_mode(row, w.space, participants)
+      reasons = reasons_for(decisions, w.b_row)
+      label = "#{inspect(setup)} in a #{kind} group"
+
+      assert effective == expected, "#{label}: effective mode #{inspect(effective)}"
+      assert reasons in [[:all], []], "#{label}: router gave #{inspect(reasons)}"
+
+      router_all? = reasons == [:all]
+
+      assert router_all? == (effective == "all"),
+             "#{label}: router #{inspect(reasons)} but the picker shows #{inspect(effective)}"
+    end
+  end
 end
