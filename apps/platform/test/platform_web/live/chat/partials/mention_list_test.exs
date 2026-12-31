@@ -122,6 +122,37 @@ defmodule PlatformWeb.ChatLive.Partials.MentionListTest do
     refute LazyHTML.text(doc) =~ ~r/\bAgents\b|\bPeople\b/
   end
 
+  test "another install's member shows the name alone, the kind and the install" do
+    remote =
+      Map.merge(agent("Nova (via Other Place)"), %{label: "Nova", on_install: "Other Place"})
+
+    doc = render_list([remote, person("Design Lead")])
+
+    # After the local members, also when it is an agent.
+    assert names(doc) == ["Design Lead", "Nova (via Other Place)"]
+    row = "#compose-mention-list-opt-1"
+    assert text(doc, row <> " .mention-list-name") == "Nova"
+    assert text(doc, row <> " .mention-list-kind") == "agent"
+    assert text(doc, row <> " .mention-list-note") == "On Other Place"
+    [click] = doc |> q(row) |> LazyHTML.attribute("phx-click")
+    assert click =~ ~s|"name":"Nova (via Other Place)"|
+  end
+
+  test "a notice is read out and shown, and is no option" do
+    notice = %{name: "Other Place says no.", participant_type: "notice"}
+    doc = render_list([person("Design Lead"), notice], "")
+
+    assert text(doc, "[data-role=mention-list-notice]") == "Other Place says no."
+    assert count(doc, "[role=option]") == 1
+    assert count(doc, "[role=listbox] [data-role=mention-list-notice]") == 0
+    assert text(doc, "[data-role=mention-list-status]") == "1 person. Other Place says no."
+
+    # Beside "No one matches", still no option to pick.
+    empty = render_list([notice], "zz")
+    assert text(empty, "[data-role=mention-list-empty]") =~ "No one matches"
+    assert count(empty, "[data-mention-name]") == 0
+  end
+
   test "an addable agent says it is not in this space; an in-space agent does not" do
     doc = render_list([agent("Builder"), agent("Scout", true)])
 

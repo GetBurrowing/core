@@ -22,8 +22,9 @@ defmodule PlatformWeb.ChatLive.CanvasHooks do
       (task 01a1316b-aab0 stage 2)
     * Info:    `{:canvas_created, canvas}`, `{:canvas_updated, canvas}`, and
       the room's `{:canvas_room_diff | :canvas_room_presence |
-      :canvas_room_ephemeral, ...}` plus the room pid's `:DOWN`, and
-      `{:canvas_room_call_result, req, result}`
+      :canvas_room_ephemeral, ...}` plus the room pid's `:DOWN`,
+      `{:canvas_room_call_result, req, result}`, and
+      `{:canvas_responses_changed, canvas_id, proposal_key}` (task 01a2b8c9)
 
   ## The explorer's data (task `01a0740d` stage 3)
 
@@ -1556,6 +1557,13 @@ defmodule PlatformWeb.ChatLive.CanvasHooks do
         message -> put_flash(socket, :info, message)
       end
 
+    {:halt, socket}
+  end
+
+  # A vote or feedback on a `vote` node (task 01a2b8c9): no assign changes,
+  # only the open vote nodes for that canvas reload their tallies.
+  defp handle_info({:canvas_responses_changed, canvas_id, _proposal_key}, socket) do
+    PlatformWeb.Components.Canvases.VoteNode.refresh(canvas_id)
     {:halt, socket}
   end
 

@@ -397,6 +397,59 @@ defmodule Platform.Chat.AgentResponderRecentElsewhereTest do
     assert String.starts_with?(payload.message.content, @header)
   end
 
+  # ── a peer install's message (task 01a2b37e stage 2) ─────────────────
+
+  test "a peer install's mention carries no block; a local one in the same channel does" do
+    agent = external_agent!()
+    asker = user!("asker")
+    taught = taught_channel!(agent, asker)
+    n = System.unique_integer([:positive])
+
+    {:ok, shared} =
+      Chat.create_space(%{
+        name: "shared-#{n}",
+        slug: "shared-#{n}",
+        kind: "channel",
+        org_id: taught.org_id
+      })
+
+    {:ok, agent_p} = Chat.add_agent_participant(shared.id, agent, display_name: "Helper")
+    human = human!(shared, "Avery", asker.id)
+
+    {:ok, remote} =
+      Chat.add_participant(shared.id, %{
+        participant_type: "system",
+        participant_id: Ecto.UUID.generate(),
+        display_name: "Pat (via Remote)",
+        joined_at: DateTime.utc_now()
+      })
+
+    settle()
+    flush()
+
+    {:ok, _} =
+      Chat.post_message(
+        %{
+          space_id: shared.id,
+          participant_id: remote.id,
+          content_type: "text",
+          content: "PEER-POST about ios builds",
+          metadata: %{"source" => "federation_inbound", "skip_mention_scan" => true}
+        },
+        peer_mentions: [agent_p.id]
+      )
+
+    settle()
+    assert [payload] = capture!("PEER-POST")
+    assert payload.message.content == "PEER-POST about ios builds"
+
+    # Positive control: the same agent, channel and question from a member.
+    local = "@" <> "[Helper] LOCAL-POST about ios builds"
+    {_message, [payload | _]} = post_and_capture(shared, human, local)
+    assert String.starts_with?(payload.message.content, @header)
+    assert payload.message.content =~ "scripts/ios-build.sh"
+  end
+
   # ── (5) built-in path ─────────────────────────────────────────────────
 
   test "(5) the built-in path's body carries the block ahead of the message" do

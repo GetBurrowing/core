@@ -12,6 +12,10 @@ defmodule Platform.Application do
 
     Platform.Config.validate!()
 
+    # The database first (task 01a2ad41): nothing below may see an old schema, and
+    # nothing may answer on one. A migration that fails ends the VM here.
+    Platform.Release.migrate_at_start(Platform.Role.role())
+
     # The terminal relay's refusal-audit window (task 01a17b17). An ETS table
     # owned by this start process; no DB.
     Platform.Terminal.init_refusals()
@@ -47,6 +51,12 @@ defmodule Platform.Application do
     # event as a habit signal. See
     # 0061-learned-defaults.md § 7. One emission seam: a telemetry event per interaction
     Platform.Habits.TelemetryHandler.attach()
+    # Task 01a2ad34 stage 1: one info line per successful connect of the LiveView
+    # socket (`page_connect transport=... client=...`), for counting by transport.
+    Platform.Telemetry.PageConnectLog.attach()
+    # Task 01a2ab9f stage 1: one info line per mount of the chat page (the
+    # first HTML and the connected mount), with database time and query count.
+    PlatformWeb.MountTiming.attach()
 
     # ADR 0055: refuse to boot when a build-time module reuses a name core
     # (or another module) already owns, rather than letting one silently
@@ -171,6 +181,9 @@ defmodule Platform.Application do
          # owner (PressWindow shape), no DB and no PubSub; it must exist
          # before the Endpoint accepts the first inbox POST.
          Platform.Federation.Peers.NonceCache,
+         # How many people a peer's mentions may notify (task 01a2b37e).
+         # Pure ETS owner, same shape and same reason to start here.
+         Platform.Federation.Peers.MentionLimit,
          # Per-peer outbound connections (task 01a0d90f stage 4, ADR 0054
          # section 4). The Registry names each peer's connection
          # `{:peer, id}` and its wrapper `{:peer_sup, id}`; it must start
@@ -188,6 +201,10 @@ defmodule Platform.Application do
          Platform.Federation.Peers.Boot,
          # Task supervisor for parallel agent dispatch (ADR 0027)
          {Task.Supervisor, name: Platform.TaskSupervisor},
+         # Tells active peers whom they may mention in shared channels (task
+         # 01a2b37e), every 60 s. :ignore when federation is off. After the
+         # Task.Supervisor its sends run under.
+         Platform.Federation.Peers.MentionListSync,
          # Code mode (task 01a114a8 stage 2): burrow_run's concurrency slots
          # and its ephemeral ETS store (NonceCache shape). No DB, no
          # PubSub; both must exist before the Endpoint takes a tools/call.
@@ -204,10 +221,15 @@ defmodule Platform.Application do
            id: Platform.Canvas.ScriptEngine.Slots
          ),
          Platform.CodeMode.Store,
+         # Compiles code mode's wasm once, after the first answer or for the first
+         # run that needs it (task 01a2ad41). Before the Endpoint: a run asks it.
+         Platform.CodeMode.Compiler,
          # Push relay rate-limit counters (task 01a1261e stage 2). Pure ETS
          # lifecycle owner (NonceCache shape); must exist before the
          # Endpoint takes a relay POST. Idle on installs not in relay mode.
          Platform.Push.RelayRateLimit,
+         # Notifications the push relay could not take just now (task 01a2b0fc).
+         Platform.Push.RelayRetry,
          Platform.Calendar.BookingRateLimit,
          # Per-runtime single-flight gate for RuntimeChannel joins (task
          # 01a2522c). Pure ETS owner; must exist before the Endpoint accepts
@@ -237,6 +259,10 @@ defmodule Platform.Application do
          # owns the :chat_context_summary_cache ETS table. No Repo, no
          # PubSub: a lifecycle owner only, lost on restart by design.
          Platform.Chat.ContextSummaryCache,
+         # Composer suggestion per-user throttle (task 01a2b499) — owns the
+         # :chat_composer_suggest_throttle ETS table. Lifecycle owner only;
+         # lost on restart by design.
+         Platform.Chat.ComposerSuggest.Throttle,
          # Reply-failure notice dedupe (task 01a10322 stage 1) — owns the
          # :chat_reply_failure_notices table. ETS lifecycle owner only
          # (NonceCache shape); lost on restart by design.
@@ -420,6 +446,7 @@ defmodule Platform.Application do
     |> maybe_add_module_app_watch(flag)
     |> maybe_add_container_purger(flag)
     |> maybe_add_file_purger(flag)
+    |> maybe_add_identity_deletion_sweeper(flag)
     |> maybe_add_prototype_purger(flag)
     |> maybe_add_insight_purger(flag)
     |> maybe_add_habits_pruner(flag)
@@ -441,8 +468,8 @@ defmodule Platform.Application do
 
   # The web role's boot gate (task 01a155a6 stage 2): directly after
   # Vault.Encryption and Repo, which it reads, and before everything that
-  # serves. Under :full there is no gate; the full role migrates in the
-  # entrypoint and `Platform.Release.migrate/0`.
+  # serves. Under :full there is no gate; the full role migrates at the
+  # beginning of `start/2` (`Platform.Release.migrate_at_start/3`).
   defp maybe_add_web_boot_gate(children, :web) do
     {head, tail} = Enum.split_while(children, &(&1 != Platform.Repo))
     head ++ [hd(tail), Platform.Role.BootGate | tl(tail)]
@@ -854,6 +881,18 @@ defmodule Platform.Application do
     if flag.(:platform, :start_file_purger, true) do
       idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
       List.insert_at(children, idx, Platform.Files.Purger)
+    else
+      children
+    end
+  end
+
+  # IdentityDeletion.Sweeper (task 01a2b09a): repeats the deletion of a
+  # deleted account's sign-in identity until pocket-id confirms it. Needs
+  # Repo. Disabled in config/test.exs: tests call `retry_pending/0`.
+  defp maybe_add_identity_deletion_sweeper(children, flag) do
+    if flag.(:platform, :start_identity_deletion_sweeper, true) do
+      idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
+      List.insert_at(children, idx, Platform.SignInAdmin.IdentityDeletion.Sweeper)
     else
       children
     end

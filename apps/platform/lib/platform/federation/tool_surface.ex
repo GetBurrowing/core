@@ -141,6 +141,7 @@ defmodule Platform.Federation.ToolSurface do
     "review_item_list" => :items,
     "space_list" => :spaces,
     "canvas_list" => :canvases,
+    "canvas_responses_list" => :responses,
     "project_list" => :projects,
     "epic_list" => :epics,
     "task_transition_list" => :transitions,
@@ -2045,6 +2046,21 @@ defmodule Platform.Federation.ToolSurface do
           "Reads only canvases you hold a grant on: a participant of the canvas's space, or an agent bound by phase_assignees to a live task the canvas is attached to. Anything else is denied. Versions older than the table's existence are not back-filled.",
         when_to_use:
           "Before canvas_restore so you can show the user (or the model) what's available; or after a destructive patch to find a known-good revision to roll back to."
+      },
+      %{
+        name: "canvas_responses_list",
+        description:
+          "Read back every vote and every piece of written feedback people left on this canvas's `vote` nodes (proposals), each with author_id, author_name and time, plus per-proposal tallies. Votes and feedback are stored per person, outside the document, so canvas_get and canvas_describe do not show them. Same gate as canvas_get. " <>
+            Platform.Chat.Canvas.Tools.read_gate(),
+        parameters: %{
+          canvas_id: %{type: "string", required: true, description: "UUID of the canvas"}
+        },
+        returns:
+          "%{canvas_id, proposals: %{proposal_key => %{tallies: %{choice => count}, votes, feedback}}, responses: [%{id, proposal_key, kind: \"vote\" | \"feedback\", choice, body, author_id, author_name, inserted_at, updated_at}], total, has_more} — `responses` is every row oldest-first (`has_more` is false; a server-side payload cap that drops records sets it to true). A vote row is that person's CURRENT choice; `updated_at` moves when they change it. Feedback rows are append-only.",
+        limitations:
+          "Reads only canvases you hold a grant on: a participant of the canvas's space, or an agent bound by phase_assignees to a live task the canvas is attached to. A canvas a `canvas.read` deny covers for you answers exactly as a canvas that does not exist. Agents read responses; they cannot cast them.",
+        when_to_use:
+          "After posting a canvas with `vote` nodes, to see how people voted and what they wrote before you act on the proposal."
       },
       %{
         name: "canvas_restore",
@@ -4982,6 +4998,10 @@ defmodule Platform.Federation.ToolSurface do
 
   def execute("canvas_versions", args, context),
     do: Platform.Chat.Canvas.VersionHandlers.versions(args, context)
+
+  # Same gate and runtime access options as `canvas_get` (task 01a2b8c9).
+  def execute("canvas_responses_list", args, context),
+    do: Platform.Chat.Canvas.ResponseHandlers.list(args, context, runtime_access_opts(context))
 
   def execute("canvas_restore", args, context),
     do: Platform.Chat.Canvas.VersionHandlers.restore(args, context)

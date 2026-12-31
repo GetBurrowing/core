@@ -76,6 +76,12 @@ defmodule Platform.Design.AgentsMembersSheetsContrastGuardTest do
                   "../../../lib/platform_web/live/chat/members_component.ex",
                   __DIR__
                 )
+  # The "Shared with <install>" sheet (task 01a2b37e stage 3): the same ground,
+  # rows and radio paint, so the pairs above cover it once its classes match.
+  @shared_channel_path Path.expand(
+                         "../../../lib/platform_web/live/chat/partials/shared_channel_sheet.ex",
+                         __DIR__
+                       )
   @painted_path Path.expand(
                   "../../../priv/measurements/01a1557a-8f80-sheets-contrast/results.json",
                   __DIR__
@@ -449,7 +455,17 @@ defmodule Platform.Design.AgentsMembersSheetsContrastGuardTest do
     agents: agents,
     members: members
   } do
-    for {name, src} <- [{"agents_sheet.ex", agents}, {"members_component.ex", members}] do
+    shared_channel = File.read!(@shared_channel_path)
+
+    # Its radio: base-content when chosen, the measured --subtle ring when not.
+    assert shared_channel =~ ~s(do: "border-base-content", else: "border-subtle")
+    refute shared_channel =~ "primary\""
+
+    for {name, src} <- [
+          {"agents_sheet.ex", agents},
+          {"members_component.ex", members},
+          {"shared_channel_sheet.ex", shared_channel}
+        ] do
       assert String.length(src) > 2_000, "#{name}: read back a near-empty source"
       # Present first, so the refutes cannot pass on a moved file.
       assert src =~ "text-subtle"

@@ -1,22 +1,29 @@
 defmodule Platform.CodeMode.RuntimeDeadlineTest do
   use ExUnit.Case, async: false
 
-  alias Platform.CodeMode.{Limits, Permits, Runtime}
+  alias Platform.CodeMode.{Limits, Runtime}
 
   setup_all do
     {:ok, _} = Runtime.compiled()
     :ok
   end
 
-  test "a cold gate prepares the artifact before admitting requests" do
+  # Compiling takes longer than 100 ms. Mutants: the wait is taken from the run's
+  # budget, or from its caller's -> red.
+  test "a run that comes before the artifact is compiled waits, on nobody's budget" do
     key = {Runtime, :compiled}
     previous = :persistent_term.get(key)
-    :persistent_term.erase(key)
     on_exit(fn -> :persistent_term.put(key, previous) end)
+    # Without the node's own, which has it already, the caller compiles.
+    :ok = Supervisor.terminate_child(Platform.Supervisor, Platform.CodeMode.Compiler)
+    on_exit(fn -> Supervisor.restart_child(Platform.Supervisor, Platform.CodeMode.Compiler) end)
 
-    start_supervised!({Permits, name: __MODULE__.ColdGate})
-    assert {_engine, _module} = :persistent_term.get(key)
+    :persistent_term.erase(key)
     assert {:ok, %{result: 2}} = Runtime.run("1 + 1", nil, wall_ms: 100)
+
+    :persistent_term.erase(key)
+    soon = System.monotonic_time(:millisecond) + 100
+    assert {:ok, %{result: 2}} = Runtime.run("1 + 1", nil, wall_ms: 100, deadline_ms: soon)
   end
 
   test "an interrupted guest returns within its deadline plus 50 ms" do

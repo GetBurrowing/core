@@ -2,7 +2,8 @@ defmodule Platform.Release do
   @moduledoc """
   Release tasks for running Ecto migrations in production.
 
-  Usage (via release binary):
+  A production node with the full role migrates by itself when it starts
+  (`migrate_at_start/3`). By hand, via the release binary:
 
       /app/bin/platform eval "Platform.Release.migrate()"
       /app/bin/platform eval "Platform.Release.rollback(Platform.Repo, 20230101120000)"
@@ -26,6 +27,14 @@ defmodule Platform.Release do
       /app/bin/platform rpc 'Platform.Release.apply_mail_owner_mapping("/path/mapping.json", actor_email: "admin@example.com", apply: true)'
 
   Dry-run unless `apply: true`. See the function doc for the file shape.
+
+  ## Accounts deleted before the audit trail was cleared (task 01a2b09a)
+
+  `clear_deleted_accounts_audit/1`, on a RUNNING node. Only counts, unless
+  `apply: true`:
+
+      /app/bin/platform rpc 'Platform.Release.clear_deleted_accounts_audit()'
+      /app/bin/platform rpc 'Platform.Release.clear_deleted_accounts_audit(apply: true)'
   """
 
   require Logger
@@ -42,6 +51,28 @@ defmodule Platform.Release do
           &Ecto.Migrator.run(&1, migrations_paths(&1), :up, all: true)
         )
     end
+  end
+
+  @doc """
+  Migrates at the beginning of `Platform.Application.start/2`, in the VM that then runs
+  the app (task 01a2ad41): a second VM only for this took about 0.8 seconds of every start.
+
+  Only with the full role (a web node never migrates, see `Platform.Role`) and only where
+  `config :platform, migrate_at_start: true` says so, which is production.
+
+  A migration that fails ends the VM at once with exit status 1 and the error on stderr,
+  as `bin/platform eval` does: nothing has started that could answer, and the container
+  starts again. Ecto locks `schema_migrations`, so of two nodes that start together one
+  waits for the other and then finds nothing left to do.
+  """
+  @spec migrate_at_start(Platform.Role.t(), (-> term()), (1 -> term())) :: term()
+  def migrate_at_start(role, migrate \\ &migrate/0, halt \\ &System.halt/1) do
+    if role == :full and Application.get_env(@app, :migrate_at_start, false), do: migrate.()
+    :ok
+  catch
+    kind, reason ->
+      IO.puts(:stderr, Exception.format(kind, reason, __STACKTRACE__))
+      halt.(1)
   end
 
   @doc """
@@ -187,6 +218,38 @@ defmodule Platform.Release do
       end
 
     print_mapping_result(result, apply?)
+    result
+  end
+
+  @doc """
+  Remove the personal details of accounts that were deleted earlier from the
+  audit trail (`Platform.Audit.clear_personal_details/2`, one transaction and
+  one reading of the table per account). Prints and returns counts only.
+
+  Without `apply: true` it changes nothing. Such an account's addresses are
+  known only from its own sign-in rows, and its name not at all, so a name that
+  stands in a row's `metadata` stays.
+  """
+  @spec clear_deleted_accounts_audit(keyword()) :: map()
+  def clear_deleted_accounts_audit(opts \\ []) do
+    import Ecto.Query
+
+    load_app()
+    apply? = Keyword.get(opts, :apply, false) == true
+
+    ids =
+      Platform.Repo.all(
+        from(u in Platform.Accounts.User, where: not is_nil(u.deleted_at), select: u.id)
+      )
+
+    totals =
+      Enum.reduce(ids, %{address_rows: 0, detail_rows: 0, support_rows_kept: 0}, fn id, acc ->
+        {:ok, counts} = Platform.Audit.clear_personal_details(id, dry_run: not apply?)
+        Map.merge(acc, counts, fn _key, a, b -> a + b end)
+      end)
+
+    result = Map.merge(totals, %{accounts: length(ids), dry_run: not apply?})
+    IO.puts(inspect(result))
     result
   end
 

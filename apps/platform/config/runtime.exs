@@ -293,6 +293,40 @@ case meetings_intent_env.("MEETINGS_INTENT_PROVIDER") do
     }
 end
 
+# COMPOSER_SUGGEST_PROVIDER  the install-level model for the chat composer's
+#                     next-message suggestion (task 01a2b499): `anthropic`,
+#                     `openai` or `ollama`. Unset or blank leaves suggestions
+#                     off, silently. Separate from the context summary and
+#                     meeting intent settings; never the starter allowance.
+# COMPOSER_SUGGEST_MODEL     model name; unset uses a small default for
+#                     anthropic, else the adapter's default.
+# COMPOSER_SUGGEST_BASE_URL  base URL, read by the ollama provider only.
+# COMPOSER_SUGGEST_API_KEY   the provider API key. Only its NAME is stored in
+#                     config (`api_key_env`); the value is read at call time.
+#                     Required for anthropic and openai: unset or blank leaves
+#                     suggestions off (no Vault fallback). Ollama needs none.
+# See Platform.Chat.ComposerSuggest.Config.
+case meetings_intent_env.("COMPOSER_SUGGEST_PROVIDER") do
+  nil ->
+    :ok
+
+  provider ->
+    config :platform, :chat_composer_suggest, %{
+      # A fixed list, never String.to_atom/1: anything else reads as :none.
+      provider:
+        case String.downcase(provider) do
+          "anthropic" -> :anthropic
+          "openai" -> :openai
+          "ollama" -> :ollama
+          _ -> :none
+        end,
+      model: meetings_intent_env.("COMPOSER_SUGGEST_MODEL"),
+      base_url: meetings_intent_env.("COMPOSER_SUGGEST_BASE_URL"),
+      api_key_env:
+        if(meetings_intent_env.("COMPOSER_SUGGEST_API_KEY"), do: "COMPOSER_SUGGEST_API_KEY")
+    }
+end
+
 # Meetings render names (task 01a223a2 stage 2), written by the installer
 # into core-platform's env and read by Platform.Meetings.Readiness. Non-secret
 # words and hosts only:
@@ -1077,7 +1111,9 @@ end
 # `POST /api/push-relay/v1/notifications` from registered installs and forwards
 # sealed items to APNs/FCM with its own credentials. Unset (every normal
 # install), every relay route is a 404. PUSH_RELAY_RATE_PER_MINUTE overrides
-# the per-install item budget (default 1,200/min). The INSTALL side
+# the per-install item budget (default 1,200/min). PUSH_RELAY_REGISTRAR_SHA256 is
+# the SHA-256 (64 hex characters) of the secret Burrow Cloud registers hosted
+# servers with; unset, those routes are a 404 (task 01a2b0fc). The INSTALL side
 # (PUSH_RELAY_URL / PUSH_RELAY_CREDENTIAL) is resolved at call time by
 # `Platform.Push.Relay.relay_config/0`, like the APNs credentials.
 if System.get_env("PUSH_RELAY_SERVER") in ["true", "1"] do
@@ -1089,7 +1125,8 @@ if System.get_env("PUSH_RELAY_SERVER") in ["true", "1"] do
 
   config :platform, :push_relay_server,
     enabled: true,
-    rate_per_minute: relay_rate
+    rate_per_minute: relay_rate,
+    registrar_sha256: System.get_env("PUSH_RELAY_REGISTRAR_SHA256")
 end
 
 # ── Feedback broker server mode (task 01a1a6a5 stage 3) ──────────────────────

@@ -29,6 +29,9 @@ defmodule PlatformWeb.Tasks.BoardHooks do
       `{:epic_updated, _}`, `{:plan_updated, _}`,
       `{:stack_gate_opened, _, _}`, `{:review_request_pending, _}`,
       `{:review_request_resolved, _}`, `{:tasks_pref_settled}` (stage 2)
+    * The status of running work on those tasks. `PlatformWeb.ExecutionActivity`
+      decides when it is read (`{:runtime_event, _}`, `{:stage_transitioned, _}`,
+      its own timers); `tasks/1` and `show/2` below are this page's half.
 
   The component re-renders from the assigns the hook writes — no
   `send_update/2` mediation is needed for board data, because
@@ -52,12 +55,16 @@ defmodule PlatformWeb.Tasks.BoardHooks do
       socket = PlatformWeb.Tasks.BoardHooks.attach(socket)
   """
 
+  @behaviour PlatformWeb.ExecutionActivity
+
   import Phoenix.Component, only: [assign: 3, assign_new: 3]
   import Phoenix.LiveView, only: [attach_hook: 4, connected?: 1, send_update: 2]
 
+  alias Platform.Orchestration.ExecutionStatus
   alias Platform.Tasks
   alias Platform.Tasks.ReviewRequests
   alias Platform.Tasks.Stacks
+  alias PlatformWeb.ExecutionActivity
   alias PlatformWeb.Tasks.BoardData
   alias PlatformWeb.Tasks.FilterHooks
   alias PlatformWeb.Tasks.FilterPrefs
@@ -77,7 +84,6 @@ defmodule PlatformWeb.Tasks.BoardHooks do
     socket
     # The External Feedback lane (task 01a11ec3 stage 4). Defaulted here, not
     # in the budgeted shell; `apply_url_filters/3` is its only other writer.
-    |> schedule_activity_tick()
     |> assign(:origin_filter, :all)
     # Task 01a161fd stage 1: the multi-value URL filters, likewise defaulted
     # here and written only by `apply_url_filters/3`.
@@ -86,6 +92,7 @@ defmodule PlatformWeb.Tasks.BoardHooks do
     |> assign(:mine_filter, false)
     # Task 01a161fd stage 3: the phone header's sheet state and events.
     |> FilterHooks.attach()
+    |> ExecutionActivity.attach(__MODULE__)
     |> attach_hook(:board_info, :handle_info, &handle_info/2)
   end
 
@@ -119,25 +126,20 @@ defmodule PlatformWeb.Tasks.BoardHooks do
 
   defp load_pending_for_task_route(_params, _uri, socket), do: {:cont, socket}
 
-  defp schedule_activity_tick(socket) do
-    if connected?(socket), do: Process.send_after(self(), :execution_activity_tick, 1_000)
-    socket
+  # Everything on the page that can carry a status. `load_board/1` and the
+  # URL's selection were narrowed by the viewer's scope.
+  @impl ExecutionActivity
+  def tasks(socket) do
+    data = socket.assigns[:stack_board_data] || %{}
+
+    (socket.assigns[:all_tasks] || []) ++
+      Enum.flat_map(Map.values(data), & &1.members) ++
+      List.wrap(socket.assigns[:selected_task])
   end
 
-  # A clock tick never resets edits, collapses stacks or reloads review lists.
-  defp refresh_activity(socket) do
-    tasks = socket.assigns[:all_tasks] || []
-    data = socket.assigns[:stack_board_data] || %{}
-    members = Enum.flat_map(Map.values(data), & &1.members)
-    selected = List.wrap(socket.assigns[:selected_task])
-
-    statuses =
-      Platform.Orchestration.ExecutionStatus.load(
-        tasks ++ members ++ selected,
-        DateTime.utc_now(),
-        socket.assigns[:access_scope]
-      )
-
+  # Never resets edits, collapses stacks or reloads review lists.
+  @impl ExecutionActivity
+  def show(socket, statuses) do
     keys = [
       :all_tasks,
       :filtered_tasks,
@@ -174,10 +176,11 @@ defmodule PlatformWeb.Tasks.BoardHooks do
 
   # ── PubSub ─────────────────────────────────────────────────────────────
 
-  defp handle_info(:execution_activity_tick, socket),
-    do: {:halt, socket |> schedule_activity_tick() |> refresh_activity()}
+  defp handle_info({:runtime_event, _event} = message, socket),
+    do: {:halt, ExecutionActivity.event(socket, message)}
 
-  defp handle_info({:runtime_event, _event}, socket), do: {:halt, refresh_activity(socket)}
+  defp handle_info({:stage_transitioned, _stage} = message, socket),
+    do: {:cont, ExecutionActivity.event(socket, message)}
 
   defp handle_info({:blocker_verification_requested, _request}, socket),
     do: {:halt, full_refresh(socket)}
@@ -529,19 +532,22 @@ defmodule PlatformWeb.Tasks.BoardHooks do
     stack_entries = Stacks.list_stacks_with_members(stack_filters)
     members = Enum.flat_map(stack_entries, fn {_, data} -> data.members end)
 
-    activity =
-      Platform.Orchestration.ExecutionStatus.load(
-        tasks ++ members,
-        DateTime.utc_now(),
-        socket.assigns[:access_scope]
+    # The open task too: it can be one the filters leave off the board.
+    socket =
+      ExecutionActivity.put(
+        socket,
+        ExecutionStatus.read(
+          tasks ++ members ++ List.wrap(socket.assigns[:selected_task]),
+          socket.assigns[:access_scope]
+        )
       )
 
-    tasks = Platform.Orchestration.ExecutionStatus.attach(tasks, activity)
+    activity = ExecutionActivity.statuses(socket)
+    tasks = ExecutionStatus.attach(tasks, activity)
 
     stack_entries =
       Enum.map(stack_entries, fn {stack, data} ->
-        {stack,
-         %{data | members: Platform.Orchestration.ExecutionStatus.attach(data.members, activity)}}
+        {stack, %{data | members: ExecutionStatus.attach(data.members, activity)}}
       end)
 
     {stack_board_data, stacks} = BoardData.split_stack_entries(stack_entries)

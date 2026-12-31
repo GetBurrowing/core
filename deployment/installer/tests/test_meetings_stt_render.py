@@ -93,6 +93,8 @@ from burrow_install.validate import validate, warnings
 # runcmd line, and the setup unit's StartLimitIntervalSec=0 and ExecStartPost;
 # no changed line is a meetings name. Its stage 2 (the updater heals a failed
 # setup, UPDATER_VERSION 4) moved the stub's pinned sha256 only.
+# Core task 01a2b095 re-pinned it: the proxy's log settings in the Caddyfile and
+# the stub's pinned sha256 (UPDATER_VERSION 5); no changed line is a meetings name.
 PRE_STAGE2_SHA256 = {
     ("mac", "compose.yaml"): "b93ab40cee2cf4d61588bc702a96e620209d330d0d70c55044b24284748283b3",
     (
@@ -102,7 +104,7 @@ PRE_STAGE2_SHA256 = {
     (
         "do-droplet-meetings",
         "user-data",
-    ): "0ae16d74f3f700d903620508865cd8d32fa5a1cc4f12ee82bfe70181b9cd8637",
+    ): "f4d08a83e7b5ffaf803d253834d0b39e44265cd4e064f5b9e1cb5dd294e1885e",
 }
 RENDER_NAMES = (
     "MEETINGS_TRANSCRIPTION",

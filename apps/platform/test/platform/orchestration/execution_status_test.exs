@@ -176,4 +176,40 @@ defmodule Platform.Orchestration.ExecutionStatusTest do
 
     assert ExecutionStatus.load([c.task], c.now)[c.task.id].state == :unknown
   end
+
+  describe "calculate/2" do
+    test "works the state out from the rows and the clock, without the database", c do
+      lease(c)
+      snapshot = ExecutionStatus.read([c.task])
+      Repo.delete_all(ExecutionLease)
+
+      at = fn seconds ->
+        ExecutionStatus.calculate(snapshot, DateTime.add(c.now, seconds))[c.task.id]
+      end
+
+      assert %{state: :running, elapsed: "12s", pulse?: true} = at.(12)
+      assert %{state: :running, elapsed: "2m"} = at.(120)
+      assert %{state: :unknown, label: "No activity", pulse?: false} = at.(121)
+    end
+
+    test "a lease past its time has ended, before anything writes that down", c do
+      for status <- ~w(active blocked) do
+        l = lease(c, %{status: status, block_reason: "waiting for a build"})
+        snapshot = ExecutionStatus.read([c.task])
+
+        reason = fn seconds ->
+          ExecutionStatus.calculate(snapshot, DateTime.add(c.now, seconds))[c.task.id].reason
+        end
+
+        refute reason.(599) =~ "Worker ended"
+        assert reason.(600) =~ "Worker ended"
+        Repo.delete!(l)
+      end
+    end
+
+    test "a task that isn't in progress has no entry", c do
+      assert ExecutionStatus.read([%{c.task | status: "done"}]) == %{}
+      assert ExecutionStatus.calculate(%{}, c.now) == %{}
+    end
+  end
 end

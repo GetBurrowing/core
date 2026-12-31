@@ -339,7 +339,7 @@ defmodule PlatformWeb.Plugs.ExternalUserScope do
         actor_id: user.id,
         actor_type: "user",
         resource_type: "route",
-        resource_id: conn.request_path,
+        resource_id: PlatformWeb.Plugs.RoutePatternLog.storable_path(conn),
         ip_address: format_ip(conn.remote_ip),
         reason: reason
       }

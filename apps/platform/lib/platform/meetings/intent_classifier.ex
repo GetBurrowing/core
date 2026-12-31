@@ -232,6 +232,7 @@ defmodule Platform.Meetings.IntentClassifier do
 
   require Logger
 
+  alias Platform.LogShape
   alias Platform.Meetings
   alias Platform.Meetings.Candidates
   alias Platform.Meetings.IntentAddressee
@@ -2171,7 +2172,7 @@ defmodule Platform.Meetings.IntentClassifier do
 
   defp emit_model_error(room_id, reason) do
     Logger.warning(
-      "[IntentClassifier] LLM call failed room=#{inspect(room_id)} reason=#{inspect(reason)}"
+      "[IntentClassifier] LLM call failed room=#{inspect(room_id)} reason=#{LogShape.of(reason)}"
     )
 
     :telemetry.execute(
@@ -2509,7 +2510,7 @@ defmodule Platform.Meetings.IntentClassifier do
   defp emit_parse_error(room_id, raw, reason) do
     Logger.warning(
       "[IntentClassifier] classifier response parse failed room=#{inspect(room_id)} " <>
-        "reason=#{inspect(reason)} preview=#{preview(raw)}"
+        "reason=#{LogShape.of(reason)} answer=#{LogShape.of(raw)}"
     )
 
     :telemetry.execute(

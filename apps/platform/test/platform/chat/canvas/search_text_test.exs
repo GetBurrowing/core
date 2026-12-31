@@ -27,8 +27,11 @@ defmodule Platform.Chat.Canvas.SearchTextTest do
     # bundle behind a URL, not document text, so it is a skipped marker.
     # `production_rail`, `needs_you` and `run_sheet` (task 01a1eaf6 stage 2)
     # were the 18th to 20th until task 01a22de1 stage 5 removed them.
-    # Registering an 18th kind makes this map differ and this test fails until
-    # somebody decides, in writing, whether the new kind carries text.
+    # `vote` (task 01a2b8c9) is the 18th and carries text: the proposal's
+    # title, description and choice labels are document text and are indexed.
+    # Its votes and feedback live in `canvas_responses`, not the document, so
+    # they are not. Registering a 19th kind makes this map differ and this
+    # test fails until somebody decides, in writing, whether it carries text.
     test "every registered kind's classification is pinned" do
       expected = %{
         "stack" => :empty,
@@ -47,7 +50,8 @@ defmodule Platform.Chat.Canvas.SearchTextTest do
         "checklist" => :text,
         "checklist_item" => :text,
         "table" => :empty,
-        "prototype" => :marker
+        "prototype" => :marker,
+        "vote" => :text
       }
 
       actual =
@@ -56,7 +60,7 @@ defmodule Platform.Chat.Canvas.SearchTextTest do
         end)
 
       # Reachability: the guard must actually have visited the whole registry.
-      assert map_size(actual) == 17
+      assert map_size(actual) == 18
       assert map_size(actual) == length(Kinds.all())
 
       assert actual == expected

@@ -47,6 +47,7 @@ defmodule PlatformWeb.ChatLive.Partials.DetailsPanel do
   alias Phoenix.LiveView.JS
   alias PlatformWeb.ChatLive.MembersComponent
   alias PlatformWeb.ChatLive.Partials.AgentsSheet
+  alias PlatformWeb.ChatLive.Partials.SharedChannelSheet
   alias PlatformWeb.ChatLive.Partials.SpaceSheet
 
   attr(:details_panel, :any, required: true)
@@ -86,6 +87,10 @@ defmodule PlatformWeb.ChatLive.Partials.DetailsPanel do
   # The desktop Members and Agents popovers (Burrow redesign 22 stage 4),
   # anchored under their panel rows: open flags and what they render.
   attr(:agents_sheet_open, :boolean, default: false)
+  # The "Shared with" row and its popover (task 01a2b37e stage 3).
+  attr(:shared_channel, :any, default: nil)
+  attr(:shared_channel_open, :boolean, default: false)
+  attr(:shared_channel_save, :any, default: nil)
   attr(:show_members, :boolean, default: false)
   attr(:current_user_record, :any, default: nil)
   # The viewer's own participant row: the Notifications row (task 01a14a91).
@@ -157,6 +162,7 @@ defmodule PlatformWeb.ChatLive.Partials.DetailsPanel do
           page_files={@details_files}
           page_links={@details_links}
           current_participant={@current_participant}
+          shared_channel={@shared_channel}
         >
           <:members_popover>
             <.live_component
@@ -186,6 +192,14 @@ defmodule PlatformWeb.ChatLive.Partials.DetailsPanel do
               active_space={@active_space}
             />
           </:agents_popover>
+          <:shared_channel_popover>
+            <SharedChannelSheet.shared_channel_sheet
+              surface={:popover}
+              open={@shared_channel_open}
+              state={@shared_channel}
+              save={@shared_channel_save}
+            />
+          </:shared_channel_popover>
         </SpaceSheet.sections>
       </div>
     </aside>

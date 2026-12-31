@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest"
 import {
   createReconnectEscalation,
   parseThresholds,
+  QUIET_RECONNECT_MS,
   DEFAULT_ATTEMPTS,
   DEFAULT_SECONDS,
 } from "../../js/lib/reconnect_escalation.js"
@@ -143,14 +144,14 @@ describe("createReconnectEscalation", () => {
   it("an offline() event during reconnecting goes red 3 s later", () => {
     make()
     engine.socketLost("client")
-    clock.advance(1000)
+    clock.advance(2000) // past the quiet window (task 01a2ab9f: was 1000)
     expect(states.at(-1).state).toBe("reconnecting")
     engine.offline()
     clock.advance(2999)
     expect(states.at(-1).state).toBe("reconnecting")
     clock.advance(1)
     expect(states.at(-1)).toEqual({ state: "escalated", kind: "client" })
-    expect(clock.now()).toBe(4000)
+    expect(clock.now()).toBe(5000)
   })
 
   it("an app resume that reports offline for a moment never goes red", () => {
@@ -168,7 +169,9 @@ describe("createReconnectEscalation", () => {
     engine.recovered({ changed: true })
     clock.advance(2000)
     expect(names()).not.toContain("escalated")
-    expect(visible()).toEqual(["reconnecting", "up_to_date"])
+    // Back after 1.2 s: inside the quiet window, so nothing at all is shown
+    // (task 01a2ab9f stage 3; before, "Reconnecting…" then "Up to date").
+    expect(visible()).toEqual([])
   })
 
   it("back online inside the grace resets the offline clock", () => {
@@ -216,7 +219,9 @@ describe("createReconnectEscalation", () => {
     engine.recovered({ changed: true })
     clock.advance(2000)
     expect(names()).not.toContain("escalated")
-    expect(visible()).toEqual(["reconnecting", "up_to_date"])
+    // The freeze restarted the quiet window too: back 800 ms after the
+    // resume shows nothing (task 01a2ab9f stage 3).
+    expect(visible()).toEqual([])
   })
 
   it("after a freeze the full 10 s limit applies again from the resume", () => {
@@ -291,7 +296,7 @@ describe("createReconnectEscalation", () => {
     engine.recovered({ changed: true })
     clock.advance(2000)
     expect(names()).not.toContain("escalated")
-    expect(visible()).toEqual(["reconnecting", "up_to_date"])
+    expect(visible()).toEqual([])
     expect(names().at(-1)).toBe("idle")
   })
 
@@ -305,27 +310,31 @@ describe("createReconnectEscalation", () => {
     expect(engine.getState().state).toBe("idle")
   })
 
-  it("a sub-grace drop that remounted goes straight to up_to_date", () => {
+  it("a quick drop that changed the content shows nothing: no up_to_date", () => {
+    // Before task 01a2ab9f stage 3 this went straight to "Up to date" for
+    // 1.5 s, after the page was already back.
     make()
     engine.socketLost("client")
     clock.advance(200)
     engine.recovered({ changed: true })
-    expect(visible()).toEqual(["up_to_date"])
-    clock.advance(1500)
-    expect(names().at(-1)).toBe("idle")
+    clock.advance(20000)
+    expect(names()).toEqual(["pending", "idle"])
+    expect(visible()).toEqual([])
   })
 
   it("a second drop during up_to_date replaces it and is not stacked", () => {
     make()
     engine.socketLost("client")
-    clock.advance(500)
+    clock.advance(2000)
     engine.recovered({ changed: true })
+    expect(states.at(-1).state).toBe("up_to_date")
     clock.advance(500)
     engine.socketLost("client")
+    // The first up_to_date timer (due 1000 ms from here) was cancelled: no
+    // idle sneaks in mid-loss.
+    clock.advance(1100)
+    expect(states.at(-1).state).toBe("pending")
     clock.advance(500)
-    expect(states.at(-1).state).toBe("reconnecting")
-    // The first up_to_date timer was cancelled: no idle sneaks in mid-loss.
-    clock.advance(1000)
     expect(states.at(-1).state).toBe("reconnecting")
     engine.recovered({ changed: true })
     clock.advance(1500)
@@ -358,7 +367,7 @@ describe("createReconnectEscalation", () => {
   it("emits each state once per transition, not on every retry", () => {
     make()
     engine.socketLost("client")
-    clock.advance(400)
+    clock.advance(1600)
     for (let i = 0; i < 5; i++) engine.attemptFailed("client")
     engine.socketLost("client")
     expect(visible()).toEqual(["reconnecting"])
@@ -431,6 +440,251 @@ describe("createReconnectEscalation", () => {
     engine.socketClosed("client") // retry 2
     clock.advance(60) // two retries' worth of the stock schedule
     expect(states.at(-1)).toEqual({ state: "escalated", kind: "client" })
+  })
+})
+
+// Task 01a2ab9f stage 3: a reconnect that is over quickly shows nothing at
+// all, and "Up to date" follows only a notice that was really shown.
+describe("the quiet window", () => {
+  let clock, states, online, hidden, engine
+
+  function make(overrides = {}) {
+    engine = createReconnectEscalation({
+      isOnline: () => online,
+      isHidden: () => hidden,
+      now: clock.now,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
+      onState: (s) => states.push({ ...s, at: clock.now() }),
+      ...overrides,
+    })
+    return engine
+  }
+
+  const names = () => states.map((s) => s.state)
+  const visible = () => names().filter((n) => VISIBLE.has(n))
+  const at = (name) => states.find((s) => s.state === name)?.at
+
+  beforeEach(() => {
+    clock = fakeClock()
+    states = []
+    online = true
+    hidden = false
+  })
+
+  it("the constant is 1500 ms and is the default", () => {
+    expect(QUIET_RECONNECT_MS).toBe(1500)
+    expect(make().quietMs).toBe(QUIET_RECONNECT_MS)
+  })
+
+  for (const changed of [false, true]) {
+    it(`boundary, 1 ms before the constant (changed: ${changed}): nothing but idle`, () => {
+      make()
+      engine.socketLost("client")
+      clock.advance(QUIET_RECONNECT_MS - 1)
+      engine.recovered({ changed })
+      clock.advance(20000)
+      expect(names()).toEqual(["pending", "idle"])
+      expect(visible()).toEqual([])
+    })
+
+    it(`boundary, 1 ms after the constant (changed: ${changed}): reconnecting, then up_to_date`, () => {
+      make()
+      engine.socketLost("client")
+      clock.advance(QUIET_RECONNECT_MS + 1)
+      expect(names()).toEqual(["pending", "reconnecting"])
+      expect(at("reconnecting")).toBe(QUIET_RECONNECT_MS)
+      engine.recovered({ changed })
+      expect(states.at(-1).state).toBe("up_to_date")
+      clock.advance(1499)
+      expect(states.at(-1).state).toBe("up_to_date")
+      clock.advance(1)
+      expect(names()).toEqual(["pending", "reconnecting", "up_to_date", "idle"])
+    })
+  }
+
+  // The same boundary in plain milliseconds, so that a changed constant has
+  // to be changed here too, with its reasons (the tests above follow it).
+  it("boundary at the shipped value: back at 1499 ms shows nothing, at 1501 ms the notice was shown at 1500", () => {
+    make()
+    engine.socketLost("client")
+    clock.advance(1499)
+    engine.recovered({ changed: true })
+    clock.advance(20000)
+    expect(names()).toEqual(["pending", "idle"])
+
+    clock = fakeClock()
+    states = []
+    make()
+    engine.socketLost("client")
+    clock.advance(1501)
+    engine.recovered({ changed: true })
+    expect(names()).toEqual(["pending", "reconnecting", "up_to_date"])
+    expect(at("reconnecting")).toBe(1500)
+  })
+
+  it("recovery AT the constant: the notice has just been shown, so up_to_date follows", () => {
+    make()
+    engine.socketLost("client")
+    clock.advance(QUIET_RECONNECT_MS)
+    engine.recovered({ changed: false })
+    expect(names()).toEqual(["pending", "reconnecting", "up_to_date"])
+  })
+
+  it("recovery while pending with changed content emits no up_to_date", () => {
+    make()
+    engine.socketLost("client")
+    engine.socketClosed("client")
+    clock.advance(1041) // the measured wake: joined 1041 ms after it
+    engine.recovered({ changed: true })
+    clock.advance(20000)
+    expect(names()).not.toContain("up_to_date")
+    expect(names()).toEqual(["pending", "idle"])
+  })
+
+  it("a long outage still shows reconnecting, then up_to_date for upToDateMs", () => {
+    make()
+    engine.socketLost("client")
+    clock.advance(6000)
+    expect(visible()).toEqual(["reconnecting"])
+    expect(at("reconnecting")).toBe(QUIET_RECONNECT_MS)
+    engine.recovered({ changed: true })
+    expect(at("up_to_date")).toBe(6000)
+    clock.advance(1499)
+    expect(states.at(-1).state).toBe("up_to_date")
+    clock.advance(1)
+    expect(states.at(-1)).toMatchObject({ state: "idle", at: 7500 })
+    expect(names()).not.toContain("escalated")
+  })
+
+  it("upToDateMs is still an option", () => {
+    make({ upToDateMs: 400 })
+    engine.socketLost("client")
+    clock.advance(3000)
+    engine.recovered()
+    clock.advance(399)
+    expect(states.at(-1).state).toBe("up_to_date")
+    clock.advance(1)
+    expect(states.at(-1).state).toBe("idle")
+  })
+
+  it("quietMs is an option", () => {
+    make({ quietMs: 300 })
+    engine.socketLost("client")
+    clock.advance(299)
+    expect(visible()).toEqual([])
+    clock.advance(1)
+    expect(visible()).toEqual(["reconnecting"])
+  })
+
+  it("a wake restarts the quiet window: a loss during sleep, back quickly after the wake, shows nothing", () => {
+    make()
+    hidden = true
+    engine.socketLost("client")
+    engine.socketClosed("client")
+    clock.advance(60000)
+    expect(visible()).toEqual([])
+    hidden = false
+    engine.resumed()
+    clock.advance(QUIET_RECONNECT_MS - 1)
+    engine.recovered({ changed: true })
+    clock.advance(20000)
+    expect(names()).toEqual(["pending", "idle"])
+  })
+
+  it("a wake restarts the quiet window: still lost a full window after the wake, the notice shows then", () => {
+    make()
+    hidden = true
+    engine.socketLost("client")
+    clock.advance(60000)
+    hidden = false
+    engine.resumed()
+    clock.advance(QUIET_RECONNECT_MS - 1)
+    expect(visible()).toEqual([])
+    clock.advance(1)
+    expect(visible()).toEqual(["reconnecting"])
+    expect(at("reconnecting")).toBe(60000 + QUIET_RECONNECT_MS)
+  })
+
+  it("resumed() in the middle of a visible loss starts the window again", () => {
+    make()
+    engine.socketLost("client")
+    clock.advance(1000)
+    engine.resumed()
+    clock.advance(1499)
+    expect(visible()).toEqual([])
+    clock.advance(1)
+    expect(at("reconnecting")).toBe(2500)
+  })
+
+  it("the window never ends while hidden, however long", () => {
+    make()
+    engine.socketLost("client")
+    clock.advance(1000)
+    hidden = true
+    clock.advance(14000) // well past the window and past the 10 s red limit
+    expect(names()).toEqual(["pending"])
+  })
+
+  it("a page frozen during the loss: the window starts again when the timers run on", () => {
+    make()
+    engine.socketLost("client")
+    clock.advance(500)
+    clock.jump(120000)
+    expect(visible()).toEqual([])
+    clock.advance(QUIET_RECONNECT_MS - 1)
+    expect(visible()).toEqual([])
+    clock.advance(1)
+    expect(at("reconnecting")).toBe(120500 + QUIET_RECONNECT_MS)
+  })
+
+  it("visible again without resumed(): the 1 s tick still shows a loss older than the window", () => {
+    make()
+    hidden = true
+    engine.socketLost("client")
+    clock.advance(1600)
+    hidden = false
+    clock.advance(399)
+    expect(visible()).toEqual([])
+    clock.advance(1)
+    expect(at("reconnecting")).toBe(2000)
+  })
+
+  it("once shown, the notice stays through a wake and up_to_date follows", () => {
+    make()
+    engine.socketLost("client")
+    clock.advance(2000)
+    hidden = true
+    clock.advance(5000)
+    hidden = false
+    engine.resumed()
+    clock.advance(300)
+    engine.recovered({ changed: false })
+    expect(visible()).toEqual(["reconnecting", "up_to_date"])
+  })
+
+  it("the red limits do not wait for the quiet window", () => {
+    make({ quietMs: 60000, seconds: 10 })
+    engine.socketLost("client")
+    clock.advance(9999)
+    expect(names()).toEqual(["pending"])
+    clock.advance(1)
+    expect(states.at(-1)).toMatchObject({ state: "escalated", kind: "client", at: 10000 })
+    engine.recovered({ changed: false })
+    expect(states.at(-1).state).toBe("up_to_date")
+  })
+
+  it("a short offline blip over a live socket inside the window shows nothing; a longer one shows the notice", () => {
+    make()
+    engine.offline()
+    clock.advance(1400)
+    engine.online({ connected: true })
+    clock.advance(5000)
+    expect(visible()).toEqual([])
+    engine.offline()
+    clock.advance(1600)
+    engine.online({ connected: true })
+    expect(visible()).toEqual(["reconnecting", "up_to_date"])
   })
 })
 

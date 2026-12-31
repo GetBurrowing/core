@@ -588,10 +588,11 @@ defmodule Platform.Push.Notification do
   end
 
   # Markdown to one line of plain text. Order matters: `@[Name]` is rewritten
-  # before links so it is never read as a link label.
+  # before links so it is never read as a link label. The fullwidth at-sign is
+  # a token `ExternalContent.escape_mentions/1` made inert; it reads the same.
   defp plain_text(text) do
     text
-    |> String.replace(~r/@\[([^\]]+)\]/u, "@\\1")
+    |> String.replace(~r/[@＠]\[([^\]]+)\]/u, "@\\1")
     |> String.replace(~r/```[a-zA-Z0-9_-]*\n?/u, "")
     |> String.replace(~r/!\[([^\]]*)\]\([^)]*\)/u, "\\1")
     |> String.replace(~r/\[([^\]]+)\]\([^)]*\)/u, "\\1")

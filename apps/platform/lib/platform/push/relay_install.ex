@@ -10,6 +10,10 @@ defmodule Platform.Push.RelayInstall do
   hash-only storage as `app_sessions`. The raw credential is printed once by
   `mix platform.push_relay_install` and never stored or logged.
   `credential_hash` is `redact: true` so it never appears in `inspect/1`.
+
+  `server_id` is the id Burrow Cloud registers a hosted install under
+  (`Platform.Push.RelayRegistration`), nil for one registered by hand.
+  `rate_per_minute` is this install's own limit, nil for the relay's default.
   """
   use Ecto.Schema
   import Ecto.Changeset
@@ -20,6 +24,8 @@ defmodule Platform.Push.RelayInstall do
     field(:name, :string)
     field(:host, :string)
     field(:credential_hash, :binary, redact: true)
+    field(:server_id, :string)
+    field(:rate_per_minute, :integer)
     field(:revoked_at, :utc_datetime_usec)
     field(:last_used_at, :utc_datetime_usec)
 
@@ -35,5 +41,6 @@ defmodule Platform.Push.RelayInstall do
     |> validate_length(:name, max: 200)
     |> validate_length(:host, max: 253)
     |> unique_constraint(:credential_hash)
+    |> unique_constraint(:server_id)
   end
 end

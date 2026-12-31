@@ -232,6 +232,97 @@ defmodule PlatformWeb.ChatLive.MentionsHooksTest do
     end
   end
 
+  describe "build_suggestions/3 — the other install's members (task 01a2b37e)" do
+    defp member(name, kind \\ "person"),
+      do: %{"ref" => "ref-" <> name, "name" => name, "kind" => kind}
+
+    defp peer(members, off? \\ false),
+      do: %{install: "Other Place", members: members, off?: off?}
+
+    test "come after every local one, with their install, and insert the full form" do
+      result =
+        MentionsHooks.build_suggestions("", participants_map(),
+          peer: peer([member("Aaron"), member("Ada", "agent")])
+        )
+
+      assert names(result) ==
+               ["Atlas", "Avery", "Helga", "Hera"] ++
+                 ["Aaron (via Other Place)", "Ada (via Other Place)", "here"]
+
+      ada = Enum.find(result, &(&1[:label] == "Ada"))
+      assert %{participant_type: "agent", on_install: "Other Place"} = ada
+      assert ada.name == "Ada (via Other Place)"
+      assert Enum.find(result, &(&1[:label] == "Aaron")).participant_type == "user"
+    end
+
+    test "two of the eight rows are kept for them, people before agents" do
+      local = Map.new(1..9, &{"p#{&1}", participant("p#{&1}", "Local #{&1}")})
+      members = [member("Zed"), member("Ada", "agent"), member("Yan")]
+
+      assert names(MentionsHooks.build_suggestions("", local, peer: peer(members))) ==
+               for(n <- 1..6, do: "Local #{n}") ++
+                 ["Yan (via Other Place)", "Zed (via Other Place)"]
+
+      # One match takes one row, and none takes none.
+      assert names(MentionsHooks.build_suggestions("l", local, peer: peer([member("Al")]))) ==
+               for(n <- 1..7, do: "Local #{n}") ++ ["Al (via Other Place)"]
+
+      unshared = MentionsHooks.build_suggestions("", local)
+      assert names(unshared) == for(n <- 1..8, do: "Local #{n}")
+      assert MentionsHooks.build_suggestions("", local, peer: peer([])) == unshared
+
+      # Free rows go to them too, with the agents last.
+      assert names(MentionsHooks.build_suggestions("", %{}, peer: peer(members))) ==
+               ["Yan (via Other Place)", "Zed (via Other Place)", "Ada (via Other Place)", "here"]
+    end
+
+    test "the list replaces whoever posted from there: no duplicate, nobody left out of it" do
+      map =
+        Map.merge(participants_map(), %{
+          "r1" => participant("r1", "Kim (via Other Place)"),
+          "r2" => participant("r2", "Gone (via Other Place)")
+        })
+
+      result = MentionsHooks.build_suggestions("(via", map, peer: peer([member("Kim")]))
+      assert [%{name: "Kim (via Other Place)", on_install: "Other Place"}] = result
+
+      # An older install never sent a list: as before, and nothing is claimed.
+      old = MentionsHooks.build_suggestions("(via", map, peer: nil)
+      assert names(old) == ["Gone (via Other Place)", "Kim (via Other Place)"]
+      refute Enum.any?(old, &Map.has_key?(&1, :on_install))
+    end
+
+    test "an empty list offers nobody and gives a reason only when it is known" do
+      notice = "Other Place hasn't turned on mentions for this channel."
+
+      off = MentionsHooks.build_suggestions("", participants_map(), peer: peer([], true))
+      assert %{participant_type: "notice", name: ^notice} = List.last(off)
+      refute Enum.any?(off, &Map.has_key?(&1, :on_install))
+
+      unknown = MentionsHooks.build_suggestions("", participants_map(), peer: peer([]))
+      assert unknown == MentionsHooks.build_suggestions("", participants_map())
+
+      # A list with somebody on it needs no reason.
+      some = MentionsHooks.build_suggestions("", participants_map(), peer: peer([member("A")]))
+      refute Enum.any?(some, &(&1.participant_type == "notice"))
+    end
+
+    test "an external user sees neither the members nor the reason" do
+      for peer <- [peer([member("Kim")]), peer([], true)] do
+        opts = [external?: true, user_id: "u", permit_fn: fn _, _, _ -> true end]
+        with_peer = MentionsHooks.build_suggestions("", participants_map(), [peer: peer] ++ opts)
+        assert with_peer == MentionsHooks.build_suggestions("", participants_map(), opts)
+      end
+    end
+
+    test "square brackets in the install's name do not break the mention" do
+      peer = %{peer([member("Kim")]) | install: "Other [x]"}
+
+      assert [%{name: "Kim (via Other x)"}] =
+               MentionsHooks.build_suggestions("kim", %{}, peer: peer)
+    end
+  end
+
   describe "build_suggestions/3 — archived-user filter (task 019f671f validation 1(c))" do
     test "archived user matching the query is filtered out" do
       map = %{

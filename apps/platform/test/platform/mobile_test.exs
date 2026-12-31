@@ -371,6 +371,25 @@ defmodule Platform.MobileTest do
       assert Mobile.list_devices(user) == []
     end
 
+    test "the current store app and the one before it both register" do
+      {user, %{session: session}} = signed_in()
+
+      for {package, n} <- Enum.with_index(["ing.getburrow.app", "com.koboai.burrow"]) do
+        attrs =
+          fcm_attrs(%{
+            "package_name" => package,
+            "token" => @fcm_token <> "#{n}",
+            "app_install_id" => "install-#{n}"
+          })
+
+        assert {:ok, %FcmDevice{package_name: ^package}} = Mobile.register_device(session, attrs)
+      end
+
+      # Both apps on one phone are two installs: neither replaces the other.
+      assert user |> Mobile.list_fcm_devices() |> Enum.map(& &1.package_name) |> Enum.sort() ==
+               ["com.koboai.burrow", "ing.getburrow.app"]
+    end
+
     test "inspect of an FCM device never shows the token" do
       refute inspect(%FcmDevice{token: "tok-SENTINEL"}) =~ "tok-SENTINEL"
 
@@ -414,7 +433,16 @@ defmodule Platform.MobileTest do
     test "the package name is required and must be allowed" do
       {_user, %{session: session}} = signed_in()
 
-      for bad <- [nil, "com.kobo-ai.burrow", "com.example.evil", "com.koboai.burrow.debug"] do
+      for bad <- [
+            nil,
+            "com.kobo-ai.burrow",
+            "com.example.evil",
+            "com.koboai.burrow.debug",
+            "ing.getburrow.app.debug",
+            "ing.getburrow",
+            "ING.getburrow.app",
+            "ing.getburrow.app\n"
+          ] do
         assert {:error, %Ecto.Changeset{} = cs} =
                  Mobile.register_device(session, fcm_attrs(%{"package_name" => bad}))
 

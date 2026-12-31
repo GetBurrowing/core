@@ -1,6 +1,11 @@
 defmodule Platform.Audit.Event do
   @moduledoc """
-  An immutable audit event. Append-only — never updated or deleted.
+  An audit event. Append-only: never updated or deleted, with ONE exception.
+
+  The only exception is `Platform.Audit.clear_personal_details/2`: when a
+  person deletes their account it removes their email address, name, IP
+  address and session id from existing rows. The row itself, its id, time,
+  action and `actor_id` stay. Nothing else may update a row.
 
   Events are the primary data in the audit stream. Current state is
   always derivable by folding (`Enum.reduce/3`) over a sequence of events.

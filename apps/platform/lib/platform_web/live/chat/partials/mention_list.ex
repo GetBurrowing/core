@@ -23,6 +23,14 @@ defmodule PlatformWeb.ChatLive.Partials.MentionList do
   (phone) / 40px (desktop) of a row without one; `here`'s "Notify everyone
   in the channel" is a note and sits the same way.
 
+  ## Members of another install
+
+  In a channel shared with another install its members come after the local
+  ones. The row shows the name alone and the note "On <install>"; picking it
+  inserts the full `<name> (via <install>)`. When that install has said it
+  takes no mentions, a `notice` entry says so under the rows: plain text outside
+  the listbox, so neither the keyboard nor a tap can pick it.
+
   ## Keyboard and focus
 
   The rows never take focus. `ComposeInput` (hooks/compose_input.js) owns
@@ -134,10 +142,12 @@ defmodule PlatformWeb.ChatLive.Partials.MentionList do
   )
 
   def mention_list(assigns) do
-    suggestions = order(assigns.suggestions)
+    {notices, suggestions} = Enum.split_with(assigns.suggestions, &notice?/1)
+    suggestions = order(suggestions)
 
     assigns =
       assigns
+      |> assign(:notices, notices)
       |> assign(:rows, Enum.with_index(suggestions))
       |> assign(:status, status_text(suggestions))
 
@@ -148,7 +158,7 @@ defmodule PlatformWeb.ChatLive.Partials.MentionList do
       class={["mention-list", (@pick || @on_pick) && "mention-list--pick"]}
     >
       <p class="sr-only" aria-live="polite" data-role="mention-list-status">
-        {if @open, do: @status}
+        {if @open, do: Enum.join([@status | Enum.map(@notices, & &1.name)], ". ")}
       </p>
       <div :if={@open} class="mention-list-panel">
         <div id={@id} role="listbox" aria-label={@label} class="mention-list-box">
@@ -183,14 +193,14 @@ defmodule PlatformWeb.ChatLive.Partials.MentionList do
                   </span>
                 <% "agent" -> %>
                   <.agent_avatar
-                    name={suggestion.name}
+                    name={label(suggestion)}
                     avatar_url={suggestion[:avatar_url]}
                     size="md"
                     class="flex-shrink-0"
                   />
                 <% _ -> %>
                   <.human_avatar
-                    name={suggestion.name}
+                    name={label(suggestion)}
                     avatar_url={suggestion[:avatar_url]}
                     seed={suggestion[:avatar_seed]}
                     size="md"
@@ -199,7 +209,7 @@ defmodule PlatformWeb.ChatLive.Partials.MentionList do
               <% end %>
               <span class="mention-list-text">
                 <span class="mention-list-line">
-                  <span class="mention-list-name">{suggestion.name}</span>
+                  <span class="mention-list-name">{label(suggestion)}</span>
                   <span :if={kind(suggestion) != "broadcast"} class="mention-list-kind">
                     {kind_label(suggestion)}
                   </span>
@@ -209,6 +219,9 @@ defmodule PlatformWeb.ChatLive.Partials.MentionList do
                 </span>
                 <span :if={suggestion[:not_in_space] == true} class="mention-list-note">
                   Not in this space · adds them
+                </span>
+                <span :if={suggestion[:on_install]} class="mention-list-note">
+                  On {suggestion.on_install}
                 </span>
                 <.reason_line :if={@pick && suggestion[:learned] == true} suggestion={suggestion} />
               </span>
@@ -236,6 +249,13 @@ defmodule PlatformWeb.ChatLive.Partials.MentionList do
             No one matches “{@query}”
           </div>
         </div>
+        <p
+          :for={notice <- @notices}
+          data-role="mention-list-notice"
+          class="border-t border-edge px-4 py-2 text-xs text-subtle [overflow-wrap:anywhere] lg:px-3"
+        >
+          {notice.name}
+        </p>
       </div>
     </div>
     """
@@ -414,18 +434,23 @@ defmodule PlatformWeb.ChatLive.Partials.MentionList do
 
   # Learned rows first (task 01a1b6a1 stage 4: the picker's learned order is
   # the point, so it is exempt from the kind sort), then agents, then people,
-  # then the `here` broadcast; stable within a group, so the server's ranking
+  # then another install's members, then the `here` broadcast; stable within a group, so the server's ranking
   # inside each group stands.
   defp order(suggestions) do
     Enum.sort_by(suggestions, fn s ->
       cond do
         s[:learned] == true -> -1
+        s[:on_install] -> 2
         kind(s) == "agent" -> 0
-        kind(s) == "broadcast" -> 2
+        kind(s) == "broadcast" -> 3
         true -> 1
       end
     end)
   end
+
+  defp notice?(suggestion), do: suggestion[:participant_type] == "notice"
+
+  defp label(suggestion), do: suggestion[:label] || suggestion.name
 
   defp kind(%{participant_type: "agent"}), do: "agent"
   defp kind(%{participant_type: "broadcast"}), do: "broadcast"
