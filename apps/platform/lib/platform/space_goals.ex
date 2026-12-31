@@ -5,8 +5,8 @@ defmodule Platform.SpaceGoals do
   one. This module is the ONLY write path; every rule below is enforced here,
   never only in a screen or a tool.
 
-  Not the build-time Goals module (`Platform.Goals`, tables `goals` and
-  `goal_*`) and not `experiment_goals`. Those are different things.
+  Not `experiment_goals`, and not the personal and shared goals a build-time
+  module may add. Those are different things.
 
   ## Where a goal lives
 
