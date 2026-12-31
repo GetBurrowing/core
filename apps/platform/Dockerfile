@@ -255,6 +255,7 @@ EXPOSE 4000
 
 # The app migrates its database itself before it starts anything else
 # (Platform.Release.migrate_at_start/3); if that fails, the container ends with status 1.
-# `exit` keeps the shell in front of the app, as before, so a stop signal still ends in the
-# kill after the grace period.
-CMD ["/bin/sh", "-c", "/app/bin/platform start; exit $?"]
+# `exec`: the app takes the shell's place, so that the signal to stop reaches it and it
+# ends by itself (Platform.AppStop). A shell would keep the signal, and every stop would
+# end in the kill after the grace period.
+CMD ["/bin/sh", "-c", "exec /app/bin/platform start"]

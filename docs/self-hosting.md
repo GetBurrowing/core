@@ -281,6 +281,20 @@ systemctl start burrow-updater.service
 The last line runs the updater once so it reapplies the core version it manages. Afterwards,
 `docker inspect -f '{{.HostConfig.LogConfig.Type}}' <container>` prints `local`.
 
+## Stopping and restarting core
+
+When its container is stopped, for an update too, core goes on answering for up to 7 seconds
+while requests that already run come to their end (an agent's model call, an upload). Then it
+cuts what is left and stops. With nothing running it stops at once.
+
+All of it fits into Docker's default of 10 seconds between the signal to stop and the kill, so
+`compose.yaml` needs no setting for it. A smaller `stop_grace_period` cuts core off, and a larger
+one changes nothing. If you run core without our `compose.yaml`, keep at least 10 seconds:
+`docker stop --time 10`, or `StopTimeout=10` in a Podman quadlet (both are the default).
+
+A stop during a database migration ends core at once, with exit status 1. The migration that was
+running is rolled back and counts as not done, and the next start runs it again.
+
 ## Runtime plugins
 
 Runtime plugins are **on by default**. Core loads them from `/data/platform/plugins` on its data
