@@ -92,7 +92,23 @@ defmodule Platform.Push.RelayTest do
       assert Relay.relay_config() == [url: @relay_url, credential: @credential]
 
       System.put_env("PUSH_RELAY_URL", "https://env.example.test")
-      assert Relay.relay_config()[:url] == "https://env.example.test"
+      System.put_env("PUSH_RELAY_CREDENTIAL", "env-credential-SENTINEL")
+
+      assert Relay.relay_config() ==
+               [url: "https://env.example.test", credential: "env-credential-SENTINEL"]
+    end
+
+    test "a credential never goes to an address from another source" do
+      relay_mode!()
+      System.put_env("PUSH_RELAY_URL", "https://env.example.test")
+
+      log =
+        capture_log(fn ->
+          assert Relay.relay_config() == [url: @relay_url, credential: @credential]
+        end)
+
+      assert log =~ "missing credential (environment)"
+      refute_contains(log, [@credential, "env.example.test"], "log")
     end
 
     test "a half configuration is nil and logs the missing key, never a value" do

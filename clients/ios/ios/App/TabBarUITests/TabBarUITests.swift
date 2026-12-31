@@ -337,16 +337,18 @@ final class TabBarUITests: XCTestCase {
         shot("restyle-\(appearance)-calendar")
 
         let other = appearance == "dark" ? "light" : "dark"
-        // The bar follows the content behind it, which is still the page's
-        // own ground: the style stays, and the crossed web ink gives way to
-        // the system label ink.
+        // A theme switch in the page: its ground and the inks it sends come
+        // from the same data-theme and change together. The bar ends on the
+        // new theme's style with that theme's own ink; its old glass in the
+        // backdrop sample must not hold it on the old one.
         send(other == "dark" ? "Ink dark" : "Ink light", app)
-        rendered(["style=\(appearance)"], app)
+        rendered(["ink=\(inks[other]!)", "style=\(other)"], app)
         sleep(1)
         shot("restyle-\(appearance)-then-\(other)")
+        // The last good ink and style stay.
         send("Ink malformed", app)
         sleep(2)
-        rendered(["style=\(appearance)"], app)
+        rendered(["ink=\(inks[other]!)", "style=\(other)"], app)
 
         // Last, so the screenshots above exist whatever it says: iOS drew the
         // per-item font (rung 26 rule zero: no UITabBarAppearance on 26+).

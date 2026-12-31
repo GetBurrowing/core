@@ -35,7 +35,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
   alias Platform.Repo
   alias PlatformWeb.Components.IconRail
 
-  @core_kinds ~w(stack row card text markdown heading badge image code mermaid embed form action_row checklist checklist_item table prototype)
+  @core_kinds ~w(stack row card text markdown heading badge image code mermaid embed form action_row checklist checklist_item table prototype vote)
 
   setup do
     previous_flag = Application.fetch_env(:game_stream, :enabled)
@@ -146,6 +146,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
       {"canvas_list_kinds", "canvas"},
       {"canvas_template", "canvas"},
       {"canvas_versions", "canvas"},
+      {"canvas_responses_list", "canvas"},
       {"canvas_restore", "canvas"},
       {"send_media", "messaging"},
       {"react", "messaging"},
@@ -493,14 +494,21 @@ defmodule Platform.GameStream.ExtensionParityTest do
     # `messaging` bundle after `react`, so all six tool-definition digests
     # move (flag off and on). Kinds and metrics are unchanged. Measured on
     # the test host at the stage's branch.
-    @previous_tool_digest_off "dc64259913655267c13a7ccdc4ab1aa71bfc9c8603d02683ce0467a7a0cd976d"
-    @previous_tool_digest_on "0c4ada802a747e67662f38002a831f7e7675848ff3792d2ca4a6b598b66ff4d6"
-    @main_tool_digest_off "0c2ec87b94de58e92b9a4ecafe41e9313b07beac7347ea95d05ada1564e50d47"
-    @main_tool_digest_on "1fb356f8f07730966851c77f4af7446eaa7a92a16a303498bb433bd8d63b1d28"
-    @main_kinds_summaries_digest_off "1b337c131bca3720e1158e67d9fa1374ce4b08c60987f9d5f0ff10e5ffc6104a"
-    @main_kinds_summaries_digest_on "e99a61e52a6858f0e97255683ebdc33d58c0fd56b4ada613946dc6a99ab2004e"
-    @main_kinds_tool_schemas_digest_off "61843c26d260fdb0ca751f9106a1b4d1f7c0a68cbfca79425c6f03e02bcc96a8"
-    @main_kinds_tool_schemas_digest_on "d5525de283443869efe51122adc1649e78e95da27bab2b2adc1deee59855878d"
+    # Re-pinned by task 01a2b8c9: the read-only `canvas_responses_list` joins
+    # the `canvas` bundle after `canvas_versions` (the name lists carry it),
+    # and the core `vote` kind enters canvas_create/patch's document schema,
+    # the kind summaries and the tool schemas, so every tool-definition and
+    # kind digest moves (flag off and on). Bundles and metrics are unchanged.
+    # Measured locally at the task's branch, and again after the UX review
+    # renamed the kind's `feedback_placeholder` prop to `feedback_help`.
+    @previous_tool_digest_off "1e3aa021d76dda88c0952d74e7f0051cf7e823f384d9dfd8319b74966b91adbe"
+    @previous_tool_digest_on "4e5507ec4d3d64a80f6b379a93421c8a2c6b12c6494b76a70f67bd3400d7a1fe"
+    @main_tool_digest_off "3a38088c87bccd45cd975120afc91541e670798af0fe389160ce3eacc8e358a3"
+    @main_tool_digest_on "509c2babea86c93406449c73bd77d11fe41ed90beff2f8e253a1ba920ff9a939"
+    @main_kinds_summaries_digest_off "071cf67c98aa7b741c438b02b43fc57e9f23bcfce90cbf0114e083df8d58341c"
+    @main_kinds_summaries_digest_on "59d8b6dedf8d7042081f6ae3321fb76999137eb2d77b481ebe128fa0caad47b4"
+    @main_kinds_tool_schemas_digest_off "a436bca22be499c8cb1462d10f5b7948799ea2dae80bd8849c3d7d9164553c5a"
+    @main_kinds_tool_schemas_digest_on "fe2ae24da3a06ef136d1980b4d092a02fb253bc7424b314831dbdad137679938"
     # Task 01a13867 adds the core metric insight_acceptance_rate to the catalog.
     # Task 01a16974 stage 3 adds meeting_synthesis_resolution_rate. Removing
     # only that catalog entry recovers the previous 3a5e4c9b... pin exactly.
@@ -826,7 +834,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
              ] == [
                @previous_tool_digest_off,
                @main_tool_digest_off,
-               "11a1f88e938607fda078d59aeb80f8cc1896ad965f8ffe369c9bf7328f039eb4"
+               "80c6af8035e7e47cea3394861a9c7cf94d548d08ff4131e9027bc1b83e8f80aa"
              ]
     end
 
@@ -853,7 +861,7 @@ defmodule Platform.GameStream.ExtensionParityTest do
              ] == [
                @previous_tool_digest_on,
                @main_tool_digest_on,
-               "8f4b8b26f0a50619a5e156779c56884b4659bd9c9d13868e50327936d457b4fc"
+               "9ebd88c03e01cb7016882b2f42a5cd6c4fdd3907862b472691f3a6fd530b33fe"
              ]
     end
 

@@ -1,6 +1,8 @@
 defmodule Platform.Agents.ToolRunnerTest do
   use Platform.DataCase, async: false
 
+  import ExUnit.CaptureLog
+
   alias Platform.Agents.ToolRunner
   alias Platform.Chat
 
@@ -132,6 +134,69 @@ defmodule Platform.Agents.ToolRunnerTest do
     [message] = Chat.list_messages(space.id, limit: 5)
     assert message.content_type == "canvas"
     assert message.canvas_id == canvas.id
+  end
+
+  # What a tool is called with is what people and agents wrote: the log names the
+  # tool and the arguments, never what is in them. `info`, as in production.
+  describe "the log holds no tool arguments" do
+    @sentence "Granny's pie recipe is under the blue stone"
+
+    setup do
+      Application.put_env(:platform, :codex_auth_file, write_auth_file!())
+      Logger.put_module_level(ToolRunner, :info)
+      on_exit(fn -> Logger.delete_module_level(ToolRunner) end)
+    end
+
+    defmodule OneCallProvider do
+      @moduledoc false
+      def chat(_credentials, messages, opts) do
+        done? = Enum.any?(messages, &match?(%{"type" => "function_call_output"}, &1))
+        calls = if done?, do: [], else: [Application.get_env(:platform, :tool_runner_test_call)]
+
+        {:ok, %{content: "", model: opts[:model], usage: %{}, tool_calls: calls}}
+      end
+    end
+
+    defp log_of(call) do
+      Application.put_env(:platform, :quick_agent_provider_module, OneCallProvider)
+      Application.put_env(:platform, :tool_runner_test_call, call)
+      on_exit(fn -> Application.delete_env(:platform, :tool_runner_test_call) end)
+
+      capture_log([level: :info], fn ->
+        assert {:ok, _} = ToolRunner.run("s", [%{"role" => "user", "content" => "x"}], [])
+      end)
+    end
+
+    test "a known tool: its name and the shape of its arguments" do
+      log =
+        log_of(%{
+          "name" => "canvas_update",
+          "call_id" => "call-7",
+          "arguments" => Jason.encode!(%{"canvas_id" => @sentence, "text" => @sentence})
+        })
+
+      refute log =~ @sentence
+      assert log =~ "[ToolRunner] tool=canvas_update args=map(canvas_id=string(43 bytes) "
+    end
+
+    test "an unknown tool" do
+      log =
+        log_of(%{
+          "name" => "no_such_tool",
+          "call_id" => "call-8",
+          "arguments" => Jason.encode!(%{"query" => @sentence})
+        })
+
+      refute log =~ @sentence
+      assert log =~ "[ToolRunner] unknown tool=no_such_tool args=map(query=string(43 bytes))"
+    end
+
+    test "a malformed call" do
+      log = log_of(%{"call_id" => "call-9", "arguments" => @sentence})
+
+      refute log =~ @sentence
+      assert log =~ "[ToolRunner] malformed tool call: map(arguments=string(43 bytes) "
+    end
   end
 
   defp write_auth_file! do

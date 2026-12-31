@@ -7,8 +7,8 @@ defmodule Platform.Role.BootGate do
   stop fails `Platform.Supervisor`'s start, so the Endpoint never binds and a
   web node that would misread or corrupt prod's data never serves a request.
 
-  The full role has no gate: it migrates in the entrypoint and
-  `Platform.Release.migrate/0`, exactly as before.
+  The full role has no gate: it migrates before its tree starts
+  (`Platform.Release.migrate_at_start/3`).
 
   ## 1. Migrations
 

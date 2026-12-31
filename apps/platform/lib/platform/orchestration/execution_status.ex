@@ -1,5 +1,13 @@
 defmodule Platform.Orchestration.ExecutionStatus do
-  @moduledoc "Server projection of measured execution, independent of workflow status."
+  @moduledoc """
+  Server projection of measured execution, independent of workflow status.
+
+  Two halves. `read/2` reads the database and returns, for each task in
+  progress, the rows its status rests on. `calculate/2` turns those rows and a
+  clock into the statuses and reads nothing, so an open page can call it every
+  second: some states change with time alone (nothing recorded for two minutes,
+  a lease that ran out). `load/3` is one after the other.
+  """
   import Ecto.Query
   alias Platform.{Repo, Tasks}
   alias Platform.Tasks.{Plan, Stage, Task}
@@ -7,15 +15,44 @@ defmodule Platform.Orchestration.ExecutionStatus do
   alias Platform.Orchestration.{ExecutionLease, RuntimeEvent, RuntimeSupervision}
 
   @recent_seconds 120
+  @open_lease ~w(active blocked)
   @terminal ~w(execution.finished execution.failed execution.abandoned execution.turn_ended)
 
-  def load(tasks, now \\ DateTime.utc_now(), scope \\ nil) do
+  @typedoc "What `read/2` found, by task id. Only tasks in progress have an entry."
+  @type snapshot :: %{optional(binary()) => map()}
+
+  def load(tasks, now \\ DateTime.utc_now(), scope \\ nil),
+    do: tasks |> read(scope) |> calculate(now)
+
+  @doc """
+  The rows behind each status, for the tasks in progress. Dependencies are
+  narrowed to what `scope` may read, so the scope is asked at every read.
+  """
+  @spec read([Task.t()], Platform.Access.Scope.t() | nil) :: snapshot()
+  def read(tasks, scope \\ nil) do
     tasks = Enum.filter(tasks, &(&1.status == "in_progress")) |> Enum.uniq_by(& &1.id)
     ids = Enum.map(tasks, & &1.id)
-    if ids == [], do: %{}, else: load_batch(tasks, ids, now, scope)
+    if ids == [], do: %{}, else: read_batch(tasks, ids, scope)
   end
 
-  defp load_batch(tasks, ids, now, scope) do
+  @doc "The statuses at `now`, from the rows alone. Reads nothing."
+  @spec calculate(snapshot(), DateTime.t()) :: %{optional(binary()) => map()}
+  def calculate(snapshot, now) do
+    Map.new(snapshot, fn {id, s} ->
+      {id, project(s.task, s.stage, s.lease, s.event, s.dependencies, now)}
+    end)
+  end
+
+  @doc """
+  The tasks in `snapshot` whose status rests on `id`: the task itself, or one
+  that waits for it.
+  """
+  @spec resting_on(snapshot(), binary()) :: [binary()]
+  def resting_on(snapshot, id) do
+    for {task_id, s} <- snapshot, task_id == id or id in dependency_ids(s.lease), do: task_id
+  end
+
+  defp read_batch(tasks, ids, scope) do
     plans =
       Repo.all(
         from(p in Plan,
@@ -84,12 +121,7 @@ defmodule Platform.Orchestration.ExecutionStatus do
       leases
       |> Map.values()
       |> List.flatten()
-      |> Enum.flat_map(fn l ->
-        case ExecutionLease.dependency_wait(l) do
-          nil -> []
-          w -> Enum.map(w["dependencies"] || [], & &1["task_id"])
-        end
-      end)
+      |> Enum.flat_map(&dependency_ids/1)
       |> Enum.filter(&Platform.UUID.valid?/1)
       |> Enum.uniq()
 
@@ -104,7 +136,8 @@ defmodule Platform.Orchestration.ExecutionStatus do
       |> Map.new()
 
     Map.new(tasks, fn task ->
-      stage = with p when not is_nil(p) <- plans[task.id], do: stages[p.id]
+      plan = plans[task.id]
+      stage = plan && stages[plan.id]
       {owner_id, owner_type} = Tasks.assignee_for_phase(task, "execution")
       owner = owners[owner_id]
 
@@ -124,8 +157,25 @@ defmodule Platform.Orchestration.ExecutionStatus do
                e.payload["runtime_worker_ref"] == current.runtime_worker_ref)
         end)
 
-      {task.id, project(task, stage, current, latest, deps, now)}
+      {task.id,
+       %{
+         task: task,
+         plan_id: plan && plan.id,
+         stage: stage,
+         lease: current,
+         event: latest,
+         dependencies: Map.take(deps, dependency_ids(current))
+       }}
     end)
+  end
+
+  defp dependency_ids(nil), do: []
+
+  defp dependency_ids(lease) do
+    case ExecutionLease.dependency_wait(lease) do
+      nil -> []
+      wait -> Enum.map(wait["dependencies"] || [], & &1["task_id"])
+    end
   end
 
   def attach(tasks, statuses),
@@ -171,6 +221,11 @@ defmodule Platform.Orchestration.ExecutionStatus do
       RuntimeSupervision.needs_human_hold?(lease) ->
         held(base, lease, deps, now)
 
+      # Before "blocked": the sweep that writes "expired" also takes a blocked
+      # lease that is nobody's hold, and it writes on no page's behalf.
+      expired?(lease, now) ->
+        ended(base, lease, now)
+
       lease.status == "blocked" ->
         %{
           base
@@ -179,11 +234,7 @@ defmodule Platform.Orchestration.ExecutionStatus do
         }
 
       lease.status != "active" or (event && event.event_type in @terminal) ->
-        %{
-          base
-          | reason: "Worker ended; awaiting current execution evidence",
-            elapsed: elapsed(lease.last_progress_at, now)
-        }
+        ended(base, lease, now)
 
       is_binary(lease.runtime_worker_ref) and recent?(lease.last_progress_at, now) ->
         %{
@@ -198,6 +249,21 @@ defmodule Platform.Orchestration.ExecutionStatus do
       true ->
         %{base | elapsed: elapsed(lease.last_progress_at, now)}
     end
+  end
+
+  # The clock's half of `RuntimeSupervision`'s sweep: past `expires_at` an open
+  # lease has ended, whether or not anything has written that down yet.
+  defp expired?(%{status: status, expires_at: %DateTime{} = at}, now) when status in @open_lease,
+    do: DateTime.compare(at, now) != :gt
+
+  defp expired?(_lease, _now), do: false
+
+  defp ended(base, lease, now) do
+    %{
+      base
+      | reason: "Worker ended; awaiting current execution evidence",
+        elapsed: elapsed(lease.last_progress_at, now)
+    }
   end
 
   defp held(base, lease, deps, now) do

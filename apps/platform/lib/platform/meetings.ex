@@ -8534,7 +8534,7 @@ defmodule Platform.Meetings do
           {:ok, failed} ->
             Logger.error(
               "[Meetings] Transcript #{failed.id} marked failed " <>
-                "reason=#{inspect(failed.failure_reason)}"
+                "reason=#{Platform.LogShape.of(reason)}"
             )
 
             :telemetry.execute(

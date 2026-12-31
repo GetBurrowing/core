@@ -523,10 +523,12 @@ defmodule Platform.RepoLookupBoundaryTest do
     # ── Install-to-install federation, shared spaces (task 01a0d90f stage 5) ──
     {"platform/federation/peers/ingest.ex", :platform_uuid_guard, "-", 2, :safe_internal,
      "`parse/1` checks the relay payload's `space_id` and `message_id` — both from a REMOTE install's signed envelope, so attacker-shaped — before either reaches a query (`SharedSpaces.get_active/2`'s `local_space_id ==` comparison and the `federation_message_links` claim insert). A malformed id is `{:error, :invalid_payload}`, the handler's existing refusal"},
+    {"platform/federation/peers/mention_list.ex", :platform_uuid_guard, "-", 2, :safe_internal,
+     "task 01a2b37e: `accept/2` checks a remote `space.mentionables` payload's `space_id` before `SharedSpaces.get_active/2` compares it with the binary_id `local_space_id`; a malformed id is `{:error, :invalid_payload}`. `entry/1` drops a listed member whose `ref` is no UUID"},
     {"platform/federation/peers/peer_connection.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "`acknowledged/3` checks the `data.message_id` a peer's inbox answered with before `SharedSpaces.record_outbound/3` inserts it into `federation_message_links.remote_message_id` (an `Ecto.UUID` column); a malformed id records no link and the cursor still advances"},
-    {"platform/federation/peers/shared_spaces.ex", :platform_uuid_guard, "-", 1, :safe_internal,
-     "`accept_share/2` checks a remote `space.share` payload's `space_id` before `existing_replica/2` compares it against `remote_space_id` (an `Ecto.UUID` column); a malformed id is `{:error, :invalid_payload}`"},
+    {"platform/federation/peers/shared_spaces.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "`accept_share/2` checks a remote `space.share` payload's `space_id` before `existing_replica/2` compares it against `remote_space_id` (an `Ecto.UUID` column); a malformed id is `{:error, :invalid_payload}`; task 01a2b37e: `set_inbound_mentions/3` guards the caller's space id before `Chat.get_space/1`, a malformed id is `{:error, :not_shared}`, pinned by inbound_mentions_test.exs"},
     {"platform/admin/tools.ex", :get_by, "Agent", 1, :safe_internal,
      "`execute/3` looks the calling agent up by `runtime_id: runtime.id`, where `runtime` is the %AgentRuntime{} `Federation.get_runtime_by_runtime_id/1` just loaded, so the value is that struct's own binary_id primary key and cannot be malformed"},
     # Task 01a246e2 stage 2: moved from platform/plugins/spaces.ex with the
@@ -1754,6 +1756,14 @@ defmodule Platform.RepoLookupBoundaryTest do
     # malformed. The boundary-supplied id on that path is the CANVAS id, which
     # is guarded by `Platform.UUID.valid?/1` one call earlier.
     "platform/chat/canvas_access.ex" => 1,
+    # Task 01a2b8c9: 0 -> 1, triaged by hand. `proposal_summary/3`'s viewer
+    # choice read pins `r.canvas_id` and `r.user_id`. Its only caller is the
+    # `vote` node's LiveComponent, which passes `%Canvas{}.id` off the canvas
+    # its host already rendered and the user id out of the `{:user, id}` actor
+    # the host built from its session's `current_user_id`; neither is a
+    # client-supplied value. Every write path resolves the canvas through
+    # `CanvasAccess.fetch_for_viewer/3`, which guards the id first.
+    "platform/chat/canvas_responses.ex" => 1,
     "platform/chat/message_versions.ex" => 2,
     # 0 -> 1 for task 01a1a944 stage 2's `get_fresh/1`. Triaged by hand: the
     # where clause pins `u.url_key == ^key`, a TEXT column, and `key` is
@@ -2304,6 +2314,9 @@ defmodule Platform.RepoLookupBoundaryTest do
     # binary computed here on a `:binary` column: no cast, so no CastError is
     # reachable whatever the bearer holds.
     "platform/push/relay_server.ex" => 2,
+    # Task 01a2b0fc: `get/1` pins `i.server_id == ^server_id`, a string column, and only
+    # after the id from the path matched the allowed characters: no cast that can raise.
+    "platform/push/relay_registration.ex" => 1,
     # Task 01a1316b-4e46 stage 1 (ADR 0057). Triaged by hand: both pin a
     # prototype id taken off a loaded `%Prototype{}` (the controller, the
     # tools and the purger only call `get_live_version/2` after

@@ -196,6 +196,12 @@ defmodule PlatformWeb.Router do
     plug(PlatformWeb.Plugs.PushRelayAuth)
   end
 
+  # The push relay's registrations (task 01a2b0fc): Burrow Cloud only.
+  pipeline :push_relay_registrar do
+    plug(:accepts, ["json"])
+    plug(PlatformWeb.Plugs.PushRelayRegistrarAuth)
+  end
+
   # Feedback broker (task 01a1a6a5 stage 3): unauthenticated by design; the
   # gate answers 404 unless FEEDBACK_BROKER_SERVER and limits per client IP.
   pipeline :feedback_broker do
@@ -1473,6 +1479,15 @@ defmodule PlatformWeb.Router do
     # `log: false`: Phoenix's request log prints parameters, and nothing an
     # install sends may reach the relay's log.
     post("/notifications", PushRelayController, :create, log: false)
+  end
+
+  scope "/api/push-relay/v1/installs", PlatformWeb do
+    pipe_through(:push_relay_registrar)
+
+    # `log: false`: a body holds a credential's hash.
+    put("/:server_id", PushRelayRegistrationController, :put, log: false)
+    get("/:server_id", PushRelayRegistrationController, :show, log: false)
+    delete("/:server_id", PushRelayRegistrationController, :delete, log: false)
   end
 
   scope "/api/app", PlatformWeb do

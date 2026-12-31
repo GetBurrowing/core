@@ -138,6 +138,9 @@ defmodule Platform.Design.BottomNavGlassGuardTest do
     {[], ".bottom-nav"},
     {[], Enum.map_join(@hide_selectors, ", ", &(&1 <> " .bottom-nav"))},
     {[], ":root:has(#more-sheet.sheet-open) .bottom-nav"},
+    # Task 01a2ba1f stage 2: on a phone the bar rises above the Live Canvas
+    # panel (z-index only), so it stays visible and tappable over it.
+    {["@media (max-width: 1023.98px)"], ":root:has(#canvas-mobile-overlay) .bottom-nav"},
     # Task 01a1557b stage 3: inside the iOS app the native tab bar replaces it.
     {[], ":root[data-native-tab-bar] .bottom-nav:not([data-web-tabs])"},
     {["@media (prefers-reduced-motion: reduce)"], ".bottom-nav"},

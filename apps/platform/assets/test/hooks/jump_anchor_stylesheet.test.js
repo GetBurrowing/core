@@ -249,6 +249,8 @@ describe("app.css — the jump-to-latest control is unconditional", () => {
       // has no breakpoint-specific selector. (The reply list's fixed
       // anchoring is no longer gated: it applies at every width.)
       "#compose-form > .mention-list:not(.mention-list--pick) .mention-list-box",
+      // Task 01a2b37e: the same cap, less the line under the rows.
+      '#compose-form > .mention-list .mention-list-box:has(+ [data-role="mention-list-notice"])',
       ".compose-input-area",
       ":root .compose-input-area .compose-pill-bar",
       ".compose-input-area .compose-pill-bar:not(:focus-within)",
@@ -279,6 +281,9 @@ describe("app.css — the jump-to-latest control is unconditional", () => {
       // Still no `.chat-jump` selector.
       "#chat-drop-zone:has(> .chat-dock--glass) #thread-activity-region",
       ":root:has([data-bottom-rail])",
+      // Task 01a2ba1f stage 2: the bar rises above the phone Live Canvas
+      // panel while it is open. Still the bottom nav, still no `.chat-jump`.
+      ":root:has(#canvas-mobile-overlay) .bottom-nav",
       // Task 01a1557b stage 3: inside the iOS app the clearance tracks the
       // native tab bar, and the hide rules restate the drop to 0. Still the
       // bottom nav's clearance, still no `.chat-jump` selector.

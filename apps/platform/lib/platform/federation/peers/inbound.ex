@@ -29,6 +29,9 @@ defmodule Platform.Federation.Peers.Inbound do
       message from the owner / from the replica, posted by
       `Platform.Federation.Peers.Ingest`. The answer carries our message id
       in `data`.
+    * `space.mentionables` (task 01a2b37e) — which of its members of a shared
+      channel the peer allows to be mentioned, stored by
+      `Platform.Federation.Peers.MentionList`. It notifies nobody.
 
   `Envelope.verify/3` already refuses the stage 5 types from a pending peer
   (they are not handshake types), and each handler checks `active` again.
@@ -49,6 +52,7 @@ defmodule Platform.Federation.Peers.Inbound do
   alias Platform.Federation.Peers.Client
   alias Platform.Federation.Peers.Ingest
   alias Platform.Federation.Peers.InstallIdentity
+  alias Platform.Federation.Peers.MentionList
   alias Platform.Federation.Peers.NonceCache
   alias Platform.Federation.Peers.Peer
   alias Platform.Federation.Peers.SharedSpaces
@@ -94,6 +98,9 @@ defmodule Platform.Federation.Peers.Inbound do
   defp dispatch(type, %{"payload" => payload}, %{peer: %Peer{} = peer})
        when type in ["message.replicate", "message.submit"],
        do: Ingest.ingest(peer, type, payload)
+
+  defp dispatch("space.mentionables", %{"payload" => payload}, %{peer: %Peer{} = peer}),
+    do: MentionList.accept(peer, payload)
 
   defp dispatch(_type, _env, _verified), do: {:error, :unsupported_type}
 

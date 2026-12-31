@@ -93,9 +93,10 @@ defmodule Platform.Federation.ListEnvelopeContractTest do
     # dispatch_metrics_list (01a114a8 stage 1), code_mode_report (stage 4)
     # vault_list (01a131c5 stage 1) and mail_inbound_list (01a13ba5 stage 2).
     # plugin_list (01a241aa stage 4).
-    test "the registry covers the 32 registered tools, each with an atom rows key" do
+    # canvas_responses_list (01a2b8c9).
+    test "the registry covers the 33 registered tools, each with an atom rows key" do
       tools = ToolSurface.list_envelope_tools()
-      assert map_size(tools) == 32
+      assert map_size(tools) == 33
       assert Enum.all?(tools, fn {_name, key} -> is_atom(key) and not is_nil(key) end)
     end
 
@@ -1048,6 +1049,45 @@ defmodule Platform.Federation.ListEnvelopeContractTest do
 
       env = call("canvas_list", %{"space_id" => space.id}, ctx)
       assert_unbounded("canvas_list", env, 3)
+    end
+  end
+
+  describe "runtime conformance: canvas_responses_list" do
+    test "every response on the canvas, whole" do
+      %{space: space, participant: participant, ctx: ctx} = message_space!()
+
+      {:ok, canvas} =
+        Chat.create_canvas(%{
+          "space_id" => space.id,
+          "created_by" => participant.id,
+          "title" => "Env votes",
+          "document" => %{
+            "version" => 1,
+            "revision" => 1,
+            "root" => %{
+              "id" => "v",
+              "type" => "vote",
+              "props" => %{
+                "proposal_key" => "env",
+                "choices" => [%{"label" => "Yes", "value" => "yes"}]
+              }
+            },
+            "theme" => %{},
+            "bindings" => %{},
+            "meta" => %{}
+          }
+        })
+
+      for _ <- 1..3 do
+        user = Platform.ExternalUserFixtures.create_user!()
+        Platform.ExternalUserFixtures.add_user!(space.id, user.id)
+
+        {:ok, _} =
+          Platform.Chat.CanvasResponses.add_feedback({:user, user.id}, canvas.id, "v", "Env")
+      end
+
+      env = call("canvas_responses_list", %{"canvas_id" => canvas.id}, ctx)
+      assert_unbounded("canvas_responses_list", env, 3)
     end
   end
 

@@ -2667,6 +2667,61 @@ defmodule PlatformWeb.RuntimeChannelTest do
   end
 
   describe "tool_call" do
+    test "a failed call's error, which can quote the arguments, is only described in the log",
+         ctx do
+      {:ok, _granted} = set_runtime_profile(ctx.runtime, ["canvas"])
+      socket = joined_socket(ctx)
+      sentence = "Granny's pie recipe is under the blue stone"
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          push(socket, "tool_call", %{
+            "call_id" => "call-bad-op",
+            "tool" => "canvas_patch",
+            "args" => %{
+              "canvas_id" => Ecto.UUID.generate(),
+              "base_revision" => 1,
+              "operations" => [["write_down", sentence]]
+            }
+          })
+
+          assert_push "tool_result",
+                      %{call_id: "call-bad-op", status: "error", error: error},
+                      1_000
+
+          # The agent still gets the whole text.
+          assert error.error =~ "unrecognized operation: "
+          assert error.error =~ sentence
+        end)
+
+      refute log =~ sentence
+      assert log =~ "[RuntimeChannel] tool_result error: tool=canvas_patch call_id=call-bad-op "
+      assert log =~ ~r/ error=map\(.*error=string\(\d+ bytes\)/
+    end
+
+    test "arguments that are no map are described in the log, not written out", ctx do
+      socket = joined_socket(ctx)
+      sentence = "Granny's pie recipe is under the blue stone"
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          push(socket, "tool_call", %{
+            "call_id" => "call-text",
+            "tool" => "canvas_create",
+            "args" => sentence
+          })
+
+          assert_push "tool_result", %{call_id: "call-text", status: "error", error: error}, 1_000
+          # The agent still gets its own arguments back.
+          assert error.error =~ sentence
+        end)
+
+      refute log =~ sentence
+
+      assert log =~
+               "[RuntimeChannel] tool_call canvas_create received non-map args (string(43 bytes))"
+    end
+
     test "executes tool and returns result", ctx do
       # `canvas` is NOT in AgentRuntime.default_tool_profile/0, and
       # `tool_call` is now gated on the same authorization path as /mcp, so

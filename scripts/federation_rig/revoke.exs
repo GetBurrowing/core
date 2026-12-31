@@ -1,13 +1,15 @@
 # scripts/federation_rig/revoke.exs (task 01a199b2 stage 2, ADR 0054)
 #
-# Run on install A: `federation-two-install-rig.sh rpc a revoke.exs`.
+# Run on install A: `federation-two-install-rig.sh rpc a revoke.exs
+# [notify]`.
 # Peers.revoke(peer, notify: false): A persists `revoked`, stops its
 # PeerConnection and revokes the shared rows, and does NOT tell B. B keeps
-# sending; the proof is that A's inbox refuses B from now on.
+# sending; the proof is that A's inbox refuses B from now on. With the argument
+# `notify` the peer IS told, as an admin's revoke does, and revokes its own side.
 
 [peer] = Platform.Federation.Peers.list_peers(status: "active")
 
-case Platform.Federation.Peers.revoke(peer, notify: false) do
+case Platform.Federation.Peers.revoke(peer, notify: args == ["notify"]) do
   {:ok, revoked} ->
     IO.puts(
       "RIG " <>

@@ -86,7 +86,18 @@ defmodule PlatformWeb.CanvasLive do
   plug and a `live_redirect` inside one `live_session` never re-enters the
   plug pipeline).
 
-  ## Read-only, including the events
+  ## Read-only, including the events — except reader responses
+
+  The document is read-only here. The one kind of input this page takes is
+  the reader's own response on a `vote` node (task 01a2b8c9): a vote or a
+  piece of written feedback, stored in `canvas_responses` and never in the
+  document. Those events are handled by the node's own LiveComponent
+  (`PlatformWeb.Components.Canvases.VoteNode`, `phx-target={@myself}`), which
+  re-checks read access and refuses external users, so no write clause is
+  added here. The template passes `responder` (not `viewer`) for it, and
+  `handle_info/2` refreshes open tallies on
+  `{:canvas_responses_changed, _, _}`.
+
 
   `action_row` renders `phx-click="canvas_action_click"` and `form` renders
   `phx-submit="canvas_form_submit"`. There are no write `handle_event/3`
@@ -145,6 +156,7 @@ defmodule PlatformWeb.CanvasLive do
          |> assign(:page_title, canvas.title || "Canvas")
          |> assign(:canvas_url, canvas_url(canvas.id))
          |> assign(:revision, CanvasDocument.revision(canvas.document))
+         |> assign(:responses_open?, responses_open?(canvas, viewer))
          |> assign_provenance(canvas, space)
          |> assign_close_path(space, level)
          |> PlatformWeb.Canvases.VersionHistory.refresh()
@@ -160,6 +172,7 @@ defmodule PlatformWeb.CanvasLive do
          |> assign(:page_title, "Canvas")
          |> assign(:canvas_url, nil)
          |> assign(:revision, nil)
+         |> assign(:responses_open?, false)
          |> assign(:org_name, nil)
          |> assign(:space_name, nil)
          |> assign(:author_name, nil)
@@ -196,12 +209,26 @@ defmodule PlatformWeb.CanvasLive do
     end
   end
 
+  # Someone voted or left feedback on a `vote` node of this canvas.
+  def handle_info({:canvas_responses_changed, canvas_id, _proposal_key}, socket) do
+    PlatformWeb.Components.Canvases.VoteNode.refresh(canvas_id)
+    {:noreply, socket}
+  end
+
   def handle_info(_message, socket), do: {:noreply, socket}
 
   def on_access_changed(socket) do
     socket
     |> PlatformWeb.Files.CanvasEngagement.refresh()
     |> PlatformWeb.Canvases.VersionHistory.refresh()
+  end
+
+  # The pill says "Voting and feedback enabled" only when this viewer can
+  # actually respond to a `vote` node here (task 01a2b8c9); the document
+  # itself stays read-only either way.
+  defp responses_open?(canvas, viewer) do
+    Platform.Chat.Canvas.Kinds.Vote.in_document?(canvas.document) and
+      Platform.Chat.CanvasResponses.can_respond?(viewer, canvas.id)
   end
 
   # ── Denial context (stage 4) ──────────────────────────────────────────────

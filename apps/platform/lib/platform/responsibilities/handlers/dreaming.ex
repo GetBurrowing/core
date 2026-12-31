@@ -87,6 +87,7 @@ defmodule Platform.Responsibilities.Handlers.Dreaming do
 
   require Logger
 
+  alias Platform.LogShape
   alias Platform.Memory.Integrity
   alias Platform.Memory.MaintenanceSubagent
   alias Platform.Memory.Insights
@@ -246,7 +247,7 @@ defmodule Platform.Responsibilities.Handlers.Dreaming do
   defp extract_body(other) do
     Logger.warning(
       "[memory.dreaming] handler rejected output — expected %{memory_body: string}; got " <>
-        inspect(other)
+        LogShape.of(other)
     )
 
     {:error, :invalid_output_shape}

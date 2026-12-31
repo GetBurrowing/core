@@ -4,6 +4,7 @@ import {
   fingerprint,
   PILL_TEXT,
 } from "../../js/lib/connection_status_view.js"
+import { createReconnectEscalation, QUIET_RECONNECT_MS } from "../../js/lib/reconnect_escalation.js"
 
 /**
  * The onState-to-DOM mapping of the quiet reconnect slot (task 01a12b10
@@ -144,5 +145,73 @@ describe("connection status view", () => {
   it("fingerprint is text length plus child count, null without a region", () => {
     expect(fingerprint(t.doc)).toBe("5:2")
     expect(fingerprint({ querySelector: () => null })).toBe(null)
+  })
+})
+
+// Task 01a2ab9f stage 3: the real engine drives the view, wired as app.js
+// wires them (onState -> render). What a person can see is the slot's
+// data-state (the CSS shows the line and pill only for "reconnecting" and
+// "up_to_date") and the pill text.
+describe("the quiet window, engine and view together", () => {
+  let t, engine, seen, timers, now
+
+  function advance(ms) {
+    const end = now + ms
+    for (;;) {
+      const due = timers.filter((x) => !x.cleared && x.at <= end).sort((a, b) => a.at - b.at)[0]
+      if (!due) break
+      due.cleared = true
+      now = due.at
+      due.fn()
+    }
+    now = end
+  }
+
+  beforeEach(() => {
+    t = setup()
+    seen = []
+    timers = []
+    now = 0
+    engine = createReconnectEscalation({
+      now: () => now,
+      setTimeout: (fn, ms) => {
+        const timer = { fn, at: now + ms, cleared: false }
+        timers.push(timer)
+        return timer
+      },
+      clearTimeout: (timer) => {
+        if (timer) timer.cleared = true
+      },
+      onState: (s) => {
+        t.view.render(s)
+        seen.push([t.slot.dataset.state, t.label.textContent])
+      },
+    })
+  })
+
+  it("a reconnect that is over inside the window never shows the line, the pill or a text", () => {
+    engine.socketLost("client")
+    advance(QUIET_RECONNECT_MS - 1)
+    engine.recovered({ changed: true })
+    advance(10000)
+    expect(seen).toEqual([
+      ["pending", ""],
+      ["idle", ""],
+    ])
+    expect(t.calls).toEqual([])
+  })
+
+  it("a longer one shows Reconnecting… at the constant, then Up to date, then nothing", () => {
+    engine.socketLost("client")
+    advance(QUIET_RECONNECT_MS - 1)
+    expect(t.slot.dataset.state).toBe("pending")
+    advance(1)
+    expect([t.slot.dataset.state, t.label.textContent]).toEqual(["reconnecting", PILL_TEXT.reconnecting])
+    advance(3000)
+    engine.recovered({ changed: false })
+    expect([t.slot.dataset.state, t.label.textContent]).toEqual(["up_to_date", PILL_TEXT.up_to_date])
+    advance(1500)
+    expect(t.slot.dataset.state).toBe("idle")
+    expect(t.calls).toEqual([])
   })
 })

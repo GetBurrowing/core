@@ -32,12 +32,19 @@ defmodule Platform.Chat.Canvas.Renderer do
   kind reads it (its "Pin this version" goes through `Chat.patch_canvas/3`,
   which re-checks membership). nil hides such controls. Container kinds pass
   it down like `event_target`.
+
+  `responder` is the actor for kinds that record READER input outside the
+  document (the `vote` kind's votes and feedback, task 01a2b8c9). nil falls
+  back to `viewer`. It exists separately so a read-only host (the standalone
+  `/canvases/:id` page) can let a reader vote without also handing them the
+  document-writing controls `viewer` unlocks. Container kinds pass it down.
   """
   attr :node, :map, required: true
   attr :dom_id_scope, :string, default: nil
   attr :canvas_id, :string, default: nil
   attr :event_target, :any, default: nil
   attr :viewer, :any, default: nil
+  attr :responder, :any, default: nil
 
   def render_node(assigns) do
     node = assigns.node

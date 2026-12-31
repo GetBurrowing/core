@@ -835,6 +835,38 @@ defmodule Platform.Chat.AttentionRouterTest do
       drain()
     end
 
+    # Task 01a2b37e stage 2: the one branch behind the source clause.
+    test "an agent on a peer message's own list is mentioned; on an email's, or in a DM, not" do
+      for {kind, source, expected} <- [
+            {"group", "federation_inbound", [:mention]},
+            {"group", "email_inbound", []},
+            {"group", "support_inbound", []},
+            {"dm", "federation_inbound", []}
+          ] do
+        space = create_space(%{kind: kind})
+        remote = create_participant(space.id, %{participant_type: "system", display_name: "Rem"})
+        agent = create_agent(%{name: "Nova"})
+        {:ok, agent_p} = Chat.add_agent_participant(space.id, agent, display_name: "Nova")
+
+        message =
+          create_message(space.id, remote.id, %{
+            content: "remote words",
+            metadata: %{"source" => source, "skip_mention_scan" => true}
+          })
+
+        message = %{message | metadata: Map.put(message.metadata, "peer_mentions", [agent_p.id])}
+        {:ok, decisions} = AttentionRouter.route(message)
+
+        assert for(%{participant_id: id, reason: r} <- decisions, id == agent_p.id, do: r) ==
+                 expected,
+               "#{kind} #{source}"
+
+        assert ActiveAgentStore.get_active(space.id) == nil
+      end
+
+      drain()
+    end
+
     test "untrusted_inbound?/1 covers email, federation and support, and keys on source only" do
       assert AttentionRouter.untrusted_inbound?(%Message{
                metadata: %{"source" => "federation_inbound"}

@@ -466,6 +466,67 @@ defmodule PlatformWeb.SettingsLiveTest do
     end
   end
 
+  describe "chat: suggest what I'll say next (task 01a2b499)" do
+    setup do
+      prev = Application.get_env(:platform, :chat_composer_suggest)
+
+      on_exit(fn ->
+        if prev,
+          do: Application.put_env(:platform, :chat_composer_suggest, prev),
+          else: Application.delete_env(:platform, :chat_composer_suggest)
+      end)
+
+      :ok
+    end
+
+    test "absent while no suggestion provider is configured" do
+      Application.delete_env(:platform, :chat_composer_suggest)
+      {:ok, view, _html} = live(authed(member!()), "/settings")
+
+      # Positive control: the Chat section itself renders.
+      assert has_element?(view, "[data-role=settings-float-new-messages]")
+      refute has_element?(view, "[data-role=settings-composer-suggestions]")
+    end
+
+    test "anthropic with no key is the same as not configured: absent" do
+      Application.put_env(:platform, :chat_composer_suggest, %{
+        provider: :anthropic,
+        api_key_env: "COMPOSER_SUGGEST_SETTINGS_UNSET"
+      })
+
+      {:ok, view, _html} = live(authed(member!()), "/settings")
+      assert has_element?(view, "[data-role=settings-float-new-messages]")
+      refute has_element?(view, "[data-role=settings-composer-suggestions]")
+    end
+
+    test "configured: on by default; a click stores false, reads back off, and survives a remount" do
+      System.put_env("COMPOSER_SUGGEST_SETTINGS_KEY", "test-key-not-real")
+      on_exit(fn -> System.delete_env("COMPOSER_SUGGEST_SETTINGS_KEY") end)
+
+      Application.put_env(:platform, :chat_composer_suggest, %{
+        provider: :anthropic,
+        api_key_env: "COMPOSER_SUGGEST_SETTINGS_KEY"
+      })
+
+      member = member!()
+      {:ok, view, _html} = live(authed(member), "/settings")
+
+      assert has_element?(view, "[data-role=settings-composer-suggestions][aria-checked=true]")
+
+      view |> element("[data-role=settings-composer-suggestions]") |> render_click()
+
+      assert Accounts.get_user(member.id).preferences["chat_composer_suggestions"] == false
+      refute Accounts.composer_suggestions?(member.id)
+      assert has_element?(view, "[data-role=settings-composer-suggestions][aria-checked=false]")
+
+      {:ok, fresh, _} = live(authed(member), "/settings")
+      assert has_element?(fresh, "[data-role=settings-composer-suggestions][aria-checked=false]")
+
+      fresh |> element("[data-role=settings-composer-suggestions]") |> render_click()
+      assert Accounts.composer_suggestions?(member.id)
+    end
+  end
+
   describe "mask names" do
     test "aria-checked follows the stored state, and a click writes it and flips" do
       member = member!()
@@ -914,7 +975,6 @@ defmodule PlatformWeb.SettingsLiveTest do
       assert has_element?(view, "#settings-delete-account-sheet[data-open=true]")
 
       removed = view |> element("[data-role=settings-delete-account-removed]") |> render()
-      assert removed =~ "name, email address and photo are removed"
       assert removed =~ "signed out everywhere"
 
       assert has_element?(
@@ -924,6 +984,19 @@ defmodule PlatformWeb.SettingsLiveTest do
              )
 
       refute has_element?(view, "[data-role=settings-delete-account-sole-admin]")
+    end
+
+    test "the sheet says what is removed, what stays, and that copies can stay elsewhere" do
+      _admin = root!()
+      {:ok, view, _html} = live(authed(member!()), "/settings?sheet=delete_account")
+
+      for sentence <- [
+            "Your name, email address and photo are removed from your account.",
+            ~s(Messages you sent stay, shown as from "Deleted user". This includes direct messages.),
+            "Copies of your name, email or photo can stay in other places, such as reactions, meeting invites and emails."
+          ] do
+        assert has_element?(view, "[data-role=settings-delete-account-removed] li", sentence)
+      end
     end
 
     test "confirm stays disabled until DELETE is typed" do

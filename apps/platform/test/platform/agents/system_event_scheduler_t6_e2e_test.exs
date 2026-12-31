@@ -792,7 +792,10 @@ defmodule Platform.Agents.SystemEventSchedulerT6E2ETest do
     # +1 `plugin_call` in the messaging bundle (task 01a249a1 stage 2), the
     # one generic entry for plugin-declared tools; it adds no historian
     # scheduler endpoint or T6 trigger.
-    @t6_baseline_tool_count 168
+    # +1 `canvas_responses_list` in the canvas bundle (task 01a2b8c9), a
+    # read-only read of votes and feedback on a canvas; it adds no historian
+    # scheduler endpoint or T6 trigger.
+    @t6_baseline_tool_count 169
 
     defp t6_root, do: Mix.Project.project_file() |> Path.dirname()
 
