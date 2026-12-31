@@ -237,34 +237,33 @@ defmodule Platform.Plugins.Kit do
     if String.trim(text) == "" do
       nil
     else
-      text
-      |> ContentRenderer.render_message(headings: :keep)
-      |> Phoenix.HTML.safe_to_string()
-      |> shift_headings(heading_level)
-      |> wrap_tables()
-      |> focusable_code()
-      |> Phoenix.HTML.raw()
+      ContentRenderer.render_message(text,
+        headings: :keep,
+        elements: &markdown_element(&1, heading_level)
+      )
     end
   end
 
   defp markdown_html(_text, _heading_level), do: nil
 
-  # Real heading tags only, opening and closing: escaped text inside a code
-  # block is `&lt;h1&gt;`, which this never matches.
-  defp shift_headings(html, by) do
-    Regex.replace(~r/<(\/?)h([1-6])(?=[\s>])/i, html, fn _tag, slash, level ->
-      "<#{slash}h#{min(String.to_integer(level) + by, 6)}"
-    end)
+  # Every heading moves down by the page's heading level, a table scrolls in
+  # a region of its own, and a code block can take the focus.
+  defp markdown_element({<<"h", level>>, attrs, children, layout}, by) when level in ?1..?6,
+    do: {"h#{min(level - ?0 + by, 6)}", attrs, children, layout}
+
+  defp markdown_element({"table", _, _, _} = table, _by) do
+    region = [
+      {"class", "pk-scroll"},
+      {"tabindex", "0"},
+      {"role", "region"},
+      {"aria-label", "Table"}
+    ]
+
+    {"div", region, [table], :inline}
   end
 
-  defp wrap_tables(html) do
-    Regex.replace(~r/<table\b.*?<\/table>/is, html, fn table ->
-      ~s(<div class="pk-scroll" tabindex="0" role="region" aria-label="Table">) <>
-        table <> "</div>"
-    end)
-  end
+  defp markdown_element({"pre", attrs, children, layout}, _by),
+    do: {"pre", [{"tabindex", "0"}, {"aria-label", "Code"} | attrs], children, layout}
 
-  defp focusable_code(html) do
-    Regex.replace(~r/<pre(?=[\s>])/i, html, ~s(<pre tabindex="0" aria-label="Code"))
-  end
+  defp markdown_element(element, _by), do: element
 end

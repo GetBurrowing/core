@@ -7,24 +7,20 @@ defmodule PlatformWeb.OrgMemoryLive.MarkdownRenderer do
 
     1. `Wiki.parse_frontmatter/1` splits frontmatter from the body —
        only the body is rendered.
-    2. `Earmark.as_html/2` renders the body with the same options the
-       previous Org Context viewer used (`code_class_prefix:
-       "language-"`, `smartypants: false`, `breaks: true`).
+    2. `Platform.Markdown.to_tree/1` parses the body and keeps what is on
+       its allow-list.
     3. `Wiki.parse_wikilinks/1` produces the descriptor list of links
        that actually count (it already strips fenced/inline code
        regions, so tokens inside code never appear here).
-    4. The rendered HTML is post-processed: each literal `[[target]]` /
-       `[[target|display]]` token found OUTSIDE `<pre>`/`<code>`
-       regions is swapped for an `<a class="wikilink">` (resolved) or
+    4. Each literal `[[target]]` / `[[target|display]]` token in a text of
+       the tree is swapped for an `<a class="wikilink">` (resolved) or
        `<span class="wikilink-dangling">` (unresolved).
+    5. `Platform.Markdown.to_html/1` writes the tree, escaping every text and
+       value.
 
-  Code-region discipline: the post-processor never runs a global regex
-  over the whole HTML. It first splits the HTML on `<pre>…</pre>` /
-  `<code>…</code>` boundaries and only swaps tokens in the non-code
-  segments, mirroring `Wiki.parse_wikilinks/1`'s strip step. As a
-  second belt-and-braces guard, a token is only swapped when its
-  parsed `{target, display}` pair appears in the descriptor list from
-  step 3 — so even an HTML-shape surprise cannot rewrite code spans.
+  Texts inside `<pre>`, `<code>` and `<a>` are left alone. As a second
+  belt-and-braces guard, a token is only swapped when its parsed
+  `{target, display}` pair appears in the descriptor list from step 3.
 
   This module is pure: no DB calls. Target resolution happens through
   the `lookup` map the caller passes in — built once per render by the
@@ -32,13 +28,8 @@ defmodule PlatformWeb.OrgMemoryLive.MarkdownRenderer do
   fallback for misses), keeping the renderer unit-testable.
   """
 
+  alias Platform.Markdown
   alias Platform.Org.Wiki
-
-  @earmark_options %Earmark.Options{
-    code_class_prefix: "language-",
-    smartypants: false,
-    breaks: true
-  }
 
   @typedoc """
   Wikilink lookup table: `target token => resolved file_key`. Targets
@@ -59,70 +50,31 @@ defmodule PlatformWeb.OrgMemoryLive.MarkdownRenderer do
 
   def render(content, lookup) when is_binary(content) and is_map(lookup) do
     {_frontmatter, body} = Wiki.parse_frontmatter(content)
-    links = Wiki.parse_wikilinks(body)
+
+    allowed =
+      MapSet.new(Wiki.parse_wikilinks(body), fn link -> {link.target_path, link.display_text} end)
 
     body
-    |> to_html()
-    |> swap_wikilinks(links, lookup)
+    |> Markdown.to_tree()
+    |> Markdown.map_text(~w(pre code a), &swap_tokens(&1, allowed, lookup))
+    |> Markdown.to_html()
   end
 
-  # ── Earmark ───────────────────────────────────────────────────────────
+  # ── Wikilinks ─────────────────────────────────────────────────────────
 
-  defp to_html(body) do
-    case Earmark.as_html(body, @earmark_options) do
-      {:ok, html, _warnings} ->
-        html
-
-      {:error, _html, _errors} ->
-        body |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
-    end
-  end
-
-  # ── Wikilink post-processing ──────────────────────────────────────────
-
-  # Swap `[[...]]` tokens in the rendered HTML, skipping `<pre>`/`<code>`
-  # regions. `links` is the descriptor allowlist from
-  # `Wiki.parse_wikilinks/1` — tokens whose parsed pair is not in it
-  # (e.g. tokens that only existed inside code regions of the source)
-  # are left untouched.
-  defp swap_wikilinks(html, links, lookup) do
-    allowed = MapSet.new(links, fn link -> {link.target_path, link.display_text} end)
-
-    html
-    |> split_on_code_boundaries()
-    |> Enum.map_join(fn
-      {:code, segment} -> segment
-      {:text, segment} -> swap_tokens(segment, allowed, lookup)
-    end)
-  end
-
-  # Split HTML into `{:code, _}` / `{:text, _}` segments. `<pre>` is
-  # listed first in the alternation so a fenced block's `<pre><code>`
-  # pair is captured as one region.
-  defp split_on_code_boundaries(html) do
-    ~r/<pre\b.*?<\/pre>|<code\b.*?<\/code>/s
-    |> Regex.split(html, include_captures: true)
-    |> Enum.map(fn segment ->
-      if String.starts_with?(segment, "<pre") or String.starts_with?(segment, "<code") do
-        {:code, segment}
+  # `allowed` is the descriptor allowlist from `Wiki.parse_wikilinks/1` —
+  # tokens whose parsed pair is not in it are left untouched.
+  defp swap_tokens(text, allowed, lookup) do
+    ~r/\[\[[^\]\n]*\]\]/
+    |> Regex.split(text, include_captures: true)
+    |> Enum.map(fn part ->
+      with "[[" <> _ <- part,
+           true <- String.ends_with?(part, "]]"),
+           {target, display} = pair <- part |> String.slice(2..-3//1) |> parse_token(),
+           true <- MapSet.member?(allowed, pair) do
+        build_link(target, display, lookup)
       else
-        {:text, segment}
-      end
-    end)
-  end
-
-  defp swap_tokens(segment, allowed, lookup) do
-    Regex.replace(~r/\[\[([^\]\n]*)\]\]/, segment, fn token, inner ->
-      case parse_token(inner) do
-        :skip ->
-          token
-
-        {target, display} ->
-          if MapSet.member?(allowed, {target, display}) do
-            build_link(target, display, lookup)
-          else
-            token
-          end
+        _ -> part
       end
     end)
   end
@@ -155,16 +107,11 @@ defmodule PlatformWeb.OrgMemoryLive.MarkdownRenderer do
 
     case Map.get(lookup, target) do
       nil ->
-        ~s(<span class="wikilink-dangling" title="Dangling — page does not exist">#{text}</span>)
+        attrs = [{"class", "wikilink-dangling"}, {"title", "Dangling — page does not exist"}]
+        {"span", attrs, [text], :inline}
 
       resolved ->
-        ~s(<a href="/org_memory/#{attr_escape(resolved)}" class="wikilink">#{text}</a>)
+        {"a", [{"href", "/org_memory/" <> resolved}, {"class", "wikilink"}], [text], :inline}
     end
-  end
-
-  # `text` already comes from Earmark-rendered (escaped) HTML; only the
-  # injected href value needs attribute escaping.
-  defp attr_escape(value) do
-    value |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
   end
 end
