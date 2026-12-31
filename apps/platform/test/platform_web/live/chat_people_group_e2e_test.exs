@@ -296,8 +296,10 @@ defmodule PlatformWeb.ChatPeopleGroupE2eTest do
   defp reasons(post, row) do
     returned = for %{participant_id: id, reason: r} <- post.decisions, id == row.id, do: r
     emitted = for {id, r} <- post.telemetry, id == row.id, do: r
+
     assert returned == emitted,
            "router returned #{inspect(returned)}, telemetry #{inspect(emitted)}"
+
     returned
   end
 
