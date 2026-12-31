@@ -15,7 +15,8 @@ A business may run it too, for its own team, for its clients or hosted for them,
 all AI model usage on every server it runs or delivers this way is bought through Burrow
 Credits (the small models Burrow supplies itself do not count). **Burrow Credits are not yet
 available on a self-hosted server like this one. Until they are, if a business will use
-this server, including for its own team, you need a commercial agreement first.** See
+this server with any AI models other than the ones Burrow supplies, including for its own
+team, you need a commercial agreement first.** See
 https://getburrow.ing for how to reach us. A hosted Burrow from us is a separate offer with
 its own terms.
 
