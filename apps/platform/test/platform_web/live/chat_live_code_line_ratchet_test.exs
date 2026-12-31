@@ -706,7 +706,12 @@ defmodule PlatformWeb.ChatLiveCodeLineRatchetTest do
   # line) and entered on both space-entry paths (one line each). Scheduling,
   # the async call and the events live in
   # `PlatformWeb.ChatLive.ComposerSuggestionHooks`.
-  @chat_live_code_line_count 2062
+  # Task 01a2b37e stage 3 (the "Shared with <install>" row): +2, counted for
+  # this guard (2062 -> 2064). `SharedChannelHooks` is attached at mount and
+  # resolved in `handle_params/3`, one pipeline line each; the embed has no
+  # details, so it is not resolved there. The state, the events and the async
+  # write live in `PlatformWeb.ChatLive.SharedChannelHooks`.
+  @chat_live_code_line_count 2064
 
   @doc """
   Count the CODE lines of a source file.

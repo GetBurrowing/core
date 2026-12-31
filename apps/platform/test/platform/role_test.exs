@@ -145,6 +145,7 @@ defmodule Platform.RoleTest do
                Platform.Federation.DeadLetterReplay,
                Platform.Federation.DeliveryQueue,
                Platform.Federation.Peers.NonceCache,
+               Platform.Federation.Peers.MentionLimit,
                Platform.Federation.Peers.Registry,
                Platform.Federation.RuntimeHostRegistry,
                Platform.Federation.Peers.Supervisor,

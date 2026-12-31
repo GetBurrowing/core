@@ -253,6 +253,23 @@ defmodule Platform.Push.NotificationTest do
       refute n.title =~ "(via"
     end
 
+    test "a mention names the other install in its title and shows plain @names" do
+      content = fed_content("ping " <> "@" <> "[Kim (via Blue)]" <> " please look")
+      msg = %Message{id: Ecto.UUID.generate(), content: content, metadata: @fed_meta}
+      s = space()
+
+      mention = AttentionRouter.push_notification("Pat (via Red Star)", msg, :mention, s, [])
+      assert mention.kind == "chat_mention"
+      assert mention.title == "Pat (via Red Star) in #{s.name}"
+      assert mention.author_name == "Pat (via Red Star)"
+      assert mention.body == "ping @Kim (via Blue) please look"
+
+      # Any other reason keeps the plain author.
+      all = AttentionRouter.push_notification("Pat (via Red Star)", msg, :all, s, [])
+      assert all.author_name == "Pat"
+      assert all.body == mention.body
+    end
+
     test "an inbound email's push body is unchanged" do
       content = fed_content("an email that looks federated")
 

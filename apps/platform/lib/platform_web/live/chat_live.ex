@@ -813,6 +813,7 @@ defmodule PlatformWeb.ChatLive do
       |> Extensions.attach_live_hooks()
       |> AgentsSheetHooks.attach()
       |> PlatformWeb.ChatLive.AgentStartHooks.attach()
+      |> PlatformWeb.ChatLive.SharedChannelHooks.attach()
       # The Members sheet's open flag and its component messages (task
       # 01a1557a-8f80 stage 3); `MembersComponent` renders it.
       |> PlatformWeb.ChatLive.MembersSheetHooks.attach()
@@ -1166,6 +1167,7 @@ defmodule PlatformWeb.ChatLive do
          &PlatformWeb.ChatLive.AgentStartHooks.resolve_for_space(&1, space, participants)
        )
        |> PlatformWeb.ChatLive.ComposerSuggestionHooks.enter_space(space)
+       |> PlatformWeb.ChatLive.SharedChannelHooks.resolve_for_space()
        |> assign(:channels, channels)
        |> assign(:archived_channels, archived_channels)
        |> assign(:restricted_channel_ids, restricted_channel_ids)

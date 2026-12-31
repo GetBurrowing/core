@@ -256,11 +256,14 @@ falsifier is a test that sends an envelope whose payload claims a local admin's 
 That gives three independent layers against a remote mention, plus the author-field rule:
 1. every mention token is escaped;
 2. `skip_mention_scan` is set;
-3. `untrusted_inbound?/1` returns no agent decision, which still holds when an agent already
-   holds the space's active mutex.
+3. `untrusted_inbound?/1` returns no agent decision, except for an agent whose id this install
+   itself resolved, under this install's own setting. It still holds when an agent already holds
+   the space's active mutex.
 
-No remote content can dispatch an agent in v1. If that is ever wanted, it must be a deliberate
-new branch in AttentionRouter, not a fall-through.
+Remote content by itself can dispatch no agent. A remote mention may reach a person, or with the
+wider setting an agent, who is **already in the channel**, through one deliberate branch in
+AttentionRouter, not a fall-through; see
+[Mentions between installs](#mentions-between-installs-amendment).
 
 ### 7. Out of scope for v1
 
@@ -358,3 +361,74 @@ has no descriptor for it.
 install sends v2, and `protocol_readiness/0` on every install shows no v1-only peer. The client's
 fetch path moves to `/.well-known/burrow-federation` in that same later release, not before. The
 names kept until then are listed in `docs/runbooks/burrow-rename-deferred.md`.
+
+## Mentions between installs (amendment)
+
+Added by task 01a2b37e. Until then a mention written on one install was plain text on the other
+and notified nobody. The receiving install now decides whom it notifies. The sending install
+needs no update: `Relay` has always sent the message text with its mention tokens, and only the
+receiver escapes them. The payload gained one key, `author.kind`, which an older install ignores.
+
+**The setting.** `federation_shared_spaces.inbound_mentions` is one choice per shared channel and
+per install: `off` (the default), `people` or `people_and_agents`. Channel admins, org admins and
+root admins may change it (`SharedSpaces.set_inbound_mentions/3`), and every change writes an
+audit row in the same transaction. Each install decides only for its own side. No payload field
+and no MCP tool can set it, and a channel created by a peer's `space.share` starts at `off`.
+
+**Who is meant.** `Peers.InboundMentions` reads the raw body after the 32 KB cap and looks only at
+bracketed tokens of the shape `<name> (via <label>)`, split at the last ` (via `. In the sender's
+copy of the channel that is how this install's members are named, and a channel has exactly one
+peer, so such a name can only be somebody from here. A bare name is the sender's own colleague.
+The label is chosen by the sender and unknown here, so any label is accepted, also when both
+installs carry the same one. **When channels with several peers arrive, the label must be bound
+to the peer.**
+
+The name must match exactly one current participant of the channel, counted across people and
+agents. An agent must also be on the channel's roster, as for a local mention. No match or more than one leaves the token as plain text. Broadcast tokens, the
+unbracketed form, archived users and system participants never count. Nobody is ever added to
+the channel.
+
+**An agent never wakes an agent across installs.** `Relay` sends `author.kind`: `person`, `agent`
+or `system`. With `people_and_agents`, only a person's message wakes an agent; an agent's message
+notifies people only, and a `system` author, or any value this install does not know, reaches
+nobody. Without that rule two agents naming each other would answer forever: the local
+agent-to-agent cooldown looks at the author's participant type, and a peer's author is always a
+local `system` participant. A **missing** kind counts as a person. Only an install older than the
+key omits it, and such an install never wakes its own agents for our messages, so no loop can
+close. A peer that lies about the kind is bounded by the wake limit below.
+
+**What the agent gets.** The stored text, wrapper and notice included, from an author of type
+`system` with no user or agent id, so no runtime can take the author for one of its own trusted
+users. The "Recently, elsewhere" block, excerpts of the agent's other conversations, is left out:
+the answer goes back to another company. The mention neither arms nor clears the channel's
+listening agent. A silenced agent, or one in a channel whose agents are asleep, still answers, as
+it does for a local mention.
+
+**Limits.** A message naming more than 5 recipients, people and agents together, notifies nobody.
+Agent wakes are limited to 6 per channel in 10 minutes, all agents and senders together; over that
+the agents are left out and the people are still notified. `Peers.MentionLimit` allows
+10 notifications per remote author and 60 per peer in fixed 10-minute windows, counted per node
+and lost on restart. The author id is chosen by the peer, so the per-peer limit is the real
+bound. Over a limit the message still posts, nobody is notified, one line is logged and the peer
+gets no error.
+
+**What happens to the four defences:**
+
+1. *Escaping* is unchanged. The stored text never produces a mention.
+2. *`skip_mention_scan`* is unchanged. The one thing read past it is `metadata["peer_mentions"]`,
+   a list of local participant ids that only the `:peer_mentions` option of `Chat.post_message/2`
+   can write. A caller-supplied key is stripped on every post path.
+   `AttentionRouter.peer_mention?/2` reads it, and only on a `federation_inbound` message.
+3. *`untrusted_inbound?/1`* gives no agent decision, except for an agent id this install itself
+   resolved, under this install's own setting: `route_peer_mentions` in AttentionRouter, which
+   reads only that list and never the mutex. Email and support messages still reach no agent, and
+   no chat-pattern responsibility fires.
+4. *The fixed author literal* is unchanged. The option carries ids this install resolved itself,
+   and `author_user_id` stays nil, so the mention-summon gate still refuses.
+
+**What the person sees.** An inbox row and a push, both titled with the author and the other
+install. The message text is shown, as it already is for members who chose to hear about every
+message; whoever turned previews off sees none.
+
+**Known limit.** Only top-level messages cross between installs, so an answer an agent writes in
+a thread is not seen on the other side.

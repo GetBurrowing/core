@@ -177,6 +177,9 @@ defmodule Platform.Application do
          # owner (PressWindow shape), no DB and no PubSub; it must exist
          # before the Endpoint accepts the first inbox POST.
          Platform.Federation.Peers.NonceCache,
+         # How many people a peer's mentions may notify (task 01a2b37e).
+         # Pure ETS owner, same shape and same reason to start here.
+         Platform.Federation.Peers.MentionLimit,
          # Per-peer outbound connections (task 01a0d90f stage 4, ADR 0054
          # section 4). The Registry names each peer's connection
          # `{:peer, id}` and its wrapper `{:peer_sup, id}`; it must start
