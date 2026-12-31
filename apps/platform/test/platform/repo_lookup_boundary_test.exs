@@ -525,8 +525,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "`parse/1` checks the relay payload's `space_id` and `message_id` — both from a REMOTE install's signed envelope, so attacker-shaped — before either reaches a query (`SharedSpaces.get_active/2`'s `local_space_id ==` comparison and the `federation_message_links` claim insert). A malformed id is `{:error, :invalid_payload}`, the handler's existing refusal"},
     {"platform/federation/peers/peer_connection.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "`acknowledged/3` checks the `data.message_id` a peer's inbox answered with before `SharedSpaces.record_outbound/3` inserts it into `federation_message_links.remote_message_id` (an `Ecto.UUID` column); a malformed id records no link and the cursor still advances"},
-    {"platform/federation/peers/shared_spaces.ex", :platform_uuid_guard, "-", 1, :safe_internal,
-     "`accept_share/2` checks a remote `space.share` payload's `space_id` before `existing_replica/2` compares it against `remote_space_id` (an `Ecto.UUID` column); a malformed id is `{:error, :invalid_payload}`"},
+    {"platform/federation/peers/shared_spaces.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "`accept_share/2` checks a remote `space.share` payload's `space_id` before `existing_replica/2` compares it against `remote_space_id` (an `Ecto.UUID` column); a malformed id is `{:error, :invalid_payload}`; task 01a2b37e: `set_inbound_mentions/3` guards the caller's space id before `Chat.get_space/1`, a malformed id is `{:error, :not_shared}`, pinned by inbound_mentions_test.exs"},
     {"platform/admin/tools.ex", :get_by, "Agent", 1, :safe_internal,
      "`execute/3` looks the calling agent up by `runtime_id: runtime.id`, where `runtime` is the %AgentRuntime{} `Federation.get_runtime_by_runtime_id/1` just loaded, so the value is that struct's own binary_id primary key and cannot be malformed"},
     # Task 01a246e2 stage 2: moved from platform/plugins/spaces.ex with the

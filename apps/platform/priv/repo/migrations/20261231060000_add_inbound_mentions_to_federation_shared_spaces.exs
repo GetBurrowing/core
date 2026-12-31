@@ -10,6 +10,8 @@ defmodule Platform.Repo.Migrations.AddInboundMentionsToFederationSharedSpaces do
 
   use Ecto.Migration
 
+  # old-code-compatible: the previous release never writes these columns; its inserts take the default "off", which the CHECK allows
+
   def change do
     alter table(:federation_shared_spaces) do
       add(:inbound_mentions, :string, null: false, default: "off")

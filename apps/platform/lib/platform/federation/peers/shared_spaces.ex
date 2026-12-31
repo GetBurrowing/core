@@ -156,7 +156,8 @@ defmodule Platform.Federation.Peers.SharedSpaces do
           where: s.local_space_id == ^space.id and s.status == "active",
           lock: "FOR UPDATE"
         )
-        |> Repo.one()
+        |> Repo.all()
+        |> List.first()
 
       case locked do
         nil ->
