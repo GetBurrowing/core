@@ -588,16 +588,19 @@ defmodule PlatformWeb.ConnectAiLiveTest do
       )
     end
 
-    test "no agent host connected says the agent server is offline", %{conn: conn} do
+    # Task 01a2c931 stage 3: with no host the choices are gone, so the Claude
+    # card (and its sign-in link) can't be reached; the page says so instead.
+    test "no agent host connected replaces the choices with the not-connected panel", %{
+      conn: conn
+    } do
+      with_agent_host_token(%{})
       {:ok, view, _html} = live(conn, ~p"/setup/connect-ai")
       :ok = stop_supervised(FakeHost)
       assert_eventually(fn -> Reconciler.host_pid() == nil end, 3_000)
-      choose(view, "claude_subscription")
 
-      assert_link_error(
-        view,
-        "Burrow's agent server is offline, so it can't sign this agent in right now. Ask your admin to check it."
-      )
+      assert_eventually(fn -> has_element?(view, "#connect-ai-host_offline") end, 3_000)
+      refute has_element?(view, "#connect-ai-options")
+      refute has_element?(view, "#provider-panel-claude_subscription")
     end
 
     test "a host that does not answer the start says it didn't answer in time", %{conn: conn} do
@@ -664,32 +667,24 @@ defmodule PlatformWeb.ConnectAiLiveTest do
       assert_link_error(view, "You can't sign this agent in. Ask its owner or an admin.")
     end
 
-    test "a submit with no agent host connected says the agent server is offline", %{
+    test "the host dropping mid sign-in takes the code form away (no submit that can't work)", %{
       conn: conn
     } do
+      with_agent_host_token(%{})
       view = open_claude(conn)
       click_open(view)
+      assert has_element?(view, "#connect-ai-claude-form")
       :ok = stop_supervised(FakeHost)
       assert_eventually(fn -> Reconciler.host_pid() == nil end, 3_000)
-      submit_code(view, FakeHost.claude_login_code())
 
-      assert_eventually(
-        fn ->
-          has_element?(
-            view,
-            ~s(#connect-ai-claude-error[data-reason="not_connected"]),
-            "Burrow's agent server is offline, so it can't sign this agent in right now."
-          )
-        end,
-        3_000
-      )
-
-      refute render(view) =~ "Burrow didn&#39;t answer"
+      assert_eventually(fn -> has_element?(view, "#connect-ai-host_offline") end, 3_000)
+      refute has_element?(view, "#connect-ai-claude-form")
     end
 
-    test "a Disconnect with no agent host connected says the agent server is offline", %{
+    test "the host dropping after sign-in takes Disconnect away (it could not work)", %{
       conn: conn
     } do
+      with_agent_host_token(%{})
       view = open_claude(conn)
       click_open(view)
       submit_code(view, FakeHost.claude_login_code())
@@ -697,15 +692,9 @@ defmodule PlatformWeb.ConnectAiLiveTest do
 
       :ok = stop_supervised(FakeHost)
       assert_eventually(fn -> Reconciler.host_pid() == nil end, 3_000)
-      view |> element("#connect-ai-claude-disconnect") |> render_click()
 
-      assert has_element?(
-               view,
-               ~s(#connect-ai-claude-error[data-reason="not_connected"]),
-               "Burrow's agent server is offline, so it can't sign this agent in right now."
-             )
-
-      refute render(view) =~ "Burrow didn&#39;t answer"
+      assert_eventually(fn -> has_element?(view, "#connect-ai-host_offline") end, 3_000)
+      refute has_element?(view, "#connect-ai-claude-disconnect")
     end
 
     test "an unknown event is refused, and only its name is logged", %{conn: conn} do
@@ -845,20 +834,114 @@ defmodule PlatformWeb.ConnectAiLiveTest do
     assert Enum.sort(members) == Enum.sort([{"user", admin.id}, {"agent", agent.id}])
   end
 
-  test "the agent host being offline shows the plain-words failure and Retry", %{
-    conn: conn,
-    fake: fake
-  } do
-    {:ok, view, _html} = live(conn, ~p"/setup/connect-ai")
-    assert_eventually(fn -> has_element?(view, "#connect-ai-code") end, 3_000)
+  # Task 01a2c931 stage 3: "no agent host" is two states, never a dead end.
+  # Mutant: `failure/2` answering :host_offline whatever `configured?/0` says
+  # (the pre-split code) → "no agent host configured" fails.
+  describe "no agent host (task 01a2c931 stage 3)" do
+    defp panel_lines(view) do
+      view
+      |> render()
+      |> LazyHTML.from_document()
+      |> LazyHTML.query("#connect-ai-host-unavailable section p")
+      |> Enum.map(&String.trim(LazyHTML.text(&1)))
+    end
 
-    :ok = stop_supervised(FakeHost)
-    refute Process.alive?(fake)
+    defp refute_provider_controls(view) do
+      refute has_element?(view, "#connect-ai-options")
+      refute has_element?(view, "#connect-ai-api-key-link")
+      refute has_element?(view, "#connect-ai-endpoint-link")
+      refute has_element?(view, "[id^='provider-panel-']")
+      refute has_element?(view, "#connect-ai-failed")
+    end
 
-    assert_eventually(fn -> has_element?(view, "#connect-ai-failed") end, 3_000)
-    assert render(view) =~ "isn&#39;t answering right now"
-    assert has_element?(view, "#connect-ai-retry", "Retry")
-    assert has_element?(view, "#connect-ai-failed.bg-error\\/10")
+    test "no agent host configured: says so, who to ask, and offers no Retry", %{
+      conn: conn,
+      fake: fake
+    } do
+      assert Platform.AgentHost.token() == nil
+      :ok = stop_supervised(FakeHost)
+      refute Process.alive?(fake)
+      assert_eventually(fn -> Reconciler.host_pid() == nil end, 3_000)
+
+      {:ok, view, _html} = live(conn, ~p"/setup/connect-ai")
+
+      assert has_element?(
+               view,
+               "#connect-ai-host-unavailable[data-state='not_configured'] h1",
+               "Connect your AI"
+             )
+
+      assert has_element?(
+               view,
+               "#connect-ai-not_configured #connect-ai-host-status",
+               "No AI host set up"
+             )
+
+      assert panel_lines(view) == [
+               "No AI host set up",
+               "This Burrow doesn't have an AI host set up, so there's nothing for your AI to connect to yet.",
+               "Ask the person who set up this Burrow to turn on agents for it. Then come back to this page."
+             ]
+
+      refute has_element?(view, "#connect-ai-host-retry")
+      refute has_element?(view, "#connect-ai-host-unavailable a")
+      refute has_element?(view, "#connect-ai-host_offline")
+      refute_provider_controls(view)
+    end
+
+    test "configured but not connected: says it updates by itself, Retry re-checks, then the choices return",
+         %{conn: conn} do
+      with_agent_host_token(%{})
+      :ok = stop_supervised(FakeHost)
+      assert_eventually(fn -> Reconciler.host_pid() == nil end, 3_000)
+
+      {:ok, view, _html} = live(conn, ~p"/setup/connect-ai")
+
+      assert has_element?(
+               view,
+               "#connect-ai-host-unavailable[data-state='host_offline'] h1",
+               "Connect your AI"
+             )
+
+      assert has_element?(
+               view,
+               "#connect-ai-host_offline #connect-ai-host-status",
+               "Not connected yet"
+             )
+
+      assert panel_lines(view) == [
+               "Not connected yet",
+               "This Burrow's AI host isn't connected yet.",
+               "This page updates by itself when it connects."
+             ]
+
+      refute has_element?(view, "#connect-ai-not_configured")
+      refute_provider_controls(view)
+
+      # Retry re-reads the host: still none, still this panel.
+      view |> element("#connect-ai-host-retry", "Retry") |> render_click()
+      assert has_element?(view, "#connect-ai-host_offline")
+
+      # A host joining turns the page by itself (the AgentHost subscription).
+      start_supervised!({FakeHost, report_after_ms: 0})
+      assert_eventually(fn -> has_element?(view, "#connect-ai-options") end, 3_000)
+      refute has_element?(view, "#connect-ai-host-unavailable")
+    end
+
+    test "connected: no unavailable panel, the choices and the connected screen as before", %{
+      conn: conn
+    } do
+      with_agent_host_token(%{})
+      {:ok, view, _html} = live(conn, ~p"/setup/connect-ai")
+
+      refute has_element?(view, "#connect-ai-host-unavailable")
+      assert has_element?(view, "#connect-ai-options")
+      assert_eventually(fn -> has_element?(view, "#connect-ai-code") end, 3_000)
+
+      FakeHost.complete(Burrow.get().id)
+      assert_eventually(fn -> has_element?(view, "#connect-ai-connected") end, 3_000)
+      refute has_element?(view, "#connect-ai-host-unavailable")
+    end
   end
 
   test "Burrow's instructions carry the setup guide", %{conn: conn} do

@@ -74,6 +74,13 @@ defmodule PlatformWeb.ConnectAiLive do
   retires the starter. Opening the page from the conversation must not swap
   Burrow off the allowance by itself.
 
+  With no agent host connected the choices are not shown at all (task
+  01a2c931 stage 3): an install with no `AGENT_HOST_TOKEN`
+  (`AgentHost.configured?/0` false) says it has no AI host and who can add
+  one, with no Retry; one with a token says the host isn't connected yet,
+  that the page updates by itself, and offers Retry (a fresh read of the
+  host's state).
+
   When the agent is first seen running,
   `Burrow.GettingStarted.ensure_getting_started/2`
   opens the "Getting started" space (once per agent) and the screen offers
@@ -450,6 +457,16 @@ defmodule PlatformWeb.ConnectAiLive do
     end
   end
 
+  # Retry on the "not connected yet" panel: read the host's state again (the
+  # page also updates by itself on the AgentHost broadcast).
+  def handle_event("recheck", _params, socket) do
+    {:noreply,
+     socket
+     |> assign(:agent, socket.assigns.agent || Burrow.get())
+     |> refresh()
+     |> maybe_start_claude()}
+  end
+
   def handle_event("retry", _params, socket) do
     socket =
       case socket.assigns.agent do
@@ -726,12 +743,16 @@ defmodule PlatformWeb.ConnectAiLive do
     |> maybe_getting_started(agent, running?)
   end
 
-  defp failure(nil, _observed), do: if(AgentHost.connected?(), do: nil, else: :host_offline)
+  # No agent host connected splits in two (task 01a2c931 stage 3): an
+  # install with no `AGENT_HOST_TOKEN` has no host to wait for
+  # (`:not_configured`), one with a token has a host that has not joined yet
+  # (`:host_offline`). Either way no provider control is shown.
+  defp failure(nil, _observed), do: host_failure()
 
   defp failure(_agent, observed) do
     cond do
       not AgentHost.connected?() ->
-        :host_offline
+        host_failure()
 
       match?(%{state: :crashed}, observed) ->
         # An openai_compatible agent that could not start says why (task 01a2337d).
@@ -744,6 +765,17 @@ defmodule PlatformWeb.ConnectAiLive do
         nil
     end
   end
+
+  defp host_failure do
+    cond do
+      AgentHost.connected?() -> nil
+      AgentHost.configured?() -> :host_offline
+      true -> :not_configured
+    end
+  end
+
+  @doc false
+  def host_unavailable?(failure), do: failure in [:not_configured, :host_offline]
 
   defp maybe_getting_started(socket, agent, true) do
     case socket.assigns[:space] do
@@ -843,7 +875,9 @@ defmodule PlatformWeb.ConnectAiLive do
           </.link>
         </div>
 
-        <div :if={!@done?} class="space-y-6">
+        <.host_unavailable :if={!@done? and host_unavailable?(@failure)} failure={@failure} />
+
+        <div :if={!@done? and not host_unavailable?(@failure)} class="space-y-6">
           <h1 class="text-base font-semibold text-base-content">Which subscription do you use?</h1>
           <.link
             :if={@starter? and @space}
@@ -1460,6 +1494,57 @@ defmodule PlatformWeb.ConnectAiLive do
     """
   end
 
+  attr(:failure, :atom, required: true)
+
+  # No agent host to connect through (task 01a2c931 stage 3; direction canvas
+  # 01a2c932-c3ff-7000-9e91-a2d5d85e06e1): one status-and-action panel with
+  # a status label that names the state, and no provider control, since none
+  # could work. Retry only where a re-check can help: a configured host that
+  # has not joined yet. Without an agent host token, only the person who set
+  # up the install can add one, so no Retry.
+  defp host_unavailable(assigns) do
+    ~H"""
+    <div id="connect-ai-host-unavailable" data-state={@failure} class="space-y-4">
+      <h1 class="text-2xl font-semibold text-base-content">Connect your AI</h1>
+      <section
+        id={"connect-ai-#{@failure}"}
+        class="space-y-3 rounded-box border border-edge bg-base-100 p-4 text-base-content"
+      >
+        <p id="connect-ai-host-status" class="text-sm font-medium text-subtle">
+          {host_status_label(@failure)}
+        </p>
+        <p :for={line <- host_unavailable_text(@failure)} class="text-base">{line}</p>
+        <button
+          :if={@failure == :host_offline}
+          id="connect-ai-host-retry"
+          type="button"
+          phx-click="recheck"
+          class="btn btn-outline min-h-11"
+        >
+          Retry
+        </button>
+      </section>
+    </div>
+    """
+  end
+
+  @doc false
+  def host_status_label(:not_configured), do: "No AI host set up"
+  def host_status_label(:host_offline), do: "Not connected yet"
+
+  @doc false
+  def host_unavailable_text(:not_configured),
+    do: [
+      "This Burrow doesn't have an AI host set up, so there's nothing for your AI to connect to yet.",
+      "Ask the person who set up this Burrow to turn on agents for it. Then come back to this page."
+    ]
+
+  def host_unavailable_text(:host_offline),
+    do: [
+      "This Burrow's AI host isn't connected yet.",
+      "This page updates by itself when it connects."
+    ]
+
   attr(:failure, :any, required: true)
   attr(:agent_name, :string, required: true)
 
@@ -1486,9 +1571,6 @@ defmodule PlatformWeb.ConnectAiLive do
   end
 
   @doc false
-  def failure_text(:host_offline, _name),
-    do: "Burrow isn't answering right now, so your AI can't connect yet."
-
   def failure_text(:not_created, _name), do: "Your AI couldn't be set up. Try again."
 
   def failure_text({:crashed, _detail}, name),
