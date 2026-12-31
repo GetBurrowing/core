@@ -12,6 +12,10 @@ defmodule Platform.Application do
 
     Platform.Config.validate!()
 
+    # The database first (task 01a2ad41): nothing below may see an old schema, and
+    # nothing may answer on one. A migration that fails ends the VM here.
+    Platform.Release.migrate_at_start(Platform.Role.role())
+
     # The terminal relay's refusal-audit window (task 01a17b17). An ETS table
     # owned by this start process; no DB.
     Platform.Terminal.init_refusals()
@@ -177,6 +181,9 @@ defmodule Platform.Application do
          # owner (PressWindow shape), no DB and no PubSub; it must exist
          # before the Endpoint accepts the first inbox POST.
          Platform.Federation.Peers.NonceCache,
+         # How many people a peer's mentions may notify (task 01a2b37e).
+         # Pure ETS owner, same shape and same reason to start here.
+         Platform.Federation.Peers.MentionLimit,
          # Per-peer outbound connections (task 01a0d90f stage 4, ADR 0054
          # section 4). The Registry names each peer's connection
          # `{:peer, id}` and its wrapper `{:peer_sup, id}`; it must start
@@ -194,6 +201,10 @@ defmodule Platform.Application do
          Platform.Federation.Peers.Boot,
          # Task supervisor for parallel agent dispatch (ADR 0027)
          {Task.Supervisor, name: Platform.TaskSupervisor},
+         # Tells active peers whom they may mention in shared channels (task
+         # 01a2b37e), every 60 s. :ignore when federation is off. After the
+         # Task.Supervisor its sends run under.
+         Platform.Federation.Peers.MentionListSync,
          # Code mode (task 01a114a8 stage 2): burrow_run's concurrency slots
          # and its ephemeral ETS store (NonceCache shape). No DB, no
          # PubSub; both must exist before the Endpoint takes a tools/call.
@@ -210,6 +221,9 @@ defmodule Platform.Application do
            id: Platform.Canvas.ScriptEngine.Slots
          ),
          Platform.CodeMode.Store,
+         # Compiles code mode's wasm once, after the first answer or for the first
+         # run that needs it (task 01a2ad41). Before the Endpoint: a run asks it.
+         Platform.CodeMode.Compiler,
          # Push relay rate-limit counters (task 01a1261e stage 2). Pure ETS
          # lifecycle owner (NonceCache shape); must exist before the
          # Endpoint takes a relay POST. Idle on installs not in relay mode.
@@ -352,6 +366,9 @@ defmodule Platform.Application do
          # Metered agents' per-agent guard (task 01a22e24 stage 3): owns the
          # ETS counters the LLM relay admits and records calls against.
          Platform.Hosting.AgentGuard,
+         # Ends a metered Claude agent's turn whose answers keep being cut off
+         # (task 01a29e24): owns the ETS counts the LLM relay reads.
+         Platform.Hosting.CutAnswerLimit,
          # Per-ask answer accumulators for the `voice_ask` tools (task
          # 01a17b10 stage 4): a Registry and an empty DynamicSupervisor.
          # Needs PubSub (each accumulator subscribes to a space topic).
@@ -454,8 +471,8 @@ defmodule Platform.Application do
 
   # The web role's boot gate (task 01a155a6 stage 2): directly after
   # Vault.Encryption and Repo, which it reads, and before everything that
-  # serves. Under :full there is no gate; the full role migrates in the
-  # entrypoint and `Platform.Release.migrate/0`.
+  # serves. Under :full there is no gate; the full role migrates at the
+  # beginning of `start/2` (`Platform.Release.migrate_at_start/3`).
   defp maybe_add_web_boot_gate(children, :web) do
     {head, tail} = Enum.split_while(children, &(&1 != Platform.Repo))
     head ++ [hd(tail), Platform.Role.BootGate | tl(tail)]

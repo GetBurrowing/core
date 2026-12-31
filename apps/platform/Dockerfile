@@ -253,4 +253,8 @@ LABEL burrow.agent-host.tree="${AGENT_HOST_TREE:-unknown}"
 
 EXPOSE 4000
 
-CMD ["/bin/sh", "-c", "/app/bin/platform eval 'Platform.Release.migrate()' && /app/bin/platform start"]
+# The app migrates its database itself before it starts anything else
+# (Platform.Release.migrate_at_start/3); if that fails, the container ends with status 1.
+# `exit` keeps the shell in front of the app, as before, so a stop signal still ends in the
+# kill after the grace period.
+CMD ["/bin/sh", "-c", "/app/bin/platform start; exit $?"]

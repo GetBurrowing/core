@@ -42,6 +42,7 @@ defmodule Platform.Chat.PubSub do
   | `{:participant_joined, p}`     | `%Platform.Chat.Participant{}`                  |
   | `{:participant_left, p}`       | `%Platform.Chat.Participant{}`                  |
   | `{:participant_role_changed, p}` | `%Platform.Chat.Participant{}` (after commit, `Chat.set_member_role/4`) |
+  | `{:shared_space_changed, space_id}` | the space's id (after commit, `Platform.Federation.Peers.SharedSpaces.set_inbound_mentions/3`) |
   """
 
   @pubsub Platform.PubSub

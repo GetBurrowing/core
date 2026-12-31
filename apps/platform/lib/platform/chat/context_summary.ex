@@ -34,7 +34,8 @@ defmodule Platform.Chat.ContextSummary do
   receive messages scoped to the viewer's grant, which it may not hold.
   `Meetings.Summarizer` is not modified. Provider opts are built from a
   fixed allowlist (`system`, `model`, `max_tokens`, `temperature`,
-  `base_url`), so no tool definitions can reach the provider.
+  `base_url`, and on Anthropic `think: false` with `max_tokens` at least
+  1024), so no tool definitions can reach the provider.
 
   The provider is `Platform.Chat.ContextSummary.Config.summary/0`, varied by
   the `chat.context_summary` experiment surface. When the configured
@@ -201,6 +202,7 @@ defmodule Platform.Chat.ContextSummary do
           base_url: cfg.base_url
         ]
         |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+        |> small_cap_for(cfg.provider)
 
       case call_llm(cfg, messages, provider_opts) do
         {:ok, text} ->
@@ -358,6 +360,7 @@ defmodule Platform.Chat.ContextSummary do
         extract_text_from_response(other)
 
       {:error, reason} ->
+        log_provider_error(provider, reason)
         {:error, reason}
     end
   rescue
@@ -365,6 +368,30 @@ defmodule Platform.Chat.ContextSummary do
       Logger.warning("[ContextSummary] provider raised: #{LogShape.of(exception)}")
       {:error, :provider_failed}
   end
+
+  # The error kind, status and (Anthropic) error type only, never the
+  # prompt, the response body, its message text or the key. See
+  # `Platform.Chat.ComposerSuggest.error_kind/1` and `Anthropic.error_type/1`.
+  defp log_provider_error(provider, reason) do
+    {kind, status} = Platform.Chat.ComposerSuggest.error_kind(reason)
+    type = if provider == :anthropic, do: Anthropic.error_type(reason)
+
+    Logger.warning(
+      "[ContextSummary] provider call failed kind=#{kind}" <>
+        if(status, do: " status=#{status}", else: "") <>
+        if(type, do: " type=#{type}", else: ""),
+      context_summary_error: kind,
+      http_status: status,
+      provider_error_type: type
+    )
+  end
+
+  # On Anthropic only: `think: false` and a cap of at least 1024, so a model
+  # that thinks by default does not spend the whole budget before the two
+  # lines (`Anthropic.small_cap_opts/1`). OpenAI and Ollama keep `cfg`'s
+  # numbers unchanged.
+  defp small_cap_for(opts, :anthropic), do: Anthropic.small_cap_opts(opts)
+  defp small_cap_for(opts, _provider), do: opts
 
   defp provider_adapter(provider) do
     case Application.get_env(:platform, :chat_context_summary_provider) do

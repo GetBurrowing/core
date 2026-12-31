@@ -8,7 +8,7 @@ defmodule Platform.Chat.Canvas.MarkdownExporter do
   to serialise a canvas to a `.md` attachment. Does not touch the repo, the
   filesystem, or telemetry — the caller decides where the bytes go.
 
-  Kind coverage mirrors `Platform.Chat.Canvas.Kinds.@modules` (20 kinds).
+  Kind coverage mirrors `Platform.Chat.Canvas.Kinds.@modules`.
   Interactive-only kinds (`form`, `action_row`, `embed`, `image`, `mermaid`,
   `prototype`)
   render as an HTML comment marker so the export is round-trippable and diffable
@@ -148,6 +148,35 @@ defmodule Platform.Chat.Canvas.MarkdownExporter do
     [fence, language, "\n", source, "\n", fence]
   end
 
+  # ── Proposals ─────────────────────────────────────────────────────────
+
+  # A `vote` node exports the proposal as the document states it: title,
+  # description and the choices it offers (label and stored value). The
+  # votes and feedback live in `canvas_responses`, not in the document, so a
+  # pure document exporter never shows them (task 01a2b8c9).
+  defp render_node(%{"type" => "vote"} = node) do
+    props = props(node)
+
+    choices =
+      props["choices"]
+      |> List.wrap()
+      |> Enum.flat_map(fn
+        %{"label" => label, "value" => value} ->
+          [["- ", stringify(label), " (", stringify(value), ")"]]
+
+        _ ->
+          []
+      end)
+
+    [
+      if(present?(props["title"]), do: ["**", props["title"], "**"], else: []),
+      if(present?(props["description"]), do: [props["description"]], else: []),
+      if(choices == [], do: [], else: [intersperse_iodata(choices, "\n")])
+    ]
+    |> Enum.reject(&(&1 == []))
+    |> intersperse_iodata("\n\n")
+  end
+
   # ── Skipped / unknown ─────────────────────────────────────────────────
 
   defp render_node(%{"type" => type} = node) when is_binary(type) do
@@ -216,6 +245,8 @@ defmodule Platform.Chat.Canvas.MarkdownExporter do
       _ -> props["checked"] == true
     end
   end
+
+  defp present?(value), do: is_binary(value) and String.trim(value) != ""
 
   defp bold_weight?(w) when w in ["medium", "semibold", "bold"], do: true
   defp bold_weight?(_), do: false

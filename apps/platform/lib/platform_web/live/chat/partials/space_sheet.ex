@@ -108,6 +108,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   alias PlatformWeb.ChatLive.MembersComponent
   alias PlatformWeb.ChatLive.Partials.DetailsPanel
   alias PlatformWeb.ChatLive.Partials.AgentsSheet
+  alias PlatformWeb.ChatLive.Partials.SharedChannelSheet
   alias PlatformWeb.ChatLive.PresenceHooks
 
   attr(:space_sheet, :any, required: true)
@@ -153,6 +154,8 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   # The viewer's own `chat_participants` row in the space (task 01a14a91):
   # the Notifications row reads its `attention_mode`.
   attr(:current_participant, :any, default: nil)
+  # `Peers.shared_channel/2`, or nil: the "Shared with" row.
+  attr(:shared_channel, :any, default: nil)
 
   @doc "The space sheet. The caller gates it on `@active_space && !@embedded`."
   def space_sheet(assigns) do
@@ -213,6 +216,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
         page_files={@space_sheet_files}
         page_links={@space_sheet_links}
         current_participant={@current_participant}
+        shared_channel={@shared_channel}
       />
     </.sheet>
     """
@@ -287,11 +291,14 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   attr(:page_files, :any, default: nil)
   attr(:page_links, :any, default: nil)
   attr(:current_participant, :any, default: nil)
+  # `Peers.shared_channel/2`, or nil: the "Shared with" row.
+  attr(:shared_channel, :any, default: nil)
   # Panel only (Burrow redesign 22 stage 4): the desktop Members and Agents
   # popovers, rendered right under their rows so the row is their anchor.
   # The sheet passes neither; its rows open the phone sheets.
   slot(:members_popover)
   slot(:agents_popover)
+  slot(:shared_channel_popover)
 
   @doc """
   The space sheet's body (Burrow redesign 22 stage 3): the title line or the
@@ -444,6 +451,16 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
       <%= if agents_entry?(@agent_presence, @has_agent_participant, @active_space) do %>
         {render_slot(@agents_popover)}
       <% end %>
+      <%!-- A channel shared with another install (task 01a2b37e stage 3):
+           who its mentions may notify here. Never for an external viewer. --%>
+      <SharedChannelSheet.shared_channel_row
+        :if={@shared_channel && !@external?}
+        surface={@surface}
+        role={@prefix <> "-shared-channel"}
+        state={@shared_channel}
+        click={lead(@surface) |> JS.push("shared_channel_open")}
+      />
+      {render_slot(@shared_channel_popover)}
       <.sheet_row
         surface={@surface}
         role={@prefix <> "-threads"}

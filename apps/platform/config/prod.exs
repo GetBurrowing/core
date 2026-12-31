@@ -35,6 +35,9 @@ config :platform, PlatformWeb.Endpoint,
     ]
   ]
 
+# A production node migrates its database before it starts anything else.
+config :platform, migrate_at_start: true
+
 # Do not print debug messages in production
 config :logger, level: :info
 

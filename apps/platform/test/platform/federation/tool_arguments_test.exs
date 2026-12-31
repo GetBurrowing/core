@@ -275,7 +275,11 @@ defmodule Platform.Federation.ToolArgumentsTest do
   # HONEST: `Platform.Federation.PluginCallTool.execute/2` reads both under
   # their declared keys only (no alias, no context fallback, never inferred);
   # an absent `space_id` is refused here before the handler runs.
-  @surveyed_required_count 248
+  # +1 adds `canvas_responses_list`'s `canvas_id` (task 01a2b8c9). HONEST:
+  # `Platform.Chat.Canvas.ResponseHandlers.list/3` reads it under its declared
+  # key only and hands it to `ToolAccess.fetch_for_read/3`, which answers an
+  # absent id with the not-found envelope. No alias, no context fallback.
+  @surveyed_required_count 249
 
   defp read_source(relative) do
     # Resolved from __DIR__ (apps/platform/test/platform/federation) rather

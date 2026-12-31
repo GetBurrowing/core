@@ -2848,6 +2848,12 @@ defmodule Platform.Chat do
   broadcast to open screens and counted as usual. Only this option sets the
   key: a caller-supplied `"attention"` in `:metadata` is always STRIPPED, so
   a client-supplied metadata map can never silence routing.
+
+  Option `peer_mentions: ids` stores a list of `chat_participants` ids as
+  metadata `"peer_mentions"`: the local people a peer install's message
+  notifies, resolved by `Platform.Federation.Peers.InboundMentions` and read
+  by `AttentionRouter.peer_mention?/2`. The same rule holds: only this option
+  sets the key, a caller-supplied one is always STRIPPED.
   """
   @spec post_message(map(), keyword()) ::
           {:ok, Message.t()}
@@ -2906,7 +2912,10 @@ defmodule Platform.Chat do
   # is dropped first, so a metadata map that came from a client can never
   # silence routing, and only the option writes it back. Metadata may arrive
   # under `:metadata` or `"metadata"`, and its keys as strings or atoms.
+  # `"peer_mentions"` (option `:peer_mentions`, task 01a2b37e) is owned the
+  # same way, so no caller can name the people a peer's message notifies.
   @route_none_attention "none"
+  @server_owned_metadata ["attention", :attention, "peer_mentions", :peer_mentions]
 
   defp apply_route_option(attrs, opts) when is_map(attrs) do
     key =
@@ -2919,14 +2928,23 @@ defmodule Platform.Chat do
 
     attrs =
       case Map.get(attrs, key) do
-        %{} = metadata -> Map.put(attrs, key, Map.drop(metadata, ["attention", :attention]))
+        %{} = metadata -> Map.put(attrs, key, Map.drop(metadata, @server_owned_metadata))
         _ -> attrs
       end
 
-    case Keyword.get(opts, :route) do
-      :none ->
-        metadata = Map.get(attrs, key) || %{}
-        Map.put(attrs, key, Map.put(metadata, "attention", @route_none_attention))
+    attrs =
+      case Keyword.get(opts, :route) do
+        :none ->
+          metadata = Map.get(attrs, key) || %{}
+          Map.put(attrs, key, Map.put(metadata, "attention", @route_none_attention))
+
+        _ ->
+          attrs
+      end
+
+    case Keyword.get(opts, :peer_mentions) do
+      [_ | _] = ids ->
+        Map.put(attrs, key, Map.put(Map.get(attrs, key) || %{}, "peer_mentions", ids))
 
       _ ->
         attrs

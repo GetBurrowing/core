@@ -36,6 +36,13 @@ defmodule Platform.Agents.ToollessChat do
   An agent with no `vault_key`, or one that does not resolve, gets `%{}` and
   the provider sends no Authorization header. See `agent_credentials/1`.
 
+  ## Anthropic
+
+  Anthropic works for callers that send only user messages; a `system`
+  message isn't supported yet. Whoever adds system-message support should
+  also see `Platform.Agents.Providers.Anthropic.small_cap_opts/1` for the
+  thinking/`max_tokens` limits on small caps.
+
   ## Candidates, not migrated here
 
   Similar private helpers exist in `Platform.Meetings.IntentClassifier`

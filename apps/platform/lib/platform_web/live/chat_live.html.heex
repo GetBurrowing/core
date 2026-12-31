@@ -274,6 +274,7 @@
           space_sheet_files={@space_sheet_files}
           space_sheet_links={@space_sheet_links}
           current_participant={@current_participant}
+          shared_channel={@shared_channel}
         />
 
         <%!-- The phone Agents sheet (task 01a1557a-8f80 stage 2), opened from
@@ -285,6 +286,16 @@
           open={@agents_sheet_open}
           state={@agent_attention}
           active_space={@active_space}
+        />
+
+        <%!-- The phone sheet behind the space sheet's "Shared with" row (task
+           01a2b37e stage 3); `SharedChannelHooks` owns it. --%>
+        <PlatformWeb.ChatLive.Partials.SharedChannelSheet.shared_channel_sheet
+          :if={@active_space && !@embedded}
+          surface={:sheet}
+          open={@shared_channel_open}
+          state={@shared_channel}
+          save={@shared_channel_save}
         />
 
         <div id="inline-focus-listener" phx-hook="InlineFocus" class="hidden"></div>
@@ -630,6 +641,9 @@
       details_files={@details_files}
       details_links={@details_links}
       agents_sheet_open={@agents_sheet_open}
+      shared_channel={@shared_channel}
+      shared_channel_open={@shared_channel_open}
+      shared_channel_save={@shared_channel_save}
       show_members={@show_members}
       current_user_record={assigns[:current_user_record]}
       current_participant={@current_participant}

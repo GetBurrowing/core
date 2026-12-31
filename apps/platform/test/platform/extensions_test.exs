@@ -40,7 +40,7 @@ defmodule Platform.ExtensionsTest do
   alias Platform.Repo
   alias PlatformWeb.Components.IconRail
 
-  @core_kinds ~w(stack row card text markdown heading badge image code mermaid embed form action_row checklist checklist_item table prototype)
+  @core_kinds ~w(stack row card text markdown heading badge image code mermaid embed form action_row checklist checklist_item table prototype vote)
 
   setup do
     on_exit(fn -> Application.delete_env(:platform, :fixture_extension_test_pid) end)
@@ -1251,6 +1251,20 @@ defmodule Platform.ExtensionsTest do
       end)
     end
 
+    # Task 01a2b8c9: drop the `vote` kind's entry from any kind union.
+    defp without_vote_kind(list) when is_list(list) do
+      list
+      |> Enum.reject(&match?(%{"properties" => %{"type" => %{"const" => "vote"}}}, &1))
+      |> Enum.map(&without_vote_kind/1)
+    end
+
+    defp without_vote_kind(%_{} = struct), do: struct
+
+    defp without_vote_kind(map) when is_map(map),
+      do: Map.new(map, fn {key, value} -> {key, without_vote_kind(value)} end)
+
+    defp without_vote_kind(value), do: value
+
     defp digest(term),
       do:
         :crypto.hash(:sha256, :erlang.term_to_binary(canon(term))) |> Base.encode16(case: :lower)
@@ -1319,6 +1333,16 @@ defmodule Platform.ExtensionsTest do
 
       assert by_name["calendar_propose"].parameters.operation.enum == ["create", "move"]
       assert by_name["calendar_propose"].parameters.attributes.type == "object"
+
+      # Task 01a2b8c9 adds the read-only `canvas_responses_list` and the `vote`
+      # kind. Pin the tool's contract here and keep it, and the vote node in
+      # canvas_create's kind union, out of the frozen oracle below.
+      {responses, defs} = Enum.split_with(defs, &(&1.name == "canvas_responses_list"))
+
+      assert [%{bundle: "canvas", parameters: %{canvas_id: %{type: "string", required: true}}}] =
+               responses
+
+      defs = without_vote_kind(defs)
 
       # Task 01a18305 stage 2 adds owning-runtime dependency verification.
       # Pin the additions while retaining the frozen oracle for all old fields.
@@ -1485,7 +1509,10 @@ defmodule Platform.ExtensionsTest do
           row -> row
         end)
 
-      schemas = Kinds.tool_schemas()
+      # Task 01a2b8c9's `vote` kind is additive: pinned by name in
+      # @core_kinds, kept out of the frozen digests.
+      summaries = Enum.reject(summaries, &(&1.kind == "vote"))
+      schemas = Kinds.tool_schemas() |> Map.delete("vote")
       text_path = ["text", "properties", "props", "properties"]
 
       action_path = [
