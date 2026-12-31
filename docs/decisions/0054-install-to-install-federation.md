@@ -262,6 +262,9 @@ That gives three independent layers against a remote mention, plus the author-fi
 No remote content can dispatch an agent in v1. If that is ever wanted, it must be a deliberate
 new branch in AttentionRouter, not a fall-through.
 
+A remote mention may notify a **person** who is already in the channel. That does not weaken any
+of the layers above; see [Mentions between installs](#mentions-between-installs-amendment).
+
 ### 7. Out of scope for v1
 
 - Remote agents joining over the peer protocol (brokered provisioning); the manual
@@ -358,3 +361,51 @@ has no descriptor for it.
 install sends v2, and `protocol_readiness/0` on every install shows no v1-only peer. The client's
 fetch path moves to `/.well-known/burrow-federation` in that same later release, not before. The
 names kept until then are listed in `docs/runbooks/burrow-rename-deferred.md`.
+
+## Mentions between installs (amendment)
+
+Added by task 01a2b37e. Until then a mention written on one install was plain text on the other
+and notified nobody. The receiving install now decides whom it notifies. The sending install
+needs no update and the protocol is unchanged: `Relay` has always sent the message text with its
+mention tokens, and only the receiver escapes them.
+
+**The setting.** `federation_shared_spaces.inbound_mentions` is one choice per shared channel and
+per install: `off` (the default), `people` or `people_and_agents`. Channel admins, org admins and
+root admins may change it (`SharedSpaces.set_inbound_mentions/3`), and every change writes an
+audit row in the same transaction. Each install decides only for its own side. No payload field
+and no MCP tool can set it, and a channel created by a peer's `space.share` starts at `off`. For
+now `people_and_agents` notifies people only.
+
+**Who is meant.** `Peers.InboundMentions` reads the raw body after the 32 KB cap and looks only at
+bracketed tokens of the shape `<name> (via <label>)`, split at the last ` (via `. In the sender's
+copy of the channel that is how this install's members are named, and a channel has exactly one
+peer, so such a name can only be somebody from here. A bare name is the sender's own colleague.
+The label is chosen by the sender and unknown here, so any label is accepted, also when both
+installs carry the same one. **When channels with several peers arrive, the label must be bound
+to the peer.**
+
+The name must match exactly one current participant of the channel, counted across people and
+agents. No match or more than one leaves the token as plain text. Broadcast tokens, the
+unbracketed form, archived users and system participants never count. Nobody is ever added to
+the channel.
+
+**Limits.** A message naming more than 5 recipients notifies nobody. `Peers.MentionLimit` allows
+10 notifications per remote author and 60 per peer in fixed 10-minute windows, counted per node
+and lost on restart. The author id is chosen by the peer, so the per-peer limit is the real
+bound. Over a limit the message still posts, nobody is notified, one line is logged and the peer
+gets no error.
+
+**What happens to the four defences:**
+
+1. *Escaping* is unchanged. The stored text never produces a mention.
+2. *`skip_mention_scan`* is unchanged. The one thing read past it is `metadata["peer_mentions"]`,
+   a list of local participant ids that only the `:peer_mentions` option of `Chat.post_message/2`
+   can write. A caller-supplied key is stripped on every post path.
+   `AttentionRouter.peer_mention?/2` reads it, and only on a `federation_inbound` message.
+3. *`untrusted_inbound?/1`* is unchanged: no agent decision.
+4. *The fixed author literal* is unchanged. The option carries ids this install resolved itself,
+   and `author_user_id` stays nil, so the mention-summon gate still refuses.
+
+**What the person sees.** An inbox row and a push, both titled with the author and the other
+install. The message text is shown, as it already is for members who chose to hear about every
+message; whoever turned previews off sees none.

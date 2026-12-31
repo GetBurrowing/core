@@ -36,6 +36,12 @@ defmodule Platform.Federation.Peers.SharedSpaces do
   messages can never fill a replay page and stall the cursor. Chat message
   ids are UUIDv7 with a per-node monotonic counter, so id order is post
   order on one node.
+
+  ## Inbound mentions (`set_inbound_mentions/3`, task 01a2b37e)
+
+  Whom a peer's mentions notify here is this install's own setting, one per
+  shared channel. `accept_share/2` always stores `off`: nothing a peer sends
+  can choose it. Every change is audited in the transaction that makes it.
   """
 
   import Ecto.Query
@@ -96,19 +102,151 @@ defmodule Platform.Federation.Peers.SharedSpaces do
     |> List.first()
   end
 
-  @doc "Inserts an `owner` row (the local side of `Peers.share_space/3`)."
-  @spec create_owner(Peer.t(), String.t(), String.t(), String.t() | nil) ::
-          {:ok, SharedSpace.t()} | {:error, Ecto.Changeset.t()}
-  def create_owner(%Peer{} = peer, local_space_id, remote_space_id, cursor) do
-    %SharedSpace{}
-    |> SharedSpace.create_changeset(%{
-      peer_id: peer.id,
-      local_space_id: local_space_id,
-      remote_space_id: remote_space_id,
-      role: "owner",
-      outbound_cursor_message_id: cursor
+  @inbound_mentions_event "federation.shared_space.inbound_mentions_changed"
+
+  @doc """
+  Sets which local participants the peer's mentions may notify in the shared
+  channel `local_space_id`: `"off"`, `"people"` or `"people_and_agents"`.
+
+  The actor must pass `Chat.can_summon_agents?/2` (channel admins, org and
+  root admins; never an external user). Refused: an unknown value, a channel
+  that is not shared or whose share is revoked, an archived channel.
+
+  A change writes the row and one audit row in the same transaction, then
+  broadcasts `{:shared_space_changed, space_id}` on the space topic. The first
+  choice is a change even when it is `"off"`. Choosing the stored value again
+  is `{:ok, row}` with no audit row and no broadcast.
+  """
+  @spec set_inbound_mentions(String.t(), String.t(), String.t()) ::
+          {:ok, SharedSpace.t()}
+          | {:error, :invalid_value | :not_shared | :space_archived | :unauthorized | term()}
+  def set_inbound_mentions(actor_user_id, local_space_id, value) do
+    with :ok <- known_inbound_mentions(value),
+         {:ok, space} <- existing_space(local_space_id),
+         true <- Chat.can_summon_agents?(space, actor_user_id) || {:error, :unauthorized},
+         :ok <- not_archived(space),
+         {:ok, {outcome, shared}} <- write_inbound_mentions(actor_user_id, space, value) do
+      if outcome == :changed,
+        do: Chat.PubSub.broadcast(space.id, {:shared_space_changed, space.id})
+
+      {:ok, shared}
+    end
+  end
+
+  @doc false
+  def known_inbound_mentions(value) do
+    if value in SharedSpace.inbound_mentions_values(), do: :ok, else: {:error, :invalid_value}
+  end
+
+  defp existing_space(space_id) do
+    case Platform.UUID.valid?(space_id) && Chat.get_space(space_id) do
+      %Chat.Space{} = space -> {:ok, space}
+      _ -> {:error, :not_shared}
+    end
+  end
+
+  defp not_archived(%Chat.Space{archived_at: nil}), do: :ok
+  defp not_archived(%Chat.Space{}), do: {:error, :space_archived}
+
+  # The row lock makes the audited old value the one this write replaced.
+  defp write_inbound_mentions(actor_user_id, space, value) do
+    Repo.transaction(fn ->
+      locked =
+        from(s in SharedSpace,
+          where: s.local_space_id == ^space.id and s.status == "active",
+          lock: "FOR UPDATE"
+        )
+        |> Repo.one()
+
+      case locked do
+        nil ->
+          Repo.rollback(:not_shared)
+
+        %SharedSpace{inbound_mentions: ^value, inbound_mentions_set_at: %DateTime{}} = shared ->
+          {:unchanged, shared}
+
+        %SharedSpace{} = shared ->
+          with {:ok, updated} <-
+                 shared
+                 |> SharedSpace.inbound_mentions_changeset(%{
+                   inbound_mentions: value,
+                   inbound_mentions_set_at: DateTime.utc_now(),
+                   inbound_mentions_set_by_user_id: actor_user_id
+                 })
+                 |> Repo.update(),
+               {:ok, _event} <-
+                 audit_inbound_mentions(updated, actor_user_id, shared.inbound_mentions) do
+            {:changed, updated}
+          else
+            {:error, reason} -> Repo.rollback(reason)
+          end
+      end
+    end)
+  end
+
+  # No actor (the console's `Peers.share_space/3`) is recorded as the system.
+  defp audit_inbound_mentions(%SharedSpace{} = shared, actor_user_id, from) do
+    Platform.Audit.record(%{
+      event_type: @inbound_mentions_event,
+      actor_type: if(actor_user_id, do: "user", else: "system"),
+      actor_id: actor_user_id,
+      resource_type: "chat_space",
+      resource_id: shared.local_space_id,
+      action: "updated",
+      metadata: %{
+        "space_id" => shared.local_space_id,
+        "peer_id" => shared.peer_id,
+        "from" => from,
+        "to" => shared.inbound_mentions
+      }
     })
-    |> Repo.insert()
+  end
+
+  @doc """
+  Inserts an `owner` row (the local side of `Peers.share_space/3`).
+  `inbound_mentions` nil means nobody has chosen: the column default, `off`.
+  A value other than `off` writes the audit row in the same transaction.
+  """
+  @spec create_owner(Peer.t(), String.t(), String.t(), String.t() | nil, String.t() | nil) ::
+          {:ok, SharedSpace.t()} | {:error, Ecto.Changeset.t()}
+  def create_owner(
+        %Peer{} = peer,
+        local_space_id,
+        remote_space_id,
+        cursor,
+        inbound_mentions \\ nil
+      ) do
+    changeset =
+      %SharedSpace{}
+      |> SharedSpace.create_changeset(%{
+        peer_id: peer.id,
+        local_space_id: local_space_id,
+        remote_space_id: remote_space_id,
+        role: "owner",
+        outbound_cursor_message_id: cursor
+      })
+      |> choose_inbound_mentions(inbound_mentions)
+
+    Repo.transaction(fn ->
+      with {:ok, shared} <- Repo.insert(changeset),
+           {:ok, _} <- audit_chosen_at_share(shared) do
+        shared
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  end
+
+  defp audit_chosen_at_share(%SharedSpace{inbound_mentions: "off"}), do: {:ok, nil}
+  defp audit_chosen_at_share(shared), do: audit_inbound_mentions(shared, nil, "off")
+
+  defp choose_inbound_mentions(changeset, nil), do: changeset
+
+  defp choose_inbound_mentions(changeset, value) do
+    SharedSpace.inbound_mentions_changeset(changeset, %{
+      inbound_mentions: value,
+      inbound_mentions_set_at: DateTime.utc_now()
+    })
   end
 
   @doc """

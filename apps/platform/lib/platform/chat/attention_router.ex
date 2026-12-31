@@ -1398,7 +1398,7 @@ defmodule Platform.Chat.AttentionRouter do
       reason: reason,
       # A peer install's message shows its plain remote author and unwrapped
       # body to the human (task 01a199c7); the stored form stays the agents'.
-      author: Platform.Chat.human_author_name(message) || sender_name,
+      author: push_author(reason, message, sender_name),
       author_type: author_type,
       author_id: author_id,
       author_avatar_url: avatar_url,
@@ -1417,6 +1417,13 @@ defmodule Platform.Chat.AttentionRouter do
       app_name: Platform.Branding.app_name()
     })
   end
+
+  # A mention from another install keeps the stored `<author> (via <install>)`,
+  # so its title says where it comes from (task 01a2b37e).
+  defp push_author(:mention, _message, sender_name), do: sender_name
+
+  defp push_author(_reason, message, sender_name),
+    do: Platform.Chat.human_author_name(message) || sender_name
 
   defp sender_identity(%Participant{} = p),
     do: {p.display_name || "Someone", p.participant_type, p.participant_id}
@@ -1783,11 +1790,28 @@ defmodule Platform.Chat.AttentionRouter do
 
       name_match or id_match or keyword_match
     else
-      false
+      peer_mention?(p, message)
     end
   end
 
   def mentioned?(_participant, _message, _opts), do: false
+
+  @doc """
+  True when `participant` is on the list of local participants a peer
+  install's message notifies: metadata `"peer_mentions"`, resolved by
+  `Platform.Federation.Peers.InboundMentions` and written only by the
+  `:peer_mentions` option of `Platform.Chat.post_message/2`. Only a
+  `"federation_inbound"` message can carry it; on any other source the key
+  means nothing. `mentioned?/3` answers with this when the text scan is off.
+  """
+  @spec peer_mention?(Participant.t(), Message.t()) :: boolean()
+  def peer_mention?(%Participant{id: id}, %Message{
+        metadata: %{"source" => "federation_inbound", "peer_mentions" => ids}
+      })
+      when is_list(ids),
+      do: id in ids
+
+  def peer_mention?(_participant, _message), do: false
 
   # Bracketed tokens only: see `Platform.Chat.MentionIdentity` for why slugs
   # are never offered to the legacy substring zone.

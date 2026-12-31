@@ -203,6 +203,7 @@ defmodule Platform.Role do
     Platform.Federation.NodeContext,
     Platform.Federation.RuntimePresence,
     Platform.Federation.Peers.NonceCache,
+    Platform.Federation.Peers.MentionLimit,
     Platform.Federation.Peers.Registry,
     Platform.Federation.RuntimeHostRegistry,
     Platform.TaskSupervisor,
@@ -848,7 +849,7 @@ defmodule Platform.Role do
     },
     %{
       target:
-        "Platform.Chat.AttentionRouter: mentioned?/2,3, extract_bracketed_tokens/1, untrusted_inbound?/1, voice_record?/1, dm_voice_record?/2, caller_suppressed?/1",
+        "Platform.Chat.AttentionRouter: mentioned?/2,3, peer_mention?/2, extract_bracketed_tokens/1, untrusted_inbound?/1, voice_record?/1, dm_voice_record?/2, caller_suppressed?/1",
       handling: :pure,
       note: "Platform.Chat and Responsibilities.Router call them; no process state"
     },

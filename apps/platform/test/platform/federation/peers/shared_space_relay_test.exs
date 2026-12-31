@@ -476,6 +476,43 @@ defmodule Platform.Federation.Peers.SharedSpaceRelayTest do
       assert collect_ok(1) == [after_msg.id]
     end
 
+    test "the choice for inbound mentions stays here, and is off when nobody made one",
+         %{peer: peer} do
+      {undecided, _} = local_space!()
+      assert {:ok, shared} = Peers.share_space(peer, undecided.id)
+      row = Repo.get!(SharedSpace, shared.id)
+      assert {row.inbound_mentions, row.inbound_mentions_set_at} == {"off", nil}
+
+      {chosen, _} = local_space!()
+
+      assert Peers.share_space(peer, chosen.id, inbound_mentions: "everyone") ==
+               {:error, :invalid_value}
+
+      # The peer's answer names one replica id per run; free it for the second share.
+      Repo.delete!(row)
+      assert {:ok, shared} = Peers.share_space(peer, chosen.id, inbound_mentions: "people")
+      row = Repo.get!(SharedSpace, shared.id)
+      assert row.inbound_mentions == "people"
+      assert %DateTime{} = row.inbound_mentions_set_at
+
+      event = "federation.shared_space.inbound_mentions_changed"
+      # Only the share that turned it on is audited.
+      assert [audit] = Repo.all(from(e in Platform.Audit.Event, where: e.event_type == ^event))
+      assert {audit.actor_type, audit.actor_id} == {"system", nil}
+
+      assert audit.metadata == %{
+               "space_id" => chosen.id,
+               "peer_id" => peer.id,
+               "from" => "off",
+               "to" => "people"
+             }
+
+      for space <- [undecided, chosen] do
+        assert_receive {:inbox, %{"type" => "space.share", "payload" => share}, 200}, 2_000
+        assert share == %{"space_id" => space.id, "name" => space.name}
+      end
+    end
+
     test "a 2xx with a non-JSON body is not an acknowledgement: the cursor stays",
          %{peer: peer, state: state} do
       {space, author} = local_space!()
