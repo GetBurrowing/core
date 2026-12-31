@@ -2915,7 +2915,7 @@ defmodule Platform.Chat do
   # `"peer_mentions"` (option `:peer_mentions`, task 01a2b37e) is owned the
   # same way, so no caller can name the people a peer's message notifies.
   @route_none_attention "none"
-  @server_owned_metadata ["attention", :attention, "peer_mentions", :peer_mentions]
+  @server_owned_metadata ["attention", :attention]
 
   defp apply_route_option(attrs, opts) when is_map(attrs) do
     key =
