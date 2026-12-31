@@ -202,18 +202,24 @@ defmodule Platform.Chat.LinkTargetsTest do
       assert [%{bare_line?: true}] = targets("<https://example.com/a>")
     end
 
+    defp strip(content, url) do
+      content
+      |> ContentRenderer.sanitized_tree()
+      |> LinkTargets.strip_bare_lines([url], [])
+      |> Platform.Markdown.to_html()
+    end
+
     test "strip_bare_lines drops only the bare occurrence and keeps the sender's words" do
       url = "https://example.com/pricing/plans"
 
-      html = ContentRenderer.sanitized_html("Have a look\n#{url}")
-      stripped = LinkTargets.strip_bare_lines(html, [url], [])
+      stripped = strip("Have a look\n#{url}", url)
       assert stripped =~ "Have a look"
       refute stripped =~ url
 
-      html = ContentRenderer.sanitized_html("see #{url} for details")
-      assert LinkTargets.strip_bare_lines(html, [url], []) == html
+      assert strip("see #{url} for details", url) ==
+               ContentRenderer.sanitized_html("see #{url} for details")
 
-      assert LinkTargets.strip_bare_lines(ContentRenderer.sanitized_html(url), [url], []) == ""
+      assert strip(url, url) == ""
     end
   end
 

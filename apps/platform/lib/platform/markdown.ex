@@ -14,14 +14,13 @@ defmodule Platform.Markdown do
        contents of a raw HTML block, which Earmark hands over as text, are
        parsed with Floki and go through the same list.
     2. A caller may change the tree (`map_elements/2`, `map_text/3`): add link
-       attributes, turn a token into a link.
+       attributes, turn a token into a link, drop a line.
     3. `to_html/1` writes the tree. It escapes every text and every attribute
        value, including the ones a caller added.
 
-  So in the written HTML a `<` or `>` is always part of a tag this module
-  wrote, and a quote inside a tag always delimits a value. The renderers that
-  still edit the string afterwards rely on that; whatever they take out of the
-  string goes through `unescape/1` and whatever they put in through `escape/1`.
+  The written HTML is final: a renderer changes the tree and does not edit the
+  string. HTML a component has rendered goes into the tree as `{:safe, html}`
+  and is written as it is.
 
   ## Adding to the list
 
@@ -84,9 +83,12 @@ defmodule Platform.Markdown do
   A text, or `{tag, attributes, children, layout}`. Texts and values are plain
   (not escaped). `:block` elements are written on lines of their own, the way
   Earmark does; `:inline` ones get no whitespace that was not in the source.
+  `{:safe, html}` is what a component rendered; parsing never yields one.
   """
   @type tree_node ::
-          String.t() | {String.t(), [{String.t(), String.t()}], [tree_node()], :block | :inline}
+          String.t()
+          | {String.t(), [{String.t(), String.t()}], [tree_node()], :block | :inline}
+          | {:safe, iodata()}
 
   @doc """
   Parses Markdown into a tree that holds listed tags and attributes only.
@@ -132,21 +134,6 @@ defmodule Platform.Markdown do
           do: [element],
           else: [{tag, attrs, map_text(children, skip, fun), layout}]
     end)
-  end
-
-  @doc "Escapes a text or attribute value."
-  @spec escape(String.t()) :: String.t()
-  def escape(text), do: text |> Plug.HTML.html_escape_to_iodata() |> IO.iodata_to_binary()
-
-  @doc "The inverse of `escape/1`."
-  @spec unescape(String.t()) :: String.t()
-  def unescape(html) do
-    html
-    |> String.replace("&quot;", "\"")
-    |> String.replace("&#39;", "'")
-    |> String.replace("&lt;", "<")
-    |> String.replace("&gt;", ">")
-    |> String.replace("&amp;", "&")
   end
 
   @doc """
@@ -341,6 +328,8 @@ defmodule Platform.Markdown do
 
   defp write(nodes, level) when is_list(nodes), do: Enum.map(nodes, &write(&1, level))
   defp write(text, _level) when is_binary(text), do: Plug.HTML.html_escape_to_iodata(text)
+
+  defp write({:safe, html}, _level), do: html
 
   defp write({tag, attrs, children, layout}, level) do
     cond do

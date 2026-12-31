@@ -3,12 +3,9 @@ defmodule Platform.Chat.ContentRenderer do
   Renders chat message content from markdown to sanitized HTML.
 
   `Platform.Markdown` parses the content, keeps what is on its allow-list and
-  writes the HTML. This module changes the tree in between (heading levels,
-  link attributes, code block wrappers) and then edits the written string:
-  path-relative links, lines a card replaces, @-mentions and link chips. The
-  string holds escaped text and escaped, double-quoted values only; a step
-  that takes a value out of it reads it with `Platform.Markdown.unescape/1` and
-  puts one back with `Platform.Markdown.escape/1`.
+  writes the HTML. Everything in between changes its tree: heading levels,
+  link attributes, code block wrappers, lines a card replaces, @-mentions,
+  link chips and path-relative links. The written HTML is not edited.
   """
 
   import Phoenix.HTML, only: [raw: 1]
@@ -35,11 +32,15 @@ defmodule Platform.Chat.ContentRenderer do
       rendering that link as an inline chip (link previews stage 1). Each
       anchor whose href has a key in the map is replaced by the function's
       html, called with the sender's link text, or nil when the text was the
-      bare URL. Runs last, so a chip's own text is never mention-decorated.
+      bare URL. Runs after the mentions, so a chip's own text is never
+      mention-decorated.
     * `:headings` - `:chat` (default) caps every heading at `h3`, as chat
       does. `:keep` leaves Earmark's levels as written, for a caller that
       places headings under its own page heading (`Platform.Plugins.Kit`,
       task 01a24f2c).
+    * `:elements` - a function called with every element of the tree
+      (`Platform.Markdown.map_elements/2`), for a caller with markup of its
+      own around a table or a code block.
   """
   @spec render_message(String.t() | nil, keyword()) :: Phoenix.HTML.safe()
   def render_message(nil, _opts), do: raw("")
@@ -48,12 +49,12 @@ defmodule Platform.Chat.ContentRenderer do
   def render_message(content, opts) when is_binary(content) do
     content
     |> sanitized_tree(Keyword.get(opts, :headings, :chat))
-    |> Markdown.map_elements(&wrap_code_block/1)
-    |> Markdown.to_html()
-    |> relativize_path_links()
+    |> Markdown.map_elements(&(&1 |> wrap_code_block() |> relative_path_link()))
+    |> Markdown.map_elements(Keyword.get(opts, :elements, & &1))
     |> LinkTargets.strip_bare_lines(Keyword.get(opts, :cards, []), [])
-    |> decorate_mentions()
-    |> chip_links(Keyword.get(opts, :chips, %{}))
+    |> decorate_mentions(true)
+    |> Markdown.map_elements(&chip_link(&1, Keyword.get(opts, :chips, %{})))
+    |> Markdown.to_html()
     |> raw()
   end
 
@@ -73,7 +74,9 @@ defmodule Platform.Chat.ContentRenderer do
 
   # ── The tree ────────────────────────────────────────────────────────
 
-  defp sanitized_tree(content, headings) do
+  @doc "`sanitized_html/2` before it is written: a `Platform.Markdown` tree."
+  @spec sanitized_tree(String.t(), :chat | :keep) :: [Markdown.tree_node()]
+  def sanitized_tree(content, headings \\ :chat) when is_binary(content) do
     content
     |> Markdown.to_tree()
     |> Markdown.map_elements(fn element ->
@@ -133,37 +136,43 @@ defmodule Platform.Chat.ContentRenderer do
     end
   end
 
-  # A same-install canvas / prototype link is made path-relative while the
-  # html is sanitized. Any other same-install link (`data-in-app-link="path"`)
-  # keeps its absolute href there, because `LinkTargets` classifies cards and
-  # chips from that html and a relative path would lose its kind; it is made
+  # A same-install canvas / prototype link is made path-relative with the link
+  # attributes. Any other same-install link (`data-in-app-link="path"`) keeps
+  # its absolute href there, because `LinkTargets` finds cards and chips in
+  # `sanitized_html/2` and a relative path would lose its kind; it is made
   # path-relative here, at render time, so it opens on the current origin
   # (the endpoint's own host or one of its alias hosts).
-  defp relativize_path_links(html) do
-    Regex.replace(
-      ~r/(<a\b[^>]*\bdata-in-app-link="path"[^>]*\bhref=")([^"]*)(")/,
-      html,
-      fn _whole, pre, href, post ->
-        relative = href |> Markdown.unescape() |> LinkTargets.relative_href()
-        pre <> Markdown.escape(relative) <> post
-      end
-    )
+  defp relative_path_link({"a", attrs, children, layout} = element) do
+    with true <- {"data-in-app-link", "path"} in attrs,
+         {"href", href} <- List.keyfind(attrs, "href", 0) do
+      href = LinkTargets.relative_href(href)
+      {"a", List.keyreplace(attrs, "href", 0, {"href", href}), children, layout}
+    else
+      _ -> element
+    end
   end
+
+  defp relative_path_link(element), do: element
 
   # ── Inline chips (link previews stage 1) ───────────────────────────
 
-  defp chip_links(html, chips) when map_size(chips) == 0, do: html
+  defp chip_link({"a", attrs, children, _layout} = element, chips) when chips != %{} do
+    with {"href", href} <- List.keyfind(attrs, "href", 0),
+         render when is_function(render, 1) <- Map.get(chips, LinkTargets.key(href)) do
+      text = children |> text_of() |> String.trim()
+      {:safe, render.(if(text == "" or text == href, do: nil, else: text))}
+    else
+      _ -> element
+    end
+  end
 
-  defp chip_links(html, chips) do
-    Regex.replace(~r/<a\b([^>]*)>(.*?)<\/a>/s, html, fn whole, attrs, inner ->
-      with [_, href] <- Regex.run(~r/\bhref="([^"]*)"/, attrs),
-           href = Markdown.unescape(href),
-           render when is_function(render, 1) <- Map.get(chips, LinkTargets.key(href)) do
-        text = inner |> String.replace(~r/<[^>]*>/, "") |> Markdown.unescape() |> String.trim()
-        render.(if(text == "" or text == href, do: nil, else: text))
-      else
-        _ -> whole
-      end
+  defp chip_link(element, _chips), do: element
+
+  defp text_of(nodes) do
+    Enum.map_join(nodes, fn
+      text when is_binary(text) -> text
+      {_tag, _attrs, children, _layout} -> text_of(children)
+      {:safe, _html} -> ""
     end)
   end
 
@@ -171,76 +180,50 @@ defmodule Platform.Chat.ContentRenderer do
   #
   # Primary format (ADR 0037): `@[Display Name]` — bracketed, multi-word safe.
   # Legacy format: `@word` — still highlighted so pre-migration messages render
-  # the same. Run in that order so a bracketed mention inside a line isn't
-  # double-wrapped by the legacy pass.
+  # the same. Bracketed mentions are taken out of a text first, then email
+  # addresses, then the legacy form in what is left, so nothing is wrapped
+  # twice. An email address inside <a>, <code> or <pre> is left as the sender
+  # wrote it (no link inside a link, no link inside code): `link?` is false.
 
-  @mention_span ~s(<span class="rounded bg-primary/20 text-primary px-1 font-medium">)
-  @broadcast_mention_span ~s(<span class="rounded bg-warning/30 text-warning px-1 font-semibold">)
-  @mention_span_close "</span>"
-
-  defp decorate_mentions(html) do
-    # Split on HTML tags to avoid decorating mentions inside tag attributes.
-    # `skip` counts the open <a>, <code> and <pre> elements around a text
-    # part: an email address there is left as the sender wrote it (no link
-    # inside a link, no link inside code).
-    html
-    |> String.split(~r/(<[^>]+>)/, include_captures: true)
-    |> Enum.map_reduce(0, fn part, skip ->
-      if String.starts_with?(part, "<") do
-        {part, skip + skip_delta(part)}
-      else
-        # Order matters: emails first, so an address becomes a link before
-        # any mention pass sees it. Legacy second (its lookbehind refuses an
-        # `@` glued to a word, so `name@example.com` is never a mention; its
-        # `\w+` won't match `@[`, so it leaves bracketed mentions alone).
-        # Bracketed last: the legacy pass has already wrapped any bare
-        # `@word`, so the bracketed regex only sees un-wrapped `@[...]`.
-        decorated =
-          part
-          |> then(&if(skip > 0, do: &1, else: link_emails(&1)))
-          |> decorate_legacy_mentions()
-          |> decorate_bracketed_mentions()
-
-        {decorated, skip}
-      end
-    end)
-    |> elem(0)
-    |> Enum.join()
-  end
-
-  defp skip_delta(tag) do
-    cond do
-      Regex.match?(~r/\A<(a|code|pre)[\s>]/i, tag) -> 1
-      Regex.match?(~r/\A<\/(a|code|pre)\s*>/i, tag) -> -1
-      true -> 0
-    end
-  end
+  @mention_class "rounded bg-primary/20 text-primary px-1 font-medium"
+  @broadcast_mention_class "rounded bg-warning/30 text-warning px-1 font-semibold"
 
   # An email address typed in a message is an address, not an @-mention:
   # it renders as a mailto link in the body face (tap to email), never with
-  # the mention pill. The text is already html-escaped, and the address charset
-  # below holds nothing that needs escaping again.
+  # the mention pill.
   @email_in_text ~r/(?<![\w.%+-])([A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})(?![\w-])/
 
-  defp link_emails(text) do
-    Regex.replace(@email_in_text, text, fn _whole, address ->
-      ~s(<a class="link" data-email-address="#{address}" href="mailto:#{address}">#{address}</a>)
+  defp decorate_mentions(nodes, link?) do
+    Enum.flat_map(nodes, fn
+      text when is_binary(text) ->
+        text
+        |> replace_in_text(~r/@\[[^\[\]]+\]/, &bracketed_mention/1)
+        |> replace_in_texts(@email_in_text, &if(link?, do: email(&1), else: &1))
+        |> replace_in_texts(~r/(?<![\w.%+-])@\w+/, &mention(&1, @mention_class))
+
+      {tag, attrs, children, layout} ->
+        children = decorate_mentions(children, link? and tag not in ~w(a code pre))
+        [{tag, attrs, children, layout}]
     end)
   end
 
-  # `text` arrives html-escaped from `Platform.Markdown.to_html/1`, so the
-  # captured name/word is already safe to inline. Re-escaping double-encodes
-  # entities (e.g. `&lt;` → `&amp;lt;`).
-  defp decorate_bracketed_mentions(text) do
-    Regex.replace(~r/@\[([^\[\]]+)\]/, text, fn _full, name ->
-      mention_span(name) <> "@" <> name <> @mention_span_close
+  defp replace_in_texts(nodes, pattern, fun) do
+    Enum.flat_map(nodes, fn
+      text when is_binary(text) -> replace_in_text(text, pattern, fun)
+      element -> [element]
     end)
   end
 
-  defp decorate_legacy_mentions(text) do
-    String.replace(text, ~r/(?<![\w.%+-])@(\w+)/, fn mention ->
-      @mention_span <> mention <> @mention_span_close
-    end)
+  # Every second part of the split is a match.
+  defp replace_in_text(text, pattern, fun) do
+    pattern
+    |> Regex.split(text, include_captures: true)
+    |> Enum.with_index(fn part, index -> if rem(index, 2) == 1, do: fun.(part), else: part end)
+  end
+
+  defp email(address) do
+    attrs = [{"class", "link"}, {"data-email-address", address}, {"href", "mailto:" <> address}]
+    {"a", attrs, [address], :inline}
   end
 
   # Broadcast pings (`@[here]`) get a warning-tone wrapper so recipients can
@@ -248,8 +231,12 @@ defmodule Platform.Chat.ContentRenderer do
   # out individually. Bracket-exact + case-sensitive to mirror the parser
   # (see `Platform.Chat.AttentionRouter.here_mention?/1` — only `@[here]`
   # actually fans out, so only `@[here]` should look like it does).
-  defp mention_span("here"), do: @broadcast_mention_span
-  defp mention_span(_name), do: @mention_span
+  defp bracketed_mention("@[here]"), do: mention("@here", @broadcast_mention_class)
+
+  defp bracketed_mention(token),
+    do: mention("@" <> String.slice(token, 2..-2//1), @mention_class)
+
+  defp mention(text, class), do: {"span", [{"class", class}], [text], :inline}
 
   # ── Code blocks ────────────────────────────────────────────────────
 

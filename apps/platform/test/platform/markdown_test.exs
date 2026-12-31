@@ -14,9 +14,13 @@ defmodule Platform.MarkdownTest do
   alias Platform.Chat.ContentRenderer
   alias Platform.Chat.LinkTargets
   alias Platform.Markdown
+  alias PlatformWeb.Components.ChatLinkCard
   alias PlatformWeb.OrgMemoryLive.MarkdownRenderer
 
   @call "window.__hit=1"
+  @card "https://example.com/card"
+  @chip "https://example.com/a/chip-page"
+  @clip "/chat/attachments/01a2cd03-6ffc-7001-b835-c9fc292e344c"
   @tags ~w(
     a abbr address article aside audio b bdi bdo blockquote br caption center
     cite code col colgroup dd del details dfn div dl dt em figcaption figure
@@ -24,21 +28,24 @@ defmodule Platform.MarkdownTest do
     q rp rt ruby s samp section small source span strike strong sub summary sup
     table tbody td tfoot th thead time tr tt u ul var video wbr
   )
+  @chip_attributes ~w(type id data-role data-site data-viewer-open phx-click
+    phx-value-message_id phx-value-card aria-label class)
   @url_attributes ~w(href src poster action formaction background cite data srcset xlink:href)
 
   # ── Surfaces ────────────────────────────────────────────────────────
 
   defp surfaces do
-    url = "https://example.com/card"
-    chip = fn label -> ~s(<span class="chip">#{Markdown.escape(label || "chip")}</span>) end
+    chips =
+      ChatLinkCard.chips("m1", for(url <- [@chip, own("/tasks/chip")], do: chip_card(url)))
+
+    cards = [cards: [@card, own("/tasks/card"), @clip]]
 
     [
       tree: &(&1 |> Markdown.to_tree() |> Markdown.to_html()),
       message: &safe(ContentRenderer.render_message(&1)),
       message_keep: &safe(ContentRenderer.render_message(&1, headings: :keep)),
-      message_cards: &safe(ContentRenderer.render_message(&1, cards: [url])),
-      message_chips:
-        &safe(ContentRenderer.render_message(&1, chips: %{LinkTargets.key(url) => chip})),
+      message_cards: &safe(ContentRenderer.render_message(&1, cards)),
+      message_chips: &safe(ContentRenderer.render_message(&1, [chips: chips] ++ cards)),
       sanitized: &ContentRenderer.sanitized_html/1,
       canvas_node:
         &render_component(fn a -> MarkdownKind.render(a) end,
@@ -58,6 +65,23 @@ defmodule Platform.MarkdownTest do
     ]
   end
 
+  # What `Platform.Chat.LinkCards` gives the timeline for a link in a sentence.
+  defp chip_card(url) do
+    %{
+      kind: :link,
+      url: url,
+      bare_line?: false,
+      display: :chip,
+      preview: Platform.Chat.LinkSites.describe(url)
+    }
+  end
+
+  # This install's address, as its own links are written.
+  defp own(path) do
+    uri = PlatformWeb.Endpoint.struct_url()
+    "#{uri.scheme}://#{uri.host}:#{uri.port}#{path}"
+  end
+
   defp safe(rendered), do: Phoenix.HTML.safe_to_string(rendered)
 
   # ── Reading a result ────────────────────────────────────────────────
@@ -70,10 +94,33 @@ defmodule Platform.MarkdownTest do
   defp node_findings({:comment, _}), do: ["comment"]
   defp node_findings(text) when is_binary(text), do: []
 
+  # A chip is a component of ours. Its id and values are checked, not listed.
+  defp node_findings({"button", attrs, children}) do
+    expected = [
+      {"type", "button"},
+      {"data-role", "link-chip"},
+      {"phx-click", "viewer_open"},
+      {"phx-value-message_id", "m1"}
+    ]
+
+    names = Enum.map(attrs, &elem(&1, 0))
+
+    if expected -- attrs == [] and names -- @chip_attributes == [],
+      do: Enum.flat_map(children, &chip_findings/1),
+      else: ["button"]
+  end
+
   defp node_findings({tag, attrs, children}) do
     tag_finding = if tag in @tags, do: [], else: [tag]
     tag_finding ++ Enum.flat_map(attrs, &attribute_findings(tag, &1)) ++ walk(children)
   end
+
+  defp chip_findings({tag, attrs, children}) when tag in ~w(span svg path g) do
+    handlers = for {name, _} <- attrs, String.starts_with?(name, ["on", "phx-"]), do: name
+    handlers ++ Enum.flat_map(children, &chip_findings/1)
+  end
+
+  defp chip_findings(node), do: node_findings(node)
 
   defp attribute_findings(tag, {name, value}) do
     cond do
@@ -327,6 +374,113 @@ defmodule Platform.MarkdownTest do
     end
   end
 
+  describe "two or more elements in one paragraph" do
+    # Values that hold what the renderers themselves look for or write.
+    defp marks do
+      [
+        " href=",
+        " href=x",
+        " data-in-app-link=",
+        " data-in-app-link=path href=",
+        " class=",
+        "&quot; href=&quot;",
+        "</a>",
+        "</a><a href=",
+        "<p>",
+        "</p>",
+        "<br>",
+        "<br>\n",
+        "<pre>",
+        "<table>",
+        "</table>",
+        "<h1>",
+        " @[here] ",
+        " @[",
+        "] ",
+        " @word ",
+        " a@example.com ",
+        " [[page]] ",
+        " [[page|",
+        " &#x22; ",
+        " &#34;&gt; ",
+        @card,
+        @chip,
+        @clip
+      ]
+    end
+
+    defp pairs do
+      for mark <- marks(),
+          url <- [
+            own("/tasks/x"),
+            "/tasks/x",
+            own("/tasks/chip"),
+            own("/tasks/card"),
+            @chip,
+            @card
+          ],
+          handler <- [
+            " onmouseover=#{@call} ",
+            " x onmouseover=#{@call} title=",
+            "onclick=#{@call}"
+          ] do
+        """
+        [a](#{url} 'x#{mark}')#{handler}[b](#{url}?b=1 'y#{mark}')#{handler}![c](z 'w#{mark}') [d](/chat/d 'v')
+        #{url}
+        [e](#{url} 'u#{mark}')
+        """
+      end
+    end
+
+    test "a value that ends like the start of an attribute stays a value" do
+      source = "[a](/tasks/a 'x href=') onmouseover=#{@call} [b](/tasks/b 'y')"
+      html = safe(ContentRenderer.render_message(source, []))
+
+      assert findings(html) == []
+      assert attribute(html, "a", "href") == ["/tasks/a", "/tasks/b"]
+      assert attribute(html, "a", "title") == ["x href=", "y"]
+      assert text(html, "p") == "a onmouseover=#{@call} b"
+    end
+
+    test "every surface keeps values and texts apart" do
+      sources = pairs()
+      assert_listed_only(sources)
+      assert_listed_only(Enum.map(sources, &("- " <> String.replace(&1, "\n", "\n  "))))
+      assert_listed_only(Enum.map(sources, &"<p>\n#{&1}\n</p>"))
+    end
+
+    test "cards, chips and own links in one paragraph each keep their part" do
+      other = "https://example.com/b/other-page"
+      chips = ChatLinkCard.chips("m1", for(url <- [@chip, other], do: chip_card(url)))
+
+      source = """
+      see [one](#{@chip}) and [t@[wo]](#{other} 'x href=') and #{own("/tasks/c")}
+      #{@card}
+      then [d](#{own("/tasks/d?q='1'&r=2")} 'y href=')
+      #{@clip}
+      """
+
+      html = safe(ContentRenderer.render_message(source, chips: chips, cards: [@card, @clip]))
+
+      assert findings(html) == []
+      assert labels(html, "[data-role=link-chip-label]") == ["one", "t@wo"]
+      assert attribute(html, "a", "href") == ["/tasks/c", "/tasks/d?q='1'&r=2"]
+      assert attribute(html, "a", "data-in-app-link") == ["path", "path"]
+      assert count(html, "p br") == 1
+      refute html =~ @card
+      refute html =~ @clip
+    end
+
+    test "a line a card replaces goes from inside bold text too" do
+      html = safe(ContentRenderer.render_message("**a\n#{@card}\nb**", cards: [@card]))
+      refute html =~ @card
+      assert text(html, "p > strong") =~ ~r/\Aa\s+b\z/
+
+      html = safe(ContentRenderer.render_message("see **#{@card}** now", cards: [@card]))
+      assert attribute(html, "strong a", "href") == [@card]
+    end
+  end
+
   describe "ordinary content" do
     test "keeps headings, emphasis, breaks, quotes and rules" do
       html = memory("# One\n\n## Two\n\na **b** _c_ ~~d~~\ne\n\n> f\n\n---\n")
@@ -457,7 +611,11 @@ defmodule Platform.MarkdownTest do
 
     test "mentions, addresses, cards and chips" do
       url = "https://example.com/card"
-      chip = fn label -> ~s(<span class="chip">#{Markdown.escape(label)}</span>) end
+
+      chip = fn label ->
+        ~s(<span class="chip">#{safe(Phoenix.HTML.html_escape(label))}</span>)
+      end
+
       opts = [cards: [url], chips: %{LinkTargets.key(url) => chip}]
       source = "hi @[A & B] at a@example.com\n#{url}\n\nsee [it's <this>](#{url}) now"
       html = safe(ContentRenderer.render_message(source, opts))
@@ -481,16 +639,14 @@ defmodule Platform.MarkdownTest do
     end
   end
 
-  test "unescape/1 is the inverse of escape/1" do
-    for text <- [~s(a"b'c<d>&e), "&amp;lt;", "&quot;", "&#39;&amp;"] do
-      assert text |> Markdown.escape() |> Markdown.unescape() == text
-    end
-  end
-
   defp memory(source), do: MarkdownRenderer.render(source, %{})
   defp tree(html), do: html |> LazyHTML.from_fragment() |> LazyHTML.to_tree()
   defp query(html, selector), do: html |> LazyHTML.from_fragment() |> LazyHTML.query(selector)
   defp count(html, selector), do: html |> query(selector) |> Enum.count()
   defp attribute(html, selector, name), do: html |> query(selector) |> LazyHTML.attribute(name)
+
+  defp labels(html, selector),
+    do: html |> query(selector) |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
+
   defp text(html, selector), do: html |> query(selector) |> LazyHTML.text() |> String.trim()
 end
