@@ -458,6 +458,33 @@ defmodule Platform.Federation.Peers.InboundMentionsTest do
       assert participant_count(space) == before
     end
 
+    test "the named agent's answer does not wake the listening agent", ctx do
+      space = shared_channel!(ctx.peer, "people_and_agents")
+      {_agent, nova_p} = agent_member!(space, "Nova")
+      {_agent, holder_p} = agent_member!(space, "Holder")
+      ActiveAgentStore.set_active(space.id, holder_p.id)
+      to_holder = %{participant_id: holder_p.id, reason: :active_agent}
+
+      # POSITIVE CONTROL: before any mention from the peer it does, as locally.
+      {:ok, decisions} = AttentionRouter.route(post!(space, nova_p, "a local remark"))
+      assert to_holder in Enum.map(decisions, &Map.take(&1, [:participant_id, :reason]))
+
+      # Two mentions, then two answers: the second is still an answer.
+      ingest!(ctx, space, ours("Nova"), by("person"))
+      ingest!(ctx, space, ours("Nova"), by("person"))
+
+      for answer <- ["the first answer", "the second answer"] do
+        assert {:ok, []} = AttentionRouter.route(post!(space, nova_p, answer))
+      end
+
+      assert ActiveAgentStore.get_active(space.id) == holder_p.id
+
+      # An agent the peer did not name is routed as before.
+      {_agent, other_p} = agent_member!(space, "Other")
+      {:ok, decisions} = AttentionRouter.route(post!(space, other_p, "unrelated"))
+      assert to_holder in Enum.map(decisions, &Map.take(&1, [:participant_id, :reason]))
+    end
+
     test "an agent in the channel but off its roster is not called", ctx do
       space = shared_channel!(ctx.peer, "people_and_agents")
       {_agent, nova_p} = agent_member!(space, "Nova")

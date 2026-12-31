@@ -404,6 +404,14 @@ the answer goes back to another company. The mention neither arms nor clears the
 listening agent. A silenced agent, or one in a channel whose agents are asleep, still answers, as
 it does for a local mention.
 
+**The answer wakes nobody else.** A local mention makes the named agent the channel's listening
+agent, so its answer has no other agent to reach. A peer's mention does not, so the answer would
+reach whichever agent is listening, which would take it for a local agent's message and answer
+too. For 30 minutes after a peer named an agent, what that agent writes in the shared channel is
+not handed to the listening agent (`InboundMentions.answering?/2`). Naming another agent still
+works. Found on the two-install rig, where every setting was run
+([runbook](../runbooks/federation-two-install-rig.md#mentions-between-installs)).
+
 **Limits.** A message naming more than 5 recipients, people and agents together, notifies nobody.
 Agent wakes are limited to 6 per channel in 10 minutes, all agents and senders together; over that
 the agents are left out and the people are still notified. `Peers.MentionLimit` allows
@@ -430,5 +438,37 @@ gets no error.
 install. The message text is shown, as it already is for members who chose to hear about every
 message; whoever turned previews off sees none.
 
-**Known limit.** Only top-level messages cross between installs, so an answer an agent writes in
-a thread is not seen on the other side.
+**Offering the other install's members.** Each install tells the other whom it may mention, so a
+name can be picked before its owner has ever posted. The envelope is `space.mentionables`, one per
+shared channel, always the full list, which replaces the last one:
+
+| key | value |
+|---|---|
+| `space_id` | the receiver's id of the channel |
+| `mentions` | the sender's own setting for this channel; left out for an archived one |
+| `members` | at most 200 of `{"ref", "name", "kind"}` |
+
+With `off` the list is empty, with `people` it names people, with `people_and_agents` also the
+agents on the channel's roster: exactly the names `InboundMentions` would resolve at that moment.
+Left out are names two members share, names with square brackets and names that look like an email
+address. `kind` is `person` or `agent`. `ref` is a hash that identifies the entry. No user, agent
+or participant id, no email and no picture leaves the install.
+
+`Peers.MentionListSync` sends it every 60 seconds if it changed, and at once after a change of
+the setting, so switching to `off` empties the other side's list. It does not use the message
+queue: an older install answers `unsupported_type` with a 400, which there would be retried and
+open the circuit breaker for the channel's messages. That peer is left alone for an hour and
+keeps working as before.
+
+The receiver looks the channel up among the sending peer's own active shares, checks every entry
+and stores the list on its row (`peer_mentionables`, `peer_inbound_mentions`,
+`peer_mentionables_at`). A revoke empties it. The list feeds the web composer and nothing else: it
+notifies nobody, adds nobody, and every mention is still checked by the install it arrives at.
+The composer shows such a member after the local ones, with "On <install>", and keeps two of
+its eight rows for them. Once the share is revoked it offers nobody from there. If the other install
+said its setting is off, one line says so. If it never sent a list, the composer offers who has
+already posted, as before, and claims nothing about them.
+
+**Known limits.** Only top-level messages cross between installs, so an answer an agent writes in
+a thread is not seen on the other side, and a thread's composer does not offer the other
+install's members. The native apps do not show the list yet.

@@ -48,6 +48,7 @@ defmodule Platform.Federation.Peers.SharedSpaces do
 
   alias Platform.Chat
   alias Platform.Chat.Message
+  alias Platform.Federation.Peers.MentionListSync
   alias Platform.Federation.Peers.MessageLink
   alias Platform.Federation.Peers.Peer
   alias Platform.Federation.Peers.PeerConnection
@@ -126,12 +127,19 @@ defmodule Platform.Federation.Peers.SharedSpaces do
          true <- Chat.can_summon_agents?(space, actor_user_id) || {:error, :unauthorized},
          :ok <- not_archived(space),
          {:ok, {outcome, shared}} <- write_inbound_mentions(actor_user_id, space, value) do
-      if outcome == :changed,
-        do: Chat.PubSub.broadcast(space.id, {:shared_space_changed, space.id})
+      if outcome == :changed do
+        broadcast_changed(space.id)
+        # The peer's list of our mentionable members follows the setting.
+        MentionListSync.peer_changed(shared.peer_id)
+      end
 
       {:ok, shared}
     end
   end
+
+  @doc false
+  def broadcast_changed(space_id),
+    do: Chat.PubSub.broadcast(space_id, {:shared_space_changed, space_id})
 
   @doc false
   def known_inbound_mentions(value) do
@@ -390,13 +398,28 @@ defmodule Platform.Federation.Peers.SharedSpaces do
     |> List.first()
   end
 
-  @doc "Marks every shared space of a peer `revoked` (the relationship was revoked)."
+  @doc """
+  Marks every shared space of a peer `revoked` (the relationship was revoked)
+  and forgets which of the peer's members could be mentioned there.
+  """
   @spec revoke_for_peer(String.t()) :: non_neg_integer()
   def revoke_for_peer(peer_id) do
-    {count, _} =
-      from(s in SharedSpace, where: s.peer_id == ^peer_id and s.status != "revoked")
-      |> Repo.update_all(set: [status: "revoked", updated_at: DateTime.utc_now()])
+    {count, space_ids} =
+      from(s in SharedSpace,
+        where: s.peer_id == ^peer_id and s.status != "revoked",
+        select: s.local_space_id
+      )
+      |> Repo.update_all(
+        set: [
+          status: "revoked",
+          peer_mentionables: [],
+          peer_mentionables_at: nil,
+          peer_inbound_mentions: nil,
+          updated_at: DateTime.utc_now()
+        ]
+      )
 
+    Enum.each(space_ids, &broadcast_changed/1)
     count
   end
 

@@ -140,6 +140,15 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     # `test/platform/chat/message_attention_test.exs`.
     "lib/platform/chat.ex",
 
+    # `Platform.Federation.Peers.MentionListSync` (task 01a2b37e) spawns one
+    # `async_nolink` send per peer. The GenServer that spawns them answers
+    # `:ignore` when federation is off, as it is in the test env, so no
+    # ambient instance exists. `Peers.MentionListTest` starts its own with
+    # `start_supervised!/1` under `async: false` (shared sandbox). The spawned
+    # body only reads; a crash of it reaches the server as a `:DOWN` message
+    # and becomes the error value `:task_died`.
+    "lib/platform/federation/peers/mention_list_sync.ex",
+
     # `Platform.Chat.Canvas.Server.persist_async/5` (canvas/server.ex:398)
     # is gated on `Application.get_env(:platform, :canvas_persist_sync,
     # false)`. In `config/test.exs` this is set to `true`, so the

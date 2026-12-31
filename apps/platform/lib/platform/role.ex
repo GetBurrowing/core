@@ -290,6 +290,8 @@ defmodule Platform.Role do
     Platform.Federation.DeliveryQueue,
     Platform.Federation.Peers.Supervisor,
     Platform.Federation.Peers.Boot,
+    # Sends each peer its mention lists on a 60 s timer (task 01a2b37e).
+    Platform.Federation.Peers.MentionListSync,
     Platform.Chat.ContextPlane,
     # Telemetry consumer that reads the DB on every post and on boot
     # (task 01a233b6): it goes where ContextPlane goes.
@@ -609,7 +611,8 @@ defmodule Platform.Role do
       kind: :http,
       file: "lib/platform/federation/peers/client.ex",
       class: :follows_caller,
-      note: "PeerConnection under Peers.Supervisor (full only), and a request that calls a peer"
+      note:
+        "PeerConnection under Peers.Supervisor and MentionListSync (full only), and a request that calls a peer"
     },
     %{
       kind: :http,
@@ -801,6 +804,11 @@ defmodule Platform.Role do
       target: "Platform.Federation.Peers.Boot.peer_activated/2",
       handling: :tolerates,
       note: "whereis guard; prod's Boot starts the connection at its next 60s scan"
+    },
+    %{
+      target: "Platform.Federation.Peers.MentionListSync.peer_changed/2",
+      handling: :tolerates,
+      note: "whereis guard; prod's sync sends the changed list at its next 60s round"
     },
     %{
       target: "Platform.Orchestration.TaskRouterSupervisor.stop_assignment/1 from Platform.Tasks",

@@ -20,6 +20,14 @@ defmodule PlatformWeb.ChatLive.Partials.SharedChannelSheet do
   `role="radio"` buttons, as on the Notifications page, because a native radio
   would show the click before the server has answered.
 
+  A choice travels as `phx-value-setting`, never `phx-value-value`: the LiveView
+  client overwrites the key `value` with the element's own `.value`, which is
+  `""` for a button without that attribute. LiveViewTest does not run that code
+  (`test/platform_web/phx_value_value_guard_test.exs`).
+
+  A failed save says so right above the attempted choice, where the viewer just
+  pressed, with a Retry.
+
   Palette: `bg-base-100` surface, `active:bg-base-200` pressed rows
   (`lg:hover:` only on the popover), `border-edge` hairlines, text
   `text-base-content` / `text-subtle`. The radio is neutral base-content, never
@@ -170,6 +178,7 @@ defmodule PlatformWeb.ChatLive.Partials.SharedChannelSheet do
       |> assign(:install, assigns.state.install)
       |> assign(:options, options(assigns.state.install))
       |> assign(:saving, saving(assigns.save))
+      |> assign(:failed, failed(assigns.save))
 
     ~H"""
     <p class="wrap-anywhere px-4 pb-2 text-[13px] text-subtle" data-role="shared-channel-scope">
@@ -182,6 +191,13 @@ defmodule PlatformWeb.ChatLive.Partials.SharedChannelSheet do
     >
       {text(:undecided, @install)}
     </p>
+    <.failure
+      :if={@failed && !Enum.any?(@options, &(elem(&1, 0) == @failed))}
+      surface={@surface}
+      install={@install}
+      value={@failed}
+      can_change?={@state.can_change?}
+    />
     <div
       role="radiogroup"
       aria-label={text(:title, @install)}
@@ -189,84 +205,70 @@ defmodule PlatformWeb.ChatLive.Partials.SharedChannelSheet do
       class="border-t border-edge pt-2"
       data-role="inbound-mentions-group"
     >
-      <button
-        :for={{value, label, meaning} <- @options}
-        type="button"
-        role="radio"
-        aria-checked={to_string(@state.inbound_mentions == value)}
-        aria-describedby={"inbound-mentions-#{@surface}-#{value}"}
-        disabled={!@state.can_change?}
-        phx-click="inbound_mentions_set"
-        phx-value-value={value}
-        data-role="inbound-mentions-option"
-        data-value={value}
-        class={[
-          "flex min-h-11 w-full items-start gap-3 px-4 py-2 text-left focus-visible-ring",
-          @state.can_change? && press(@surface)
-        ]}
-      >
-        <span
+      <%= for {value, label, meaning} <- @options do %>
+        <.failure
+          :if={@failed == value}
+          surface={@surface}
+          install={@install}
+          value={value}
+          can_change?={@state.can_change?}
+        />
+        <button
+          id={"inbound-mentions-option-#{@surface}-#{value}"}
+          type="button"
+          role="radio"
+          aria-checked={to_string(@state.inbound_mentions == value)}
+          aria-describedby={"inbound-mentions-#{@surface}-#{value}"}
+          disabled={!@state.can_change?}
+          phx-click="inbound_mentions_set"
+          phx-value-setting={value}
+          data-role="inbound-mentions-option"
+          data-value={value}
           class={[
-            "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border-2",
-            if(@state.inbound_mentions == value, do: "border-base-content", else: "border-subtle")
+            "flex min-h-11 w-full items-start gap-3 px-4 py-2 text-left focus-visible-ring",
+            @state.can_change? && press(@surface)
           ]}
-          aria-hidden="true"
         >
           <span
-            :if={@state.inbound_mentions == value}
-            class="size-2.5 rounded-full bg-base-content"
+            class={[
+              "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border-2",
+              ring(@state.inbound_mentions == value)
+            ]}
+            aria-hidden="true"
           >
-          </span>
-        </span>
-        <span class="flex min-w-0 flex-1 flex-col">
-          <span class="flex items-baseline gap-2">
-            <span class="min-w-0 flex-1 text-[15px] text-base-content">{label}</span>
             <span
-              :if={@saving == value}
-              class="shrink-0 text-[13px] text-subtle"
-              data-role="inbound-mentions-saving"
+              :if={@state.inbound_mentions == value}
+              class="size-2.5 rounded-full bg-base-content"
             >
-              {text(:saving, @install)}
-            </span>
-            <span
-              :if={@state.inbound_mentions == value and @saving != value}
-              class="shrink-0 text-[13px] text-subtle"
-              data-role="inbound-mentions-current"
-            >
-              {text(:current, @install)}
             </span>
           </span>
-          <span
-            id={"inbound-mentions-#{@surface}-#{value}"}
-            class="wrap-anywhere text-[13px] text-subtle"
-          >
-            {meaning}
+          <span class="flex min-w-0 flex-1 flex-col">
+            <span class="flex items-baseline gap-2">
+              <span class="min-w-0 flex-1 text-[15px] text-base-content">{label}</span>
+              <span
+                :if={@saving == value}
+                class="shrink-0 text-[13px] text-subtle"
+                data-role="inbound-mentions-saving"
+              >
+                {text(:saving, @install)}
+              </span>
+              <span
+                :if={@state.inbound_mentions == value and @saving != value}
+                class="shrink-0 text-[13px] text-subtle"
+                data-role="inbound-mentions-current"
+              >
+                {text(:current, @install)}
+              </span>
+            </span>
+            <span
+              id={"inbound-mentions-#{@surface}-#{value}"}
+              class="wrap-anywhere text-[13px] text-subtle"
+            >
+              {meaning}
+            </span>
           </span>
-        </span>
-      </button>
-    </div>
-    <div
-      :if={match?({:failed, _}, @save)}
-      role="alert"
-      class="mt-2 flex items-center gap-3 border-t border-edge px-4 pt-2"
-      data-role="inbound-mentions-failed"
-    >
-      <span class="hero-exclamation-triangle size-5 shrink-0 text-base-content" aria-hidden="true">
-      </span>
-      <span class="min-w-0 flex-1 text-[13px] text-base-content">{text(:failed, @install)}</span>
-      <button
-        :if={@state.can_change?}
-        type="button"
-        phx-click="inbound_mentions_set"
-        phx-value-value={elem(@save, 1)}
-        data-role="inbound-mentions-retry"
-        class={[
-          "flex min-h-11 shrink-0 items-center rounded-field px-3 text-[15px] font-semibold text-base-content focus-visible-ring",
-          press(@surface)
-        ]}
-      >
-        {text(:retry, @install)}
-      </button>
+        </button>
+      <% end %>
     </div>
     <p
       :if={!@state.can_change?}
@@ -278,8 +280,47 @@ defmodule PlatformWeb.ChatLive.Partials.SharedChannelSheet do
     """
   end
 
+  attr(:surface, :atom, required: true)
+  attr(:install, :string, required: true)
+  attr(:value, :string, required: true, doc: "the attempted choice, which Retry sends again")
+  attr(:can_change?, :boolean, required: true)
+
+  # Right above the choice that failed, so it is where the viewer just pressed.
+  defp failure(assigns) do
+    ~H"""
+    <div
+      id={"inbound-mentions-failed-#{@surface}"}
+      role="alert"
+      class="flex items-center gap-3 px-4"
+      data-role="inbound-mentions-failed"
+    >
+      <span class="hero-exclamation-triangle size-5 shrink-0 text-base-content" aria-hidden="true">
+      </span>
+      <span class="min-w-0 flex-1 text-[13px] text-base-content">{text(:failed, @install)}</span>
+      <button
+        :if={@can_change?}
+        type="button"
+        phx-click="inbound_mentions_set"
+        phx-value-setting={@value}
+        data-role="inbound-mentions-retry"
+        class={[
+          "flex min-h-11 shrink-0 items-center rounded-field px-3 text-[15px] font-semibold text-base-content focus-visible-ring",
+          press(@surface)
+        ]}
+      >
+        {text(:retry, @install)}
+      </button>
+    </div>
+    """
+  end
+
+  defp failed({:failed, value}), do: value
+  defp failed(_save), do: nil
+
   defp saving({:saving, value}), do: value
   defp saving(_save), do: nil
+
+  defp ring(chosen?), do: if(chosen?, do: "border-base-content", else: "border-subtle")
 
   # Phone rows press; only the desktop popover gets a hover fill.
   defp press(:sheet), do: "active:bg-base-200"

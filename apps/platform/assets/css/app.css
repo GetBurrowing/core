@@ -3468,6 +3468,12 @@ body, .font-suite {
   #compose-form > .mention-list:not(.mention-list--pick) .mention-list-box {
     max-height: min(212px, var(--compose-mention-max-h, 212px));
   }
+
+  /* The line under the rows (another install takes no mentions) needs room
+     inside the same space. */
+  #compose-form > .mention-list .mention-list-box:has(+ [data-role="mention-list-notice"]) {
+    max-height: calc(min(212px, var(--compose-mention-max-h, 212px)) - 48px);
+  }
 }
 
 /* min-height, not height: a row with a note (`.mention-list-note`, the
