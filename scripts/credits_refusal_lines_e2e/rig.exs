@@ -3,7 +3,7 @@
 # and drives ONE pass, named in E2E_PASS. Lines starting `E2E ` are the result;
 # everything else is core's own log. Exits non-zero when a check failed.
 #
-# Cases 8 and 9, with the real engines, are in real_engines.exs.
+# Cases 8, 9 and 11, with the real engines, are in real_engines.exs.
 #
 # It uses only functions main also has, so it runs against main as the control.
 if Mix.env() != :dev, do: raise("dev only")
@@ -57,6 +57,15 @@ defmodule Rig.Cloud do
     * `{:raw, status, body}`; `{:own_error, status}`, the provider's own error;
       `{:provider_error, status}`, the gateway's word for a provider that failed;
     * `:cut`, a stream that breaks off partway;
+    * `{:cut_off, kind}`, an answer that ENDS properly but was cut at the output
+      limit (`Rig.Model.cut_off/5`): `:thinking`, `:text`, or `:write`, half a
+      call of the file tool. `{:cut_off, kind, input_tokens}` reports a full
+      context as well. A call without tools gets a normal answer instead;
+    * `:reply`, a call of the reply tool, for the stand-in engine;
+      `:reply_then_cut`, the same from a real one, then only cut thinking;
+    * `:summary`, for a compaction;
+    * `{:after, ms, mode}`, that answer after `ms`;
+      `{:trip, agent, mode}`, that answer once the guard has paused the agent;
     * `:context_length`, a Codex conversation that is too large;
     * a function from the request's body to one of these.
   """
@@ -64,7 +73,8 @@ defmodule Rig.Cloud do
 
   @doc """
   What `agent_id` gets instead: a list, one mode for each main call, the last one
-  for all that follow; or a function from the message ids in the body to a mode.
+  for all that follow; or a function from the message ids in the body to a mode,
+  or from the whole call.
   A call without tools gets the mode of the moment and uses none up.
   """
   def script(agent_id, script),
@@ -102,6 +112,7 @@ defmodule Rig.Cloud do
         agent: agent_id,
         at: System.os_time(:millisecond),
         main?: match?([_ | _], body["tools"]),
+        compaction?: raw =~ "Do NOT call any tools",
         ids:
           ~r/<channel [^>]*message_id=\\*"([0-9a-f-]{36})/
           |> Regex.scan(raw)
@@ -118,7 +129,8 @@ defmodule Rig.Cloud do
 
     case state.scripts[call.agent] do
       nil -> {state.mode, state}
-      script when is_function(script) -> {script.(call.ids), state}
+      script when is_function(script, 1) -> {script.(call.ids), state}
+      script when is_function(script, 2) -> {script.(call.ids, call), state}
       [mode, _ | _] when not call.main? -> {mode, state}
       [mode, next | rest] -> {mode, put_in(state.scripts[call.agent], [next | rest])}
       [mode] -> {mode, state}
@@ -146,6 +158,27 @@ defmodule Rig.Cloud do
   defp respond(conn, choose, body) when is_function(choose, 1), do: respond(conn, choose.(body), body)
   defp respond(conn, :answer, _body), do: answer(conn, List.last(conn.path_info))
   defp respond(conn, :real_answer, body), do: Rig.Model.answer(conn, List.last(conn.path_info), body)
+
+  defp respond(conn, {:after, ms, mode}, body) do
+    Process.sleep(ms)
+    respond(conn, mode, body)
+  end
+
+  defp respond(conn, {:trip, agent, mode}, body) do
+    {:ok, _} = Platform.Hosting.AgentGuard.trip(agent, "spend")
+    respond(conn, mode, body)
+  end
+
+  defp respond(conn, {:cut_off, kind}, body), do: respond(conn, {:cut_off, kind, 10}, body)
+
+  defp respond(conn, {:cut_off, kind, input}, %{"tools" => [_ | _]} = body),
+    do: Rig.Model.cut_off(conn, List.last(conn.path_info), body, kind, input)
+
+  # A side request, such as a session title.
+  defp respond(conn, {:cut_off, _, _}, body), do: respond(conn, :real_answer, body)
+
+  defp respond(conn, mode, body) when mode in [:reply, :reply_then_cut, :summary],
+    do: apply(Rig.Model, mode, [conn, body])
 
   defp respond(conn, :cut, _body) do
     {:ok, _conn} =
@@ -211,8 +244,11 @@ defmodule Rig.Engine do
   In `mode: :retry` it also fails the way the real ones do. As Claude Code
   2.1.354, measured on 22 Dec 2026, on a scale of 1 to 10: a 401, 408, 409, 429
   or 5xx is tried 11 times over 18 s, a 400 four times at once, a 404 twice, all
-  others once; an answer with `x-should-retry: false` is the last. As burrow-cli
-  0.33.0 with Codex: a few tries, then one line posted as the agent. Messages
+  others once; an answer with `x-should-retry: false` is the last. An answer that
+  was cut off, with no tool call in it, is asked for again at once, 4 times in
+  all, and then it stops; half a tool call starts that count again. As burrow-cli
+  0.33.0 with Codex: a few tries, of an answer that was cut off as well, then one
+  line posted as the agent. Messages
   that arrive meanwhile wait and go out together in one request.
   """
   use GenServer
@@ -259,8 +295,11 @@ defmodule Rig.Engine do
   def set(pid, opts), do: GenServer.call(pid, {:set, Map.new(opts)}, 120_000)
   def info(pid), do: GenServer.call(pid, :info, 120_000)
 
-  @doc "End the turn: everything held goes out as ONE request with one tag each."
-  def release(pid), do: GenServer.call(pid, :release, 120_000)
+  @doc """
+  End the turn: everything held goes out as ONE request with one tag each. The
+  engine is in `mode` from then on, :auto or :retry.
+  """
+  def release(pid, mode \\ :auto), do: GenServer.call(pid, {:release, mode}, 120_000)
 
   @doc "The agent's own work: a turn with no channel tag of its own."
   def own_work(pid), do: GenServer.call(pid, :own_work, 120_000)
@@ -326,8 +365,11 @@ defmodule Rig.Engine do
      }, state}
   end
 
-  def handle_call(:release, _from, state),
+  def handle_call({:release, :auto}, _from, state),
     do: {:reply, :ok, turn(%{state | held: [], mode: :auto}, state.held)}
+
+  def handle_call({:release, :retry}, _from, state),
+    do: {:reply, :ok, begin_turn(%{state | held: [], mode: :retry}, state.held)}
 
   def handle_call(:own_work, _from, %{mode: :retry} = state) do
     state = begin_turn(state, [], "Tidy up your notes.")
@@ -361,17 +403,33 @@ defmodule Rig.Engine do
 
   defp begin_turn(state, payloads, text \\ nil) do
     state = %{state | turns: state.turns ++ [text || text(payloads)]}
-    %{ref: ref} = Task.async(fn -> tries(state) end)
+    %{ref: ref} = Task.async(fn -> tries(state, payloads) end)
     %{state | turn: {ref, payloads}}
   end
 
-  defp tries(state) do
-    first = one_try(state)
-    over = System.monotonic_time(:millisecond)
-    more_tries(state, [first], over, if(state.route == :codex, do: tl(@codex_tries), else: tl(@tries)))
+  # The model may use the reply tool in the middle of a turn.
+  defp tries(state, payloads) do
+    case one_try(state) do
+      %{answer: {:tool, :reply}} = first ->
+        Enum.each(payloads, &answer(state, &1))
+        [first | tries(state, payloads)]
+
+      first ->
+        over = System.monotonic_time(:millisecond)
+        more_tries(state, [first], over, if(state.route == :codex, do: tl(@codex_tries), else: tl(@tries)))
+    end
   end
 
   # `tries` newest first. `later`: when the next ones may start.
+  defp more_tries(state, [%{answer: {:cut_off, _}} | _] = tries, over, later) do
+    if cuts_in_a_row(tries) < 4 do
+      Process.sleep(20)
+      more_tries(state, [one_try(state) | tries], over, later)
+    else
+      Enum.reverse(tries)
+    end
+  end
+
   defp more_tries(state, [last | _] = tries, over, later) do
     if again?(state.route, last, length(tries)) and later != [] do
       # A 400 or 404 is tried again at once.
@@ -384,7 +442,14 @@ defmodule Rig.Engine do
     end
   end
 
+  defp cuts_in_a_row(tries) do
+    tries
+    |> Enum.take_while(&(&1.answer != {:cut_off, :tool}))
+    |> Enum.count(&(&1.answer == {:cut_off, :no_tool}))
+  end
+
   defp again?(_route, %{answer: :answered}, _made), do: false
+  defp again?(:codex, %{answer: :incomplete}, _made), do: true
   defp again?(_route, %{status: 200}, _made), do: false
   defp again?(_route, %{stop?: true}, _made), do: false
   defp again?(:codex, _last, _made), do: true
@@ -408,6 +473,7 @@ defmodule Rig.Engine do
 
   defp failed?(:answered), do: false
   defp failed?({200, _}), do: false
+  defp failed?({:cut_off, _}), do: false
   defp failed?(_), do: true
 
   defp spaces(payloads), do: payloads |> Enum.map(& &1["signal"]["space_id"]) |> Enum.uniq()
@@ -459,7 +525,7 @@ defmodule Rig.Engine do
     }
 
     case send_to("/v1/messages", [{"x-api-key", state.key}], body) do
-      %{status: 200} = response -> {response, :answered}
+      %{status: 200, body: body} = response -> {response, whole(body)}
       %{status: status, body: body} = response -> {response, {status, Jason.decode!(body)["error"]["type"]}}
     end
   end
@@ -479,11 +545,25 @@ defmodule Rig.Engine do
           do: {response, {200, "empty turn"}},
           else: {response, {200, "unexpected stream"}}
 
+      %{status: 200, body: "event: response.incomplete\n" <> _} = response ->
+        {response, :incomplete}
+
       %{status: 200} = response ->
         {response, :answered}
 
       %{status: status, body: body} = response ->
         {response, {status, Jason.decode!(body)["error"]["code"]}}
+    end
+  end
+
+  # What a whole answer on the Claude route is to the engine.
+  defp whole(body) do
+    tool? = body =~ ~s("type":"tool_use")
+
+    cond do
+      body =~ ~s("stop_reason":"max_tokens") -> {:cut_off, if(tool?, do: :tool, else: :no_tool)}
+      tool? -> {:tool, :reply}
+      true -> :answered
     end
   end
 
@@ -1008,8 +1088,9 @@ defmodule Rig do
 
   # Core's times on the engines' scale of 1 to 10. A key main does not read.
   # `decide_ms`, really 5 s, is only halved: the tries after a 400 come "at once",
-  # so what lies between them is the machine's own time, which does not scale.
-  @scaled [retry_ms: 6_000, decide_ms: 2_500, quiet_ms: 6_000]
+  # so what lies between them is the machine's own time, which does not scale. The
+  # same goes for `cut_ms`, really 10 s: the next call after a cut answer comes at once.
+  @scaled [retry_ms: 6_000, decide_ms: 2_500, quiet_ms: 6_000, cut_ms: 3_000]
 
   def pass("6") do
     say("Case 6. A failed call is explained once, soon after the engine's last try, and the")
@@ -1166,6 +1247,188 @@ defmodule Rig do
     check("no line for it", told(space) == [], told(space))
   end
 
+  # Typed out here, never taken from the code under test.
+  def ran_out(name),
+    do: "#{name} ran out of room before finishing an answer. Try asking for one part at a time."
+
+  def pass("10") do
+    say("Case 10. Answers that were cut off. Once the engine has given up, everyone the turn")
+    say("         was for reads one line. The scale of case 6: #{inspect(@scaled)}.")
+    say("         Watchdog #{Watchdog.window_ms()} ms, its limit #{Watchdog.busy_max_ms()} ms.")
+    Application.put_env(:platform, :reply_failure_engine_retry, @scaled)
+    Rig.Cloud.set(:answer)
+    [pat, robin] = for name <- ["Pat", "Robin"], do: person(name)
+    thinking = {:cut_off, :thinking}
+    slow = @scaled[:cut_ms] + 2_000
+
+    # {what, route, script for the agent, the line, the agent's own posts, requests}
+    chats =
+      for {{what, route, script, line, posts, count}, i} <-
+            Enum.with_index(
+              [
+                {"four cut thinking answers", :claude, fn _ -> [thinking] end, :ran_out, [], 4},
+                {"four cut text answers", :claude, fn _ -> [{:cut_off, :text}] end, :ran_out, [], 4},
+                {"three cut and then a good one, which takes long", :claude,
+                 fn _ -> [thinking, thinking, thinking, {:after, slow, :answer}] end, nil, ["On it."], 4},
+                {"a reply already posted, then four cut answers", :claude, fn _ -> [:reply, thinking] end, nil, ["On it."], 5},
+                # Slow enough for the guard to stay out of it.
+                {"half a file write, again and again", :claude, fn _ -> [{:after, 1_500, {:cut_off, :write}}] end, :watchdog, [], :many},
+                {"a cut answer, then a refusal by the guard", :claude, fn row -> [{:trip, row, thinking}] end, :paused, [], 2},
+                {"cut answers on the Codex route", :codex, fn _ -> [thinking] end, nil, [Rig.Engine.bridge()], 6}
+              ],
+              1
+            ) do
+        agent = agent(pat, "Ada #{i}", route)
+        space = opened(pat, agent)
+        Rig.Cloud.script(agent.id, script.(agent.row))
+        %{what: what, agent: agent, space: space, line: line, posts: posts, count: count, watch: Rig.Watch.start(space)}
+      end
+
+    both = agent(pat, "Bea", :claude)
+    both_space = channel("Rig one turn", [pat, robin], [both])
+    both_watch = Rig.Watch.start(both_space)
+    Rig.Cloud.script(both.id, [thinking])
+    Rig.Engine.set(both.engine, mode: :hold)
+
+    middle = agent(pat, "Cleo", :claude)
+    [space_p, space_r] = for person <- [pat, robin], do: opened(person, middle)
+    [watch_p, watch_r] = Enum.map([space_p, space_r], &Rig.Watch.start/1)
+    Rig.Cloud.script(middle.id, [{:after, 400, thinking}])
+
+    own = agent(pat, "Dina", :claude)
+    own_space = opened(pat, own)
+    Rig.Cloud.script(own.id, [thinking])
+
+    # All at once: each has an agent of its own.
+    chats = for chat <- chats, do: Map.put(chat, :message, pat |> dm(chat.agent, "a question") |> elem(1))
+    in_body = Rig.Engine.own_work(own.engine)
+
+    asked = for person <- [pat, robin], do: post(both_space, person, "@#{both.slug} a question from #{person.name}")
+    for message <- asked, do: held(both, message)
+    :ok = Rig.Engine.release(both.engine, :retry)
+
+    {_, first} = dm(pat, middle, "a question from Pat")
+    Process.sleep(600)
+    {_, second} = dm(robin, middle, "a question from Robin")
+
+    Process.sleep(Watchdog.busy_max_ms() + 2 * Watchdog.window_ms() + 3_000)
+    Enum.each(chats, &judge_cut/1)
+
+    say()
+    say("-- two people waiting on the same turn: Bea (claude)")
+    show("the channel", both_space)
+    tries = Rig.Engine.info(both.engine).tries
+    say("  requests (ms, status, told to stop): #{inspect(brief(tries))}")
+    check("one turn: 4 requests, each with both messages", length(tries) == 4 and Enum.all?(tries, &(Enum.map(asked, fn m -> m.id end) -- &1.ids == [])), brief(tries))
+    check("one line under each message", told(both_space) == (for m <- asked, do: {m.id, ran_out("Bea")}), told(both_space))
+    for line <- lines(both_space), do: check_after_cut(ms(line.inserted_at), tries)
+    quiet_after(both_space, both_watch)
+
+    say()
+    say("-- Robin writes while Pat's turn is being cut, and Robin's own turn is cut as well: Cleo (claude)")
+    show("Pat's DM", space_p)
+    show("Robin's DM", space_r)
+    # Without the hello that opened Robin's DM.
+    tries = Enum.filter(Rig.Engine.info(middle.engine).tries, &(first.id in &1.ids))
+    {pats, robins} = Enum.split_with(tries, &(second.id not in &1.ids))
+    say("  requests of Pat's turn: #{inspect(brief(pats))}; of Robin's: #{inspect(brief(robins))}")
+    check("Pat's turn: 4 requests; then Robin's: 4 more, with Pat's tag in them too", {length(pats), length(robins)} == {4, 4}, {length(pats), length(robins)})
+    check("one line under Pat's message, never a second", told(space_p) == [{first.id, ran_out("Cleo")}], told(space_p))
+    check("one line under Robin's", told(space_r) == [{second.id, ran_out("Cleo")}], told(space_r))
+
+    with [pats_line] <- lines(space_p), [robins_line] <- lines(space_r), [begins | _] <- robins do
+      check("Pat's came when Robin's turn began", (ms(pats_line.inserted_at) - begins.at) in 0..1_500, ms(pats_line.inserted_at) - begins.at)
+      check_after_cut(ms(robins_line.inserted_at), robins)
+    end
+
+    quiet_after(space_p, watch_p)
+    quiet_after(space_r, watch_r)
+
+    say()
+    say("-- the agent's own work is cut four times while nobody waits: Dina (claude)")
+    show("Pat's DM", own_space)
+    tries = Rig.Engine.info(own.engine).tries
+    check("4 requests, which still carried the answered DM's tag", length(tries) == 4 and in_body != [], {length(tries), in_body})
+    check("no line", told(own_space) == [], told(own_space))
+  end
+
+  # Everything case 10 asks of one DM.
+  defp judge_cut(%{agent: agent, space: space, message: message} = chat) do
+    tries = Rig.Engine.info(agent.engine).tries ++ running(agent, message)
+    posts = mine(space, agent, message)
+
+    say()
+    say("-- #{chat.what}: #{agent.name} (#{agent.route})")
+    show("Pat's DM", space)
+    for post <- posts, do: say("      #{agent.name} posted: #{post}")
+    say("  requests (ms, status, told to stop): #{inspect(brief(tries))}")
+
+    words =
+      case chat.line do
+        nil -> nil
+        :ran_out -> ran_out(agent.name)
+        :paused -> headline(agent.name) <> "#{agent.name} is paused for spending too fast. Ask an admin to resume it."
+        :watchdog -> headline(agent.name) <> "Something went wrong before #{agent.name} could reply."
+      end
+
+    if words,
+      do: check("exactly one line, in these words", told(space) == [{message.id, words}], told(space)),
+      else: check("no line from core", told(space) == [], told(space))
+
+    check("the agent posted #{inspect(chat.posts)}", posts == chat.posts, posts)
+
+    if chat.count == :many,
+      do: check("it went on past the watchdog's limit", length(tries) > 10, length(tries)),
+      else: check("#{chat.count} requests", length(tries) == chat.count, length(tries))
+
+    told_to_stop = if chat.line == :paused, do: [false, true], else: List.duplicate(false, length(tries))
+    check("the engine was told to stop only by a refusal", Enum.map(tries, & &1.stop?) == told_to_stop, brief(tries))
+    at = List.first(for line <- lines(space), do: ms(line.inserted_at))
+
+    case chat.line do
+      :ran_out ->
+        check_after_cut(at, tries)
+        events = Rig.Watch.events(chat.watch)
+        check("before the line the agent was called busy, so this hears it", at != nil and Enum.any?(events, fn {t, e} -> e == :busy and t < at end), events)
+
+      :watchdog ->
+        limit = Watchdog.busy_max_ms()
+        waited = at && at - ms(message.inserted_at)
+        check("it is the watchdog's, at its limit", waited != nil and waited in (limit - 500)..(limit + 2 * Watchdog.window_ms() + 2_000), waited)
+
+      _ ->
+        :ok
+    end
+
+    quiet_after(space, chat.watch)
+  end
+
+  # `at`: when the line came. It must come `cut_ms` after the last answer.
+  defp check_after_cut(at, tries) do
+    late = at && tries != [] && at - List.last(tries).ended
+    if late, do: say("  the line came #{secs(late)} after the last answer")
+    cut_ms = @scaled[:cut_ms]
+    check("it came #{cut_ms} ms after the last answer, not before", is_integer(late) and late in (cut_ms - 200)..(cut_ms + 1_500), late)
+  end
+
+  # Nobody is called busy once the message is explained or answered.
+  defp quiet_after(space, watch) do
+    ends = for m <- messages(space), ReplyFailure.notice?(m) or m.author_agent_id != nil, do: ms(m.inserted_at)
+    last = Enum.max(ends, fn -> 0 end)
+    # Core's line clears busy itself; after an answer the watchdog's next check does it.
+    within = if lines(space) == [], do: Watchdog.window_ms() + 1_000, else: 1_000
+    after_it = for t <- busy_after(watch, last, within), do: t - last
+    check("never called busy after it", last > 0 and after_it == [], after_it)
+    check("a page opened now shows nobody busy", Watchdog.busy_in_space(space.id) == %{}, Watchdog.busy_in_space(space.id))
+  end
+
+  # The requests of a turn that is not over: the engine knows them only then.
+  defp running(agent, message) do
+    if Rig.Engine.info(agent.engine).idle?,
+      do: [],
+      else: for(call <- Rig.Cloud.log(agent.id), message.id in call.ids, do: %{at: call.at, status: 200, stop?: false, ids: call.ids})
+  end
+
   @doc """
   When the agent was wrongly called busy after `at`, a line's time. A check of the
   watchdog that was running already may say busy once more while the line is being
@@ -1304,7 +1567,7 @@ defmodule Rig do
   end
 end
 
-# Rig.Model, the stub's answers to the real engines, and Rig.Real, cases 8 and 9.
+# Rig.Model, the stub's answers to the real engines, and Rig.Real, cases 8, 9 and 11.
 Code.require_file("real_engines.exs", __DIR__)
 
 # ── Start ────────────────────────────────────────────────────────────────
@@ -1328,7 +1591,7 @@ true = Platform.Hosting.AgentUsage.metered_available?()
 Rig.say("")
 Rig.say("notice window: #{Platform.Chat.ReplyFailure.dedupe_window_ms()} ms")
 case System.fetch_env!("E2E_PASS") do
-  pass when pass in ~w(8 9 14 14-codex 15 15-codex) -> Rig.Real.pass(pass)
+  pass when pass in ~w(8 9 11 14 14-codex 15 15-codex) -> Rig.Real.pass(pass)
   pass -> Rig.pass(pass)
 end
 
