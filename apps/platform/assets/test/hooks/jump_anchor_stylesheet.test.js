@@ -249,6 +249,8 @@ describe("app.css — the jump-to-latest control is unconditional", () => {
       // has no breakpoint-specific selector. (The reply list's fixed
       // anchoring is no longer gated: it applies at every width.)
       "#compose-form > .mention-list:not(.mention-list--pick) .mention-list-box",
+      // Task 01a2b37e: the same cap, less the line under the rows.
+      '#compose-form > .mention-list .mention-list-box:has(+ [data-role="mention-list-notice"])',
       ".compose-input-area",
       ":root .compose-input-area .compose-pill-bar",
       ".compose-input-area .compose-pill-bar:not(:focus-within)",
