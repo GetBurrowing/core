@@ -53,6 +53,28 @@ class BootCheckTest(unittest.TestCase):
         self.assertEqual(calls[-2][:2], ("rm", "-fv"))
         self.assertEqual(calls[-1][:2], ("network", "rm"))
 
+    # Mutants: the code isn't checked, or before the app answers -> red.
+    def test_a_module_that_cannot_be_loaded_stops_the_release(self):
+        calls = self.run_boot()
+        check = [i for i, call in enumerate(calls) if call[2:] == boot_check.CHECK_CODE]
+        self.assertEqual(len(check), 1)
+        self.assertGreater(check[0], max(i for i, call in enumerate(calls) if "curl" in call))
+
+        seen = []
+
+        def fake(*args, **kwargs):
+            seen.append(args)
+            if args[2:] == boot_check.CHECK_CODE:
+                raise boot_check.DockerError("docker exec exited 1: can't be loaded")
+            out = '{"status":"ok","commit":"abc"}' if "curl" in args else "true"
+            return subprocess.CompletedProcess(args, 0, out, "")
+
+        with patch.object(boot_check, "docker", side_effect=fake), patch("builtins.print"):
+            with self.assertRaisesRegex(boot_check.DockerError, "can't be loaded"):
+                boot_check.boot("registry/image@sha256:abc", "abc")
+        self.assertEqual(seen[-2][:2], ("rm", "-fv"))
+        self.assertEqual(seen[-1][:2], ("network", "rm"))
+
     def test_health_timeout_is_a_failure(self):
         with patch.object(boot_check.time, "monotonic", side_effect=[0, 1, 181]), \
              patch.object(boot_check.time, "sleep"):
