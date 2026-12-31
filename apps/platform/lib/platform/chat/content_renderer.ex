@@ -11,6 +11,7 @@ defmodule Platform.Chat.ContentRenderer do
   import Phoenix.HTML, only: [raw: 1]
 
   alias Platform.Chat.LinkTargets
+  alias Platform.Federation.Peers.MentionNames
   alias Platform.Markdown
 
   @doc """
@@ -41,18 +42,24 @@ defmodule Platform.Chat.ContentRenderer do
     * `:elements` - a function called with every element of the tree
       (`Platform.Markdown.map_elements/2`), for a caller with markup of its
       own around a table or a code block.
+    * `:peer_mentions` - for a peer install's message, what each of its
+      mention tokens is (`Platform.Federation.Peers.MentionNames.reader/2`):
+      a highlighted name, or plain text. With it nothing else in the text
+      becomes a mention, because nothing else notified anybody.
   """
   @spec render_message(String.t() | nil, keyword()) :: Phoenix.HTML.safe()
   def render_message(nil, _opts), do: raw("")
   def render_message("", _opts), do: raw("")
 
   def render_message(content, opts) when is_binary(content) do
+    {content, tokens} = take_peer_tokens(content, Keyword.get(opts, :peer_mentions))
+
     content
     |> sanitized_tree(Keyword.get(opts, :headings, :chat))
     |> Markdown.map_elements(&(&1 |> wrap_code_block() |> relative_path_link()))
     |> Markdown.map_elements(Keyword.get(opts, :elements, & &1))
     |> LinkTargets.strip_bare_lines(Keyword.get(opts, :cards, []), [])
-    |> decorate_mentions(true)
+    |> decorate_mentions(tokens)
     |> Markdown.map_elements(&chip_link(&1, Keyword.get(opts, :chips, %{})))
     |> Markdown.to_html()
     |> raw()
@@ -193,26 +200,51 @@ defmodule Platform.Chat.ContentRenderer do
   # the mention pill.
   @email_in_text ~r/(?<![\w.%+-])([A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})(?![\w-])/
 
-  defp decorate_mentions(nodes, link?) do
+  # What stands for a peer install's token while the Markdown is parsed.
+  @peer_token ~r/\x{E000}\d+\x{E001}/u
+
+  defp decorate_mentions(tree, nil) do
+    decorate(
+      tree,
+      &replace_in_text(&1, ~r/@\[[^\[\]]+\]/, fn token -> bracketed_mention(token) end),
+      &replace_in_text(&1, ~r/(?<![\w.%+-])@\w+/, fn word -> mention(word, @mention_class) end),
+      true
+    )
+  end
+
+  # A peer install's message: only its own tokens, and no legacy `@word`.
+  defp decorate_mentions(tree, tokens) do
+    tree
+    |> decorate(
+      &replace_in_text(&1, @peer_token, fn mark -> peer_mention(tokens[mark]) end),
+      &[&1],
+      true
+    )
+    |> Markdown.map_elements(fn {tag, attrs, children, layout} ->
+      attrs = Enum.map(attrs, fn {name, value} -> {name, put_peer_texts(value, tokens)} end)
+      {tag, attrs, children, layout}
+    end)
+  end
+
+  # Bracketed mentions, then email addresses, then what is left.
+  defp decorate(nodes, bracketed, rest, link?) do
     Enum.flat_map(nodes, fn
       text when is_binary(text) ->
         text
-        |> replace_in_text(~r/@\[[^\[\]]+\]/, &bracketed_mention/1)
-        |> replace_in_texts(@email_in_text, &if(link?, do: email(&1), else: &1))
-        |> replace_in_texts(~r/(?<![\w.%+-])@\w+/, &mention(&1, @mention_class))
+        |> bracketed.()
+        |> in_texts(
+          &if(link?, do: replace_in_text(&1, @email_in_text, fn a -> email(a) end), else: [&1])
+        )
+        |> in_texts(rest)
 
       {tag, attrs, children, layout} ->
-        children = decorate_mentions(children, link? and tag not in ~w(a code pre))
+        children = decorate(children, bracketed, rest, link? and tag not in ~w(a code pre))
         [{tag, attrs, children, layout}]
     end)
   end
 
-  defp replace_in_texts(nodes, pattern, fun) do
-    Enum.flat_map(nodes, fn
-      text when is_binary(text) -> replace_in_text(text, pattern, fun)
-      element -> [element]
-    end)
-  end
+  defp in_texts(nodes, fun),
+    do: Enum.flat_map(nodes, &if(is_binary(&1), do: fun.(&1), else: [&1]))
 
   # Every second part of the split is a match.
   defp replace_in_text(text, pattern, fun) do
@@ -237,6 +269,55 @@ defmodule Platform.Chat.ContentRenderer do
     do: mention("@" <> String.slice(token, 2..-2//1), @mention_class)
 
   defp mention(text, class), do: {"span", [{"class", class}], [text], :inline}
+
+  # ── Mentions of a peer install's message ───────────────────────────
+  #
+  # Each token is swapped for a mark before the Markdown is parsed and put
+  # back in the tree, so a name is never read as Markdown and a token is found
+  # whatever its name holds. The marks are private-use characters; any already
+  # in the content are taken out first.
+
+  defp take_peer_tokens(content, nil), do: {content, nil}
+
+  defp take_peer_tokens(content, reader) do
+    parts =
+      Regex.split(
+        MentionNames.token_pattern(),
+        String.replace(content, ["\u{E000}", "\u{E001}"], ""),
+        include_captures: true
+      )
+
+    marked =
+      Enum.with_index(parts, fn part, index ->
+        if rem(index, 2) == 1,
+          do: {"\u{E000}#{index}\u{E001}", reader.(String.slice(part, 2..-2//1))},
+          else: part
+      end)
+
+    text = Enum.map_join(marked, fn part -> if is_tuple(part), do: elem(part, 0), else: part end)
+    {text, for({mark, meaning} <- marked, into: %{}, do: {mark, meaning})}
+  end
+
+  defp peer_mention({:mention, name}), do: mention("@" <> name, @mention_class)
+  defp peer_mention({:text, text}), do: text
+  defp peer_mention(nil), do: ""
+
+  # A token in a value (a title, a URL) is its text there. Earmark has
+  # percent-encoded the URLs it found by itself.
+  defp put_peer_texts(value, tokens) do
+    value = Regex.replace(@peer_token, value, &peer_token_text(tokens[&1], &1))
+
+    Regex.replace(~r/%EE%80%80\d+%EE%80%81/, value, fn encoded ->
+      case tokens[URI.decode(encoded)] do
+        nil -> encoded
+        meaning -> URI.encode(peer_token_text(meaning, ""))
+      end
+    end)
+  end
+
+  defp peer_token_text({:mention, name}, _mark), do: "@" <> name
+  defp peer_token_text({:text, text}, _mark), do: text
+  defp peer_token_text(nil, mark), do: mark
 
   # ── Code blocks ────────────────────────────────────────────────────
 

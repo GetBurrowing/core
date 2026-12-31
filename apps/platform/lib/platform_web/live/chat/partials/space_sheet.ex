@@ -847,7 +847,9 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
 
   # One line of a message body: whitespace collapsed; the row truncates it.
   defp excerpt(nil), do: nil
-  defp excerpt(content), do: content |> String.split() |> Enum.join(" ")
+
+  defp excerpt(content),
+    do: content |> Platform.Chat.plain_mentions() |> String.split() |> Enum.join(" ")
 
   # The Space page and the Links & files segments share the strip and the
   # visible name line; every other page is pushed, with a back arrow.

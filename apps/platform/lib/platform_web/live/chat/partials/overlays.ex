@@ -345,6 +345,7 @@ defmodule PlatformWeb.ChatLive.Partials.Overlays do
         MapSet.member?(assigns.pinned_message_ids, assigns.open_message_actions_id)
       )
       |> assign(:text, (msg && Platform.Chat.human_content(msg)) || "")
+      |> assign(:copy_text, (msg && Platform.Chat.human_content(msg, at: "＠")) || "")
       |> assign(:link, message_link(assigns.active_space, assigns.open_message_actions_id))
 
     ~H"""
@@ -358,7 +359,7 @@ defmodule PlatformWeb.ChatLive.Partials.Overlays do
         data-role="message-actions-preview"
         class="mx-1 mb-2 line-clamp-2 break-words rounded-box border border-edge bg-base-200 px-3 py-2 text-[13px] text-subtle"
       >
-        {@text}
+        {Platform.Chat.plain_mentions(@text)}
       </p>
       <%!-- The quick strip. Its set is `@quick_emojis`, the one assign the tap
            pill's thumbs-up also reads; change `Emoji.quick_defaults/0`, never
@@ -517,7 +518,7 @@ defmodule PlatformWeb.ChatLive.Partials.Overlays do
         <button
           type="button"
           data-role="message-actions-copy-text"
-          data-clipboard-text={@text}
+          data-clipboard-text={@copy_text}
           data-copy-toast="Copied"
           phx-click="close_message_actions"
           class={@row_class}
