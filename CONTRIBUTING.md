@@ -1,5 +1,14 @@
 # Contributing
 
+## License of contributions
+
+Burrow Core is distributed under the Business Source License 1.1 (see [LICENSE](LICENSE)), and the Licensor also offers it under commercial agreements. By submitting a contribution to this repository you agree that:
+
+- you have the right to submit it, and
+- you license your contribution to the Licensor under the Apache License, Version 2.0, so that it can be distributed under this repository's license, under the Change License named there, and under the Licensor's commercial agreements.
+
+If you cannot agree to this, please do not open a pull request; open an issue describing the change instead.
+
 ## Local setup (macOS, Homebrew)
 
 Install Elixir, Erlang (pulled in by Elixir), and PostgreSQL 16:
