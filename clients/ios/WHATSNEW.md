@@ -4,6 +4,18 @@ The top `## v<version>` section is sent as the build's "What to Test" by
 `scripts/set_testflight_notes.py`. It must match project.yml's
 MARKETING_VERSION, and it is capped at 4000 characters.
 
+## v1.5: theme and call fixes
+New in this build:
+- The clock area, the app's own screens and the side strip on an unfolded iPhone Duo now follow the light or dark theme you chose in Burrow, even when the iPhone uses the other one.
+- After "Open full meeting" or "Open chat" in a call, leaving Burrow and coming back while the call's page is open no longer brings the full-screen call view back on top of it.
+
+Please try:
+1. On an unfolded iPhone Duo, set Burrow to dark and the iPhone to light. The side strip, its clock and its Close button should be dark and readable. Then try it the other way round.
+2. Close Burrow completely, switch the iPhone between light and dark, and open Burrow again. It should start in the theme you chose in Burrow.
+3. In a call, tap "Open full meeting", go to the Home Screen, wait a few seconds and return to Burrow. You should still see the meeting page, and the call should keep its audio.
+4. Do the same from a one-to-one call with "Open chat".
+Tell us your iPhone model and iOS version if something looks wrong.
+
 ## v1.4: signing in by emailed code
 New in this build:
 - On the page where you enter your emailed code, "Use another sign-in option" now opens the sign-in sheet, so you can pick another way in instead of being stuck on the code page.
