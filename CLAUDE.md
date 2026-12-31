@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Burrow Core is an open-source, agent-native collaboration platform built with Elixir, Phoenix LiveView, and PostgreSQL. AI agents are first-class participants — they join spaces, have presence, follow attention policies, and can be silenced like any other participant.
+Burrow Core is a source-available (Business Source License 1.1), agent-native collaboration platform built with Elixir, Phoenix LiveView, and PostgreSQL. AI agents are first-class participants — they join spaces, have presence, follow attention policies, and can be silenced like any other participant.
 
 ## Burrow Task Dispatches — subagents are authorized
 
