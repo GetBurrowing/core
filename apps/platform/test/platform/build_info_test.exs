@@ -79,6 +79,23 @@ defmodule Platform.BuildInfoTest do
     end
   end
 
+  # `/health` asks on every request, and must not wait for the drive or for the process
+  # that loads code (task 01a2ad41). Mutant: looks each time -> red.
+  test "commit/0 looks once and remembers" do
+    key = {BuildInfo, "priv/build_commit"}
+    before = :persistent_term.get(key, nil)
+
+    on_exit(fn ->
+      if before, do: :persistent_term.put(key, before), else: :persistent_term.erase(key)
+    end)
+
+    :persistent_term.erase(key)
+    first = BuildInfo.commit()
+    assert :persistent_term.get(key) == first
+    :persistent_term.put(key, @sha_b)
+    assert BuildInfo.commit() == @sha_b
+  end
+
   describe "Dockerfile ordering guard" do
     test "ARG GIT_SHA precedes the priv/build_commit write, which precedes mix release" do
       lines = @dockerfile |> File.read!() |> String.split("\n")

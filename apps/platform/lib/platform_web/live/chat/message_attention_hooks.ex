@@ -380,10 +380,10 @@ defmodule PlatformWeb.ChatLive.MessageAttentionHooks do
 
   # The masters' one-line preview (mobile 1387): the text, else "<n>
   # image(s)", else "message".
-  defp preview(%Message{content: content} = msg, socket) do
-    case content && String.trim(content) do
-      text when is_binary(text) and text != "" ->
-        text
+  defp preview(%Message{} = msg, socket) do
+    case String.trim(Chat.human_content(msg) || "") do
+      text when text != "" ->
+        Chat.plain_mentions(text)
 
       _ ->
         case image_count(msg, socket) do

@@ -60,6 +60,7 @@ defmodule PlatformWeb.SocialCardComponent do
 
   import PlatformWeb.CoreComponents, only: [icon: 1]
 
+  alias Platform.Chat.LinkTargets
   alias Platform.Social.{Approvals, Publishing}
 
   @refusals %{
@@ -781,9 +782,16 @@ defmodule PlatformWeb.SocialCardComponent do
         </p>
         <p :if={@view.link_url} data-role="social-card-link" class="break-all text-sm">
           link:
-          <a href={@view.link_url} target="_blank" rel="noopener noreferrer" class="link">
+          <a
+            :if={LinkTargets.web_href(@view.link_url)}
+            href={LinkTargets.web_href(@view.link_url)}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="link"
+          >
             {@view.link_url}
           </a>
+          <span :if={is_nil(LinkTargets.web_href(@view.link_url))}>{@view.link_url}</span>
         </p>
         <dl data-role="publishing-review-details" class="space-y-1 text-sm">
           <div :for={{label, value} <- @view[:review_details] || []}>

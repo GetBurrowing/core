@@ -215,7 +215,7 @@ defmodule Platform.Federation.Peers.Ingest do
               content: render_content(peer, fields),
               metadata: metadata(peer, fields)
             },
-            peer_mentions: peer_mentions(peer, space, fields)
+            peer_mentions(peer, space, fields)
           )
         end
       rescue
@@ -240,12 +240,24 @@ defmodule Platform.Federation.Peers.Ingest do
     end
   end
 
-  # The shared row is read again here: the setting that counts is the one in
+  # The options of `Chat.post_message/2`: whom to notify, and by which name each
+  # was meant. The shared row is read again here: the setting that counts is the one in
   # force now, not the one at the start of the request.
   defp peer_mentions(peer, space, fields) do
     {body, _truncated_from} = cap_body(fields.content)
     shared = SharedSpaces.get_active(peer.id, space.id)
-    InboundMentions.resolve(peer, shared, space, %{fields | content: body})
+
+    case InboundMentions.resolve_participants(peer, shared, space, %{fields | content: body}) do
+      [] ->
+        []
+
+      participants ->
+        [
+          peer_mentions: Enum.map(participants, & &1.id),
+          peer_mention_names:
+            Map.new(participants, &{InboundMentions.name_key(&1.display_name), &1.id})
+        ]
+    end
   end
 
   defp reason_class(%Ecto.Changeset{}), do: :invalid_message

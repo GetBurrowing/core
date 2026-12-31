@@ -85,9 +85,18 @@ defmodule BurrowRelease.MixProject do
           social: :temporary,
           goals: :temporary
         ],
-        runtime_config_path: "../platform/config/runtime.exs"
+        runtime_config_path: "../platform/config/runtime.exs",
+        steps: [:assemble, &list_code/1]
       ]
     ]
+  end
+
+  # The list `Platform.CodeLoading` starts the release with, as in core's own project, with a
+  # recording of this image.
+  defp list_code(release) do
+    first = Path.expand("first_modules.txt", __DIR__)
+    :ok = apply(Platform.CodeLoading, :write!, [release.path, first])
+    release
   end
 
   # Builds every island config/config.exs retargets (all of core's), so a new

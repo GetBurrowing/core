@@ -4,6 +4,22 @@ This guide runs Burrow on one Ubuntu 24.04 server that you control. You render t
 on your own machine, and the server sets itself up at first boot from that render, pulling
 the public Burrow images from `ghcr.io/getburrowing`.
 
+## Before you start: the license
+
+Burrow Core is under the Business Source License 1.1 (see [LICENSE](../LICENSE)). You may
+set it up to try it out, and you may run it for your own personal, family or household use,
+or inside a non-profit organization or an educational institution, without asking anyone.
+Under that free use you may not host or manage it for others.
+
+A business may run it too, for its own team, for its clients or hosted for them, as long as
+all AI model usage on every server it runs or delivers this way is bought through Burrow
+Credits (the small models Burrow supplies itself do not count). **Burrow Credits are not yet
+available on a self-hosted server like this one. Until they are, if a business will use
+this server with any AI models other than the ones Burrow supplies, including for its own
+team, you need a commercial agreement first.** See
+https://getburrow.ing for how to reach us. A hosted Burrow from us is a separate offer with
+its own terms.
+
 ## 1. What you need
 
 - An **Ubuntu 24.04 server** from any provider that accepts cloud-init user data when you

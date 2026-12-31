@@ -34,6 +34,7 @@ defmodule PlatformWeb.SocialPreview do
   import PlatformWeb.CoreComponents, only: [icon: 1]
 
   alias Phoenix.LiveView.JS
+  alias Platform.Chat.LinkTargets
   alias Platform.Social.PlatformLimits
 
   @segment_re ~r/(https?:\/\/[^\s]+|(?<![\p{L}\p{N}_])#[\p{L}\p{N}_]+)/u
@@ -139,10 +140,11 @@ defmodule PlatformWeb.SocialPreview do
 
       <.linkedin_media :if={@media != []} media={@media} cover={@cover} id={@id} />
 
+      <.link_text :if={@media == []} link_url={@link_url} />
       <a
-        :if={@media == [] and present?(@link_url)}
+        :if={@media == [] and LinkTargets.web_href(@link_url)}
         data-role="link-card"
-        href={@link_url}
+        href={LinkTargets.web_href(@link_url)}
         target="_blank"
         rel="noopener noreferrer nofollow"
         class="mt-3 block border-y border-edge bg-base-200"
@@ -236,10 +238,11 @@ defmodule PlatformWeb.SocialPreview do
             <.segments text={post.text} clickable?={true} />
           </p>
           <.x_media :if={post.index == 1 and @media != []} media={@media} cover={@cover} id={@id} />
+          <.link_text :if={post.index == 1 and @media == []} link_url={@link_url} />
           <a
-            :if={post.index == 1 and @media == [] and present?(@link_url)}
+            :if={post.index == 1 and @media == [] and LinkTargets.web_href(@link_url)}
             data-role="link-card"
-            href={@link_url}
+            href={LinkTargets.web_href(@link_url)}
             target="_blank"
             rel="noopener noreferrer nofollow"
             class="mt-3 block overflow-hidden rounded-2xl border border-edge"
@@ -542,6 +545,21 @@ defmodule PlatformWeb.SocialPreview do
       <span :if={@truncated?} id={@full_id} data-role="fold-full" class="hidden">
         <.segments text={@body} clickable?={@clickable?} on_media?={@on_media?} />
       </span>
+    </p>
+    """
+  end
+
+  attr :link_url, :string, default: nil
+
+  # A link that is not a web address gets no card; it is shown as its text.
+  defp link_text(assigns) do
+    ~H"""
+    <p
+      :if={present?(@link_url) and is_nil(LinkTargets.web_href(@link_url))}
+      data-role="plain-link"
+      class="mt-3 break-all px-3 text-sm"
+    >
+      {@link_url}
     </p>
     """
   end

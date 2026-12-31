@@ -4,7 +4,8 @@ This file is the **canonical location** for third-party licence notices covering
 JavaScript that Suite ships to browsers. Add an entry here whenever you vendor a
 dependency or add one whose licence requires attribution.
 
-Suite itself is Apache-2.0 (see the repository root `LICENSE`). The prior
+Suite itself is under the Business Source License 1.1 (see the repository root
+`LICENSE`; versions published without that file were Apache-2.0). The prior
 convention for vendored JS was an `@license` banner at the top of the vendored
 file (`assets/vendor/topbar.js`); that convention still holds for single-file
 vendored scripts. This file covers everything that arrives through

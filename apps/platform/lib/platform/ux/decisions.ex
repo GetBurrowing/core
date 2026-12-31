@@ -263,7 +263,11 @@ defmodule Platform.Ux.Decisions do
             %{
               id: m.id,
               space_id: space_id,
-              content: m.content,
+              content:
+                m
+                |> Platform.Chat.human_content()
+                |> to_string()
+                |> Platform.Chat.plain_mentions(),
               author: m.author_display_name,
               inserted_at: m.inserted_at,
               url: "/chat/#{Platform.Chat.space_path_segment(s)}?message=#{m.id}"

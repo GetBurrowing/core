@@ -199,6 +199,14 @@ defmodule Platform.Regression.SpawnPrimitiveInventoryAuditTest do
           "outlive every supervisor of the app, so it is a child of none. The spawned process " <>
           "only sleeps, logs and halts — no Repo call."
     },
+    %{
+      path: "lib/platform/code_loading.ex",
+      primitive: :task_async,
+      justification:
+        "prepare/1: loads the first modules while the app starts, before the Repo and the " <>
+          "supervision tree exist; start/2 awaits it. In test env only code_loading_test.exs " <>
+          "calls it. The spawned body only calls :code.ensure_modules_loaded/1 — no Repo touch."
+    },
 
     # ── Safe: pinned exemptions, must not be supervised away ──
     %{

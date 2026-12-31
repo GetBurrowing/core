@@ -154,6 +154,7 @@ defmodule PlatformWeb.ChatLive.QuotedMessage do
   @spec preview(term()) :: String.t()
   def preview(content) when is_binary(content) do
     content
+    |> Chat.plain_mentions()
     |> String.replace(~r/\s+/u, " ")
     |> String.trim()
     |> String.slice(0, @preview_chars)

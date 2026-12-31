@@ -201,7 +201,7 @@ defmodule Platform.Responsibilities.Providers.Meetings do
         # for a handler that is behaving exactly as designed, on a path
         # (external dispatch) that none of these keys takes in production
         # anyway. That is a log nobody can act on, so probe instead.
-        if function_exported?(handler, :handle_output, 3) do
+        if Code.ensure_loaded?(handler) and function_exported?(handler, :handle_output, 3) do
           handler.handle_output(responsibility, parsed, trigger_meta)
         else
           handler.handle_output(responsibility, parsed)
