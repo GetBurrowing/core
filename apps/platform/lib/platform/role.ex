@@ -211,6 +211,8 @@ defmodule Platform.Role do
     Platform.CodeMode.Permits,
     Platform.Canvas.ScriptEngine.Slots,
     Platform.CodeMode.Store,
+    # Compiles this node's wasm after its first answer (task 01a2ad41); no DB.
+    Platform.CodeMode.Compiler,
     Platform.Push.RelayRateLimit,
     # A timer is set only by a push from this node and sends only that push again
     # (task 01a2b0fc).
