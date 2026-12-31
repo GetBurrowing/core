@@ -5,7 +5,11 @@ Parameters
 Licensor:             Kobo, LLC
 
 Licensed Work:        Burrow Core: every version of the contents of this
-                      repository that contains this License file.
+                      repository that contains this License file, except
+                      third-party components, which keep their own
+                      licenses, and the example plugins under
+                      examples/plugins, which are under the MIT License
+                      (see examples/plugins/LICENSE).
                       The Licensed Work is (c) 2026 Kobo, LLC.
 
 Additional Use Grant: You may make production use of the Licensed Work
@@ -14,11 +18,15 @@ Additional Use Grant: You may make production use of the Licensed Work
                       non-profit organization or an educational institution,
                       for your own internal purposes; or (c) for commercial
                       purposes, including delivering the Licensed Work to
-                      your own clients, provided that all AI model usage of
-                      every installation you operate or deliver is purchased
-                      through Burrow Credits from the Licensor. Under (a)
-                      and (b) you may not offer the Licensed Work to third
-                      parties as a hosted or managed service.
+                      your own clients and hosting it for them, provided
+                      that all AI model usage of every installation you
+                      operate or deliver under this clause (c) is purchased
+                      through Burrow Credits from the Licensor. Models that
+                      the Licensor supplies with the Licensed Work to run on
+                      the installation or on a user's device do not count
+                      as AI model usage for this purpose. Under (a) and (b)
+                      you may not offer the Licensed Work to third parties
+                      as a hosted or managed service.
 
 Change Date:          Four years after the date on which the specific version
                       of the Licensed Work was first publicly distributed
