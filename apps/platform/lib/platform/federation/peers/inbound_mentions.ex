@@ -88,14 +88,20 @@ defmodule Platform.Federation.Peers.InboundMentions do
   fields with `:content` already cut to the 32 KB cap.
   """
   @spec resolve(Peer.t(), SharedSpace.t() | nil, Space.t(), map()) :: [String.t()]
-  def resolve(%Peer{} = peer, %SharedSpace{} = shared, %Space{} = space, fields) do
+  def resolve(peer, shared, space, fields),
+    do: peer |> resolve_participants(shared, space, fields) |> Enum.map(& &1.id)
+
+  @doc "`resolve/4`, as the participants themselves."
+  @spec resolve_participants(Peer.t(), SharedSpace.t() | nil, Space.t(), map()) ::
+          [Participant.t()]
+  def resolve_participants(%Peer{} = peer, %SharedSpace{} = shared, %Space{} = space, fields) do
     case allowed_types(shared.inbound_mentions, fields.author_kind) do
       [] -> []
       types -> resolve_types(peer, space, fields, types)
     end
   end
 
-  def resolve(_peer, nil, _space, _fields), do: []
+  def resolve_participants(_peer, nil, _space, _fields), do: []
 
   # The participant types this message may notify.
   defp allowed_types("people_and_agents", "person"), do: ["user", "agent"]
@@ -134,7 +140,7 @@ defmodule Platform.Federation.Peers.InboundMentions do
       refuse(peer, space, allowed, reason)
     else
       [] -> []
-      :ok -> Enum.map(people ++ agents, & &1.id)
+      :ok -> people ++ agents
     end
   end
 
@@ -147,20 +153,32 @@ defmodule Platform.Federation.Peers.InboundMentions do
     []
   end
 
-  # The names in tokens of the shape `<name> (via <label>)`. The first group is
-  # greedy, so the split is at the last " (via ".
+  # The names in tokens of the shape `<name> (via <label>)`.
   defp named_here(content) do
     {tokens, _legacy} = AttentionRouter.extract_bracketed_tokens(content)
 
     tokens
-    |> Enum.flat_map(fn token ->
-      case Regex.run(~r/\A(.+) \(via (.+)\)\z/su, token) do
-        [_, name, _label] -> [key(name)]
-        nil -> []
-      end
-    end)
+    |> Enum.map(&token_key/1)
+    |> Enum.reject(&is_nil/1)
     |> Enum.uniq()
   end
+
+  @doc """
+  The name a token of the shape `<name> (via <label>)` means, in the form
+  `name_key/1` gives; nil for any other token. The first group is greedy, so
+  the split is at the last `" (via "`.
+  """
+  @spec token_key(String.t()) :: String.t() | nil
+  def token_key(token) do
+    case Regex.run(~r/\A(.+) \(via (.+)\)\z/su, token) do
+      [_, name, _label] -> key(name)
+      nil -> nil
+    end
+  end
+
+  @doc "The form in which a participant's display name is compared with a token's."
+  @spec name_key(String.t()) :: String.t()
+  def name_key(display_name), do: display_name |> Ingest.author_name() |> key()
 
   defp targets([], _space_id, _types), do: []
 
@@ -180,7 +198,7 @@ defmodule Platform.Federation.Peers.InboundMentions do
   def by_name(_space_id, []), do: %{}
 
   def by_name(space_id, types) do
-    named = space_id |> candidates() |> Enum.group_by(&key(Ingest.author_name(&1.display_name)))
+    named = space_id |> candidates() |> Enum.group_by(&name_key(&1.display_name))
 
     for {name, [%Participant{participant_type: type} = participant]} <- named,
         type in types,

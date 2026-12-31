@@ -140,8 +140,11 @@ defmodule Platform.MarkdownTest do
     url = value |> String.replace(~r/[\x00-\x20\x7f]/, "") |> String.downcase()
 
     case Regex.run(~r/\A([^:\/?#\\]*):/, url) do
-      nil -> true
-      [_, scheme] -> scheme in ~w(http https mailto) or String.starts_with?(url, "#blocked:")
+      nil ->
+        true
+
+      [_, scheme] ->
+        scheme in ~w(http https mailto tel sms) or String.starts_with?(url, "#blocked:")
     end
   end
 
@@ -539,6 +542,8 @@ defmodule Platform.MarkdownTest do
             {"[x](/a:b)", "/a:b"},
             {"[x](//example.com/a)", "//example.com/a"},
             {"[x](mailto:team@example.com)", "mailto:team@example.com"},
+            {"[x](tel:+1-555-0100)", "tel:+1-555-0100"},
+            {"[x](SMS:+15550100?body=on%20my%20way)", "SMS:+15550100?body=on%20my%20way"},
             {"[x](HTTPS://example.com)", "HTTPS://example.com"}
           ] do
         assert source |> memory() |> attribute("a", "href") == [expected]
@@ -546,6 +551,18 @@ defmodule Platform.MarkdownTest do
 
       html = memory(~s{[x](https://example.com "R&D's caf&eacute;")})
       assert attribute(html, "a", "title") == ["R&D's café"]
+    end
+
+    test "phone and message links work in both renderers, and only as links" do
+      for url <- ["tel:+15550100", "sms:+15550100"] do
+        source = "[call](#{url}) ![a](#{url})"
+        chat = safe(ContentRenderer.render_message(source))
+
+        for html <- [chat, memory(source)] do
+          assert attribute(html, "a", "href") == [url]
+          assert attribute(html, "img", "src") == []
+        end
+      end
     end
 
     test "an in-app path with a quote in it is escaped once" do
@@ -624,6 +641,76 @@ defmodule Platform.MarkdownTest do
       assert attribute(html, "a", "href") == ["mailto:a@example.com"]
       assert text(html, "span.chip") == "it's <this>"
       refute html =~ url
+    end
+  end
+
+  describe "peer install messages" do
+    alias Platform.Federation.Peers.MentionNames
+
+    defp peer_html(content, names) do
+      ids = Map.new(names, fn {meant, _name} -> {meant, Ecto.UUID.generate()} end)
+
+      metadata = %{
+        "source" => "federation_inbound",
+        "peer_mentions" => Map.values(ids),
+        "peer_mention_names" => ids
+      }
+
+      now = Map.new(names, fn {meant, name} -> {ids[meant], name} end)
+      reader = MentionNames.reader(metadata, now)
+      safe(ContentRenderer.render_message(content, peer_mentions: reader))
+    end
+
+    test "names and tokens never become markup, wherever the token stands" do
+      parts = [
+        "<b>",
+        "<img src=x onerror=#{@call}>",
+        ~s("onmouseover="#{@call}),
+        "'>",
+        "](javascript:#{@call})",
+        "[x",
+        "]",
+        "`",
+        "**a**",
+        "| b |",
+        "&lt;i&gt;",
+        "javascript:#{@call}",
+        "@[here]",
+        "a@example.com",
+        "\u{E000}1\u{E001}",
+        "\n\n# c"
+      ]
+
+      for name <- parts, inner <- parts do
+        mark = "＠[Kim (via X)]"
+        other = "＠[#{String.replace(inner, ["[", "]"], "")} (via X)]"
+
+        for source <-
+              placed("#{mark} #{other}") ++
+                [
+                  "[a](/x/#{mark} '#{mark}')",
+                  "https://example.com/#{mark}",
+                  "<p title=\"#{mark}\">#{other}</p>"
+                ] do
+          html = peer_html(source, %{"kim" => name})
+          assert findings(html) == [], inspect({source, name, html})
+          refute html =~ "\u{E000}" and not String.contains?(name, "\u{E000}")
+        end
+
+        html = peer_html("hi #{mark}", %{"kim" => name})
+        assert text(html, "span.font-medium") == String.trim("@" <> name)
+      end
+    end
+
+    test "only the message's own tokens are mentions" do
+      html =
+        peer_html("＠[Kim (via X)] ＠[Zoe (via X)] ＠[Kim] ＠[here] @kim a@example.com", %{
+          "kim" => "Kim"
+        })
+
+      assert labels(html, "span.font-medium") == ["@Kim"]
+      assert text(html, "p") == "@Kim @Zoe (via X) @Kim @here @kim a@example.com"
+      assert attribute(html, "a", "href") == ["mailto:a@example.com"]
     end
   end
 

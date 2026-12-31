@@ -75,7 +75,7 @@ defmodule Platform.Markdown do
     "video" => ~w(poster) ++ @media_attributes
   }
 
-  @link_schemes ~w(http https mailto)
+  @link_schemes ~w(http https mailto tel sms)
   @media_schemes ~w(http https)
   @blocked_href "#blocked:"
 

@@ -197,6 +197,23 @@ defmodule Platform.Chat.LinkTargets do
   def open_href(href, _opts), do: href
 
   @doc """
+  A stored URL as the href of a link, or nil when it is not one: anything but
+  a string, a blank one, or a scheme other than http and https
+  (`Platform.Markdown.safe_url/2`). A caller shows such a value as text. For
+  every link whose address a person, an agent or another service wrote.
+  """
+  @spec web_href(term()) :: String.t() | nil
+  def web_href(url) when is_binary(url) do
+    case Platform.Markdown.safe_url(url, ~w(http https)) do
+      {:ok, ""} -> nil
+      {:ok, href} -> href
+      :error -> nil
+    end
+  end
+
+  def web_href(_url), do: nil
+
+  @doc """
   True when `uri`'s scheme is http(s), it carries no userinfo, its authority
   is a plain `host[:port]`, and either host and port equal this install's, or
   the host is a configured alias (exact, case-insensitive) on the endpoint's
