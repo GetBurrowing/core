@@ -68,8 +68,10 @@ defmodule Platform.Chat.ReplyFailure.FailedCalls do
 
   Known limits:
 
-    * a cut file write isn't counted here: Claude Code goes on with the turn. Its
-      limit is separate;
+    * CUT FILE WRITES are not told from here, as the engine goes on after them.
+      `Platform.Hosting.CutAnswerLimit` ends such a turn (task 01a29e24). The
+      relay then gives that call the verdict `ended/1` and posts this same line
+      itself. Whichever of the two comes first, a message has one line;
     * an agent whose last act was a post, also a short "On it", and that then runs
       out of room has replied: no line. After a tool that followed the post, it
       has not, and the line is this one (`ReplyFailure.UnfinishedTurn`);

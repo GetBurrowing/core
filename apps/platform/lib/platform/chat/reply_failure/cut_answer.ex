@@ -6,9 +6,10 @@ defmodule Platform.Chat.ReplyFailure.CutAnswer do
   Pure: core's LLM relay feeds it every decoded event of an answer (`read/2`),
   or the whole JSON body of one that is not streamed, and asks `cut?/1` once
   the answer is over. `Platform.Chat.ReplyFailure.FailedCalls` decides what
-  that means for the turn.
+  that means for the turn. `outcome/1` says how the answer ended for
+  `Platform.Hosting.CutAnswerLimit`, which counts every cut answer.
 
-  An answer counts as cut when BOTH hold:
+  For `cut?/1` an answer counts as cut when BOTH hold:
 
     * it stopped for lack of room: `stop_reason` is `max_tokens` or
       `model_context_window_exceeded`;
@@ -46,6 +47,15 @@ defmodule Platform.Chat.ReplyFailure.CutAnswer do
 
   @spec cut?(t()) :: boolean()
   def cut?(%__MODULE__{cut: cut, tool_use: tool_use}), do: cut and not tool_use
+
+  @doc """
+  How the answer ended: `:cut` for lack of room, with a tool call or without;
+  else `:tool_use` when it holds a tool call; else `:other`.
+  """
+  @spec outcome(t()) :: :cut | :tool_use | :other
+  def outcome(%__MODULE__{cut: true}), do: :cut
+  def outcome(%__MODULE__{tool_use: true}), do: :tool_use
+  def outcome(%__MODULE__{}), do: :other
 
   defp tool_use?(%{"type" => "tool_use"}), do: true
   defp tool_use?(_block), do: false

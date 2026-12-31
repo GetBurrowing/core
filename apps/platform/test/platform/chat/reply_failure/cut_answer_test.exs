@@ -3,6 +3,9 @@ defmodule Platform.Chat.ReplyFailure.CutAnswerTest do
   Was an answer cut off with nothing left for the engine to do (task 01a29e0c)?
 
   Mutant: ignore `tool_use` -> "a tool call" goes red.
+
+  And how it ended, for `Platform.Hosting.CutAnswerLimit` (task 01a29e24).
+  Mutant: a cut answer with a tool call is `:tool_use` -> "how it ended" goes red.
   """
   use ExUnit.Case, async: true
 
@@ -32,8 +35,9 @@ defmodule Platform.Chat.ReplyFailure.CutAnswerTest do
       ]
   end
 
-  defp cut?(events),
-    do: events |> Enum.reduce(CutAnswer.new(), &CutAnswer.read(&2, &1)) |> CutAnswer.cut?()
+  defp cut?(events), do: events |> read() |> CutAnswer.cut?()
+  defp outcome(events), do: events |> read() |> CutAnswer.outcome()
+  defp read(events), do: Enum.reduce(events, CutAnswer.new(), &CutAnswer.read(&2, &1))
 
   # The same answer, not streamed.
   defp json(blocks, stop_reason),
@@ -58,6 +62,22 @@ defmodule Platform.Chat.ReplyFailure.CutAnswerTest do
     for reason <- ["end_turn", "tool_use", "stop_sequence", "refusal", "pause_turn", nil] do
       refute cut?(events([@text], reason)), inspect(reason)
       refute cut?(json([@text], reason)), inspect(reason)
+    end
+  end
+
+  test "how it ended: cut with or without a tool call, a tool call, anything else" do
+    for {blocks, reason, outcome} <- [
+          {[@thinking], "max_tokens", :cut},
+          {[@tool], "max_tokens", :cut},
+          {[@tool, @text], "model_context_window_exceeded", :cut},
+          {[@tool], "tool_use", :tool_use},
+          {[@text, @tool], "end_turn", :tool_use},
+          {[@text], "end_turn", :other},
+          {[@text], "refusal", :other},
+          {[], nil, :other}
+        ],
+        answer <- [events(blocks, reason), json(blocks, reason)] do
+      assert outcome(answer) == outcome, inspect({blocks, reason})
     end
   end
 
