@@ -591,18 +591,25 @@ defmodule Platform.Federation.Peers do
             peer_off?: boolean()
           }
           | nil
-  def shared_channel(%Space{id: space_id, kind: kind} = space, user_id)
+  def shared_channel(space, user_id), do: space |> channel_share(user_id) |> elem(0)
+
+  @doc """
+  `{shared_channel, ended_with}`: `shared_channel/2`, and the other install's
+  name when the channel's share was revoked. At most one of them is not nil.
+  """
+  @spec channel_share(Space.t(), String.t() | nil) :: {map() | nil, String.t() | nil}
+  def channel_share(%Space{id: space_id, kind: kind} = space, user_id)
       when kind in @shareable_kinds do
     from(s in SharedSpace,
       join: p in Peer,
       on: p.id == s.peer_id,
-      where: s.local_space_id == ^space_id and s.status == "active",
+      where: s.local_space_id == ^space_id,
       select: {s, p}
     )
     |> Repo.all()
     |> case do
-      [{shared, peer}] ->
-        %{
+      [{%SharedSpace{status: "active"} = shared, peer}] ->
+        state = %{
           install: SharedSpaces.peer_label(peer),
           inbound_mentions: shared.inbound_mentions,
           chosen?: shared.inbound_mentions_set_at != nil,
@@ -611,12 +618,17 @@ defmodule Platform.Federation.Peers do
           peer_off?: shared.peer_inbound_mentions == "off"
         }
 
+        {state, nil}
+
+      [{_revoked, peer}] ->
+        {nil, SharedSpaces.peer_label(peer)}
+
       [] ->
-        nil
+        {nil, nil}
     end
   end
 
-  def shared_channel(_space, _user_id), do: nil
+  def channel_share(_space, _user_id), do: {nil, nil}
 
   @doc "See `Platform.Federation.Peers.SharedSpaces.set_inbound_mentions/3`."
   defdelegate set_inbound_mentions(actor_user_id, local_space_id, value), to: SharedSpaces

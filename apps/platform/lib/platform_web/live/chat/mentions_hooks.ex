@@ -52,6 +52,7 @@ defmodule PlatformWeb.ChatLive.MentionsHooks do
 
   @default_source "compose-form"
   @max_suggestions 8
+  @reserved_for_peer 2
 
   @doc "Attach Mentions handlers. Call from `ChatLive.mount/3`."
   @spec attach(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
@@ -137,7 +138,7 @@ defmodule PlatformWeb.ChatLive.MentionsHooks do
         external?: socket.assigns[:external?] == true,
         user_id: socket.assigns[:user_id],
         addable_agents: socket.assigns[:mention_addable_agents] || [],
-        peer: peer_opts(socket.assigns[:shared_channel], source)
+        peer: peer_opts(socket.assigns[:shared_channel], socket.assigns[:ended_share], source)
       )
 
     previous = socket.assigns[:mention_source]
@@ -173,8 +174,12 @@ defmodule PlatformWeb.ChatLive.MentionsHooks do
 
   # What `SharedChannelHooks` keeps about the other install of a shared channel
   # (nil for an external viewer). A thread reply never leaves this install, so
-  # a thread composer offers nobody over there and explains nothing.
-  defp peer_opts(%{install: install} = shared, source) do
+  # a thread composer offers nobody over there and explains nothing. Neither
+  # does any composer once the share is revoked.
+  defp peer_opts(nil, ended_with, _source) when is_binary(ended_with),
+    do: %{install: ended_with, members: [], off?: false}
+
+  defp peer_opts(%{install: install} = shared, _ended_with, source) do
     cond do
       is_nil(shared.peer_members) -> nil
       thread_message_id(source) -> %{install: install, members: [], off?: false}
@@ -182,7 +187,7 @@ defmodule PlatformWeb.ChatLive.MentionsHooks do
     end
   end
 
-  defp peer_opts(_not_shared, _source), do: nil
+  defp peer_opts(_not_shared, _ended_with, _source), do: nil
 
   defp open_room_picker(socket, query) do
     case room_agent_space(socket) do
@@ -263,7 +268,9 @@ defmodule PlatformWeb.ChatLive.MentionsHooks do
     4. alphabetical by downcased display name.
 
   `@max_suggestions` is applied AFTER ranking, so a long list of people never
-  truncates the agents away.
+  truncates the agents away. Up to `@reserved_for_peer` of the rows are kept for
+  the other install's members (below), or a channel with that many local ones
+  would never show that they can be mentioned.
 
   ## Addable agents
 
@@ -280,7 +287,7 @@ defmodule PlatformWeb.ChatLive.MentionsHooks do
   `%{install:, members:, off?:}`. Each member is offered after the local ones
   with `on_install:` (the row's "On <install>") and `label:` (the name alone);
   `name` is what picking it inserts, `<name> (via <install>)`, the form the
-  other install resolves. The list replaces whoever has already posted from
+  other install resolves. People come before agents there. The list replaces whoever has already posted from
   there, so nobody shows twice and nobody it left out is offered. With `off?`
   and nobody on the list the result ends with one `notice` entry saying so,
   which `Partials.MentionList` renders as a line that cannot be picked.
@@ -323,8 +330,17 @@ defmodule PlatformWeb.ChatLive.MentionsHooks do
     |> Enum.flat_map(&rank(&1, query_lower))
     |> Enum.sort()
     |> Enum.map(fn {_key, suggestion} -> suggestion end)
-    |> Enum.take(@max_suggestions)
+    |> take_rows()
     |> Kernel.++(peer_notice(peer))
+  end
+
+  # The first `@max_suggestions`, but with room for the other install's best
+  # `@reserved_for_peer` matches. The order stays the ranking's.
+  defp take_rows(ranked) do
+    reserved = ranked |> Enum.filter(& &1[:on_install]) |> Enum.take(@reserved_for_peer)
+    others = Enum.reject(ranked, &(&1 in reserved))
+    kept = reserved ++ Enum.take(others, @max_suggestions - length(reserved))
+    Enum.filter(ranked, &(&1 in kept))
   end
 
   # The name a remote author's participant carries ends like this
@@ -449,9 +465,10 @@ defmodule PlatformWeb.ChatLive.MentionsHooks do
 
   defp rank(_suggestion, _query), do: []
 
+  defp group_rank(%{on_install: _, participant_type: "agent"}), do: 3
   defp group_rank(%{on_install: _}), do: 2
   defp group_rank(%{participant_type: "agent"}), do: 0
-  defp group_rank(%{participant_type: "broadcast"}), do: 3
+  defp group_rank(%{participant_type: "broadcast"}), do: 4
   defp group_rank(_), do: 1
 
   defp match_tier(name, query) do

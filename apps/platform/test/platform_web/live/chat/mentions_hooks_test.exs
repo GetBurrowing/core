@@ -255,6 +255,27 @@ defmodule PlatformWeb.ChatLive.MentionsHooksTest do
       assert Enum.find(result, &(&1[:label] == "Aaron")).participant_type == "user"
     end
 
+    test "two of the eight rows are kept for them, people before agents" do
+      local = Map.new(1..9, &{"p#{&1}", participant("p#{&1}", "Local #{&1}")})
+      members = [member("Zed"), member("Ada", "agent"), member("Yan")]
+
+      assert names(MentionsHooks.build_suggestions("", local, peer: peer(members))) ==
+               for(n <- 1..6, do: "Local #{n}") ++
+                 ["Yan (via Other Place)", "Zed (via Other Place)"]
+
+      # One match takes one row, and none takes none.
+      assert names(MentionsHooks.build_suggestions("l", local, peer: peer([member("Al")]))) ==
+               for(n <- 1..7, do: "Local #{n}") ++ ["Al (via Other Place)"]
+
+      unshared = MentionsHooks.build_suggestions("", local)
+      assert names(unshared) == for(n <- 1..8, do: "Local #{n}")
+      assert MentionsHooks.build_suggestions("", local, peer: peer([])) == unshared
+
+      # Free rows go to them too, with the agents last.
+      assert names(MentionsHooks.build_suggestions("", %{}, peer: peer(members))) ==
+               ["Yan (via Other Place)", "Zed (via Other Place)", "Ada (via Other Place)", "here"]
+    end
+
     test "the list replaces whoever posted from there: no duplicate, nobody left out of it" do
       map =
         Map.merge(participants_map(), %{

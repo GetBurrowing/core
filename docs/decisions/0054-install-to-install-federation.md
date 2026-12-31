@@ -464,7 +464,8 @@ The receiver looks the channel up among the sending peer's own active shares, ch
 and stores the list on its row (`peer_mentionables`, `peer_inbound_mentions`,
 `peer_mentionables_at`). A revoke empties it. The list feeds the web composer and nothing else: it
 notifies nobody, adds nobody, and every mention is still checked by the install it arrives at.
-The composer shows such a member after the local ones, with "On <install>". If the other install
+The composer shows such a member after the local ones, with "On <install>", and keeps two of
+its eight rows for them. Once the share is revoked it offers nobody from there. If the other install
 said its setting is off, one line says so. If it never sent a list, the composer offers who has
 already posted, as before, and claims nothing about them.
 

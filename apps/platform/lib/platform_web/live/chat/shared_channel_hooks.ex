@@ -8,10 +8,11 @@ defmodule PlatformWeb.ChatLive.SharedChannelHooks do
 
     * Assigns: `:shared_channel` (`Peers.shared_channel/2` for the space on
       screen, or nil: not shared, or an external viewer),
-      `:shared_channel_open`, and `:shared_channel_save`, the last choice made
+      `:ended_share` (the other install's name when the share was revoked,
+      else nil), `:shared_channel_open`, and `:shared_channel_save`, the last choice made
       here: nil, `{:saving, value}` or `{:failed, value}`
     * Events:  `"shared_channel_open"`, `"shared_channel_close"`,
-      `"inbound_mentions_set"` (`value`; the Retry button sends the attempted
+      `"inbound_mentions_set"` (`setting`; the Retry button sends the attempted
       value again)
     * Info:    `{:shared_space_changed, space_id}` (re-reads the setting, so
       every open window follows), also broadcast when the other install sent
@@ -37,6 +38,7 @@ defmodule PlatformWeb.ChatLive.SharedChannelHooks do
   def attach(socket) do
     socket
     |> assign(:shared_channel, nil)
+    |> assign(:ended_share, nil)
     |> assign(:shared_channel_open, false)
     |> assign(:shared_channel_save, nil)
     |> attach_hook(:shared_channel_events, :handle_event, &handle_event/3)
@@ -74,7 +76,8 @@ defmodule PlatformWeb.ChatLive.SharedChannelHooks do
        ),
        do: {:halt, socket}
 
-  defp handle_event("inbound_mentions_set", %{"value" => value}, socket) when is_binary(value) do
+  defp handle_event("inbound_mentions_set", %{"setting" => value}, socket)
+       when is_binary(value) do
     case socket.assigns do
       %{active_space: %{id: space_id}, shared_channel: %{}, user_id: user_id} ->
         {:halt,
@@ -133,14 +136,14 @@ defmodule PlatformWeb.ChatLive.SharedChannelHooks do
   defp settle(socket, _saved?), do: socket
 
   defp refresh(socket) do
-    state =
+    {state, ended} =
       case socket.assigns do
-        %{external?: true} -> nil
-        %{active_space: %{} = space, user_id: user_id} -> Peers.shared_channel(space, user_id)
-        _no_space -> nil
+        %{external?: true} -> {nil, nil}
+        %{active_space: %{} = space, user_id: user_id} -> Peers.channel_share(space, user_id)
+        _no_space -> {nil, nil}
       end
 
-    socket = assign(socket, :shared_channel, state)
+    socket = socket |> assign(:shared_channel, state) |> assign(:ended_share, ended)
     if state, do: socket, else: assign(socket, :shared_channel_open, false)
   end
 

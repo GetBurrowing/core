@@ -248,6 +248,15 @@ defmodule PlatformWeb.ChatLiveSharedChannelTest do
       assert stored(space) == "people"
       assert audit_count(space) == 1
 
+      # Announced, and right above the attempted choice on both surfaces.
+      for surface <- [@popover, @sheet] do
+        assert has_element?(
+                 view,
+                 "#{surface} [data-role='inbound-mentions-failed'][role='alert']" <>
+                   " + [data-value='people_and_agents']"
+               )
+      end
+
       Repo.query!("ALTER TABLE federation_shared_spaces DROP CONSTRAINT refuse_for_test")
       view |> element("#{@popover} [data-role='inbound-mentions-retry']") |> render_click()
       render_async(view)
@@ -271,7 +280,7 @@ defmodule PlatformWeb.ChatLiveSharedChannelTest do
       assert text(view, "#{@popover} [data-role='shared-channel-view-only']") ==
                "Only channel admins can change this."
 
-      render_click(view, "inbound_mentions_set", %{"value" => "people_and_agents"})
+      render_click(view, "inbound_mentions_set", %{"setting" => "people_and_agents"})
       render_async(view)
 
       assert stored(space) == "people"
@@ -284,10 +293,13 @@ defmodule PlatformWeb.ChatLiveSharedChannelTest do
       %{space: space} = shared_channel!()
       view = open_sheet(ctx.conn, member!(space, "admin"), space)
 
-      render_click(view, "inbound_mentions_set", %{"value" => "everyone"})
+      render_click(view, "inbound_mentions_set", %{"setting" => "everyone"})
       render_async(view)
-      render_click(view, "inbound_mentions_set", %{"value" => %{"a" => "b"}})
+      render_click(view, "inbound_mentions_set", %{"setting" => %{"a" => "b"}})
       render_click(view, "inbound_mentions_set", %{})
+      # What a browser sends for a key that is not `setting`.
+      render_click(view, "inbound_mentions_set", %{"value" => "people"})
+      render_async(view)
 
       assert stored(space) == "off"
       assert audit_count(space) == 0
@@ -308,7 +320,7 @@ defmodule PlatformWeb.ChatLiveSharedChannelTest do
         })
 
       view = open_sheet(ctx.conn, admin, space)
-      forged = %{"value" => "people", "space_id" => other.id, "id" => other.id}
+      forged = %{"setting" => "people", "space_id" => other.id, "id" => other.id}
       render_click(view, "inbound_mentions_set", forged)
       render_async(view)
 
@@ -374,6 +386,35 @@ defmodule PlatformWeb.ChatLiveSharedChannelTest do
       type_at(view)
       refute has_element?(view, @options, "On Remote")
       assert text(view, @notice) == "Remote hasn't turned on mentions for this channel."
+    end
+
+    test "after a revoke nobody from there is offered, not even who has posted", ctx do
+      %{space: space, peer: peer} = shared_channel!()
+
+      {:ok, _} =
+        Chat.add_participant(space.id, %{
+          participant_type: "system",
+          participant_id: Ecto.UUID.generate(),
+          display_name: "Pat (via Remote)",
+          joined_at: DateTime.utc_now()
+        })
+
+      user = member!(space)
+      view = open_channel(ctx.conn, user, space)
+      pat = @options <> "[data-mention-name='Pat (via Remote)']"
+
+      # POSITIVE CONTROL: no list was received, so who has posted is offered.
+      type_at(view)
+      assert has_element?(view, pat)
+
+      {:ok, _} = Peers.revoke(peer, notify: false)
+
+      for window <- [view, open_channel(ctx.conn, user, space)] do
+        type_at(window)
+        assert has_element?(window, @options)
+        refute has_element?(window, pat)
+        refute has_element?(window, @notice)
+      end
     end
 
     test "before any list, and for a channel that is not shared, nothing is said", ctx do
