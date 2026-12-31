@@ -7,13 +7,18 @@ tags, which installs follow, move at the very end and only here:
 
   agent-host-needed TREE
       ``needed=true|false`` for $GITHUB_OUTPUT: false when the agent-host image
-      of this tree is in the registry, whatever the push changed. Every push of
-      that image restarts agents, so an existing one is never pushed again.
-      "Missing" is a 404 and nothing else.
+      of this tree is in the registry and serves linux/arm64, whatever the push
+      changed. Every push of that image restarts agents, so an existing one is
+      never pushed again, with one exception (task 01a2c931): a tree tag
+      published before the arm64 build, whose list has no linux/arm64 entry, is
+      needed. "Missing" is a 404 and nothing else.
 
-  agent-host-tag TREE DIGEST
-      Give an agent-host image that was pushed without a tag its tree-<TREE>
-      tag. Another run may have been faster with the same tree: its image stays.
+  agent-host-tag TREE DIGEST [DIGEST...]
+      Give agent-host images that were pushed without a tag (one per
+      architecture) their tree-<TREE> tag: one manifest list of them all.
+      Another run may have been faster with the same tree: its image stays,
+      unless it has no linux/arm64 entry and these images do; then it is
+      replaced (which moves `latest` with the next release).
       This is the one tag set before core's tests are done (task 01a2ad40). It
       says "the image of this content exists", nothing about a commit; nobody
       pulls it unless a tagged core names it in its label; and the image's own
@@ -216,6 +221,27 @@ class Registry:
             raise ReleaseError(f"{ref} has no image config")
         return (json.loads(found[1]).get("config") or {}).get("Labels") or {}
 
+    def platforms(self, name, reference):
+        """The ``os/architecture`` set an image (tag or digest) serves; None when
+        it does not exist. An index's attestation entries ("unknown/unknown")
+        are left out: they serve no machine."""
+        found = self.get(name, f"manifests/{reference}")
+        if found is None:
+            return None
+        manifest = json.loads(found[1])
+        if "manifests" in manifest:
+            entries = [m.get("platform") or {} for m in manifest["manifests"]]
+        else:  # a single image: its platform is in its config
+            config = self.get(name, f"blobs/{manifest['config']['digest']}")
+            if config is None:
+                raise ReleaseError(f"{name}@{reference} has no image config")
+            entries = [json.loads(config[1])]
+        return {
+            f"{e.get('os')}/{e.get('architecture')}"
+            for e in entries
+            if e.get("os") not in (None, "unknown")
+        }
+
 
 # --- writing tags -------------------------------------------------------------
 
@@ -273,22 +299,73 @@ def hex40(value, what):
     return value
 
 
+# The agent host must run natively on Apple Silicon Macs that have no Rosetta
+# (task 01a2c931). A tree tag published before that serves linux/amd64 only.
+ARM64 = "linux/arm64"
+
+
 def agent_host_needed(tree):
     ref = f"{AGENT_HOST}:tree-{hex40(tree, 'the tree')}"
-    digest = Registry().digest(ref)
-    log(f"{ref} is missing: building it" if digest is None else f"{ref} exists: not pushed again")
-    print(f"needed={'true' if digest is None else 'false'}")
+    served = Registry().platforms(AGENT_HOST, ref.split(":", 1)[1])
+    if served is None:
+        log(f"{ref} is missing: building it")
+    elif ARM64 not in served:
+        log(f"{ref} serves {sorted(served)}, no {ARM64}: building it for every architecture")
+    else:
+        log(f"{ref} exists: not pushed again")
+    print(f"needed={'true' if served is None or ARM64 not in served else 'false'}")
 
 
-def agent_host_tag(tree, digest):
+def merge(registry, ref, digests):
+    """Point ``ref`` at one manifest list of every image in ``digests`` (the
+    per-architecture legs), and read back that it serves all they serve."""
+    tools = shlex.split(os.environ.get("RELEASE_IMAGETOOLS") or "docker buildx imagetools")
+    want = set()
+    for digest in digests:
+        want |= registry.platforms(AGENT_HOST, digest) or set()
+    sources = [f"{images()}/{AGENT_HOST}@{d}" for d in digests]
+    waits = pauses()
+    while True:
+        rc, _, err = run([*tools, "create", "-t", f"{images()}/{ref}", *sources])
+        served = registry.platforms(AGENT_HOST, ref.split(":", 1)[1]) if rc == 0 else None
+        if served is not None and want <= served:
+            return
+        problem = (err.strip().splitlines() or ["no message"])[-1] if rc else "tag not moved"
+        if not waits:
+            raise ReleaseError(f"{ref} could not be pointed at {' '.join(sources)}: {problem}")
+        log(f"{ref}: {problem}; trying again in {waits[0]:g}s")
+        time.sleep(waits.pop(0))
+
+
+def agent_host_tag(tree, *digests):
     ref = f"{AGENT_HOST}:tree-{hex40(tree, 'the tree')}"
-    if not DIGEST.fullmatch(digest):
-        raise ReleaseError(f"{digest!r} is not a digest")
+    if not digests:
+        raise ReleaseError("no digest to tag")
+    for digest in digests:
+        if not DIGEST.fullmatch(digest):
+            raise ReleaseError(f"{digest!r} is not a digest")
     registry = Registry()
-    if registry.digest(ref) not in (None, digest):
-        log(f"::notice::{ref} was published by another run in the meantime; it stays")
+    current = registry.digest(ref)
+    if current is not None and current in digests:
+        log(f"{ref} is already that image")
         return
-    point(registry, [ref], f"{AGENT_HOST}@{digest}", digest)
+    if current is not None:
+        # Another run published this tree in the meantime: its image stays,
+        # unless it is one published before arm64 and this run brings arm64.
+        # Only that case: replacing the tree tag moves `latest` at the release,
+        # which restarts every agent on a host that follows the registry.
+        served = registry.platforms(AGENT_HOST, current) or set()
+        incoming = set()
+        for digest in digests:
+            incoming |= registry.platforms(AGENT_HOST, digest) or set()
+        if ARM64 in served or ARM64 not in incoming:
+            log(f"::notice::{ref} was published by another run in the meantime; it stays")
+            return
+        log(f"::notice::{ref} serves {sorted(served)} only: replaced by {sorted(incoming)}")
+    if len(digests) == 1:
+        point(registry, [ref], f"{AGENT_HOST}@{digests[0]}", digests[0])
+    else:
+        merge(registry, ref, digests)
     log(f"published {ref}")
 
 
@@ -381,15 +458,19 @@ def move(sha):
 
 COMMANDS = {
     "agent-host-needed": (agent_host_needed, 1),
-    "agent-host-tag": (agent_host_tag, 2),
+    "agent-host-tag": (agent_host_tag, None),
     "move": (move, 1),
 }
 
 
 def main(argv):
     command, count = COMMANDS.get(argv[0] if argv else "", (None, 0))
-    if command is None or len(argv) != count + 1:
-        log("usage: release_tags.py agent-host-needed TREE | agent-host-tag TREE DIGEST | move SHA")
+    # count None: one or more after the first (agent-host-tag TREE DIGEST...).
+    if command is None or (len(argv) < 3 if count is None else len(argv) != count + 1):
+        log(
+            "usage: release_tags.py agent-host-needed TREE"
+            " | agent-host-tag TREE DIGEST [DIGEST...] | move SHA"
+        )
         return 2
     try:
         command(*argv[1:])

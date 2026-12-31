@@ -547,5 +547,58 @@ class BackupScriptTest(unittest.TestCase):
         self.assertNotIn("memory-20200102T000000Z.dump", memory)
 
 
+class ImageSizesTest(unittest.TestCase):
+    """Preflight's disk figure counts every image a Mac pulls (task 01a2c931).
+
+    A container missing from steps.IMAGE_MIB used to count as 0 MiB, so the
+    1.1 GiB agent-host image was left out of the free-disk check."""
+
+    def mac_manifest(self, **tables):
+        from burrow_install.validate import validate
+
+        raw = load(MAC_LITE) | tables
+        errors, normalized = validate(raw)
+        self.assertEqual(errors, [])
+        return normalized
+
+    def test_every_container_a_mac_can_enable_has_a_size_or_shares_one(self):
+        from burrow_install import registry
+
+        mac = (
+            set(registry.IMPLICIT_CONTAINERS)
+            | {registry.OPTIONAL_SERVICES[k] for k in registry.TARGET_KNOBS["mac"]}
+            | {registry.TRANSCRIBER}
+            | {c for c in registry.AUTH_CONTAINERS.values() if c}
+            | {c for cs in registry.ACCESS_CONTAINERS.values() for c in cs}
+            | {registry.AGENT_HOST}
+        )
+        self.assertIn("agent-host", mac)
+        for container in sorted(mac):
+            with self.subTest(container=container):
+                if container in steps.IMAGE_SHARED:
+                    self.assertIn(steps.IMAGE_SHARED[container], steps.IMAGE_MIB)
+                else:
+                    self.assertGreater(steps.IMAGE_MIB.get(container, 0), 0)
+        # Positive control: the set above covers what a real Mac manifest enables.
+        m = self.mac_manifest(agents={"profile": "contained"})
+        self.assertLessEqual(set(registry.enabled_containers(m)), mac)
+
+    def test_the_agent_host_is_in_the_mac_disk_figure(self):
+        from burrow_install import registry
+
+        on = registry.enabled_containers(self.mac_manifest(agents={"profile": "contained"}))
+        off = registry.enabled_containers(self.mac_manifest(agents={"profile": "off"}))
+        self.assertIn("agent-host", on)
+        self.assertNotIn("agent-host", off)
+        self.assertEqual(
+            steps.image_mib_of(on) - steps.image_mib_of(off), steps.IMAGE_MIB["agent-host"]
+        )
+        self.assertGreaterEqual(steps.IMAGE_MIB["agent-host"], 1000)
+
+    def test_a_shared_image_is_counted_once(self):
+        both = ["tailscale-primary", "tailscale-auth", "tailscale-livekit"]
+        self.assertEqual(steps.image_mib_of(both), steps.IMAGE_MIB["tailscale-primary"])
+
+
 if __name__ == "__main__":
     unittest.main()

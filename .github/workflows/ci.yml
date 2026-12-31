@@ -2198,22 +2198,43 @@ jobs:
   build-and-push-agent-host:
     # Native agents' host image, `contained` profile (task 01a10322 stage 3):
     # ghcr.io/getburrowing/burrow-agent-host, from services/agent-host/Dockerfile.
-    # This job gives it ONE tag, :tree-<tree id of services/agent-host> (task
-    # 01a27828), which core's label names. It may come before core's tests: it
-    # names a content, not a tested commit (release_tags.py says why). :<sha>,
-    # `latest`, and both under the pre-rename name suite-agent-host that older
-    # hosts pull (task 01a14dd8), come in `release-tags`, after everything.
+    # This job and `tag-agent-host` give it ONE tag, :tree-<tree id of
+    # services/agent-host> (task 01a27828), which core's label names. They may
+    # come before core's tests: the tag names a content, not a tested commit
+    # (release_tags.py says why). :<sha>, `latest`, and both under the
+    # pre-rename name suite-agent-host that older hosts pull (task 01a14dd8),
+    # come in `release-tags`, after everything.
     #
     # Built when the image of THIS tree is missing, whatever the push changed
     # (task 01a2accc): so a push whose build failed is repaired by the next one.
     # An existing image is not pushed again, because every push restarts every
-    # agent on an AutoUpdate=registry host. Independent of `test`: nothing in
-    # this image is built from the Elixir tree, and its own typecheck and unit
-    # tests gate the push. The full_machine profile copies the daemon out of the
-    # same image at first boot (deployment/installer/burrow_install/agents.py).
-    name: Build and push agent-host image
+    # agent on an AutoUpdate=registry host. One exception (task 01a2c931): a
+    # tree published before the arm64 build, whose list has no linux/arm64
+    # entry, is built again and its tag replaced. Independent of `test`:
+    # nothing in this image is built from the Elixir tree, and its own typecheck
+    # and unit tests gate the push. The full_machine profile copies the daemon
+    # out of the same image at first boot (deployment/installer/burrow_install/agents.py).
+    #
+    # One leg per architecture, each on its own native runner (no QEMU), like
+    # core's build-and-push: amd64 on ubuntu-latest, arm64 on ubuntu-24.04-arm.
+    # Apple Silicon Macs without Rosetta (Docker Desktop without it, Colima)
+    # run the arm64 one. Each leg pushes an untagged image BY DIGEST and
+    # uploads that digest; `tag-agent-host` stitches the two into one list.
+    name: Build and push agent-host image (${{ matrix.arch }})
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+            uname: x86_64
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            uname: aarch64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -2253,7 +2274,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # After the GHCR login: the bun image is a ghcr.io/getburrowing mirror.
+      # After the GHCR login: the bun image is a ghcr.io/getburrowing mirror,
+      # amd64 and arm64, so the tests run on the architecture being built.
       - name: Typecheck and unit-test the agent host
         if: steps.image.outputs.needed == 'true'
         run: |
@@ -2265,8 +2287,9 @@ jobs:
         with:
           driver-opts: image=ghcr.io/getburrowing/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
-      # By digest: the tags come in the next step, which first looks whether
-      # another run has published the same tree in the meantime.
+      # By digest: the tag comes in `tag-agent-host`, which first looks whether
+      # another run has published the same tree in the meantime. Per-arch
+      # cache scope: with one shared scope the legs would evict each other.
       - name: Build and push agent-host by digest
         id: agent-host-build
         if: steps.image.outputs.needed == 'true'
@@ -2274,20 +2297,116 @@ jobs:
         with:
           context: services/agent-host
           file: services/agent-host/Dockerfile
-          cache-from: type=gha,scope=suite-agent-host
-          cache-to: type=gha,mode=max,scope=suite-agent-host
+          platforms: ${{ matrix.platform }}
+          cache-from: type=gha,scope=suite-agent-host-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=suite-agent-host-${{ matrix.arch }}
           build-args: |
             AGENT_HOST_TREE=${{ steps.tree.outputs.tree }}
           outputs: type=image,"name=ghcr.io/getburrowing/burrow-agent-host",push-by-digest=true,name-canonical=true,push=true
 
+      # The image runs natively on this architecture, before any tag names it.
+      - name: Smoke-run the image natively
+        if: steps.image.outputs.needed == 'true'
+        env:
+          IMAGE: ghcr.io/getburrowing/burrow-agent-host@${{ steps.agent-host-build.outputs.digest }}
+          EXPECTED: ${{ matrix.uname }}
+        run: |
+          got="$(docker run --rm --entrypoint uname "$IMAGE" -m)"
+          echo "uname -m: $got"
+          [ "$got" = "$EXPECTED" ] || { echo "::error::agent-host image is $got, not $EXPECTED"; exit 1; }
+          docker run --rm --entrypoint sh "$IMAGE" -c 'node --version && bun --version && burrow --version'
+
+      - name: Export digest
+        if: steps.image.outputs.needed == 'true'
+        env:
+          DIGEST: ${{ steps.agent-host-build.outputs.digest }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/digests"
+          touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.image.outputs.needed == 'true'
+        with:
+          name: agent-host-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # The agent host's tree tag (task 01a2c931): one manifest list of both legs
+  # of build-and-push-agent-host. It asks again whether the tree is needed, so
+  # a run that another one overtook moves nothing; when it is, both digests
+  # must be there.
+  tag-agent-host:
+    name: Tag agent-host image
+    needs: build-and-push-agent-host
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Agent-host tree
+        id: tree
+        run: |
+          tree="$(git rev-parse HEAD:services/agent-host)"
+          printf '%s' "$tree" | grep -Eqx '[0-9a-f]{40}'
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+
+      - name: Is this tree's image missing?
+        id: image
+        env:
+          TREE: ${{ steps.tree.outputs.tree }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 deployment/release/release_tags.py agent-host-needed "$TREE" >> "$GITHUB_OUTPUT"
+
+      - name: Download digests
+        if: steps.image.outputs.needed == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: agent-host-digest-*
+          merge-multiple: true
+
+      - name: Collect digests
+        id: digests
+        if: steps.image.outputs.needed == 'true'
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          count="$(find . -mindepth 1 -maxdepth 1 -type f | wc -l)"
+          if [ "$count" != "2" ]; then
+            echo "::error::expected 2 per-arch digests (amd64, arm64), found ${count}"
+            exit 1
+          fi
+          echo "digests=$(printf 'sha256:%s ' *)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v4
+        if: steps.image.outputs.needed == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@v4
+        if: steps.image.outputs.needed == 'true'
+        with:
+          driver-opts: image=ghcr.io/getburrowing/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      # One argument per leg.
       - name: Tag agent-host with its tree
         if: steps.image.outputs.needed == 'true'
         env:
           TREE: ${{ steps.tree.outputs.tree }}
-          DIGEST: ${{ steps.agent-host-build.outputs.digest }}
+          DIGESTS: ${{ steps.digests.outputs.digests }}
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 deployment/release/release_tags.py agent-host-tag "$TREE" "$DIGEST"
+        run: |
+          read -r -a digests <<< "$DIGESTS"
+          python3 deployment/release/release_tags.py agent-host-tag "$TREE" "${digests[@]}"
 
   # THE ONLY JOB THAT MOVES A TAG INSTALLS FOLLOW (task 01a2accc): the agent
   # host's latest (both names), core, core-edge, play, play-edge and, last,
@@ -2314,6 +2433,7 @@ jobs:
       - build-and-push-play
       - tag-play
       - build-and-push-agent-host
+      - tag-agent-host
     concurrency:
       group: release-tags
       cancel-in-progress: false

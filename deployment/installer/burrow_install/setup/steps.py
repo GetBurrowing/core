@@ -38,7 +38,28 @@ IMAGE_MIB = {
     "cloudflared": 26,
     "livekit": 37,
     "meeting-transcriber": 318,
+    # Measured 2026-12-30 (task 01a2c931): docker.io/tailscale/tailscale:stable
+    # linux/arm64 from the registry; burrow-agent-host linux/arm64 from a local
+    # `docker buildx build --platform linux/arm64` of services/agent-host,
+    # exported as OCI (1105 MiB; the published linux/amd64 image is also 1105).
+    "tailscale-primary": 57,
+    "agent-host": 1105,
 }
+# Containers that run an image another container already pulled: counted once,
+# under the container named here. Every container the mac target can enable is
+# in IMAGE_MIB or here (deployment/installer/tests/test_setup_cli.py pins it).
+IMAGE_SHARED = {
+    "tailscale-auth": "tailscale-primary",
+    "tailscale-livekit": "tailscale-primary",
+}
+
+
+def image_mib_of(containers):
+    """Compressed MiB the mac target pulls for ``containers``, each image once."""
+    names = {IMAGE_SHARED.get(c, c) for c in containers}
+    return sum(IMAGE_MIB.get(c, 0) for c in names)
+
+
 # ESTIMATE, not measured: Docker Desktop's containerd store keeps the
 # compressed blob AND the unpacked snapshot; an unpack ratio of ~2 gives 3x.
 DISK_FACTOR = 3
@@ -362,7 +383,7 @@ def preflight(ctx):
     outputs["python"] = ".".join(str(p) for p in sys.version_info[:3])
 
     containers = registry.enabled_containers(m)
-    image_mib = sum(IMAGE_MIB.get(c, 0) for c in containers)
+    image_mib = image_mib_of(containers)
     need_gib = round(image_mib * DISK_FACTOR / 1024 + DISK_HEADROOM_GIB, 1)
     free_gib = round(ctx.disk_free_bytes(ctx.host.home()) / 2**30, 1)
     outputs["disk_free_gib"] = free_gib

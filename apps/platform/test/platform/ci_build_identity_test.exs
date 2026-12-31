@@ -397,26 +397,42 @@ defmodule Platform.CiBuildIdentityTest do
     # Since task 01a2accc the build pushes by digest and release_tags.py gives
     # the image its tag, tree-<tree id of services/agent-host>, and in
     # `release-tags` the rest; scripts/test/release_tags_test.py runs it and pins the names.
+    # Since task 01a2c931 it builds one leg per architecture (amd64, arm64)
+    # and `tag-agent-host` gives the tree tag to the list of both.
     setup do
-      job =
-        @ci_workflow
-        |> File.read!()
-        |> String.split("\n")
-        |> job_body("build-and-push-agent-host")
+      lines = @ci_workflow |> File.read!() |> String.split("\n")
+      job = job_body(lines, "build-and-push-agent-host")
 
-      {:ok, agent_host_job: job, step: named_step(job, "Build and push agent-host by digest")}
+      {:ok,
+       agent_host_job: job,
+       tag_job: job_body(lines, "tag-agent-host"),
+       step: named_step(job, "Build and push agent-host by digest")}
     end
 
     test "pushes by digest, and tags only through the release script",
-         %{agent_host_job: job, step: step} do
+         %{agent_host_job: job, tag_job: tag_job, step: step} do
       assert step =~
                ~s|outputs: type=image,"name=ghcr.io/getburrowing/burrow-agent-host",push-by-digest=true,name-canonical=true,push=true|
 
-      refute code_only(job) =~ ~r/^\s+tags:/m
-      refute code_only(job) =~ "imagetools create"
+      for body <- [job, tag_job] do
+        refute code_only(body) =~ ~r/^\s+tags:/m
+        refute code_only(body) =~ "imagetools create"
+      end
 
-      tag = job |> named_step("Tag agent-host with its tree") |> code_only()
-      assert tag =~ ~s|release_tags.py agent-host-tag "$TREE" "$DIGEST"|
+      tag = tag_job |> named_step("Tag agent-host with its tree") |> code_only()
+      assert tag =~ ~s|release_tags.py agent-host-tag "$TREE" "${digests[@]}"|
+      assert tag =~ ~r/^\s+if: steps\.image\.outputs\.needed == 'true'\s*$/m
+      assert code_only(tag_job) =~ ~r/^    needs: build-and-push-agent-host$/m
+    end
+
+    test "builds amd64 and arm64 natively, each on its own runner", %{
+      agent_host_job: job,
+      step: step
+    } do
+      assert job =~ "            platform: linux/arm64\n            runner: ubuntu-24.04-arm\n"
+      assert job =~ "            platform: linux/amd64\n            runner: ubuntu-latest\n"
+      assert code_only(job) =~ ~r/^    runs-on: \$\{\{ matrix\.runner \}\}$/m
+      assert code_only(step) =~ ~r/^\s+platforms: \$\{\{ matrix\.platform \}\}$/m
     end
 
     test "builds whenever this tree's image is missing, whatever the push changed",
@@ -430,8 +446,7 @@ defmodule Platform.CiBuildIdentityTest do
 
       for name <- [
             "Typecheck and unit-test the agent host",
-            "Build and push agent-host by digest",
-            "Tag agent-host with its tree"
+            "Build and push agent-host by digest"
           ] do
         assert job |> named_step(name) |> code_only() =~
                  ~r/^\s+if: steps\.image\.outputs\.needed == 'true'\s*$/m

@@ -108,7 +108,7 @@ Then run the steps in this order. Re-running any of them is safe.
 
 | # | Command | What it does | Needs sudo? |
 |---|---|---|---|
-| 1 | `setup run preflight` | Read-only checks: runtime running, compose, Python, free disk (compressed arm64 image total x3 + 10 GiB, about 29 GiB for mac-lite), listening ports (7881/tcp and 7882/udp with meetings), RAM, runtime VM memory, and whether REGISTRY_AUTH can pull. | no |
+| 1 | `setup run preflight` | Read-only checks: runtime running, compose, Python, free disk (compressed arm64 image total x3 + 10 GiB: about 32 GiB for mac-lite with the agent host, its default, or 29 GiB with `[agents] profile = "off"`; the agent-host image is about 1.1 GiB compressed), listening ports (7881/tcp and 7882/udp with meetings), RAM, runtime VM memory, and whether REGISTRY_AUTH can pull. | no |
 | 2 | `setup run domain` | Finds the zone, enforces the one-label rule (`hostname_too_deep`), verifies the token. | no |
 | 3 | `setup run tunnel` | Finds or creates tunnel `suite-<name>` (remotely managed). Sets its ingress (each host to `http://caddy:80`, then 404), creates proxied CNAMEs, and writes `TUNNEL_TOKEN` into `secrets.env`. It never overwrites a DNS record it did not create. | no |
 | 4 | `setup run ddns` | Only for meetings with `media_reach = "public"`. Installs a LaunchAgent that runs `ip-watch.sh` every 5 minutes. On a public-IP change it restarts LiveKit, and it updates the optional grey-cloud A record `[meetings] media_host`. **You** forward 7882/udp and 7881/tcp on the router. Tailscale (`media_reach = "tailnet"`) needs neither. | no |
@@ -217,7 +217,10 @@ not `secrets.env`.
 
 Measured runtime: **OrbStack on Apple Silicon** (2026-12-30, with the same
 compose keys this render writes; core reported the agent host connected).
-Docker Desktop and Colima have not been tested with the agent host.
+Docker Desktop and Colima have not been tested with the agent host. The
+agent-host image is published for linux/amd64 and linux/arm64, so an Apple
+Silicon runtime pulls the arm64 image and runs it natively, with or without
+Rosetta; the render pins no `platform:`.
 
 Two limits to know:
 

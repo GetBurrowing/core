@@ -48,25 +48,34 @@ NEEDS = [
     "build-and-push-play",
     "tag-play",
     "build-and-push-agent-host",
+    "tag-agent-host",
 ]
 
 # Whatever must be green before any tag says "tested".
 TESTS = {"test", "test-with-play", "test-with-social", "test-with-goals"}
 
 IMAGETOOLS = r"""
-import sys, urllib.request
-_, create, t, dst, src = sys.argv
-assert (create, t) == ("create", "-t")
+import json, sys, urllib.request
+_, create, t, dst, *srcs = sys.argv
+assert (create, t) == ("create", "-t") and srcs
 def url(ref):
     host, owner, rest = ref.split("/", 2)
     name, _, tag = rest.partition("@") if "@" in rest else rest.partition(":")
     return f"http://{host}/v2/{owner}/{name}/manifests/{tag}"
 try:
-    body = urllib.request.urlopen(url(src)).read()
+    bodies = [urllib.request.urlopen(url(src)).read() for src in srcs]
+    if len(bodies) == 1:
+        body = bodies[0]
+    else:  # as buildx does: one list of every source list's entries
+        entries = [m for b in bodies for m in json.loads(b)["manifests"]]
+        kind = json.loads(bodies[0])["mediaType"]
+        body = json.dumps({"mediaType": kind, "manifests": entries}).encode()
     urllib.request.urlopen(urllib.request.Request(url(dst), data=body, method="PUT"))
 except OSError as err:
     sys.exit(f"ERROR: {err}")
 """
+# What buildx pushes for an attestation: a list entry that serves no machine.
+ATTESTATION = {"os": "unknown", "architecture": "unknown"}
 
 
 def read(path):
@@ -137,18 +146,37 @@ class FakeRegistry:
         self.blobs[sha256(body)] = body
         return sha256(body)
 
-    def image(self, labels):
-        """An index with one image and an attestation, as buildx pushes it."""
-        config = self.store(json.dumps({"config": {"Labels": labels}}).encode())
-        manifest = self.store(json.dumps({"config": {"digest": config}}).encode())
+    def manifest(self, labels, arch):
+        config = {"os": "linux", "architecture": arch, "config": {"Labels": labels}}
+        config = self.store(json.dumps(config).encode())
+        return self.store(json.dumps({"config": {"digest": config}}).encode())
+
+    def image(self, labels, arches=("amd64",)):
+        """An index with one image per architecture and an attestation, as
+        buildx pushes it. One amd64 image is what main published before
+        task 01a2c931; today's agent-host tree tags have exactly that shape."""
         index = {
             "mediaType": INDEX,
             "manifests": [
-                {"digest": "sha256:" + "0" * 64, "platform": {"os": "unknown"}},
-                {"digest": manifest, "platform": {"os": "linux", "architecture": "amd64"}},
+                {"digest": "sha256:" + "0" * 64, "platform": dict(ATTESTATION)},
+                *(
+                    {
+                        "digest": self.manifest(labels, arch),
+                        "platform": {"os": "linux", "architecture": arch},
+                    }
+                    for arch in arches
+                ),
             ],
         }
         return self.store(json.dumps(index).encode())
+
+    def platforms(self, digest):
+        """The linux platforms an index serves, attestations left out."""
+        return sorted(
+            m["platform"]["architecture"]
+            for m in json.loads(self.blobs[digest])["manifests"]
+            if m["platform"]["os"] == "linux"
+        )
 
 
 @unittest.skipIf(shutil.which("git") is None and not os.environ.get("CI"), "needs git")
@@ -188,8 +216,8 @@ class ReleaseTagsTest(unittest.TestCase):
                 }
             )
 
-    def publish_host(self, tree):
-        digest = self.registry.image({"tree": self.tree(tree)})
+    def publish_host(self, tree, arches=("amd64", "arm64")):
+        digest = self.registry.image({"tree": self.tree(tree)}, arches)
         self.registry.tags[f"burrow-agent-host:tree-{self.tree(tree)}"] = digest
         return digest
 
@@ -442,8 +470,8 @@ class ReleaseTagsTest(unittest.TestCase):
                 self.assertEqual(self.out, out)
 
     def test_an_image_published_meanwhile_by_another_run_stays(self):
-        mine = self.registry.image({"built": "by this run"})
-        args = ("agent-host-tag", self.tree("one"), mine)
+        mine = self.legs("by this run")
+        args = ("agent-host-tag", self.tree("one"), *mine)
         self.assertEqual(self.run_script(*args), 0, self.err)
         tree_tag = f"burrow-agent-host:tree-{self.tree('one')}"
         self.assertEqual(self.registry.puts, [tree_tag])
@@ -452,6 +480,72 @@ class ReleaseTagsTest(unittest.TestCase):
         self.assertEqual(self.run_script(*args), 0, self.err)
         self.assertEqual(self.registry.puts, [])
         self.assertEqual(self.registry.tags[tree_tag], theirs)
+        self.assertIn("published by another run in the meantime; it stays", self.err)
+
+    # --- arm64 (task 01a2c931) ----------------------------------------------------
+
+    def legs(self, built):
+        """The two per-architecture pushes of the agent-host job, by digest."""
+        return [self.registry.image({"built": built}, (arch,)) for arch in ("amd64", "arm64")]
+
+    def test_the_two_legs_become_one_list_under_the_tree_tag(self):
+        self.assertEqual(self.run_script("agent-host-tag", self.tree("one"), *self.legs("x")), 0)
+        tree_tag = f"burrow-agent-host:tree-{self.tree('one')}"
+        self.assertEqual(self.registry.puts, [tree_tag])
+        self.assertEqual(self.registry.platforms(self.registry.tags[tree_tag]), ["amd64", "arm64"])
+        self.assertEqual(self.run_script("agent-host-needed", self.tree("one")), 0, self.err)
+        self.assertEqual(self.out, "needed=false\n")
+
+    def test_a_tree_published_amd64_only_is_needed(self):
+        # Exactly today's shape: linux/amd64 plus an unknown/unknown attestation.
+        # It IS a list, so "is it a list" would wrongly call it done.
+        self.publish_host("one", arches=("amd64",))
+        self.assertEqual(self.run_script("agent-host-needed", self.tree("one")), 0, self.err)
+        self.assertEqual(self.out, "needed=true\n")
+        self.assertIn("no linux/arm64: building it for every architecture", self.err)
+
+    def test_a_tree_published_as_one_amd64_image_without_a_list_is_needed(self):
+        tag = f"burrow-agent-host:tree-{self.tree('one')}"
+        self.registry.tags[tag] = self.registry.manifest({"tree": "one"}, "amd64")
+        self.assertEqual(self.run_script("agent-host-needed", self.tree("one")), 0, self.err)
+        self.assertEqual(self.out, "needed=true\n")
+
+    def test_a_tree_with_arm64_and_amd64_and_an_attestation_is_not_needed(self):
+        self.publish_host("one", arches=("amd64", "arm64"))
+        self.assertEqual(self.run_script("agent-host-needed", self.tree("one")), 0, self.err)
+        self.assertEqual(self.out, "needed=false\n")
+
+    def test_an_amd64_only_tree_tag_is_replaced_by_the_multi_arch_list(self):
+        old = self.publish_host("one", arches=("amd64",))
+        tree_tag = f"burrow-agent-host:tree-{self.tree('one')}"
+        self.assertEqual(self.run_script("agent-host-tag", self.tree("one"), *self.legs("x")), 0)
+        self.assertEqual(self.registry.puts, [tree_tag])
+        new = self.registry.tags[tree_tag]
+        self.assertNotEqual(new, old)
+        self.assertEqual(self.registry.platforms(new), ["amd64", "arm64"])
+        self.assertIn("replaced by ['linux/amd64', 'linux/arm64']", self.err)
+
+    def test_an_amd64_only_tree_tag_is_not_replaced_by_another_amd64_only_image(self):
+        old = self.publish_host("one", arches=("amd64",))
+        mine = self.registry.image({"built": "amd64 again"})
+        self.assertEqual(self.run_script("agent-host-tag", self.tree("one"), mine), 0, self.err)
+        self.assertEqual(self.registry.puts, [])
+        self.assertEqual(self.registry.tags[f"burrow-agent-host:tree-{self.tree('one')}"], old)
+
+    def test_the_replaced_tree_tag_moves_latest_with_the_next_release_of_the_same_tree(self):
+        # Hosts that follow burrow-agent-host:latest restart their agents once.
+        self.publish_core(self.a, "one")
+        self.publish_host("one", arches=("amd64",))
+        self.assertEqual(self.move(self.a), 0, self.err)
+        before = self.registry.tags["burrow-agent-host:latest"]
+        self.publish_core(self.b, "one")
+        self.assertEqual(self.run_script("agent-host-tag", self.tree("one"), *self.legs("x")), 0)
+        self.assertEqual(self.move(self.b), 0, self.err)
+        self.assertEqual(self.registry.puts, fixed(self.b) + MOVED)
+        self.assert_released(self.b, "one")
+        after = self.registry.tags["burrow-agent-host:latest"]
+        self.assertNotEqual(after, before)
+        self.assertEqual(self.registry.platforms(after), ["amd64", "arm64"])
 
 
 class WorkflowTest(unittest.TestCase):
@@ -507,7 +601,7 @@ class WorkflowTest(unittest.TestCase):
             or re.search(r"^\s+tags:", text, re.M)
         }
         self.assertEqual(
-            writers, {"publish-manifest", "tag-play", "release-tags", "build-and-push-agent-host"}
+            writers, {"publish-manifest", "tag-play", "release-tags", "tag-agent-host"}
         )
         for name in ("publish-manifest", "tag-play", "release-tags"):
             with self.subTest(job=name):
@@ -517,11 +611,44 @@ class WorkflowTest(unittest.TestCase):
         for name in ("publish-manifest", "tag-play"):
             self.assertRegex(jobs[name], r"(?m)^    if: github\.event_name == 'push'$")
         # The exception: the agent host's tree tag, and no other.
-        host = jobs["build-and-push-agent-host"]
+        tag = jobs["tag-agent-host"]
         self.assertEqual(
-            re.findall(r"release_tags\.py (\S+)", host), ["agent-host-needed", "agent-host-tag"]
+            re.findall(r"release_tags\.py (\S+)", tag), ["agent-host-needed", "agent-host-tag"]
         )
-        self.assertIn('agent-host-tag "$TREE" "$DIGEST"\n', host)
+        self.assertIn('agent-host-tag "$TREE" "${digests[@]}"\n', tag)
+        self.assertEqual(
+            re.findall(r"release_tags\.py (\S+)", jobs["build-and-push-agent-host"]),
+            ["agent-host-needed"],
+        )
+
+    def test_the_agent_host_is_built_natively_for_amd64_and_arm64(self):
+        # Task 01a2c931: Apple Silicon Macs without Rosetta pull the arm64 entry.
+        jobs = self.jobs()
+        legs = jobs["build-and-push-agent-host"]
+        self.assertIn(
+            "          - arch: amd64\n"
+            "            platform: linux/amd64\n"
+            "            runner: ubuntu-latest\n",
+            legs,
+        )
+        self.assertIn(
+            "          - arch: arm64\n"
+            "            platform: linux/arm64\n"
+            "            runner: ubuntu-24.04-arm\n",
+            legs,
+        )
+        self.assertIn("runs-on: ${{ matrix.runner }}", legs)
+        self.assertIn("platforms: ${{ matrix.platform }}", legs)
+        self.assertIn("push-by-digest=true", legs)
+        self.assertIn('--entrypoint uname "$IMAGE" -m', legs)
+        self.assertNotIn("qemu", self.ci.lower())
+        self.assertNotRegex(legs, r"imagetools create|^\s+tags:")
+        # Both digests, or no tag.
+        tag = jobs["tag-agent-host"]
+        self.assertEqual(self.needs(tag), {"build-and-push-agent-host"})
+        self.assertIn("pattern: agent-host-digest-*", tag)
+        self.assertIn("name: agent-host-digest-${{ matrix.arch }}", legs)
+        self.assertIn('[ "$count" != "2" ]', tag)
 
     def test_the_images_are_built_beside_the_tests_and_by_digest_only(self):
         jobs = self.jobs()

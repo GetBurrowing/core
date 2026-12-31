@@ -356,6 +356,18 @@ defmodule Platform.Regression.ADRCorpusPackagingTest do
       refute Enum.any?(lines(job), &String.starts_with?(&1, "file: "))
       refute Enum.any?(lines(job), &String.starts_with?(&1, "context: "))
     end
+
+    # Task 01a2c931: `tag-agent-host` gives the tree tag to the list of the
+    # agent-host build's two per-architecture legs. It reads services/agent-host
+    # (the tree id), so it is cut out by job name too, and pinned to build NO image.
+    test "the agent-host tagging job builds no image", %{ci: ci} do
+      job = job_body(ci, "tag-agent-host")
+      assert job != "", "no `tag-agent-host` job in ci.yml"
+      assert job =~ "services/agent-host"
+      refute job =~ "docker/build-push-action"
+      refute Enum.any?(lines(job), &String.starts_with?(&1, "file: "))
+      refute Enum.any?(lines(job), &String.starts_with?(&1, "context: "))
+    end
   end
 
   defp agent_host_job(ci), do: job_body(ci, "build-and-push-agent-host")
@@ -374,7 +386,8 @@ defmodule Platform.Regression.ADRCorpusPackagingTest do
   end
 
   defp without_agent_host_jobs(ci) do
-    Enum.reduce(["build-and-push-agent-host", "agent-host-checks"], ci, fn name, acc ->
+    Enum.reduce(["build-and-push-agent-host", "tag-agent-host", "agent-host-checks"], ci, fn name,
+                                                                                             acc ->
       case job_body(acc, name) do
         "" -> acc
         job -> String.replace(acc, job, "", global: false)
