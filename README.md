@@ -261,7 +261,8 @@ Contributions are welcome. Please:
 Business Source License 1.1 — see [LICENSE](LICENSE).
 
 - **Free:** reading, modifying and running Burrow Core for development, testing and evaluation; and running it in production for your own personal, family or household use, or inside a non-profit organization or educational institution.
-- **Needs a commercial agreement:** any other production use, including a business running it for its own team or offering it to others.
+- **Free for business use on Burrow Credits:** a business may run it in production, for its own team or delivered to its clients, as long as all AI model usage of every installation it runs or delivers is bought through Burrow Credits.
+- **Needs a commercial agreement:** any other production use, including a business that uses its own model keys, subscriptions or locally run models.
 - **Later:** each version becomes available under the Apache License 2.0 four years after it was first published.
 - **Earlier versions:** every version published here without the Business Source License file was released under the Apache License 2.0 ([LICENSE-APACHE-2.0](LICENSE-APACHE-2.0)) and stays available under it.
 

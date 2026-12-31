@@ -10,10 +10,14 @@ Licensed Work:        Burrow Core: every version of the contents of this
 
 Additional Use Grant: You may make production use of the Licensed Work
                       without a commercial license (a) for your own personal,
-                      family or household purposes, or (b) if you are a
+                      family or household purposes; (b) if you are a
                       non-profit organization or an educational institution,
-                      for your own internal purposes; in each case provided
-                      that you do not offer the Licensed Work to third
+                      for your own internal purposes; or (c) for commercial
+                      purposes, including delivering the Licensed Work to
+                      your own clients, provided that all AI model usage of
+                      every installation you operate or deliver is purchased
+                      through Burrow Credits from the Licensor. Under (a)
+                      and (b) you may not offer the Licensed Work to third
                       parties as a hosted or managed service.
 
 Change Date:          Four years after the date on which the specific version
@@ -22,9 +26,10 @@ Change Date:          Four years after the date on which the specific version
 
 Change License:       Apache License, Version 2.0
 
-For any other production use, including use by or on behalf of a business,
-you need a commercial agreement with the Licensor. See https://getburrow.ing
-for how to reach us.
+For any other production use, including use by or on behalf of a business
+whose installations use AI models that are not purchased through Burrow
+Credits (for example models you run yourself), you need a commercial
+agreement with the Licensor. See https://getburrow.ing for how to reach us.
 
 Versions of Burrow Core published in this repository without this License
 file were released under the Apache License, Version 2.0 (see
