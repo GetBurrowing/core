@@ -46,10 +46,11 @@ defmodule Platform.Chat.AgentsGoalSurfaceTest do
     %Space{}
     |> Space.changeset(Map.merge(%{kind: "channel", name: "Agents", slug: slug}, Map.new(attrs)))
     |> Repo.insert!()
+    |> Platform.SpaceGoalFixtures.rail!()
   end
 
-  describe "the feature flag gates the whole surface" do
-    test "with the flag off both entry points return nil even though the columns hold values" do
+  describe "the feature flag gates the rail block and nothing else" do
+    test "with the flag off the rail block is nil while the space keeps its goal panel" do
       agent = insert_agent("Dalton")
       space = insert_space(goal: "Close backlog items in Suite", leader_agent_id: agent.id)
 
@@ -57,7 +58,7 @@ defmodule Platform.Chat.AgentsGoalSurfaceTest do
 
       refute Sidebar.agents_surface_enabled?()
       assert Sidebar.agents_rail_block() == nil
-      assert Sidebar.goal_panel(space) == nil
+      assert %{goal: "Close backlog items in Suite"} = Sidebar.goal_panel(space)
     end
 
     test "with the flag on the SAME row produces both — this is the control for the case above" do
@@ -121,25 +122,33 @@ defmodule Platform.Chat.AgentsGoalSurfaceTest do
     end
   end
 
-  describe "agents_leader/1 resolves the role first" do
+  describe "agents_leader/1 resolves the space's own leader first" do
     setup do
       enable_flag()
       :ok
     end
 
-    test "the role assignee wins over the space column, so a swap repaints" do
+    test "the space's leader wins over the role assignee" do
       column_agent = insert_agent("Columnagent")
       role_agent = insert_agent("Roleagent")
       space = insert_space(goal: "Close backlog items in Suite", leader_agent_id: column_agent.id)
 
-      # No role pinned: the column is the fallback and answers.
-      assert Sidebar.agents_leader(space).id == column_agent.id
-
       {:ok, _} = Roles.assign_role(Sidebar.agents_leader_role(), role_agent.id)
 
-      assert Sidebar.agents_leader(space).id == role_agent.id
+      assert Sidebar.agents_leader(space).id == column_agent.id
+      assert Sidebar.agents_rail_block().leader.id == column_agent.id
+      assert Sidebar.goal_panel(space).leader.id == column_agent.id
+    end
+
+    test "with no leader chosen the role answers for the rail space and for no other" do
+      role_agent = insert_agent("Roleagent")
+      rail = insert_space(goal: "Close backlog items in Suite")
+      other = insert_space(goal: "Plan the offsite")
+      {:ok, _} = Roles.assign_role(Sidebar.agents_leader_role(), role_agent.id)
+
+      assert Sidebar.agents_leader(rail).id == role_agent.id
       assert Sidebar.agents_rail_block().leader.id == role_agent.id
-      assert Sidebar.goal_panel(space).leader.id == role_agent.id
+      assert Sidebar.agents_leader(other) == nil
     end
 
     test "no role and no column yields nil rather than a placeholder face" do

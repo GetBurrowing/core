@@ -4,7 +4,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
 
   `AgentsGoalHeartbeat.goal_scope_projects/1` lists the projects a
   channel's org can see, `put_goal_scope/2` resolves a submitted scope
-  against that list, and `Sidebar.save_goal/3` writes goal text and scope
+  against that list, and `Sidebar.save_goal/4` writes goal text and scope
   in one update onto a freshly re-read space.
 
   Fixture (seeded orgs: R = "acme" root, A = "initech", B = "vandelay_ind"):
@@ -48,10 +48,46 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
 
     {:ok, p_arch} = Tasks.update_project(p_arch, %{archived_at: DateTime.utc_now()})
 
-    %{r: r, a: a, b: b, p1: p1, p2: p2, pf: pf, pr: pr, p_arch: p_arch}
+    admin = admin!(r)
+
+    %{admin: {:user, admin.id}, r: r, a: a, b: b, p1: p1, p2: p2, pf: pf, pr: pr, p_arch: p_arch}
   end
 
   # ── fixtures ─────────────────────────────────────────────────────────
+
+  # `save_goal/4` writes only for a root admin who is in the space.
+  defp seat!(space, {:user, user_id}) do
+    {:ok, _} =
+      Chat.add_participant(space.id, %{
+        participant_type: "user",
+        participant_id: user_id,
+        display_name: "Goal Scope Admin",
+        joined_at: DateTime.utc_now()
+      })
+
+    space
+  end
+
+  defp admin!(root) do
+    n = System.unique_integer([:positive])
+
+    user =
+      Repo.insert!(%Platform.Accounts.User{
+        email: "goal-scope-#{n}@example.com",
+        name: "Goal Scope Admin",
+        oidc_sub: "oidc-goal-scope-#{n}"
+      })
+
+    Repo.insert!(
+      Tenancy.OrgMembership.changeset(%Tenancy.OrgMembership{}, %{
+        user_id: user.id,
+        org_id: root.id,
+        role: "admin"
+      })
+    )
+
+    user
+  end
 
   defp project!(name, org) do
     {:ok, project} = Tasks.create_project(%{name: name, org_id: org.id})
@@ -78,7 +114,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
         metadata: metadata
       })
 
-    space
+    Platform.SpaceGoalFixtures.rail!(space)
   end
 
   defp reload!(space), do: Repo.get!(Space, space.id)
@@ -99,15 +135,15 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
   # ── (b) a saved scope is what measure/2 counts ───────────────────────
 
   test "(b) saving P1 then P2 writes the id and measure/2 counts that project", ctx do
-    space = space!(ctx.a.id)
+    space = space!(ctx.a.id) |> seat!(ctx.admin)
 
-    assert {:ok, saved} = Sidebar.save_goal(space, @goal, ctx.p1.id)
+    assert {:ok, saved} = Sidebar.save_goal(ctx.admin, space, @goal, ctx.p1.id)
     assert reload!(space).metadata["goal_project_id"] == ctx.p1.id
     slot = Handler.measure(reload!(space), @goal)
     assert slot.value == 2
     assert slot.unit == "open tasks in #{ctx.p1.name}"
 
-    assert {:ok, _} = Sidebar.save_goal(saved, @goal, ctx.p2.id)
+    assert {:ok, _} = Sidebar.save_goal(ctx.admin, saved, @goal, ctx.p2.id)
     assert reload!(space).metadata["goal_project_id"] == ctx.p2.id
     assert Handler.measure(reload!(space), @goal).value == 5
   end
@@ -115,9 +151,9 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
   # ── (c) clearing returns to install-wide ─────────────────────────────
 
   test "(c) clearing removes the key and the count is install-wide", ctx do
-    space = space!(ctx.a.id, %{"goal_project_id" => ctx.p1.id})
+    space = space!(ctx.a.id, %{"goal_project_id" => ctx.p1.id}) |> seat!(ctx.admin)
 
-    assert {:ok, _} = Sidebar.save_goal(space, @goal, "")
+    assert {:ok, _} = Sidebar.save_goal(ctx.admin, space, @goal, "")
     refute Map.has_key?(reload!(space).metadata, "goal_project_id")
 
     slot = Handler.measure(reload!(space), @goal)
@@ -129,18 +165,18 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
 
   test "(d) a foreign, unknown, malformed or archived id is refused and nothing is written",
        ctx do
-    space = space!(ctx.a.id)
+    space = space!(ctx.a.id) |> seat!(ctx.admin)
     before = reload!(space)
 
     for raw <- [ctx.pf.id, "not-a-uuid", Ecto.UUID.generate(), ctx.p_arch.id] do
-      assert {:error, :unknown_project} = Sidebar.save_goal(space, "Changed goal", raw)
+      assert {:error, :unknown_project} = Sidebar.save_goal(ctx.admin, space, "Changed goal", raw)
       after_refusal = reload!(space)
       assert after_refusal.goal == @goal
       assert after_refusal.metadata == before.metadata
     end
 
     # Positive control: the same space accepts an in-org project.
-    assert {:ok, saved} = Sidebar.save_goal(space, "Changed goal", ctx.p1.id)
+    assert {:ok, saved} = Sidebar.save_goal(ctx.admin, space, "Changed goal", ctx.p1.id)
     assert saved.goal == "Changed goal"
     assert reload!(space).metadata["goal_project_id"] == ctx.p1.id
   end
@@ -148,13 +184,13 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
   # ── (e) a scope change is a first measurement ────────────────────────
 
   test "(e) a saved scope change resets the delta to a first measurement", ctx do
-    space = space!(ctx.a.id)
-    {:ok, _} = Sidebar.save_goal(space, @goal, ctx.p1.id)
+    space = space!(ctx.a.id) |> seat!(ctx.admin)
+    {:ok, _} = Sidebar.save_goal(ctx.admin, space, @goal, ctx.p1.id)
 
     first = Handler.gather_context(%{}).measurement
     assert first.value == 2
 
-    {:ok, _} = Sidebar.save_goal(space, @goal, ctx.p2.id)
+    {:ok, _} = Sidebar.save_goal(ctx.admin, space, @goal, ctx.p2.id)
     second = Handler.gather_context(%{}).measurement
     assert second.value == 5
     assert second.delta == nil
@@ -162,8 +198,8 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
   end
 
   test "(e control) the same scope gathered twice carries an integer delta", ctx do
-    space = space!(ctx.a.id)
-    {:ok, _} = Sidebar.save_goal(space, @goal, ctx.p1.id)
+    space = space!(ctx.a.id) |> seat!(ctx.admin)
+    {:ok, _} = Sidebar.save_goal(ctx.admin, space, @goal, ctx.p1.id)
 
     _ = Handler.gather_context(%{})
     again = Handler.gather_context(%{}).measurement
@@ -174,14 +210,16 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
   # ── (f) an unchanged legacy value round-trips ────────────────────────
 
   test "(f) an unchanged server-set scope outside the options is preserved", ctx do
-    space = space!(ctx.a.id)
+    space = space!(ctx.a.id) |> seat!(ctx.admin)
 
     {:ok, space} =
       Chat.update_space(space, %{metadata: %{"goal_project_id" => ctx.pf.id}})
 
     refute ctx.pf.id in ids(Handler.goal_scope_projects(space))
 
-    assert {:ok, saved} = Sidebar.save_goal(space, "Close backlog items in Suite", ctx.pf.id)
+    assert {:ok, saved} =
+             Sidebar.save_goal(ctx.admin, space, "Close backlog items in Suite", ctx.pf.id)
+
     assert saved.goal == "Close backlog items in Suite"
     assert reload!(space).metadata["goal_project_id"] == ctx.pf.id
   end
@@ -189,15 +227,15 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
   # ── (g) a stale struct does not clobber the baseline ─────────────────
 
   test "(g) saving from a pre-baseline struct keeps the recorded baseline", ctx do
-    space = space!(ctx.a.id)
-    {:ok, pre_baseline} = Sidebar.save_goal(space, @goal, ctx.p1.id)
+    space = space!(ctx.a.id) |> seat!(ctx.admin)
+    {:ok, pre_baseline} = Sidebar.save_goal(ctx.admin, space, @goal, ctx.p1.id)
     refute Map.has_key?(pre_baseline.metadata, "goal_heartbeat")
 
     _ = Handler.gather_context(%{})
     recorded = reload!(space).metadata["goal_heartbeat"]
     assert recorded["measurement"] == 2
 
-    assert {:ok, _} = Sidebar.save_goal(pre_baseline, @goal, ctx.p2.id)
+    assert {:ok, _} = Sidebar.save_goal(ctx.admin, pre_baseline, @goal, ctx.p2.id)
     assert reload!(space).metadata["goal_heartbeat"] == recorded
     assert reload!(space).metadata["goal_project_id"] == ctx.p2.id
   end

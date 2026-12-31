@@ -142,6 +142,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "Space ID comes from Chat.create_channel in the committed provisioning transaction; user ID comes from the authenticated Accounts.User struct"},
     {"platform/gaming/studio.ex", :get_by, "Chat.Participant", 1, :safe_internal,
      "Space ID comes from a reauthorized Chat.Space row and user ID from the authenticated Accounts.User struct"},
+    {"platform/space_goals.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "task 01a2cdeb-95e6 stage 1: `locked_space/1` guards the space id and `authorize/3` the user id of every goal write before either reaches a query; both can come from LiveView params or a tool payload. A malformed one is refused as :forbidden (:not_found on the admin entry point) before anything is read. Pinned by space_goals_test.exs \"malformed ids are refused, never raised\""},
     {"platform/gaming/studio.ex", :platform_uuid_guard, "-", 1, :must_cast,
      "Development-space references originate in operator game metadata or project config and are UUID-validated before Chat.get_space"},
     {"platform/sign_in/email_setup.ex", :platform_uuid_guard, "-", 2, :must_cast,
@@ -298,8 +300,8 @@ defmodule Platform.RepoLookupBoundaryTest do
     # ── Accounts ───────────────────────────────────────────────────────
     {"platform/games.ex", :get, "Attachment", 1, :safe_internal,
      "artifact/2 canonicalizes the manifest attachment ID with Platform.UUID.cast/1 before Repo.get; only explicitly published release metadata reaches this call"},
-    {"platform/gaming.ex", :platform_uuid_guard, "-", 1, :must_cast,
-     "Optional development-space IDs from game metadata are UUID-validated before Chat.get_space, then checked against the project org, scope and viewer chat permission"},
+    {"platform/gaming.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "Optional development-space IDs from game metadata are UUID-validated before Chat.get_space, then checked against the project org, scope and viewer chat permission. Count 1 -> 2 with task 01a2cdeb-95e6 stage 1: `development_channel?/1` guards the free-form `metadata[\"goal_project_id\"]` before `Tasks.get_project/1`; a malformed one answers false"},
     {"platform/games.ex", :platform_uuid_guard, "-", 8, :must_cast,
      "operator manifest UUIDs (including optional project references) and the browser session user ID cross a boundary; Platform.UUID.cast/1 rejects 16-byte slugs before any lookup"},
     {"platform/accounts.ex", :get, "User", 1, :safe_internal,
@@ -419,8 +421,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "resolve_actor/2 checks Platform.UUID.valid?/1 on assignee_id — routinely \"system\" or an agent slug — before the :binary_id-keyed lookup, keeping nil as the not-found value"},
     {"platform/chat/messages/edit.ex", :get, "Participant", 1, :safe_internal,
      "`message.frozen_by_participant_id` destructured off a loaded `%Message{}`"},
-    {"platform/chat/sidebar.ex", :get, "Agent", 2, :safe_internal,
-     "task 01a0b491 stage 4's `agents_leader/1`. Site one takes `Roles.agent_id_for_role/1`'s return, which is `select: ra.agent_id` off `role_assignments` — a :binary_id column, and the function is guarded `is_binary(id)` before the get. Site two takes `leader_agent_id` destructured off a `%Chat.Space{}` the function head pattern-matches, which is a :binary_id column on `chat_spaces` with an FK to `agents`. Neither id ever comes from params, an MCP payload or a URL segment: there is no caller that passes an agent id INTO this function"},
+    {"platform/chat/sidebar.ex", :get, "Agent", 1, :safe_internal,
+     "`fetch_agent/1`, called only by `agents_leader/1` with one of two ids: `leader_agent_id` destructured off a `%Chat.Space{}` the function head pattern-matches, a :binary_id column on `chat_spaces` with an FK to `agents`; or `Roles.agent_id_for_role/1`'s return, which is `select: ra.agent_id` off `role_assignments`, also a :binary_id column. The function is guarded `is_binary(id)` before the get. Neither id ever comes from params, an MCP payload or a URL segment: there is no caller that passes an agent id INTO this function"},
     {"platform/chat/sidebar.ex", :get, "Section", 1, :safe_internal,
      "update_section/2 checks Platform.UUID.valid?/1 on the phx-value- section_id, folding a malformed id into the existing {:error, :not_found}"},
     {"platform/chat/sidebar.ex", :get_by, "Section", 1, :safe_internal,
@@ -1550,6 +1552,12 @@ defmodule Platform.RepoLookupBoundaryTest do
     # pins the account id of the `fresh/1` row it has just locked, and
     # `flag_important_agent/1` pins `a.account_id == ^id` only after `uuid?/1`.
     "platform/mail/ownership.ex" => 4,
+    # Task 01a2cdeb-95e6 stage 1: 0 -> 5, `Platform.SpaceGoals`. Triaged by
+    # hand: `locked_space/1` pins the boundary space id only after
+    # `Platform.UUID.valid?/1` (recorded in @inventory); `do_set/4` and
+    # `setting/1` pin `space.id` and `agent/1` pins `space.leader_agent_id`,
+    # both off a loaded `%Space{}`; `rail_space/0` pins no id.
+    "platform/space_goals.ex" => 5,
     # Task 01a1ea5b stage 5: 0 -> 1, `Release.apply_mail_owner_mapping/2`'s
     # `mapping_user/1`. Triaged by hand: the `where:` pins `lower(u.email)`,
     # a `:string` column, against an address read from the mapping file; no
@@ -2367,11 +2375,11 @@ defmodule Platform.RepoLookupBoundaryTest do
     # rescue, like every lookup in the file, so a bad id degrades an OPTIONAL
     # context slot to nil rather than raising out of the provider.
     "platform/responsibilities/context_providers.ex" => 1,
-    # Both are id-free aggregates: `agents_space/0` filters on
-    # `goal IS NOT NULL` and `open_task_count/0` on `status NOT IN (...)`.
-    # Neither where clause pins an id, boundary-supplied or otherwise, so
-    # neither needs a `Platform.UUID.valid?/1` guard.
-    "platform/responsibilities/handlers/agents_goal_heartbeat.ex" => 2,
+    # An id-free aggregate: `open_task_count/0` filters on
+    # `status NOT IN (...)`, so it needs no `Platform.UUID.valid?/1` guard.
+    # 2 -> 1 with task 01a2cdeb-95e6 stage 1: `agents_space/0` reads through
+    # `Platform.SpaceGoals.rail_space/0`.
+    "platform/responsibilities/handlers/agents_goal_heartbeat.ex" => 1,
     "platform/responsibilities/handlers/architecture_cron_sweep.ex" => 1,
     # Task 019fa1ac-6685 stage 3: `lock_task/1`'s `where: t.id == ^task_id`
     # pins the `janitor_hand_back` tool's task_id, which `valid_uuid/1`

@@ -141,7 +141,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatClaimedSpaceTest do
         Map.merge(%{name: "Claimed test #{n}", slug: "claimed-test-#{n}", kind: "channel"}, attrs)
       )
 
-    space
+    Platform.SpaceGoalFixtures.rail!(space)
   end
 
   # Same wiring as `GoalHeartbeatNativeSkipTest.wire_leader!/0`: the real

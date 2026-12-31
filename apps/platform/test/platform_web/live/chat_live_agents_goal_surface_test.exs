@@ -85,7 +85,7 @@ defmodule PlatformWeb.ChatLiveAgentsGoalSurfaceTest do
         )
       )
 
-    space
+    Platform.SpaceGoalFixtures.rail!(space)
   end
 
   defp add_user(space, user) do
@@ -141,8 +141,10 @@ defmodule PlatformWeb.ChatLiveAgentsGoalSurfaceTest do
   defp goal_page(html),
     do: html |> Floki.parse_document!() |> Floki.find(~s(#details-panel [data-page="goal"]))
 
-  describe "the flag gates both surfaces" do
-    test "with the flag unset nothing renders, even though the columns hold values", %{conn: conn} do
+  describe "the flag gates the rail row, not the space's own goal" do
+    test "with the flag unset the rail row is gone and the goal page still shows the goal", %{
+      conn: conn
+    } do
       {conn, user} = authenticated_conn(conn)
       agent = insert_agent("Dalton")
 
@@ -154,9 +156,9 @@ defmodule PlatformWeb.ChatLiveAgentsGoalSurfaceTest do
       {:ok, _view, html} = live_at(conn, "/chat/#{space.slug}")
 
       refute agents_row?(html)
-      refute goal_line?(html)
-      refute html =~ ~s(data-role="agents-goal-sentence")
-      refute html =~ "Close backlog items in Suite"
+      assert goal_line?(html)
+      assert html =~ ~s(data-role="agents-goal-sentence")
+      assert html =~ "Close backlog items in Suite"
     end
 
     test "with the flag set the same space renders both — control for the case above", %{
@@ -331,7 +333,8 @@ defmodule PlatformWeb.ChatLiveAgentsGoalSurfaceTest do
       first = insert_agent("Firstleader")
       second = insert_agent("Secondleader")
 
-      space = create_space(goal: "Close backlog items in Suite", leader_agent_id: first.id)
+      # No leader chosen in the space: the role answers for the rail space.
+      space = create_space(goal: "Close backlog items in Suite")
       add_user(space, user)
 
       {:ok, _} = Roles.assign_role(Sidebar.agents_leader_role(), first.id)

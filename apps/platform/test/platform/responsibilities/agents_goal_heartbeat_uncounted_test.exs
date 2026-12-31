@@ -152,7 +152,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatUncountedTest do
         leader_agent_id: agent.id
       })
 
-    space
+    Platform.SpaceGoalFixtures.rail!(space)
   end
 
   defp add_open_tasks!(project, n) do

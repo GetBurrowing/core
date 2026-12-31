@@ -157,7 +157,7 @@ defmodule Platform.Responsibilities.GoalHeartbeatNativeSkipTest do
         leader_agent_id: agent.id
       })
 
-    space
+    Platform.SpaceGoalFixtures.rail!(space)
   end
 
   defp register_heartbeat_row! do

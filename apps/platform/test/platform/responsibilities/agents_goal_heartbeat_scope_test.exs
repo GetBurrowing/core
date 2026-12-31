@@ -123,7 +123,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeTest do
         metadata: metadata
       })
 
-    space
+    Platform.SpaceGoalFixtures.rail!(space)
   end
 
   defp project!(label) do

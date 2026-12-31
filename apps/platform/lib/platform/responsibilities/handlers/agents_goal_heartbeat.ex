@@ -32,9 +32,8 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
 
   The scope is `chat_spaces.metadata["goal_project_id"]` on the goal
   space: a project UUID string. It is NOT a column (no migration). The
-  goal editor writes it through `Platform.Chat.Sidebar.save_goal/3` (task
-  `01a0cef1`), which re-reads the space and writes goal text and scope in
-  ONE update; the value it may write is computed by `put_goal_scope/2`
+  goal editor writes it through `Platform.SpaceGoals.set/4`, which re-reads
+  the space and writes goal text and scope in ONE update; the value it may write is computed by `put_goal_scope/2`
   against `goal_scope_projects/1`, the live projects the channel's org can
   see (`Platform.Tenancy.scope/2`, `:root_all` for a root-org channel,
   `{:orgs, [org_id]}` for a tenant-org channel, nothing for a space with
@@ -923,18 +922,13 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
   defp drive_text(:neutral, :unavailable), do: @neutral_unavailable_drive
 
   @doc """
-  The space this heartbeat speaks for: the earliest-created space that
-  carries a `goal`. Preferring one with a `leader_agent_id` set so a
-  half-configured space cannot shadow the configured one.
+  The space this heartbeat speaks for: the one whose goal settings are marked
+  `rail` (`Platform.SpaceGoals.rail_space/0`, task `01a2cdeb-95e6`). Any space
+  can carry a goal, so neither age nor a leader identifies it any more.
   """
   @spec agents_space() :: Space.t() | nil
   def agents_space do
-    from(s in Space,
-      where: not is_nil(s.goal) and s.goal != "" and is_nil(s.archived_at),
-      order_by: [desc: not is_nil(s.leader_agent_id), asc: s.inserted_at],
-      limit: 1
-    )
-    |> Repo.one()
+    Platform.SpaceGoals.rail_space()
   rescue
     error ->
       Logger.warning("[agents.goal_heartbeat] agents_space lookup raised: #{inspect(error)}")

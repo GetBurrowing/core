@@ -1202,12 +1202,11 @@ config :platform, :reconnect_escalation,
   seconds: reconnect_escalate.("RECONNECT_ESCALATE_SECONDS", 10)
 
 # ── Agents goal surface (task 01a0b491) ──────────────────────────────────────
-# Gates the WHOLE agents surface: the rail block above Pinned and the space
-# header's goal line. OFF BY DEFAULT IN EVERY ENVIRONMENT, dev included —
-# unlike WEBMCP_ENABLED above, which defaults on in dev. The stage-1 columns
-# (`chat_spaces.goal`, `chat_spaces.leader_agent_id`) stay inert while it is
-# unset: they may hold values and nothing renders. Set AGENTS_GOAL_SURFACE=true
-# to turn it on.
+# Gates the agents rail block above Pinned and the offer of a first goal. OFF
+# BY DEFAULT IN EVERY ENVIRONMENT, dev included — unlike WEBMCP_ENABLED above,
+# which defaults on in dev. It does not gate a space's own goal (task
+# 01a2cdeb-95e6), which shows in its space whatever this says. Set
+# AGENTS_GOAL_SURFACE=true to turn it on.
 config :platform,
        :agents_goal_surface,
        System.get_env("AGENTS_GOAL_SURFACE") in ["true", "1"]

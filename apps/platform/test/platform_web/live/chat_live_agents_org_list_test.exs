@@ -92,7 +92,7 @@ defmodule PlatformWeb.ChatLiveAgentsOrgListTest do
         )
       )
 
-    space
+    Platform.SpaceGoalFixtures.rail!(space)
   end
 
   defp add_user(space, user) do

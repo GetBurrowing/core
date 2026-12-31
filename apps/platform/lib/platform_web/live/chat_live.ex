@@ -495,11 +495,9 @@ defmodule PlatformWeb.ChatLive do
       |> assign(:spaces, channels ++ pinned_task_spaces ++ dm_conversations)
       |> assign(:channels, channels)
       |> assign(:pinned_task_spaces, pinned_task_spaces)
-      # Agents goal surface (task 01a0b491 stage 4). All four are nil/false
-      # whenever `AGENTS_GOAL_SURFACE` is unset: `agents_rail_block/0` and
-      # `goal_panel/1` both return nil behind the flag, so the rail block and
-      # the header strip render zero DOM and the stage-1 columns stay inert
-      # even when they hold values.
+      # Agents goal surface (task 01a0b491 stage 4). `AGENTS_GOAL_SURFACE`
+      # gates only the rail block (`agents_rail_block/0`) and the first-goal
+      # invitation; a space's own `goal_panel/1` does not ask it.
       #
       # `@goal_panel` is re-derived in `assign_active_space/2` on every space
       # change; seeded here because `mount/3` has no active space yet and the
@@ -1402,8 +1400,8 @@ defmodule PlatformWeb.ChatLive do
   # ── Agents goal editing (task 01a0b491 stage 4) ───────────────────────────
   #
   # ONE WRITE, NOT TWO. There is no insert-vs-update split and no "set goal"
-  # event distinct from an "edit goal" event: `save_goal` always runs
-  # `Chat.update_space/2` through the stage-1 changeset. The blank-goal clause
+  # event distinct from an "edit goal" event: `save_goal` always goes through
+  # `Platform.SpaceGoals`, which checks who may write. The blank-goal clause
   # below is an install-level SCOPE gate (task 01a0ca99), not a second write
   # path: a first goal is refused unless `Sidebar.first_goal_offered?/1` holds.
   def handle_event("edit_goal", _params, socket) do
@@ -1461,7 +1459,7 @@ defmodule PlatformWeb.ChatLive do
         # the stored value passes through `put_goal_scope/2` as unchanged.
         scope = Map.get(params, "goal_project_id", (space.metadata || %{})["goal_project_id"])
 
-        case Sidebar.save_goal(space, goal, scope) do
+        case Sidebar.save_goal({:user, socket.assigns.user_id}, space, goal, scope) do
           {:error, :unknown_project} ->
             {:noreply, assign(socket, :goal_scope_error, :unknown_project)}
 
@@ -4521,8 +4519,7 @@ defmodule PlatformWeb.ChatLive do
     # The agents goal panel (task 01a0b491 stage 4) rides the SAME funnel as
     # the scope atom and for the same reason: it is derived from the space,
     # and a second write path is how it would come to describe a space that
-    # is no longer open. `goal_panel/1` returns nil when the feature flag is
-    # off, so with the flag unset this is an unconditional nil.
+    # is no longer open.
     #
     # The edit form closes on every space change. An edit box left open over
     # a different space's goal would save this space's text onto that one.

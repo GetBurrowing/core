@@ -139,7 +139,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatDriveTest do
         leader_agent_id: agent.id
       })
 
-    space
+    Platform.SpaceGoalFixtures.rail!(space)
   end
 
   # Mirrors `delegation_test.exs`.

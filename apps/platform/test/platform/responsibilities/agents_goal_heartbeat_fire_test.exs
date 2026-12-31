@@ -172,7 +172,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatFireTest do
         leader_agent_id: agent.id
       })
 
-    space
+    Platform.SpaceGoalFixtures.rail!(space)
   end
 
   # The production entry point, not a provider-level shortcut. The

@@ -22,6 +22,7 @@ defmodule Platform.Chat.Sidebar do
   alias Platform.Repo
   alias Platform.Responsibilities.Handlers.AgentsGoalHeartbeat
   alias Platform.Roles
+  alias Platform.SpaceGoals
   alias Platform.Tenancy
 
   # users.preferences keys for the per-user arrangement layer (Stage 3).
@@ -789,11 +790,11 @@ defmodule Platform.Chat.Sidebar do
   @agents_leader_role "agents_leader"
 
   @doc """
-  Whether the agents goal surface renders at all.
+  Whether the agents rail block renders at all.
 
-  ONE switch for the whole feature: the rail block above Pinned and the
-  space header's goal line both ask this and both render NOTHING when it
-  is false. Set in `config/runtime.exs` from `AGENTS_GOAL_SURFACE`,
+  The rail block above Pinned, and the offer of a first goal, ask this and
+  render NOTHING when it is false. A space's own goal does not (task
+  01a2cdeb-95e6). Set in `config/runtime.exs` from `AGENTS_GOAL_SURFACE`,
   default off in every environment.
 
   It is not a permission and not a per-user preference — it is a build
@@ -856,10 +857,9 @@ defmodule Platform.Chat.Sidebar do
   @doc """
   The header goal panel for `space`, or `nil`.
 
-  `nil` when the flag is off, when there is no space, or when the space
-  carries no goal — which is what makes an ordinary channel's header
-  identical to what it was before this feature existed. That absence is
-  the positive control for every assertion about the panel.
+  `nil` when there is no space or the space carries no goal, which is what
+  keeps an ordinary channel's header free of it. `agents_surface_enabled?/0`
+  does not matter here: it gates only the rail block (task 01a2cdeb-95e6).
 
   `measurement` is DERIVED HERE on every call, never cached beside the
   goal. That is what makes a saved goal whose measurement can no longer
@@ -869,18 +869,16 @@ defmodule Platform.Chat.Sidebar do
   """
   @spec goal_panel(term()) :: map() | nil
   def goal_panel(%Chat.Space{goal: goal} = space) when is_binary(goal) and goal != "" do
-    if agents_surface_enabled?() do
-      %{
-        space: space,
-        goal: goal,
-        measurement: AgentsGoalHeartbeat.measure(space, goal),
-        leader: agents_leader(space),
-        # How often agents check progress (task 01a0e882 stage 3). Read
-        # through the Responsibilities context, never its schema: the one
-        # install-wide `agents.goal_heartbeat` row, hourly when absent.
-        cadence: Platform.Responsibilities.goal_heartbeat_cadence()
-      }
-    end
+    %{
+      space: space,
+      goal: goal,
+      measurement: AgentsGoalHeartbeat.measure(space, goal),
+      leader: agents_leader(space),
+      # How often agents check progress (task 01a0e882 stage 3). Read
+      # through the Responsibilities context, never its schema: the one
+      # install-wide `agents.goal_heartbeat` row, hourly when absent.
+      cadence: Platform.Responsibilities.goal_heartbeat_cadence()
+    }
   end
 
   def goal_panel(_space), do: nil
@@ -917,29 +915,21 @@ defmodule Platform.Chat.Sidebar do
   end
 
   @doc """
-  Save `space`'s goal text and its project scope in ONE update (task
-  `01a0cef1`).
-
-  The space is RE-READ with `Chat.get_space/1` before its metadata is
-  merged: the LiveView's `active_space` can be older than the heartbeat's
-  last `record_measurement/2` write, and merging onto that stale map would
-  clobber the baseline under `metadata["goal_heartbeat"]`. The scope is
-  resolved by `AgentsGoalHeartbeat.put_goal_scope/2`; an
-  `{:error, :unknown_project}` refusal writes NOTHING, including the goal
-  text, so a refused save is refused whole. `{:error, :not_found}` when the
-  space no longer exists.
-
-  Takes no user: the admin gate stays `can_edit_goal?` in the LiveView,
-  as for `first_goal_offered?/1`.
+  The goal editor's save: `Platform.SpaceGoals.set/4` with the text and the
+  project scope, or `clear/3` when the text is blank. Every rule, including
+  who may write, is in that module. Returns the space as it is afterwards.
   """
-  @spec save_goal(Chat.Space.t(), String.t(), term()) ::
-          {:ok, Chat.Space.t()}
-          | {:error, :unknown_project | :not_found}
-          | {:error, Ecto.Changeset.t()}
-  def save_goal(%Chat.Space{id: id}, goal, raw_scope) do
-    with %Chat.Space{} = fresh <- Chat.get_space(id) || {:error, :not_found},
-         {:ok, metadata} <- AgentsGoalHeartbeat.put_goal_scope(fresh, raw_scope) do
-      Chat.update_space(fresh, %{goal: goal, metadata: metadata})
+  @spec save_goal(Platform.SpaceGoals.actor(), Chat.Space.t(), String.t(), term()) ::
+          {:ok, Chat.Space.t()} | {:error, atom() | Ecto.Changeset.t()}
+  def save_goal(actor, %Chat.Space{id: id}, goal, raw_scope) do
+    result =
+      if String.trim(goal) == "",
+        do: SpaceGoals.clear(actor, id),
+        else: SpaceGoals.set(actor, id, %{text: goal, project_id: raw_scope})
+
+    case result do
+      {:error, reason} when reason != :no_goal -> {:error, reason}
+      _ -> {:ok, Chat.get_space(id)}
     end
   end
 
@@ -947,27 +937,26 @@ defmodule Platform.Chat.Sidebar do
   Whether `space` may be offered its FIRST goal.
 
   True only when ALL hold: the space is a non-archived `kind: "channel"`
-  whose own goal is nil or `""`, the flag is on, and NO space on the
-  install carries a goal (`AgentsGoalHeartbeat.agents_space/0` is nil).
+  whose own goal is nil or `""`, the flag is on, and there is no rail space
+  yet (`AgentsGoalHeartbeat.agents_space/0` is nil).
   Clauses are ordered so the struct match and the flag short-circuit
   before the one DB query.
 
-  Why install-wide, not every channel: `agents_space/0` takes the
-  EARLIEST goal-carrying space, so a first goal on a second channel
-  yields a goal but not the agents surface. Two identical controls with
-  two different outcomes and no visible difference is the trap this
-  scope exists to avoid. Setting a goal where none exists anywhere is
-  exactly the adoption case; an ordinary per-channel goal has no
-  consumer today.
+  Why install-wide, not every channel: only one space is the rail space, so
+  a first goal on a second channel yields a goal but not the agents surface.
+  Two identical controls with two different outcomes and no visible
+  difference is the trap this scope exists to avoid. Setting a goal where
+  none exists anywhere is
+  exactly the adoption case. The goal editor of every space replaces this.
 
   Takes no user: the admin gate stays `can_edit_goal?` in the LiveView.
-  `save_goal` also calls this, because `Chat.update_space/2` broadcasts
-  nothing and a second window's invitation can be stale.
+  `save_goal` also calls this, because a second window's invitation can be
+  stale.
 
   BEST-EFFORT, not a database invariant: this is a read that runs before
   the write, so two admins submitting at the same instant can both pass
-  it. The consequence is bounded — `agents_space/0` picks the earliest
-  goal-carrying space deterministically, so the rail stays stable.
+  it. The consequence is bounded: `Platform.SpaceGoals` lets only one of
+  them claim the rail.
   `agents_space/0` also returns nil when its query raises, so a DB error
   reads as "no goal anywhere" here.
   """
@@ -982,22 +971,18 @@ defmodule Platform.Chat.Sidebar do
   @doc """
   The agent accountable for `space`'s goal.
 
-  ROLE FIRST, column second. `role_assignments` is the live pin and it
-  broadcasts on `Roles.assignments_topic/0`, so resolving the role here
-  is what lets a leader swap repaint both avatars with no reload;
-  resolving `chat_spaces.leader_agent_id` first would pin the surface to
-  a column nothing broadcasts about. The column is the fallback for an
-  install that set a leader on the space without pinning the role.
+  COLUMN FIRST: a goal's leader is chosen in its space (task 01a2cdeb-95e6).
+  The `agents_leader` role answers only for the rail space, and only while
+  its column is empty, so an install that pinned the role and never chose a
+  leader there keeps its face on the rail.
 
-  Returns `nil` when neither names an existing agent — the rail row then
+  Returns `nil` when neither names an existing agent; the rail row then
   renders its glyph slot empty rather than a placeholder face.
   """
   @spec agents_leader(term()) :: term() | nil
-  def agents_leader(%Chat.Space{leader_agent_id: column_id}) do
-    case Roles.agent_id_for_role(@agents_leader_role) do
-      id when is_binary(id) -> Repo.get(Agent, id) || fetch_agent(column_id)
-      _ -> fetch_agent(column_id)
-    end
+  def agents_leader(%Chat.Space{id: id, leader_agent_id: column_id}) do
+    fetch_agent(column_id) ||
+      if(SpaceGoals.rail?(id), do: fetch_agent(Roles.agent_id_for_role(@agents_leader_role)))
   end
 
   def agents_leader(_), do: nil

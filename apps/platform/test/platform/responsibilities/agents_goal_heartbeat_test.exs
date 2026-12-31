@@ -26,7 +26,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatTest do
         goal: goal
       })
 
-    space
+    Platform.SpaceGoalFixtures.rail!(space)
   end
 
   describe "register/0" do

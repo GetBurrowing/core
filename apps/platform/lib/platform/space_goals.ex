@@ -1,0 +1,780 @@
+defmodule Platform.SpaceGoals do
+  @moduledoc """
+  The goal of a space (task 01a2cdeb-95e6): one outcome that one agent keeps
+  working toward, with regular check-ins. Any channel, group or DM can have
+  one. This module is the ONLY write path; every rule below is enforced here,
+  never only in a screen or a tool.
+
+  Not the build-time Goals module (`Platform.Goals`, tables `goals` and
+  `goal_*`) and not `experiment_goals`. Those are different things.
+
+  ## Where a goal lives
+
+  The text and the leader are `chat_spaces.goal` and `leader_agent_id`; the
+  project scope is `chat_spaces.metadata["goal_project_id"]`. Everything else
+  (cadence, priority, who set it, the check-in clock) is one row of
+  `chat_space_goals`, `Platform.SpaceGoals.Setting`. A goal WITHOUT a row is
+  text from before this table existed: it reads as off with an unknown
+  setter, and is never prodded until someone turns check-ins on.
+
+  ## Who may write
+
+    * A user: a root admin who is a participant of the space. `admin: true`
+      (the admin page) drops the participant requirement and nothing else.
+      Who may set a goal at all is `may_set_goals?/1`, and only that.
+    * An agent: a participant. It may set a goal where there is none, and
+      leads it. Changing or clearing a goal is for its current leader; a goal
+      without a usable leader is for people. An agent never names a leader.
+
+  A leader is an active agent in the space that can receive check-ins
+  (`can_lead?/1`). In a DM with exactly one agent, that agent leads.
+
+  ## Refusals
+
+  `set/4` and `clear/3` return `{:error, reason}`:
+
+    * `:forbidden` - may not write here (not a root admin, not in the space);
+    * `:not_found` - an `admin: true` write on a space that does not exist;
+    * `:not_a_goal_space` - not a channel, group or DM;
+    * `:space_archived` - archived or scheduled for deletion;
+    * `:not_leader` - an agent, on a goal another agent leads;
+    * `:no_usable_leader` - an agent, on a goal only a person can change;
+    * `:leader_is_for_people` - an agent passed a leader;
+    * `:leader_locked` - another leader in a one-agent DM;
+    * `:leader_required` - a blank leader;
+    * `:leader_not_in_space`, `:leader_not_active`, `:leader_cannot_receive` -
+      the chosen agent cannot lead here;
+    * `:text_required` - no goal text;
+    * `:unknown_project` - a project this space may not use;
+    * `:no_goal` - nothing to clear;
+    * an `Ecto.Changeset` - a value out of range. Its data holds the goal
+      text, so do not log it.
+
+  ## What leaves this module
+
+  A goal in a DM is private. The audit row (one per write) and the broadcast
+  on `topic/0` carry ids and settings, never the text.
+  """
+
+  import Ecto.Query
+
+  alias Platform.Accounts.User
+  alias Platform.Agents.Agent
+  alias Platform.Audit
+  alias Platform.Chat
+  alias Platform.Chat.Participant
+  alias Platform.Chat.Space
+  alias Platform.Chat.SpaceAccess
+  alias Platform.Repo
+  alias Platform.Responsibilities.Handlers.AgentsGoalHeartbeat
+  alias Platform.SpaceGoals.Cadence
+  alias Platform.SpaceGoals.Setting
+  alias Platform.Tenancy
+
+  @topic "space_goals"
+  @goal_kinds ~w(channel group dm)
+  @fields [
+    :text,
+    :leader_agent_id,
+    :mode,
+    :every_minutes,
+    :at_hour_utc,
+    :priority,
+    :project_id
+  ]
+  @setting_fields [:mode, :every_minutes, :at_hour_utc, :priority]
+  @quiet_after_hours 24
+  @rail_lock "chat_space_goals:rail"
+
+  @type actor :: {:user, binary()} | {:agent, binary()}
+  @type paused_reason ::
+          :none
+          | :archived
+          | :left
+          | :agent_paused
+          | :cannot_receive
+          | :agents_off
+          | :leader_silenced
+          | :space_archived
+  @type state :: :active | :quiet | :claimed | :off | {:paused, paused_reason()}
+  @type person :: %{type: String.t(), id: binary(), name: String.t() | nil}
+  @type t :: %{
+          space_id: binary(),
+          text: String.t(),
+          leader:
+            nil
+            | %{
+                agent_id: binary(),
+                name: String.t(),
+                avatar_url: String.t() | nil,
+                status: String.t()
+              },
+          mode: Cadence.mode(),
+          every_minutes: pos_integer() | nil,
+          at_hour_utc: 0..23 | nil,
+          cadence_words: String.t(),
+          priority: 1..100,
+          priority_label: String.t(),
+          rail: boolean(),
+          project_id: binary() | nil,
+          set_by: person() | nil,
+          set_at: DateTime.t() | nil,
+          changed_by: person() | nil,
+          changed_at: DateTime.t() | nil,
+          next_check_at: DateTime.t() | nil,
+          last_check_at: DateTime.t() | nil,
+          answered_at: DateTime.t() | nil,
+          unanswered_since: DateTime.t() | nil,
+          passed_over_since: DateTime.t() | nil,
+          paused_reason: paused_reason() | nil,
+          state: state()
+        }
+
+  defdelegate stops, to: Cadence
+  defdelegate snap(minutes), to: Cadence
+  defdelegate default_minutes, to: Cadence
+  defdelegate priority_label(priority), to: Cadence
+  defdelegate cadence_words(cadence), to: Cadence, as: :words
+
+  # ── Change notifications ────────────────────────────────────────────────
+
+  @doc """
+  The topic that carries `{:space_goal_changed, %{space_id: id, action: a}}`,
+  `a` one of `:set | :changed | :cleared`, after a write commits. Ids only:
+  a subscriber reads what its viewer may see.
+  """
+  @spec topic() :: String.t()
+  def topic, do: @topic
+
+  @doc "Subscribe the calling process to `topic/0`."
+  @spec subscribe() :: :ok | {:error, term()}
+  def subscribe, do: Phoenix.PubSub.subscribe(Platform.PubSub, @topic)
+
+  # ── Reads ───────────────────────────────────────────────────────────────
+
+  @doc """
+  The goal of a space (a `%Space{}` or its id), or nil without goal text.
+  No permission check: the caller decides who may see it. `opts[:now]` is the
+  clock `state` is computed against.
+  """
+  @spec get(Space.t() | binary() | nil, keyword()) :: t() | nil
+  def get(space, opts \\ [])
+
+  def get(space_id, opts) when is_binary(space_id), do: space_id |> Chat.get_space() |> get(opts)
+
+  def get(%Space{goal: goal} = space, opts) when is_binary(goal) and goal != "" do
+    setting = setting(space.id) || unset(space)
+    leader = agent(space.leader_agent_id)
+    paused_reason = paused_reason(space, leader)
+    names = names([setting.set_by_id, setting.changed_by_id])
+
+    setting
+    |> Map.take([
+      :space_id,
+      :mode,
+      :every_minutes,
+      :at_hour_utc,
+      :priority,
+      :rail,
+      :set_at,
+      :changed_at,
+      :next_check_at,
+      :last_check_at,
+      :answered_at,
+      :unanswered_since,
+      :passed_over_since
+    ])
+    |> Map.merge(%{
+      text: goal,
+      leader: leader_map(leader),
+      cadence_words: Cadence.words(setting),
+      priority_label: Cadence.priority_label(setting.priority),
+      project_id: (space.metadata || %{})["goal_project_id"],
+      set_by: person(setting.set_by_type, setting.set_by_id, names),
+      changed_by: person(setting.changed_by_type, setting.changed_by_id, names),
+      paused_reason: paused_reason,
+      state: state_of(setting, paused_reason, now(opts))
+    })
+  end
+
+  def get(_space, _opts), do: nil
+
+  @doc """
+  The state of a goal, read fresh from the database (a goal map, a `%Space{}`
+  or a space id); nil when there is no goal. Never stored, so a leader that
+  comes back resumes by itself.
+
+    * `:off` - check-ins are off, whatever else is true;
+    * `{:paused, reason}` - nothing may be sent: `:none` (no leader),
+      `:archived`, `:left` (the leader is not in the space), `:agent_paused`,
+      `:cannot_receive` (`can_lead?/1`), `:agents_off` (agents are switched
+      off in the space), `:leader_silenced` (the leader is silenced there),
+      `:space_archived`;
+    * `:claimed` - a module drives this space's goal;
+    * `:quiet` - the leader has not answered for more than 24 hours;
+    * `:active` - otherwise.
+
+  A goal that is off still carries its `paused_reason` in `get/2`.
+  """
+  @spec state(t() | Space.t() | binary(), keyword()) :: state() | nil
+  def state(goal, opts \\ [])
+  def state(%Space{id: id}, opts), do: state(id, opts)
+  def state(%{space_id: id}, opts), do: state(id, opts)
+
+  def state(space_id, opts) when is_binary(space_id) do
+    with %{state: state} <- get(space_id, opts), do: state
+  end
+
+  @doc """
+  The space the agents rail block shows: the live space whose settings row is
+  marked `rail`, or nil.
+  """
+  @spec rail_space() :: Space.t() | nil
+  def rail_space do
+    Repo.one(
+      from(s in Space,
+        join: g in Setting,
+        on: g.space_id == s.id,
+        where: g.rail and not is_nil(s.goal) and s.goal != "" and is_nil(s.archived_at)
+      )
+    )
+  end
+
+  @doc "Whether `space_id` is `rail_space/0`."
+  @spec rail?(binary()) :: boolean()
+  def rail?(space_id), do: match?(%Space{id: ^space_id}, rail_space())
+
+  @doc """
+  Whether an agent can answer a check-in at all: a connected runtime of its
+  own. A built-in agent drops system events, and the reply of an agent behind
+  an HTTP endpoint is never posted in the space.
+  """
+  @spec can_lead?(Agent.t() | nil) :: boolean()
+  def can_lead?(%Agent{runtime_type: "external", runtime_id: runtime_id, kind: kind}),
+    do: is_binary(runtime_id) and kind != "external"
+
+  def can_lead?(_agent), do: false
+
+  @doc """
+  The agents a person may choose from as leader of `space`, by name.
+
+  `locked?` is true in a DM with exactly one agent, which leads whatever is
+  asked. `unavailable` is nil for an agent that can lead, else
+  `:agent_paused` or `:cannot_receive`. Archived agents are not listed.
+  """
+  @spec leader_options(Space.t()) :: %{
+          locked?: boolean(),
+          options: [
+            %{
+              agent_id: binary(),
+              name: String.t(),
+              unavailable: nil | :agent_paused | :cannot_receive
+            }
+          ]
+        }
+  def leader_options(%Space{} = space) do
+    agents = space_agents(space.id)
+
+    %{
+      locked?: match?(%Agent{}, locked_leader(space, agents)),
+      options:
+        for agent <- agents, agent.status != "archived" do
+          %{agent_id: agent.id, name: agent.name, unavailable: unavailable(agent)}
+        end
+    }
+  end
+
+  @doc """
+  Whether `actor` may write the goal of `space` as it is now. It says nothing
+  about the values: `set/4` checks those, and this again.
+  """
+  @spec can_edit?(actor() | nil, Space.t(), keyword()) :: boolean()
+  def can_edit?(actor, space, opts \\ [])
+
+  def can_edit?(actor, %Space{} = space, opts) do
+    with :ok <- authorize(actor, space, opts),
+         :ok <- check_space(space),
+         :ok <- check_agent_leads(actor, space) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  def can_edit?(_actor, _space, _opts), do: false
+
+  # ── Writes ──────────────────────────────────────────────────────────────
+
+  @doc """
+  Set or change the goal of a space. Returns `{:ok, goal}` as `get/2` does.
+
+  `attrs` (atom keys, all optional except `:text` on a new goal; an omitted
+  field keeps its value, an unknown one raises):
+
+    * `:text`
+    * `:leader_agent_id` - people only. Omitted on a new goal, a one-agent DM
+      takes its agent and any other space starts without a leader; a form
+      that asks for one passes its value, blank included, and is refused with
+      `:leader_required`.
+    * `:mode` - `:every`, `:daily` or `:off`. Implied by `:every_minutes` or
+      `:at_hour_utc` when only that is given.
+    * `:every_minutes` - 1..2880, stored as the nearest stop
+    * `:at_hour_utc` - 0..23
+    * `:priority` - 1..100
+    * `:project_id` - the project the measurement counts; blank for all
+
+  A new goal checks in every day at priority 50 unless told otherwise. Old
+  goal text without a settings row stays off, with its setter unknown, until
+  a write turns it on.
+
+  A changed cadence moves the next check-in to the last one plus the new
+  interval (from now when there was none). Changed text or priority does not
+  move it. A new leader starts with a clean slate: the previous leader's
+  unanswered check-in is not held against it.
+
+  A write that changes nothing stores, audits and broadcasts nothing.
+
+  `opts`: `:admin` (see the moduledoc), `:now`.
+  """
+  @spec set(actor(), binary(), map(), keyword()) ::
+          {:ok, t()} | {:error, atom() | Ecto.Changeset.t()}
+  def set(actor, space_id, attrs, opts \\ []) when is_map(attrs) do
+    case Map.keys(attrs) -- @fields do
+      [] -> :ok
+      unknown -> raise ArgumentError, "unknown space goal fields: #{inspect(unknown)}"
+    end
+
+    actor
+    |> write(space_id, opts, &do_set(actor, &1, attrs, now(opts)))
+    |> case do
+      {:ok, _action} -> {:ok, get(space_id, opts)}
+      error -> error
+    end
+  end
+
+  @doc """
+  Clear the goal of a space: its text, leader, settings row, measurement
+  baseline and project scope. Messages stay.
+
+  The project scope of a game's development channel stays too: there the same
+  metadata key ties the channel to its project.
+  """
+  @spec clear(actor(), binary(), keyword()) :: :ok | {:error, atom() | Ecto.Changeset.t()}
+  def clear(actor, space_id, opts \\ []) do
+    with {:ok, _action} <- write(actor, space_id, opts, &do_clear/1), do: :ok
+  end
+
+  # One transaction per write. The space row is locked and read again inside
+  # it, so a check-in that writes the metadata at the same time is not lost.
+  #
+  # FOR NO KEY UPDATE, never FOR UPDATE: a message insert takes FOR KEY SHARE
+  # on its space through the foreign key, and FOR UPDATE would hold up every
+  # message in the space until this commits.
+  defp write(actor, space_id, opts, fun) do
+    result =
+      Repo.transaction(fn ->
+        space = locked_space(space_id)
+
+        with :ok <- authorize(actor, space, opts),
+             :ok <- check_space(space),
+             :ok <- check_agent_leads(actor, space),
+             {:ok, action, audit} <- fun.(space),
+             {:ok, _event} <- record_audit(actor, space, action, audit, opts) do
+          action
+        else
+          {:error, reason} -> Repo.rollback(reason)
+          :unchanged -> :unchanged
+        end
+      end)
+
+    with {:ok, action} when action != :unchanged <- result do
+      Phoenix.PubSub.broadcast(
+        Platform.PubSub,
+        @topic,
+        {:space_goal_changed, %{space_id: space_id, action: action}}
+      )
+
+      result
+    end
+  end
+
+  defp locked_space(space_id) do
+    if Platform.UUID.valid?(space_id) do
+      Repo.one(from(s in Space, where: s.id == ^space_id, lock: "FOR NO KEY UPDATE"))
+    end
+  end
+
+  defp do_set(actor, space, attrs, now) do
+    new? = blank?(space.goal)
+    stored = Repo.one(from(g in Setting, where: g.space_id == ^space.id, lock: "FOR UPDATE"))
+
+    # A row whose text something else blanked belongs to no goal.
+    if new? && stored, do: Repo.delete!(stored)
+    stored = if new?, do: nil, else: stored
+    base = stored || if(new?, do: fresh(space), else: unset(space))
+
+    with {:ok, text} <- text(space, attrs),
+         {:ok, leader_id} <- leader(actor, space, attrs, new?),
+         {:ok, metadata} <- metadata(space, attrs) do
+      space_changes = %{goal: text, leader_agent_id: leader_id, metadata: metadata}
+      leader_changed? = leader_id != space.leader_agent_id
+
+      changeset =
+        base
+        |> Setting.changeset(setting_attrs(attrs))
+        |> reset_answers(leader_changed? and not is_nil(stored))
+        |> claim_rail(space)
+
+      if stored && changeset.valid? && changeset.changes == %{} &&
+           Map.take(space, Map.keys(space_changes)) == space_changes do
+        :unchanged
+      else
+        changeset = changeset |> reschedule(base, stored, now) |> stamp(actor, new?, now)
+
+        with {:ok, _space} <- Chat.update_space(space, space_changes),
+             {:ok, setting} <- Repo.insert_or_update(changeset) do
+          {:ok, if(new?, do: :set, else: :changed),
+           %{
+             "text_changed" => text != space.goal,
+             "before" => if(new?, do: nil, else: audited(space.leader_agent_id, base)),
+             "after" => audited(leader_id, setting)
+           }}
+        end
+      end
+    end
+  end
+
+  defp do_clear(space) do
+    if blank?(space.goal) do
+      {:error, :no_goal}
+    else
+      setting = setting(space.id) || unset(space)
+      metadata = Map.delete(space.metadata || %{}, "goal_heartbeat")
+
+      metadata =
+        if Platform.Gaming.development_channel?(space),
+          do: metadata,
+          else: Map.delete(metadata, "goal_project_id")
+
+      with {:ok, _space} <-
+             Chat.update_space(space, %{goal: nil, leader_agent_id: nil, metadata: metadata}) do
+        Repo.delete_all(from(g in Setting, where: g.space_id == ^space.id))
+
+        {:ok, :cleared, %{"before" => audited(space.leader_agent_id, setting), "after" => nil}}
+      end
+    end
+  end
+
+  # ── Permission ──────────────────────────────────────────────────────────
+
+  # Who may set, change or clear a goal as a PERSON. The one place that rule
+  # lives; membership of the space is checked separately in `authorize/3`.
+  defp may_set_goals?(user_id), do: Tenancy.root_admin?(%{id: user_id})
+
+  defp authorize({:user, user_id} = actor, space, opts) when is_binary(user_id) do
+    cond do
+      not Platform.UUID.valid?(user_id) or not may_set_goals?(user_id) -> {:error, :forbidden}
+      opts[:admin] == true and is_nil(space) -> {:error, :not_found}
+      opts[:admin] == true -> :ok
+      true -> check_participant(actor, space)
+    end
+  end
+
+  defp authorize({:agent, agent_id} = actor, space, _opts) when is_binary(agent_id),
+    do: check_participant(actor, space)
+
+  defp authorize(_actor, _space, _opts), do: {:error, :forbidden}
+
+  defp check_participant(actor, %Space{id: id}) do
+    with {:ok, _participant} <- SpaceAccess.authorize_writer(id, actor), do: :ok
+  end
+
+  defp check_participant(_actor, nil), do: {:error, :forbidden}
+
+  defp check_space(%Space{kind: kind}) when kind not in @goal_kinds,
+    do: {:error, :not_a_goal_space}
+
+  defp check_space(%Space{archived_at: nil, deletion_scheduled_at: nil}), do: :ok
+  defp check_space(%Space{}), do: {:error, :space_archived}
+
+  defp check_agent_leads({:agent, agent_id}, %Space{goal: goal} = space)
+       when is_binary(goal) and goal != "" do
+    leader = Enum.find(space_agents(space.id), &(&1.id == space.leader_agent_id))
+
+    cond do
+      is_nil(leader) or check_can_lead(leader) != :ok -> {:error, :no_usable_leader}
+      leader.id == agent_id -> :ok
+      true -> {:error, :not_leader}
+    end
+  end
+
+  defp check_agent_leads(_actor, _space), do: :ok
+
+  # ── The leader ──────────────────────────────────────────────────────────
+
+  defp leader({:agent, agent_id}, space, attrs, new?) do
+    cond do
+      Map.has_key?(attrs, :leader_agent_id) -> {:error, :leader_is_for_people}
+      new? -> check_leader(space_agents(space.id), agent_id)
+      true -> {:ok, space.leader_agent_id}
+    end
+  end
+
+  defp leader({:user, _}, space, attrs, new?) do
+    agents = space_agents(space.id)
+    asked = Map.fetch(attrs, :leader_agent_id)
+    kept = if new?, do: nil, else: space.leader_agent_id
+
+    case locked_leader(space, agents) do
+      %Agent{id: id} ->
+        cond do
+          asked not in [:error, {:ok, id}] -> {:error, :leader_locked}
+          kept == id -> {:ok, id}
+          true -> check_leader(agents, id)
+        end
+
+      nil ->
+        case asked do
+          :error -> {:ok, space.leader_agent_id}
+          {:ok, blank} when blank in [nil, ""] -> {:error, :leader_required}
+          # Untouched: an archived or departed leader keeps its name on the goal.
+          {:ok, ^kept} -> {:ok, kept}
+          {:ok, id} -> check_leader(agents, id)
+        end
+    end
+  end
+
+  defp check_leader(agents, id) do
+    case Enum.find(agents, &(&1.id == id)) do
+      nil -> {:error, :leader_not_in_space}
+      agent -> with :ok <- check_can_lead(agent), do: {:ok, agent.id}
+    end
+  end
+
+  defp check_can_lead(agent) do
+    cond do
+      agent.status != "active" -> {:error, :leader_not_active}
+      not can_lead?(agent) -> {:error, :leader_cannot_receive}
+      true -> :ok
+    end
+  end
+
+  defp locked_leader(%Space{kind: "dm"}, [%Agent{} = agent]), do: agent
+  defp locked_leader(_space, _agents), do: nil
+
+  defp unavailable(%Agent{status: "paused"}), do: :agent_paused
+  defp unavailable(agent), do: if(can_lead?(agent), do: nil, else: :cannot_receive)
+
+  # ── State ───────────────────────────────────────────────────────────────
+
+  defp state_of(setting, paused_reason, now) do
+    cond do
+      setting.mode == :off -> :off
+      paused_reason -> {:paused, paused_reason}
+      Platform.Extensions.space_goal_claimed?(setting.space_id) -> :claimed
+      quiet?(setting.unanswered_since, now) -> :quiet
+      true -> :active
+    end
+  end
+
+  defp quiet?(nil, _now), do: false
+  defp quiet?(since, now), do: DateTime.diff(now, since, :second) > @quiet_after_hours * 3600
+
+  defp paused_reason(%Space{archived_at: at, deletion_scheduled_at: deletion}, _leader)
+       when not is_nil(at) or not is_nil(deletion),
+       do: :space_archived
+
+  defp paused_reason(_space, nil), do: :none
+  defp paused_reason(_space, %Agent{status: "archived"}), do: :archived
+
+  # Membership and both switches people have come from the one public reader of
+  # them, `Chat.agent_attention_state/1`. Core has no "may this agent be
+  # reached here" function: the attention router decides inline, and an
+  # @mention still routes with either switch off, where a check-in must not.
+  defp paused_reason(space, leader) do
+    attention = Chat.agent_attention_state(space.id) || %{agents_awake: true, agents: []}
+    here = Enum.find(attention.agents, &(&1.agent_id == leader.id))
+
+    cond do
+      is_nil(here) -> :left
+      leader.status != "active" -> :agent_paused
+      not can_lead?(leader) -> :cannot_receive
+      not attention.agents_awake -> :agents_off
+      here.silenced -> :leader_silenced
+      true -> nil
+    end
+  end
+
+  # ── The settings row ────────────────────────────────────────────────────
+
+  defp fresh(space) do
+    %Setting{
+      space_id: space.id,
+      mode: :every,
+      every_minutes: Cadence.default_minutes(),
+      priority: 50
+    }
+  end
+
+  # Goal text with no row: off, setter unknown.
+  defp unset(space), do: %{fresh(space) | mode: :off}
+
+  defp setting(space_id), do: Repo.one(from(g in Setting, where: g.space_id == ^space_id))
+
+  defp setting_attrs(attrs) do
+    case Map.take(attrs, @setting_fields) do
+      %{mode: _} = given -> given
+      %{every_minutes: _} = given -> Map.put(given, :mode, :every)
+      %{at_hour_utc: _} = given -> Map.put(given, :mode, :daily)
+      given -> given
+    end
+  end
+
+  defp reschedule(changeset, base, stored, now) do
+    wanted = Ecto.Changeset.apply_changes(changeset)
+
+    if changeset.valid? and (is_nil(stored) or not Cadence.same?(base, wanted)) do
+      Ecto.Changeset.put_change(
+        changeset,
+        :next_check_at,
+        Cadence.next_check_at(wanted, wanted.last_check_at, now)
+      )
+    else
+      changeset
+    end
+  end
+
+  defp reset_answers(changeset, false), do: changeset
+
+  defp reset_answers(changeset, true),
+    do:
+      Ecto.Changeset.change(changeset,
+        answered_at: nil,
+        unanswered_since: nil,
+        passed_over_since: nil
+      )
+
+  # The first goal on a channel becomes the rail space, as it does today. A
+  # row on an archived space, or on one whose text is gone, holds nothing.
+  # The lock keeps two first goals on two channels from both claiming it.
+  defp claim_rail(%Ecto.Changeset{valid?: true, data: %{rail: false}} = changeset, %Space{
+         kind: "channel"
+       }) do
+    Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [@rail_lock])
+
+    if rail_space() do
+      changeset
+    else
+      Repo.update_all(from(g in Setting, where: g.rail), set: [rail: false])
+      Ecto.Changeset.put_change(changeset, :rail, true)
+    end
+  end
+
+  defp claim_rail(changeset, _space), do: changeset
+
+  # `new?` is about the GOAL, not the row: the first write on old text without
+  # a row changes a goal whose setter nobody recorded.
+  defp stamp(changeset, {type, id}, true, now) do
+    Ecto.Changeset.change(changeset, set_by_type: to_string(type), set_by_id: id, set_at: now)
+  end
+
+  defp stamp(changeset, {type, id}, false, now) do
+    Ecto.Changeset.change(changeset,
+      changed_by_type: to_string(type),
+      changed_by_id: id,
+      changed_at: now
+    )
+  end
+
+  # ── The space's own columns ─────────────────────────────────────────────
+
+  defp text(space, attrs) do
+    case Map.get(attrs, :text, space.goal) do
+      text when is_binary(text) ->
+        if blank?(text), do: {:error, :text_required}, else: {:ok, String.trim(text)}
+
+      _ ->
+        {:error, :text_required}
+    end
+  end
+
+  defp metadata(space, %{project_id: project_id}),
+    do: AgentsGoalHeartbeat.put_goal_scope(space, project_id)
+
+  defp metadata(space, _attrs), do: {:ok, space.metadata}
+
+  defp blank?(text), do: is_nil(text) or String.trim(text) == ""
+
+  # ── Audit ───────────────────────────────────────────────────────────────
+
+  # In the transaction, so a write and its audit row commit together.
+  defp record_audit({type, id}, space, action, detail, opts) do
+    Audit.record(%{
+      event_type: "platform.chat.space_goal_#{action}",
+      action: "space_goal_#{action}",
+      actor_type: to_string(type),
+      actor_id: id,
+      resource_type: "chat_space",
+      resource_id: space.id,
+      metadata: Map.merge(detail, %{"space_id" => space.id, "via_admin" => opts[:admin] == true})
+    })
+  end
+
+  defp audited(leader_id, setting) do
+    %{
+      "leader_agent_id" => leader_id,
+      "mode" => to_string(setting.mode),
+      "every_minutes" => setting.every_minutes,
+      "at_hour_utc" => setting.at_hour_utc,
+      "priority" => setting.priority
+    }
+  end
+
+  # ── Lookups ─────────────────────────────────────────────────────────────
+
+  # The agents in the space, by name. A participant row whose agent was
+  # deleted is no agent, and a person from another install is a "system" one.
+  defp space_agents(space_id) do
+    Repo.all(
+      from(p in Participant,
+        join: a in Agent,
+        on: a.id == p.participant_id,
+        where: p.space_id == ^space_id and p.participant_type == "agent",
+        order_by: [asc: a.name, asc: a.id],
+        select: a
+      )
+    )
+  end
+
+  defp agent(nil), do: nil
+  defp agent(id), do: Repo.one(from(a in Agent, where: a.id == ^id))
+
+  defp leader_map(nil), do: nil
+
+  defp leader_map(%Agent{} = agent),
+    do: %{
+      agent_id: agent.id,
+      name: agent.name,
+      avatar_url: agent.avatar_url,
+      status: agent.status
+    }
+
+  defp names(ids) do
+    case Enum.reject(ids, &is_nil/1) do
+      [] ->
+        %{}
+
+      ids ->
+        users = from(u in User, where: u.id in ^ids, select: {{"user", u.id}, u.name})
+        agents = from(a in Agent, where: a.id in ^ids, select: {{"agent", a.id}, a.name})
+        Map.new(Repo.all(users) ++ Repo.all(agents))
+    end
+  end
+
+  defp person(type, id, names) when is_binary(type) and is_binary(id),
+    do: %{type: type, id: id, name: names[{type, id}]}
+
+  defp person(_type, _id, _names), do: nil
+
+  defp now(opts), do: opts[:now] || DateTime.utc_now()
+end
