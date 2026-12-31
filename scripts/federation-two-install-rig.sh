@@ -260,7 +260,7 @@ client_start() {
   fi
   podman secret exists "$RUNTIME_SECRET" || fail "no runtime token: run rpc $x runtime.exs first"
   [ -z "${RIG_RELAY+x}" ] || relay=(-e "BURROW_ALLOW_PERMISSION_RELAY=$RIG_RELAY")
-  podman run -d --name "$CLIENT" --hostname "$CLIENT" --network "$NETWORK" \
+  podman run -d --init --name "$CLIENT" --hostname "$CLIENT" --network "$NETWORK" \
     -v "$src:/client-src:ro,z" -v "$RIG_SCRIPTS:/rig:ro,z" \
     -e BURROW_URL="ws://$(container "$x"):4000/runtime/ws" \
     -e BURROW_RUNTIME_ID=fed-rig-runtime -e BURROW_CHANNEL_BUILD="$ref" \

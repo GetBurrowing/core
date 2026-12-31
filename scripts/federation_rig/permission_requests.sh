@@ -89,6 +89,7 @@ steady() {
 relay_off() {
   local out
   head_line "$1: the relay is not configured"
+  unset RIG_RELAY
   rig client stop; rig client start b "$2"
   say_b y "$LOCAL relay-off-$3" >/dev/null
   check "the mention reached the session" "$(seen "relay-off-$3")" '.messages | length == 1'
@@ -146,8 +147,10 @@ case "${1:-}" in
     check "the two that named the agent did, too, as messages" "$(call seen cccca)" \
       '(.messages | length) == 2 and all(.messages[]; .wrapped)'
     check "none was passed on as an answer" "$(call seen | jq -c '{verdicts}')" '.verdicts == []'
+    say_b y "$LOCAL e-elsewhere" >/dev/null
+    answered y b "answer-elsewhere"
     say_b x "e-ordinary, no answer" >/dev/null
-    check "CONTROL: an ordinary message in x has the block about other channels" "$(seen e-ordinary)" \
+    check "CONTROL: the agent was just active in y, and an ordinary message in x has the block about it" "$(seen e-ordinary)" \
       '.messages | length == 1 and .[0].elsewhere'
     say_b x "yes cccca" >/dev/null; sleep 2
     check "the same answer from a person in x is passed on once" "$(call seen | jq -c '{verdicts}')" \
@@ -185,7 +188,6 @@ case "${1:-}" in
     answered shared a "answer-f1-peer"
     steady
     known "NOT protected: after A's mention an old client posts in the shared channel" "$(request ffffb)"
-    unset RIG_RELAY
     relay_off "old client, new core" "$2" f1 ffffc
     ;;
 
@@ -210,7 +212,6 @@ case "${1:-}" in
     rig client stop; rig client start b "$2"
     say_b shared "$LOCAL f2-fresh" >/dev/null; seen f2-fresh >/dev/null
     known "NOT protected: a fresh client, nothing from A yet, a local mention in the shared channel" "$(request ggggd)"
-    unset RIG_RELAY
     relay_off "new client, old core" "$2" f2 gggge
     ;;
 

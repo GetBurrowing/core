@@ -46,9 +46,13 @@ File.touch!(token_file)
 File.chmod!(token_file, 0o600)
 File.write!(token_file, token)
 
+# One org for both: only then does a message in one get the "Recently,
+# elsewhere" block about the other.
+%{id: org_id} = Platform.Tenancy.get_root_org()
+
 channel = fn slug ->
   Repo.get_by(Platform.Chat.Space, slug: slug) ||
-    elem(Chat.create_space(%{name: slug, slug: slug, kind: "channel"}), 1)
+    elem(Chat.create_space(%{name: slug, slug: slug, kind: "channel", org_id: org_id}), 1)
 end
 
 seat = fn space_id ->
