@@ -197,6 +197,10 @@ defmodule Platform.Application do
          Platform.Federation.Peers.Boot,
          # Task supervisor for parallel agent dispatch (ADR 0027)
          {Task.Supervisor, name: Platform.TaskSupervisor},
+         # Tells active peers whom they may mention in shared channels (task
+         # 01a2b37e), every 60 s. :ignore when federation is off. After the
+         # Task.Supervisor its sends run under.
+         Platform.Federation.Peers.MentionListSync,
          # Code mode (task 01a114a8 stage 2): burrow_run's concurrency slots
          # and its ephemeral ETS store (NonceCache shape). No DB, no
          # PubSub; both must exist before the Endpoint takes a tools/call.

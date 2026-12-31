@@ -175,3 +175,10 @@ flowchart TB
     style anti fill:#4a0000,stroke:#e94560,color:#fff
     style principle fill:#0a3d0a,stroke:#4ade80,color:#fff
 ```
+
+## Between two installs
+
+This page describes how agent runtimes connect to one install. How two installs connect to each
+other, with shared channels, mentions between them (`inbound_mentions`) and the list of members
+each lets the other mention (the `space.mentionables` envelope), is in
+[ADR 0054](../decisions/0054-install-to-install-federation.md).

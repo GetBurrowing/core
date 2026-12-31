@@ -136,7 +136,8 @@ defmodule PlatformWeb.ChatLive.MentionsHooks do
       build_suggestions(query, participants,
         external?: socket.assigns[:external?] == true,
         user_id: socket.assigns[:user_id],
-        addable_agents: socket.assigns[:mention_addable_agents] || []
+        addable_agents: socket.assigns[:mention_addable_agents] || [],
+        peer: peer_opts(socket.assigns[:shared_channel], source)
       )
 
     previous = socket.assigns[:mention_source]
@@ -169,6 +170,19 @@ defmodule PlatformWeb.ChatLive.MentionsHooks do
   end
 
   defp handle_event(_event, _params, socket), do: {:cont, socket}
+
+  # What `SharedChannelHooks` keeps about the other install of a shared channel
+  # (nil for an external viewer). A thread reply never leaves this install, so
+  # a thread composer offers nobody over there and explains nothing.
+  defp peer_opts(%{install: install} = shared, source) do
+    cond do
+      is_nil(shared.peer_members) -> nil
+      thread_message_id(source) -> %{install: install, members: [], off?: false}
+      true -> %{install: install, members: shared.peer_members, off?: shared.peer_off?}
+    end
+  end
+
+  defp peer_opts(_not_shared, _source), do: nil
 
   defp open_room_picker(socket, query) do
     case room_agent_space(socket) do
@@ -241,7 +255,8 @@ defmodule PlatformWeb.ChatLive.MentionsHooks do
 
   Suggestions sort by, in order:
 
-    1. group: agents, then users, then the `here` broadcast sentinel last;
+    1. group: agents, then users, then the other install's members, then the
+       `here` broadcast sentinel last;
     2. prefix match before infix match;
     3. within the agent group, in-space agents before addable (not-in-space)
        agents of the same match tier;
@@ -259,6 +274,21 @@ defmodule PlatformWeb.ChatLive.MentionsHooks do
   id or by display name) is dropped, so an in-space agent never surfaces as
   not-in-space and no agent appears twice.
 
+  ## The other install's members (task 01a2b37e)
+
+  `peer:` is nil, or what the other install of a shared channel last said:
+  `%{install:, members:, off?:}`. Each member is offered after the local ones
+  with `on_install:` (the row's "On <install>") and `label:` (the name alone);
+  `name` is what picking it inserts, `<name> (via <install>)`, the form the
+  other install resolves. The list replaces whoever has already posted from
+  there, so nobody shows twice and nobody it left out is offered. With `off?`
+  and nobody on the list the result ends with one `notice` entry saying so,
+  which `Partials.MentionList` renders as a line that cannot be picked.
+
+  Without `peer:` (the channel is not shared, or an older install never sent a
+  list) nothing changes: a remote author who has posted is offered as a member.
+  Nothing then says whether a mention notifies, because it is not known.
+
   ## External scope (rbac-external-users M5 stage 4)
 
   `external?: true` + `user_id:` drops (a) agent participants, (b) every
@@ -272,12 +302,14 @@ defmodule PlatformWeb.ChatLive.MentionsHooks do
   def build_suggestions(query, participants_map, opts \\ []) when is_map(participants_map) do
     query_lower = String.downcase(query || "")
     external? = Keyword.get(opts, :external?, false)
+    peer = if external?, do: nil, else: opts[:peer]
 
     in_space =
       participants_map
       |> Map.values()
       |> Enum.reject(&match?(%{archived: true}, &1))
       |> filter_external_scope(external?, opts)
+      |> reject_posted_from(peer)
       |> Enum.map(&Map.put(&1, :not_in_space, false))
 
     addable =
@@ -287,12 +319,54 @@ defmodule PlatformWeb.ChatLive.MentionsHooks do
         opts |> Keyword.get(:addable_agents, []) |> addable_suggestions(in_space)
       end
 
-    (in_space ++ addable ++ here_candidates(query_lower))
+    (in_space ++ addable ++ peer_suggestions(peer) ++ here_candidates(query_lower))
     |> Enum.flat_map(&rank(&1, query_lower))
     |> Enum.sort()
     |> Enum.map(fn {_key, suggestion} -> suggestion end)
     |> Enum.take(@max_suggestions)
+    |> Kernel.++(peer_notice(peer))
   end
+
+  # The name a remote author's participant carries ends like this
+  # (`Platform.Federation.Peers.Ingest.display_name/2`).
+  defp reject_posted_from(participants, nil), do: participants
+
+  defp reject_posted_from(participants, %{install: install}) do
+    suffix = via(install)
+    Enum.reject(participants, &String.ends_with?(&1[:display_name] || "", suffix))
+  end
+
+  defp peer_suggestions(nil), do: []
+
+  # Square brackets would end the mention token early; the other install takes
+  # any label.
+  defp peer_suggestions(%{install: install, members: members}) do
+    suffix = install |> String.replace(["[", "]"], "") |> via()
+
+    for %{"ref" => ref, "name" => name, "kind" => kind} <- members do
+      %{
+        name: name <> suffix,
+        display_name: name <> suffix,
+        label: name,
+        on_install: install,
+        participant_type: if(kind == "agent", do: "agent", else: "user"),
+        principal_id: nil,
+        avatar_url: nil,
+        avatar_seed: ref,
+        archived: false,
+        not_in_space: false
+      }
+    end
+  end
+
+  defp via(install), do: " (via " <> install <> ")"
+
+  defp peer_notice(%{install: install, members: [], off?: true}) do
+    text = "#{install} hasn't turned on mentions for this channel."
+    [%{name: text, display_name: text, participant_type: "notice", not_in_space: false}]
+  end
+
+  defp peer_notice(_peer), do: []
 
   # Internal surface: no additional scope filter.
   defp filter_external_scope(participants, false, _opts), do: participants
@@ -375,8 +449,9 @@ defmodule PlatformWeb.ChatLive.MentionsHooks do
 
   defp rank(_suggestion, _query), do: []
 
+  defp group_rank(%{on_install: _}), do: 2
   defp group_rank(%{participant_type: "agent"}), do: 0
-  defp group_rank(%{participant_type: "broadcast"}), do: 2
+  defp group_rank(%{participant_type: "broadcast"}), do: 3
   defp group_rank(_), do: 1
 
   defp match_tier(name, query) do

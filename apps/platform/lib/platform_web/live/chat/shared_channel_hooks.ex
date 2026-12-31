@@ -14,7 +14,9 @@ defmodule PlatformWeb.ChatLive.SharedChannelHooks do
       `"inbound_mentions_set"` (`value`; the Retry button sends the attempted
       value again)
     * Info:    `{:shared_space_changed, space_id}` (re-reads the setting, so
-      every open window follows)
+      every open window follows), also broadcast when the other install sent
+      which of its members can be mentioned. `MentionsHooks` reads those from
+      `:shared_channel` on each query.
 
   The space id is ALWAYS `socket.assigns.active_space.id`, never a client
   param, and `Peers.set_inbound_mentions/3` decides whether the viewer may
@@ -91,15 +93,17 @@ defmodule PlatformWeb.ChatLive.SharedChannelHooks do
   defp handle_event(_event, _params, socket), do: {:cont, socket}
 
   # A change made elsewhere also ends a failure notice: "the setting hasn't
-  # changed" is no longer true.
+  # changed" is no longer true. A new member list from the other install, the
+  # same broadcast, leaves it standing.
   defp handle_info({:shared_space_changed, space_id}, socket) do
     if active_space_id(socket) == space_id do
-      socket =
-        if match?({:failed, _}, socket.assigns.shared_channel_save),
-          do: assign(socket, :shared_channel_save, nil),
-          else: socket
+      before = own_setting(socket)
+      socket = refresh(socket)
 
-      {:halt, refresh(socket)}
+      if match?({:failed, _}, socket.assigns.shared_channel_save) and
+           own_setting(socket) != before,
+         do: {:halt, assign(socket, :shared_channel_save, nil)},
+         else: {:halt, socket}
     else
       {:halt, socket}
     end
@@ -138,6 +142,11 @@ defmodule PlatformWeb.ChatLive.SharedChannelHooks do
 
     socket = assign(socket, :shared_channel, state)
     if state, do: socket, else: assign(socket, :shared_channel_open, false)
+  end
+
+  defp own_setting(socket) do
+    with %{} = shared <- socket.assigns.shared_channel,
+         do: {shared.inbound_mentions, shared.chosen?}
   end
 
   defp active_space_id(socket) do

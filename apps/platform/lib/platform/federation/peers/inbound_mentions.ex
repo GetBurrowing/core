@@ -158,13 +158,26 @@ defmodule Platform.Federation.Peers.InboundMentions do
   # The one participant each name means, if its type may be notified. The
   # match is counted before the type filters (see the moduledoc).
   defp targets(names, space_id, types) do
-    by_name = space_id |> candidates() |> Enum.group_by(&key(Ingest.author_name(&1.display_name)))
+    by_name = by_name(space_id, types)
+    for name <- names, participant = by_name[name], do: participant
+  end
 
-    for name <- names,
-        [%Participant{participant_type: type} = participant] <- [Map.get(by_name, name, [])],
+  @doc """
+  Every participant of the channel a mention can mean, by the downcased name it
+  has to use, when only `types` (`"user"`, `"agent"`) may be notified.
+  `MentionList` offers the other install exactly these.
+  """
+  @spec by_name(String.t(), [String.t()]) :: %{String.t() => Participant.t()}
+  def by_name(_space_id, []), do: %{}
+
+  def by_name(space_id, types) do
+    named = space_id |> candidates() |> Enum.group_by(&key(Ingest.author_name(&1.display_name)))
+
+    for {name, [%Participant{participant_type: type} = participant]} <- named,
         type in types,
         type == "user" or AttentionRouter.mention_roster_ok?(participant),
-        do: participant
+        into: %{},
+        do: {name, participant}
   end
 
   # A participant without a display name has no name to be mentioned by

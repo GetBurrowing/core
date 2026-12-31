@@ -62,6 +62,7 @@ defmodule Platform.Federation.Peers do
   alias Platform.Federation.Peers.Config
   alias Platform.Federation.Peers.Envelope
   alias Platform.Federation.Peers.InstallIdentity
+  alias Platform.Federation.Peers.MentionListSync
   alias Platform.Federation.Peers.Peer
   alias Platform.Federation.Peers.PeerConnection
   alias Platform.Federation.Peers.PeerKey
@@ -557,6 +558,7 @@ defmodule Platform.Federation.Peers do
            {:ok, shared} <-
              SharedSpaces.create_owner(peer, space.id, remote_space_id, cursor, choice) do
         PeerConnection.refresh(peer.id)
+        MentionListSync.peer_changed(peer.id)
         {:ok, shared}
       end
     end
@@ -574,14 +576,19 @@ defmodule Platform.Federation.Peers do
     * `inbound_mentions` and `chosen?`: this install's setting for the peer's
       mentions, and whether anybody has decided;
     * `can_change?`: whether `user_id` may change it, the rule
-      `set_inbound_mentions/3` enforces.
+      `set_inbound_mentions/3` enforces;
+    * `peer_members`: the other install's members that can be mentioned, as it
+      last sent them (`MentionList`), or nil when it never sent a list;
+    * `peer_off?`: true only when it said its setting for this channel is off.
   """
   @spec shared_channel(Space.t(), String.t() | nil) ::
           %{
             install: String.t(),
             inbound_mentions: String.t(),
             chosen?: boolean(),
-            can_change?: boolean()
+            can_change?: boolean(),
+            peer_members: [map()] | nil,
+            peer_off?: boolean()
           }
           | nil
   def shared_channel(%Space{id: space_id, kind: kind} = space, user_id)
@@ -599,7 +606,9 @@ defmodule Platform.Federation.Peers do
           install: SharedSpaces.peer_label(peer),
           inbound_mentions: shared.inbound_mentions,
           chosen?: shared.inbound_mentions_set_at != nil,
-          can_change?: Chat.can_summon_agents?(space, user_id)
+          can_change?: Chat.can_summon_agents?(space, user_id),
+          peer_members: if(shared.peer_mentionables_at, do: shared.peer_mentionables),
+          peer_off?: shared.peer_inbound_mentions == "off"
         }
 
       [] ->

@@ -523,6 +523,8 @@ defmodule Platform.RepoLookupBoundaryTest do
     # ── Install-to-install federation, shared spaces (task 01a0d90f stage 5) ──
     {"platform/federation/peers/ingest.ex", :platform_uuid_guard, "-", 2, :safe_internal,
      "`parse/1` checks the relay payload's `space_id` and `message_id` — both from a REMOTE install's signed envelope, so attacker-shaped — before either reaches a query (`SharedSpaces.get_active/2`'s `local_space_id ==` comparison and the `federation_message_links` claim insert). A malformed id is `{:error, :invalid_payload}`, the handler's existing refusal"},
+    {"platform/federation/peers/mention_list.ex", :platform_uuid_guard, "-", 2, :safe_internal,
+     "task 01a2b37e: `accept/2` checks a remote `space.mentionables` payload's `space_id` before `SharedSpaces.get_active/2` compares it with the binary_id `local_space_id`; a malformed id is `{:error, :invalid_payload}`. `entry/1` drops a listed member whose `ref` is no UUID"},
     {"platform/federation/peers/peer_connection.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "`acknowledged/3` checks the `data.message_id` a peer's inbox answered with before `SharedSpaces.record_outbound/3` inserts it into `federation_message_links.remote_message_id` (an `Ecto.UUID` column); a malformed id records no link and the cursor still advances"},
     {"platform/federation/peers/shared_spaces.ex", :platform_uuid_guard, "-", 2, :must_cast,

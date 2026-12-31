@@ -19,6 +19,12 @@ defmodule Platform.Federation.Peers.SharedSpace do
       the `:inbound_mentions` option of `Peers.share_space/3`, never from a
       payload. `inbound_mentions_set_at` is nil until somebody has chosen;
       `inbound_mentions_set_by_user_id` is who chose last.
+    * `peer_mentionables` — the members of the peer's side it allows us to
+      mention, as it last sent them, `peer_inbound_mentions` its own setting
+      for the channel, and `peer_mentionables_at` when. All three are nil or
+      empty until it has sent a list (an older install never does). Written
+      only by `MentionList.accept/2` and emptied by a revoke; they feed the
+      composer and never decide who is notified.
   """
 
   use Ecto.Schema
@@ -45,6 +51,9 @@ defmodule Platform.Federation.Peers.SharedSpace do
     field(:inbound_mentions, :string, default: "off")
     field(:inbound_mentions_set_at, :utc_datetime_usec)
     field(:inbound_mentions_set_by_user_id, :binary_id)
+    field(:peer_mentionables, {:array, :map}, default: [])
+    field(:peer_mentionables_at, :utc_datetime_usec)
+    field(:peer_inbound_mentions, :string)
 
     timestamps()
   end

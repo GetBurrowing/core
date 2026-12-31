@@ -16,6 +16,7 @@ defmodule PlatformWeb.ChatLiveSharedChannelTest do
   alias Platform.Chat
   alias Platform.ExternalUserFixtures
   alias Platform.Federation.Peers
+  alias Platform.Federation.Peers.MentionList
   alias Platform.Federation.Peers.SharedSpace
   alias Platform.Federation.Peers.SharedSpaces
   alias Platform.FederationPeerFixtures
@@ -322,6 +323,92 @@ defmodule PlatformWeb.ChatLiveSharedChannelTest do
 
       refute has_element?(view, "b#x")
       assert text(view, @panel_row) =~ "Shared with <b id=\"x\">Acme</b>"
+    end
+  end
+
+  # ── the at-sign list ─────────────────────────────────────────────────────
+
+  describe "the other install's members in the composer" do
+    @options "#compose-mention-list [role=option]"
+    @notice "[data-role='mention-list-notice']"
+
+    defp receive_list!(%{space: space, peer: peer}, mentions, members) do
+      {:ok, _} =
+        MentionList.accept(peer, %{
+          "space_id" => space.id,
+          "mentions" => mentions,
+          "members" =>
+            for(
+              {name, kind} <- members,
+              do: %{"ref" => Ecto.UUID.generate(), "name" => name, "kind" => kind}
+            )
+        })
+    end
+
+    defp type_at(view, query \\ "", source \\ "compose-form"),
+      do: render_hook(view, "mention_query", %{"query" => query, "source" => source})
+
+    defp open_channel(conn, user, space) do
+      {:ok, view, _html} =
+        conn |> init_test_session(current_user_id: user.id) |> live(~p"/chat/#{space.slug}")
+
+      view
+    end
+
+    test "are offered with their install; an open window follows a new list", ctx do
+      %{space: space} = shared = shared_channel!()
+      receive_list!(shared, "people_and_agents", [{"Kim", "person"}, {"Nova", "agent"}])
+      view = open_channel(ctx.conn, member!(space), space)
+
+      type_at(view)
+      assert has_element?(view, @options <> "[data-mention-name='Kim (via Remote)']", "On Remote")
+      nova = @options <> "[data-mention-name='Nova (via Remote)']"
+      assert text(view, nova) =~ "agent"
+      refute has_element?(view, @notice)
+
+      # A thread reply does not cross, so nobody over there is offered.
+      refute type_at(view, "", "inline-thread-compose-form-#{Ecto.UUID.generate()}") =~
+               "(via Remote)"
+
+      receive_list!(shared, "off", [])
+      type_at(view)
+      refute has_element?(view, @options, "On Remote")
+      assert text(view, @notice) == "Remote hasn't turned on mentions for this channel."
+    end
+
+    test "before any list, and for a channel that is not shared, nothing is said", ctx do
+      %{space: space} = shared_channel!()
+      unshared = ExternalUserFixtures.channel!()
+
+      for channel <- [space, unshared] do
+        view = open_channel(ctx.conn, member!(channel), channel)
+        type_at(view)
+        assert has_element?(view, @options)
+        refute has_element?(view, @options, "On Remote")
+        refute has_element?(view, @notice)
+      end
+    end
+
+    test "a list that arrives leaves a failed save's notice standing", ctx do
+      %{space: space} = shared = shared_channel!()
+      admin = member!(space, "admin")
+      view = open_sheet(ctx.conn, admin, space)
+
+      Repo.query!("""
+      ALTER TABLE federation_shared_spaces
+        ADD CONSTRAINT refuse_for_test CHECK (inbound_mentions <> 'people')
+      """)
+
+      capture_log(fn ->
+        choose(view, "people")
+        render_async(view)
+      end)
+
+      failed = "#{@popover} [data-role='inbound-mentions-failed']"
+      assert has_element?(view, failed)
+      receive_list!(shared, "people", [{"Kim", "person"}])
+      _ = render(view)
+      assert has_element?(view, failed)
     end
   end
 end

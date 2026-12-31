@@ -151,6 +151,7 @@ defmodule Platform.RoleTest do
                Platform.Federation.Peers.Supervisor,
                Platform.Federation.Peers.Boot,
                Platform.TaskSupervisor,
+               Platform.Federation.Peers.MentionListSync,
                Platform.CodeMode.Slots,
                Platform.CodeMode.Permits,
                Platform.Canvas.ScriptEngine.Slots,
