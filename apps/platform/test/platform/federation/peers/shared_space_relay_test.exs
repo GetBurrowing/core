@@ -414,6 +414,46 @@ defmodule Platform.Federation.Peers.SharedSpaceRelayTest do
     end
   end
 
+  test "a permission request never crosses, live or in a replay", %{peer: peer} do
+    {space, author} = local_space!()
+    shared = shared!(peer, space, "owner")
+
+    # As `RuntimeChannel` marks it. It refuses one in a shared channel; this is
+    # what holds when the channel became shared after that check.
+    request! = fn ->
+      {:ok, message} =
+        Chat.post_message(%{
+          space_id: space.id,
+          participant_id: author.id,
+          content_type: "text",
+          content: "May I run make deploy?",
+          metadata: %{"source" => "external_runtime", "permission_request" => true}
+        })
+
+      message
+    end
+
+    # Live. The ordinary message is posted after it, and arrives alone.
+    start_conn!(peer)
+    request!.()
+    live = post!(space, author, "live and ordinary")
+    assert collect_ok(1) == [live.id]
+    assert cursor(shared.id) == live.id
+
+    # In a replay, after the connection was down.
+    PeerSupervisor.stop_peer(peer.id)
+    request!.()
+    missed = post!(space, author, "missed and ordinary")
+
+    # Skipped in SQL: with a page of one, a skipped row would fill the page and
+    # the ordinary message would never get its turn.
+    assert [%{id: id}] = SharedSpaces.replay_messages(space.id, live.id, 1)
+    assert id == missed.id
+
+    start_conn!(peer)
+    assert collect_ok(1) == [missed.id]
+  end
+
   # ── the replica side of a share ──────────────────────────────────────────
 
   describe "space.share on the replica" do

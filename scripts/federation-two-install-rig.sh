@@ -7,6 +7,9 @@
 #   federation-two-install-rig.sh stop <a|b>
 #   federation-two-install-rig.sh start <a|b>
 #   federation-two-install-rig.sh rpc <a|b> <file.exs> [args...]
+#   federation-two-install-rig.sh client start <a|b> <client checkout>
+#   federation-two-install-rig.sh client call <what> [args...]
+#   federation-two-install-rig.sh client stop
 #   federation-two-install-rig.sh down
 #
 #   <src_a> <src_b>  core checkouts (may be the same path). Each is copied to
@@ -33,7 +36,14 @@
 #        second app and is never used. Args reach the script as `args` (a list
 #        of strings). Erlang distribution here is operator control INSIDE one
 #        container; the two installs never talk to each other over it.
-# down:  removes both containers, drops both databases, removes the secrets,
+# client: a real Claude Code channel client (task 01a2caea) for the agent that
+#        runtime.exs made on <a|b>, in dev-fed-client-01a199b2 (image
+#        $RIG_CLIENT_IMAGE). client.ts plays Claude Code; there is no model and
+#        no person's credential. The runtime's token goes from the install's
+#        container into a podman secret and is never printed. The permission
+#        relay is set only when RIG_RELAY is, to that value, and only for this
+#        container.
+# down:  removes the client, both containers, drops both databases, removes the secrets,
 #        the uploads volumes and the source copies, then prints the listings
 #        (all empty) as proof.
 #
@@ -41,6 +51,8 @@
 # install, and it adds no bypass a production install could reach: plain http
 # and private peer addresses are honoured only because MIX_ENV=dev
 # (Platform.Federation.Peers.Config.allow_http?/0 is false in :prod).
+# RIG_TAG (default 01a199b2) replaces that ending in every name above, so two
+# tasks can have a rig each.
 # RIG_HOST (required, no default) is the test-rig host's short hostname; the
 # script refuses to run anywhere else.
 # RIG_PG_PASSWORD_FILE (required for up and down, no default) is the env file
@@ -49,17 +61,19 @@
 # is $RIG_OUT/rig.log (default ~/testruns/rig-01a199b2).
 set -euo pipefail
 
-usage() { sed -n '2,47p' "$0"; exit 2; }
+usage() { sed -n '2,61p' "$0"; exit 2; }
 [ $# -ge 1 ] || usage
 CMD="$1"; shift
 
-TAG=01a199b2
+TAG="${RIG_TAG:-01a199b2}"
+[[ "$TAG" =~ ^[0-9a-z]{4,16}$ ]] || { echo "RIG_TAG must be 4 to 16 of 0-9 a-z" >&2; exit 2; }
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RIG_SCRIPTS="$HERE/federation_rig"
 NETWORK=dev
 PG_CONTAINER=dev-postgres
 IMAGE="${RIG_IMAGE:-docker.io/library/elixir:1.20.4-otp-28}"
 OUT="${RIG_OUT:-$HOME/testruns/rig-$TAG}"
+CLIENT_IMAGE="${RIG_CLIENT_IMAGE:-docker.io/oven/bun:1.5.0}"
 BOOT_TIMEOUT="${RIG_BOOT_TIMEOUT:-2400}"
 
 container() { echo "dev-fed-$1-$TAG"; }
@@ -68,9 +82,11 @@ vault_secret() { echo "fed-vault-$1-$TAG"; }
 cookie_secret() { echo "fed-cookie-$1-$TAG"; }
 uploads_volume() { echo "fed-uploads-$1-$TAG"; }
 node_name() { echo "fed_$1"; }
-CONTAINER_RE="^dev-fed-[ab]-$TAG\$"
+CLIENT="dev-fed-client-$TAG"
+RUNTIME_SECRET="fed-runtime-$TAG"
+CONTAINER_RE="^dev-fed-(a|b|client)-$TAG\$"
 VOLUME_RE="^fed-uploads-[ab]-$TAG\$"
-SECRET_RE="^fed-(vault|cookie)-[ab]-$TAG\$"
+SECRET_RE="^fed-(runtime|(vault|cookie)-[ab])-$TAG\$"
 DB_RE="^fed_[ab]_$TAG\$"
 
 mkdir -p "$OUT"; chmod 700 "$OUT"
@@ -230,8 +246,46 @@ start_install() {
     "$IMAGE" bash -c "$BOOT" >/dev/null
 }
 
+# The checkout is mounted read-only and copied inside the container, so nothing
+# of it is left on the host.
+client_start() {
+  local x="$1" src="$2" token="/tmp/fed-rig-runtime-token" relay=() ref
+  [ -f "$src/src/index.ts" ] || fail "$src is not a channel client checkout (no src/index.ts)"
+  ref=$(git -C "$src" rev-parse HEAD) || fail "$src is not a git checkout"
+  ! podman container exists "$CLIENT" || fail "$CLIENT already exists: run client stop first"
+  if podman exec "$(container "$x")" test -s "$token"; then
+    podman secret exists "$RUNTIME_SECRET" && podman secret rm "$RUNTIME_SECRET" >/dev/null
+    podman exec "$(container "$x")" cat "$token" | podman secret create "$RUNTIME_SECRET" - >/dev/null
+    podman exec "$(container "$x")" rm -f "$token"
+  fi
+  podman secret exists "$RUNTIME_SECRET" || fail "no runtime token: run rpc $x runtime.exs first"
+  [ -z "${RIG_RELAY+x}" ] || relay=(-e "BURROW_ALLOW_PERMISSION_RELAY=$RIG_RELAY")
+  podman run -d --init --name "$CLIENT" --hostname "$CLIENT" --network "$NETWORK" \
+    -v "$src:/client-src:ro,z" -v "$RIG_SCRIPTS:/rig:ro,z" \
+    -e BURROW_URL="ws://$(container "$x"):4000/runtime/ws" \
+    -e BURROW_RUNTIME_ID=fed-rig-runtime -e BURROW_CHANNEL_BUILD="$ref" \
+    ${relay[@]+"${relay[@]}"} \
+    --secret "$RUNTIME_SECRET,type=env,target=BURROW_TOKEN" \
+    "$CLIENT_IMAGE" bash -c 'set -e
+mkdir /client; cd /client-src; cp -r package.json bun.lock tsconfig.json src /client/
+cd /client; bun install --frozen-lockfile --production >/dev/null
+exec bun /rig/client.ts serve /client' >/dev/null
+  local try
+  for try in $(seq 1 60); do
+    if podman logs "$CLIENT" 2>&1 | grep -q 'joined runtime:'; then
+      say "$CLIENT: joined $(container "$x") (client $ref, relay ${RIG_RELAY-not configured}, waited ${try}s)"
+      return 0
+    fi
+    sleep 1
+  done
+  podman logs --tail 40 "$CLIENT" 2>&1 || true
+  fail "$CLIENT did not join within 60s"
+}
+
 teardown() {
   local x
+  podman rm -f -t 10 "$CLIENT" >/dev/null 2>&1 || true
+  podman secret rm "$RUNTIME_SECRET" >/dev/null 2>&1 || true
   for x in a b; do
     podman rm -f -t 10 "$(container "$x")" >/dev/null 2>&1 || true
   done
@@ -318,6 +372,22 @@ case "$CMD" in
     [ $# -ge 2 ] || usage
     x=$(install_arg "$1"); shift
     rpc_file "$x" "$@"
+    ;;
+  client)
+    [ $# -ge 1 ] || usage
+    what="$1"; shift
+    case "$what" in
+      start)
+        [ $# -eq 2 ] || usage
+        client_start "$(install_arg "$1")" "$(cd "$2" && pwd)"
+        ;;
+      call) podman exec "$CLIENT" bun /rig/client.ts call "$@" ;;
+      stop)
+        podman rm -f -t 10 "$CLIENT" >/dev/null
+        say "$CLIENT: removed"
+        ;;
+      *) usage ;;
+    esac
     ;;
   down)
     [ $# -eq 0 ] || usage

@@ -472,3 +472,41 @@ already posted, as before, and claims nothing about them.
 **Known limits.** Only top-level messages cross between installs, so an answer an agent writes in
 a thread is not seen on the other side, and a thread's composer does not offer the other
 install's members. The native apps do not show the list yet.
+
+## Permission requests and shared channels (amendment)
+
+Added by task 01a2caea. An agent's channel client can post the agent's permission requests to a
+space, so that a person can answer from there. This is off by default, and core has no switch for
+it. A request names the tool, the command and paths of this install. The client chose the space of
+the last attention frame it got, so in a shared channel the other company read the request, and a
+person there could move the requests to that channel by naming the agent.
+
+**A permission request never goes to a shared channel,** not even after a local mention there. The
+client keeps to the last space that is not shared; without one it posts nothing, and the agent's
+own terminal is the place to answer. Three things in core hold that up:
+
+1. **The frame says so.** Two booleans in the `signal` of an `attention` frame:
+   - `space_shared`: whether the channel named by `signal.space_id` is shared right now.
+     `AttentionDispatch` sets it, only when the signal already has a top-level `space_id`. A system
+     event has none, and gets neither. If the lookup fails, it is `true` and the frame still goes out.
+   - `from_other_install`: whether another install wrote the message that woke the agent. It comes
+     from the message's `federation_inbound` source, never from a name or from the author's type.
+     Only a frame about a chat message has it.
+2. **The post is refused.** A client marks a request with `"permission_request": true` on `reply`.
+   In a shared channel nothing is posted, the listening agent stays the same, and the answer is an
+   error with `code: "space_shared"` and `recoverable: false`. This is decided at the moment of
+   posting, so it also covers a channel that was shared after the client chose it. A failed lookup
+   refuses too. Elsewhere the message is posted as before, with `permission_request` in its metadata.
+3. **The relay leaves it out,** live (`Relay.relayable?/1`) and in a replay
+   (`SharedSpaces.replay_messages/3`, in SQL, so that skipped rows cannot stall the cursor). The
+   check in 2 is not enough by itself: `Peers.share_space/3` reads its cursor first and writes the
+   shared row last, so a message posted in between is relayed afterwards.
+
+**Answers.** The client takes an answer only when `yes <id>` or `no <id>` is the whole text. The
+"Recently, elsewhere" block is therefore left out in front of such a message. An answer from
+another install still cannot approve or deny anything: it arrives in the external-content wrapper.
+
+**Limit.** An agent whose client is older than this does not read the two fields and does not mark
+its requests, so it is not protected. Core does not try to recognise a request by its text. Until
+the install and the client are both updated and the agent has been restarted, do not combine the
+client's permission relay with the setting "People and agents".
