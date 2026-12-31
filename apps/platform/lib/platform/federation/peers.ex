@@ -565,6 +565,53 @@ defmodule Platform.Federation.Peers do
   def share_space(%Peer{status: status}, _space_id, _opts),
     do: {:error, {:peer_not_active, status}}
 
+  @doc """
+  What a member sees about a shared channel (task 01a2b37e stage 3), or nil
+  when `space` has no active share:
+
+    * `install`: the other install's name (`SharedSpaces.peer_label/1`),
+      sanitized external text;
+    * `inbound_mentions` and `chosen?`: this install's setting for the peer's
+      mentions, and whether anybody has decided;
+    * `can_change?`: whether `user_id` may change it, the rule
+      `set_inbound_mentions/3` enforces.
+  """
+  @spec shared_channel(Space.t(), String.t() | nil) ::
+          %{
+            install: String.t(),
+            inbound_mentions: String.t(),
+            chosen?: boolean(),
+            can_change?: boolean()
+          }
+          | nil
+  def shared_channel(%Space{id: space_id, kind: kind} = space, user_id)
+      when kind in @shareable_kinds do
+    from(s in SharedSpace,
+      join: p in Peer,
+      on: p.id == s.peer_id,
+      where: s.local_space_id == ^space_id and s.status == "active",
+      select: {s, p}
+    )
+    |> Repo.all()
+    |> case do
+      [{shared, peer}] ->
+        %{
+          install: SharedSpaces.peer_label(peer),
+          inbound_mentions: shared.inbound_mentions,
+          chosen?: shared.inbound_mentions_set_at != nil,
+          can_change?: Chat.can_summon_agents?(space, user_id)
+        }
+
+      [] ->
+        nil
+    end
+  end
+
+  def shared_channel(_space, _user_id), do: nil
+
+  @doc "See `Platform.Federation.Peers.SharedSpaces.set_inbound_mentions/3`."
+  defdelegate set_inbound_mentions(actor_user_id, local_space_id, value), to: SharedSpaces
+
   defp shareable_space(space_id) do
     case Chat.get_space(space_id) do
       nil -> {:error, :space_not_found}
