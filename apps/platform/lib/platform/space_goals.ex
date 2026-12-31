@@ -19,9 +19,15 @@ defmodule Platform.SpaceGoals do
 
   ## Who may write
 
-    * A user: a root admin who is a participant of the space. `admin: true`
-      (the admin page) drops the participant requirement and nothing else.
-      Who may set a goal at all is `may_set_goals?/1`, and only that.
+    * A person: a participant of the space who is an install admin, or any
+      member of this install when `Platform.SpaceGoals.Policy` says
+      `"everyone"`. Never a guest, nor a person from another install (a
+      "system" participant with no account here). The setting is read inside
+      the write.
+    * An install admin through `admin: true` (the admin page), whatever the
+      setting and without being a participant: `clear/3` on every goal,
+      `set/4` on all but the hidden ones (below).
+    * Both rules are `may_set_goal?/3`, and only that.
     * An agent: a participant. It may set a goal where there is none, and
       leads it. Changing or clearing a goal is for its current leader; a goal
       without a usable leader is for people. An agent never names a leader.
@@ -33,7 +39,10 @@ defmodule Platform.SpaceGoals do
 
   `set/4` and `clear/3` return `{:error, reason}`:
 
-    * `:forbidden` - may not write here (not a root admin, not in the space);
+    * `:forbidden` - may not write here (not in the space, a guest, or not an
+      admin while the setting is `"admins"`);
+    * `:private_space` - an `admin: true` set on a space whose goal is hidden
+      from that admin;
     * `:not_found` - an `admin: true` write on a space that does not exist;
     * `:not_a_goal_space` - not a channel, group or DM;
     * `:space_archived` - archived or scheduled for deletion;
@@ -52,12 +61,18 @@ defmodule Platform.SpaceGoals do
 
   ## What leaves this module
 
-  A goal in a DM is private. The audit row (one per write) and the broadcast
-  on `topic/0` carry ids and settings, never the text.
+  A goal in a private conversation is private. The audit row (one per write)
+  and the broadcast on `topic/0` carry ids and settings, never the text. A
+  person who is not in the space does not read it either:
+  `hidden_space_ids/2` is the one place that decides it, and a read on behalf
+  of a person passes `viewer:` to `get/2`.
   """
 
   import Ecto.Query
 
+  alias Platform.Access
+  alias Platform.Access.Scope
+  alias Platform.Accounts
   alias Platform.Accounts.User
   alias Platform.Agents.Agent
   alias Platform.Audit
@@ -68,8 +83,8 @@ defmodule Platform.SpaceGoals do
   alias Platform.Repo
   alias Platform.Responsibilities.Handlers.AgentsGoalHeartbeat
   alias Platform.SpaceGoals.Cadence
+  alias Platform.SpaceGoals.Policy
   alias Platform.SpaceGoals.Setting
-  alias Platform.Tenancy
 
   @topic "space_goals"
   @goal_kinds ~w(channel group dm)
@@ -100,7 +115,8 @@ defmodule Platform.SpaceGoals do
   @type person :: %{type: String.t(), id: binary(), name: String.t() | nil}
   @type t :: %{
           space_id: binary(),
-          text: String.t(),
+          hidden: boolean(),
+          text: String.t() | nil,
           leader:
             nil
             | %{
@@ -154,8 +170,13 @@ defmodule Platform.SpaceGoals do
 
   @doc """
   The goal of a space (a `%Space{}` or its id), or nil without goal text.
-  No permission check: the caller decides who may see it. `opts[:now]` is the
-  clock `state` is computed against.
+
+  `opts[:viewer]` (an actor) is who it is read for. When the goal is hidden
+  from them (`hidden_space_ids/2`), `hidden` is true and `text` is nil, and
+  the rest stays, so an admin can still see that it exists and clear it.
+  Without a viewer nothing is hidden and nothing is checked: that is for the
+  check-in and for a caller that has already decided. `opts[:now]` is the clock
+  `state` is computed against.
   """
   @spec get(Space.t() | binary() | nil, keyword()) :: t() | nil
   def get(space, opts \\ [])
@@ -167,6 +188,7 @@ defmodule Platform.SpaceGoals do
     leader = agent(space.leader_agent_id)
     paused_reason = paused_reason(space, leader)
     names = names([setting.set_by_id, setting.changed_by_id])
+    hidden? = Keyword.has_key?(opts, :viewer) and hidden?(opts[:viewer], space)
 
     setting
     |> Map.take([
@@ -185,7 +207,8 @@ defmodule Platform.SpaceGoals do
       :passed_over_since
     ])
     |> Map.merge(%{
-      text: goal,
+      hidden: hidden?,
+      text: if(hidden?, do: nil, else: goal),
       leader: leader_map(leader),
       cadence_words: Cadence.words(setting),
       priority_label: Cadence.priority_label(setting.priority),
@@ -198,6 +221,46 @@ defmodule Platform.SpaceGoals do
   end
 
   def get(_space, _opts), do: nil
+
+  @doc """
+  The ids among `spaces` whose goal is hidden from `viewer` (an actor), as a
+  MapSet, in a fixed number of queries. Hidden are the text and anything
+  quoted from the space, such as the leader's last "Next:" line; not that the
+  goal exists.
+
+  Nothing is hidden from a participant. From anyone else:
+
+    * a DM and a group are, always: both kinds are private conversations;
+    * a channel is when the viewer cannot open it, which is
+      `Platform.Access.restricted_space_ids/2` (a channel limited to roles the
+      viewer does not hold);
+    * any other channel is not.
+
+  An agent or an unknown viewer outside the space sees no goal.
+  """
+  @spec hidden_space_ids(actor() | nil, [Space.t()]) :: MapSet.t(binary())
+  def hidden_space_ids(viewer, spaces) when is_list(spaces) do
+    inside = participant_space_ids(viewer, Enum.map(spaces, & &1.id))
+    outside = Enum.reject(spaces, &MapSet.member?(inside, &1.id))
+    channels = for %Space{kind: "channel", id: id} <- outside, do: id
+
+    closed =
+      with {:user, user_id} <- viewer, %User{} = user <- live_user(user_id) do
+        Access.restricted_space_ids(Scope.for_user(user), channels)
+      else
+        _ -> MapSet.new(channels)
+      end
+
+    for %Space{kind: kind, id: id} <- outside,
+        kind != "channel" or MapSet.member?(closed, id),
+        into: MapSet.new(),
+        do: id
+  end
+
+  @doc "Whether the goal of `space` is hidden from `viewer`: `hidden_space_ids/2` for one."
+  @spec hidden?(actor() | nil, Space.t()) :: boolean()
+  def hidden?(viewer, %Space{id: id} = space),
+    do: MapSet.member?(hidden_space_ids(viewer, [space]), id)
 
   @doc """
   The state of a goal, read fresh from the database (a goal map, a `%Space{}`
@@ -285,8 +348,9 @@ defmodule Platform.SpaceGoals do
   end
 
   @doc """
-  Whether `actor` may write the goal of `space` as it is now. It says nothing
-  about the values: `set/4` checks those, and this again.
+  Whether `actor` may set the goal of `space` as it is now. It says nothing
+  about the values: `set/4` checks those, and this again. An install admin may
+  `clear/3` with `admin: true` even where this is false.
   """
   @spec can_edit?(actor() | nil, Space.t(), keyword()) :: boolean()
   def can_edit?(actor, space, opts \\ [])
@@ -294,7 +358,8 @@ defmodule Platform.SpaceGoals do
   def can_edit?(actor, %Space{} = space, opts) do
     with :ok <- authorize(actor, space, opts),
          :ok <- check_space(space),
-         :ok <- check_agent_leads(actor, space) do
+         :ok <- check_agent_leads(actor, space),
+         :ok <- check_admin_sees(actor, space, opts) do
       true
     else
       _ -> false
@@ -345,7 +410,10 @@ defmodule Platform.SpaceGoals do
     end
 
     actor
-    |> write(space_id, opts, &do_set(actor, &1, attrs, now(opts)))
+    |> write(space_id, opts, fn space ->
+      with :ok <- check_admin_sees(actor, space, opts),
+           do: do_set(actor, space, attrs, now(opts))
+    end)
     |> case do
       {:ok, _action} -> {:ok, get(space_id, opts)}
       error -> error
@@ -467,16 +535,40 @@ defmodule Platform.SpaceGoals do
 
   # ── Permission ──────────────────────────────────────────────────────────
 
-  # Who may set, change or clear a goal as a PERSON. The one place that rule
-  # lives; membership of the space is checked separately in `authorize/3`.
-  defp may_set_goals?(user_id), do: Tenancy.root_admin?(%{id: user_id})
+  # Whether a PERSON may set, change or clear the goal of `space`. The one
+  # place that rule lives. It runs inside the write, after the space is locked,
+  # so it reads the setting as it is now and not as it was when a page opened.
+  defp may_set_goal?(%User{} = user, space, admin_entry?) do
+    scope = Scope.for_user(user)
+    admin? = Access.authorize_install(scope) == :ok
 
-  defp authorize({:user, user_id} = actor, space, opts) when is_binary(user_id) do
     cond do
-      not Platform.UUID.valid?(user_id) or not may_set_goals?(user_id) -> {:error, :forbidden}
-      opts[:admin] == true and is_nil(space) -> {:error, :not_found}
-      opts[:admin] == true -> :ok
-      true -> check_participant(actor, space)
+      Scope.guest?(scope) -> false
+      admin_entry? -> admin?
+      check_participant({:user, user.id}, space) != :ok -> false
+      true -> admin? or (Policy.get() == "everyone" and member?(user))
+    end
+  end
+
+  # A member of this install: at least one membership. A guest was already
+  # refused; an account still waiting to be set up has none.
+  defp member?(%User{org_memberships: memberships}), do: memberships != []
+
+  defp live_user(user_id) do
+    case Accounts.get_user(user_id) do
+      %User{archived_at: nil, deleted_at: nil} = user -> user
+      _ -> nil
+    end
+  end
+
+  defp authorize({:user, user_id}, space, opts) do
+    admin_entry? = opts[:admin] == true
+    user = live_user(user_id)
+
+    cond do
+      is_nil(user) or not may_set_goal?(user, space, admin_entry?) -> {:error, :forbidden}
+      is_nil(space) -> {:error, :not_found}
+      true -> :ok
     end
   end
 
@@ -484,6 +576,12 @@ defmodule Platform.SpaceGoals do
     do: check_participant(actor, space)
 
   defp authorize(_actor, _space, _opts), do: {:error, :forbidden}
+
+  # The admin page does not show a hidden goal's text, so it may not rewrite
+  # it either. Clearing it stays possible.
+  defp check_admin_sees(actor, space, opts) do
+    if opts[:admin] == true and hidden?(actor, space), do: {:error, :private_space}, else: :ok
+  end
 
   defp check_participant(actor, %Space{id: id}) do
     with {:ok, _participant} <- SpaceAccess.authorize_writer(id, actor), do: :ok
@@ -745,6 +843,23 @@ defmodule Platform.SpaceGoals do
       )
     )
   end
+
+  defp participant_space_ids({type, id}, space_ids) when type in [:user, :agent] do
+    if Platform.UUID.valid?(id) do
+      from(p in Participant,
+        where:
+          p.space_id in ^space_ids and p.participant_type == ^to_string(type) and
+            p.participant_id == ^id,
+        select: p.space_id
+      )
+      |> Repo.all()
+      |> MapSet.new()
+    else
+      MapSet.new()
+    end
+  end
+
+  defp participant_space_ids(_viewer, _space_ids), do: MapSet.new()
 
   defp agent(nil), do: nil
   defp agent(id), do: Repo.one(from(a in Agent, where: a.id == ^id))

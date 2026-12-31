@@ -143,7 +143,7 @@ defmodule Platform.RepoLookupBoundaryTest do
     {"platform/gaming/studio.ex", :get_by, "Chat.Participant", 1, :safe_internal,
      "Space ID comes from a reauthorized Chat.Space row and user ID from the authenticated Accounts.User struct"},
     {"platform/space_goals.ex", :platform_uuid_guard, "-", 2, :must_cast,
-     "task 01a2cdeb-95e6 stage 1: `locked_space/1` guards the space id and `authorize/3` the user id of every goal write before either reaches a query; both can come from LiveView params or a tool payload. A malformed one is refused as :forbidden (:not_found on the admin entry point) before anything is read. Pinned by space_goals_test.exs \"malformed ids are refused, never raised\""},
+     "task 01a2cdeb-95e6 stage 1: `locked_space/1` guards the space id of every goal write, and `participant_space_ids/2` the viewer id of a goal read, before either reaches a query; both can come from LiveView params or a tool payload. A malformed one is refused as :forbidden (:not_found on the admin entry point), or is no participant. The user id of a write goes through the total `Accounts.get_user/1`. Pinned by space_goals_test.exs \"malformed ids are refused, never raised\""},
     {"platform/gaming/studio.ex", :platform_uuid_guard, "-", 1, :must_cast,
      "Development-space references originate in operator game metadata or project config and are UUID-validated before Chat.get_space"},
     {"platform/sign_in/email_setup.ex", :platform_uuid_guard, "-", 2, :must_cast,
@@ -1558,6 +1558,10 @@ defmodule Platform.RepoLookupBoundaryTest do
     # `setting/1` pin `space.id` and `agent/1` pins `space.leader_agent_id`,
     # both off a loaded `%Space{}`; `rail_space/0` pins no id.
     "platform/space_goals.ex" => 5,
+    # Same task: `Policy.get/0` and `update/2` read the
+    # install_space_goal_settings singleton with `limit: 1` and no where
+    # clause, so no id is ever pinned.
+    "platform/space_goals/policy.ex" => 2,
     # Task 01a1ea5b stage 5: 0 -> 1, `Release.apply_mail_owner_mapping/2`'s
     # `mapping_user/1`. Triaged by hand: the `where:` pins `lower(u.email)`,
     # a `:string` column, against an address read from the mapping file; no

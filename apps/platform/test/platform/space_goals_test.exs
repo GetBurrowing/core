@@ -7,6 +7,7 @@ defmodule Platform.SpaceGoalsTest do
   use Platform.DataCase, async: false
 
   import Ecto.Query
+  import Platform.InsightFixtures, only: [person!: 0, person!: 1, person!: 2]
 
   alias Platform.Accounts.User
   alias Platform.Agents.Agent
@@ -18,6 +19,7 @@ defmodule Platform.SpaceGoalsTest do
   alias Platform.Repo
   alias Platform.Responsibilities.Handlers.AgentsGoalHeartbeat
   alias Platform.SpaceGoals
+  alias Platform.SpaceGoals.Policy
   alias Platform.SpaceGoals.Setting
   alias Platform.TenancyFixtures
 
@@ -295,22 +297,122 @@ defmodule Platform.SpaceGoalsTest do
       refute Chat.participant?(ctx.space.id, elem(by, 1))
     end
 
-    test "a member who is no root admin may not, not even through the admin entry point", ctx do
-      member = user!()
-      seat!(ctx.space, "user", member.id)
+    # {setting, who, may set}: every person seated in the space.
+    test "people in the space, under both values of the setting", ctx do
+      # A person from another install is a "system" participant without an
+      # account here.
+      remote = Ecto.UUID.generate()
+      seat!(ctx.space, "system", remote)
+
+      people = %{
+        admin: ctx.admin,
+        member: person!(),
+        guest: person!("member", external: true),
+        guest_admin: person!("admin", external: true),
+        no_membership: user!(),
+        archived_member: Repo.update!(Ecto.Changeset.change(person!(), archived_at: @now))
+      }
+
+      for {who, user} <- people, who != :admin, do: seat!(ctx.space, "user", user.id)
       set!(ctx)
-      before = snapshot(ctx.space)
+      actors = people |> Map.new(fn {who, u} -> {who, {:user, u.id}} end)
+      actors = Map.put(actors, :remote, {:user, remote})
 
-      for opts <- [[], [admin: true]] do
-        refute SpaceGoals.can_edit?({:user, member.id}, ctx.space, opts)
+      for {setting, allowed} <- [{"admins", [:admin]}, {"everyone", [:admin, :member]}] do
+        policy!(ctx, setting)
 
-        assert SpaceGoals.set({:user, member.id}, ctx.space.id, %{priority: 10}, opts) ==
+        for {who, actor} <- actors do
+          before = snapshot(ctx.space)
+          may? = who in allowed
+          assert {setting, who, SpaceGoals.can_edit?(actor, ctx.space)} == {setting, who, may?}
+          priority = System.unique_integer([:positive]) |> rem(100) |> Kernel.+(1)
+          result = SpaceGoals.set(actor, ctx.space.id, %{text: "By #{who}", priority: priority})
+
+          if may? do
+            assert {:ok, _} = result
+          else
+            assert {setting, who, result} == {setting, who, {:error, :forbidden}}
+            assert SpaceGoals.clear(actor, ctx.space.id) == {:error, :forbidden}
+            assert snapshot(ctx.space) == before
+          end
+
+          # The admin entry point is for install admins under either value.
+          admin_entry = SpaceGoals.set(actor, ctx.space.id, %{priority: priority}, admin: true)
+          assert {who, match?({:ok, _}, admin_entry)} == {who, who == :admin}
+        end
+      end
+    end
+
+    test "under everyone a member may set, change, reassign and clear", ctx do
+      policy!(ctx, "everyone")
+      member = person!()
+      by = {:user, member.id}
+      next = agent!("Next")
+      seat!(ctx.space, "agent", next.id)
+
+      # Membership of the install is not enough: the space comes first.
+      assert SpaceGoals.set(by, ctx.space.id, %{text: @text}) == {:error, :forbidden}
+      seat!(ctx.space, "user", member.id)
+
+      assert {:ok, %{set_by: %{id: setter}}} =
+               SpaceGoals.set(by, ctx.space.id, %{text: @text, leader_agent_id: ctx.leader.id})
+
+      assert setter == member.id
+      assert {:ok, _} = SpaceGoals.set(by, ctx.space.id, %{text: "Changed"})
+      assert {:ok, goal} = SpaceGoals.set(by, ctx.space.id, %{leader_agent_id: next.id})
+      assert goal.leader.agent_id == next.id
+      assert SpaceGoals.clear(by, ctx.space.id) == :ok
+    end
+
+    test "a write a member prepared under everyone is refused once it is back on admins",
+         ctx do
+      policy!(ctx, "everyone")
+      member = person!()
+      by = {:user, member.id}
+      seat!(ctx.space, "user", member.id)
+      page = Repo.reload!(ctx.space)
+      assert SpaceGoals.can_edit?(by, page)
+
+      policy!(ctx, "admins")
+      assert SpaceGoals.set(by, page.id, %{text: @text}) == {:error, :forbidden}
+      assert snapshot(ctx.space) == {nil, nil, %{}, nil, 0}
+    end
+
+    test "switching back to admins leaves a member's goal running", ctx do
+      policy!(ctx, "everyone")
+      member = person!()
+      seat!(ctx.space, "user", member.id)
+
+      {:ok, goal} =
+        SpaceGoals.set(
+          {:user, member.id},
+          ctx.space.id,
+          %{text: @text, leader_agent_id: ctx.leader.id},
+          now: @now
+        )
+
+      policy!(ctx, "admins")
+      assert SpaceGoals.get(ctx.space.id, now: @now) == goal
+      assert goal.state == :active
+    end
+
+    test "the rules for agents do not depend on the setting", ctx do
+      outside = agent!("Outside")
+      second = agent!("Second")
+      seat!(ctx.space, "agent", second.id)
+
+      for setting <- Policy.values() do
+        policy!(ctx, setting)
+        assert {:ok, _} = SpaceGoals.set({:agent, ctx.leader.id}, ctx.space.id, %{text: @text})
+
+        assert SpaceGoals.set({:agent, second.id}, ctx.space.id, %{text: "x"}) ==
+                 {:error, :not_leader}
+
+        assert SpaceGoals.set({:agent, outside.id}, ctx.space.id, %{text: "x"}) ==
                  {:error, :forbidden}
 
-        assert SpaceGoals.clear({:user, member.id}, ctx.space.id, opts) == {:error, :forbidden}
+        assert SpaceGoals.clear({:agent, ctx.leader.id}, ctx.space.id) == :ok
       end
-
-      assert snapshot(ctx.space) == before
     end
 
     test "an agent that sets a goal leads it, and may change and clear it", ctx do
@@ -398,6 +500,87 @@ defmodule Platform.SpaceGoalsTest do
         assert SpaceGoals.set(actor, ctx.space.id, %{text: @text}) == {:error, :forbidden}
         refute SpaceGoals.can_edit?(actor, ctx.space)
       end
+    end
+  end
+
+  describe "a goal hidden from an admin who is not in the space" do
+    setup do
+      outside = TenancyFixtures.root_admin!()
+      %{outside: outside, from: {:user, outside.id}}
+    end
+
+    defp goal_space!(ctx, kind) do
+      space = space!(kind)
+      seat!(space, "user", ctx.admin.id)
+      {:ok, _} = SpaceGoals.set(ctx.by, space.id, %{text: @text})
+      Repo.reload!(space)
+    end
+
+    test "a DM and a group are hidden, a public channel is not", ctx do
+      dm = goal_space!(ctx, "dm")
+      group = goal_space!(ctx, "group")
+      channel = goal_space!(ctx, "channel")
+
+      assert SpaceGoals.hidden?(ctx.from, dm)
+      assert SpaceGoals.hidden?(ctx.from, group)
+      refute SpaceGoals.hidden?(ctx.from, channel)
+
+      assert SpaceGoals.hidden_space_ids(ctx.from, [dm, group, channel]) ==
+               MapSet.new([dm.id, group.id])
+
+      for space <- [dm, group] do
+        goal = SpaceGoals.get(space, viewer: ctx.from)
+        assert %{hidden: true, text: nil, priority: 50, set_by: %{}} = goal
+        refute inspect(goal) =~ @text
+      end
+
+      assert %{hidden: false, text: @text} = SpaceGoals.get(channel, viewer: ctx.from)
+    end
+
+    test "nothing is hidden from an admin who is in the DM", ctx do
+      dm = goal_space!(ctx, "dm")
+      refute SpaceGoals.hidden?(ctx.by, dm)
+      assert %{hidden: false, text: @text} = SpaceGoals.get(dm, viewer: ctx.by)
+    end
+
+    test "a channel limited to a role the admin does not hold is hidden", ctx do
+      channel = goal_space!(ctx, "channel")
+      {:ok, _} = Platform.Access.Restrictions.restrict_space(channel, ["guest"])
+      assert SpaceGoals.hidden?(ctx.from, channel)
+
+      {:ok, _} = Platform.Access.Restrictions.restrict_space(channel, ["admin"])
+      refute SpaceGoals.hidden?(ctx.from, channel)
+    end
+
+    test "an agent or nobody outside the space sees no goal at all", ctx do
+      channel = goal_space!(ctx, "channel")
+
+      for viewer <- [{:agent, ctx.leader.id}, {:user, "nope"}, {:agent, "nope"}, nil] do
+        assert SpaceGoals.hidden?(viewer, channel)
+        assert SpaceGoals.get(channel, viewer: viewer).text == nil
+      end
+    end
+
+    test "the admin entry point may clear it but not set it", ctx do
+      for kind <- ["dm", "group"] do
+        space = goal_space!(ctx, kind)
+        before = snapshot(space)
+        refute SpaceGoals.can_edit?(ctx.from, space, admin: true)
+
+        assert SpaceGoals.set(ctx.from, space.id, %{priority: 1}, admin: true) ==
+                 {:error, :private_space}
+
+        assert snapshot(space) == before
+        # An admin who is in it may, through the same entry point.
+        assert {:ok, _} = SpaceGoals.set(ctx.by, space.id, %{priority: 1}, admin: true)
+
+        assert SpaceGoals.clear(ctx.from, space.id, admin: true) == :ok
+        assert SpaceGoals.get(space.id) == nil
+      end
+
+      channel = goal_space!(ctx, "channel")
+      assert {:ok, _} = SpaceGoals.set(ctx.from, channel.id, %{priority: 1}, admin: true)
+      refute Chat.participant?(channel.id, ctx.outside.id)
     end
   end
 
@@ -722,6 +905,8 @@ defmodule Platform.SpaceGoalsTest do
     {:ok, saved} = Platform.Chat.Sidebar.save_goal(ctx.by, stale, "New text", nil)
     assert {saved.goal, saved.metadata} == {"New text", %{"goal_heartbeat" => beat}}
   end
+
+  defp policy!(ctx, value), do: {:ok, _} = Policy.update(ctx.admin, %{who_can_set: value})
 
   defp leave!(space, agent) do
     Repo.delete_all(
