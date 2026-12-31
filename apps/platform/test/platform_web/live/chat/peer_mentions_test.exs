@@ -241,6 +241,11 @@ defmodule PlatformWeb.ChatLive.PeerMentionsTest do
     refute html =~ "SECURITY NOTICE"
   end
 
+  test "a malformed participant id is skipped", ctx do
+    metadata = %{"source" => "federation_inbound", "peer_mentions" => ["nope", ctx.kim_p.id, nil]}
+    assert MentionNames.names([metadata, nil]) == %{ctx.kim_p.id => "Kim Lee"}
+  end
+
   test "showing and copying a mention notifies nobody", ctx do
     message = ingest!(ctx, "hi #{ours("Kim Lee")}")
     assert [row] = inbox(ctx.kim)
