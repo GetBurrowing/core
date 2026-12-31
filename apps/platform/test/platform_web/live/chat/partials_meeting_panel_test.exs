@@ -1090,7 +1090,7 @@ defmodule PlatformWeb.Chat.PartialsMeetingPanelTest do
         |> LazyHTML.attribute("phx-click")
 
       refute click =~ "meeting_leave"
-      assert click =~ "quickmeet-mobile-overlay"
+      assert click =~ "call_view_minimize"
       assert click =~ "meeting-presence:minimized"
     end
 

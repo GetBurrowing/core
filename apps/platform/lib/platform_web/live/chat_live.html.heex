@@ -186,7 +186,7 @@
           sidebar_sections={@sidebar_sections}
           meetings_enabled={@meetings_enabled}
           call_off?={@space_call_off?}
-          in_meeting={@in_meeting}
+          in_meeting={@in_meeting || assigns[:call_elsewhere] == true}
           goal_panel={@goal_panel}
           details_panel={@details_panel}
           listening_eye={@listening_eye}
@@ -250,7 +250,7 @@
           canvases={@canvases}
           show_canvases={@show_canvases}
           meetings_enabled={@meetings_enabled && !@space_call_off?}
-          in_meeting={@in_meeting}
+          in_meeting={@in_meeting || assigns[:call_elsewhere] == true}
           agent_presence={@agent_presence}
           has_agent_participant={@has_agent_participant}
           agent_attention={@agent_attention}
@@ -550,6 +550,9 @@
       <.meeting_panel
         :if={!@embedded}
         in_meeting={@in_meeting}
+        call_view_open={@call_view_open}
+        call_name={@call_name}
+        call_space_id={assigns[:call_space_id]}
         active_space={@active_space}
         mic_enabled={@mic_enabled}
         camera_enabled={@camera_enabled}
@@ -606,7 +609,7 @@
       canvases={@canvases}
       show_canvases={@show_canvases}
       meetings_enabled={@meetings_enabled && !@space_call_off?}
-      in_meeting={@in_meeting}
+      in_meeting={@in_meeting || assigns[:call_elsewhere] == true}
       agent_presence={@agent_presence}
       has_agent_participant={@has_agent_participant}
       agent_attention={@agent_attention}

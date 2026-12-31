@@ -322,6 +322,45 @@ defmodule PlatformWeb.MeetingLiveMemberMountTest do
     end
   end
 
+  # ── One call at a time in the lobby (task 01a2ba9f stage 4 re-review) ──
+
+  describe "invited member already in a call in another meeting" do
+    setup do
+      _ = start_supervised(Platform.Meetings.State)
+      org = tenant_org!()
+      ext = create_user!("ext")
+      {:ok, _} = Tenancy.mark_membership_external(%{user_id: ext.id, org_id: org.id})
+
+      held = meeting!(org)
+      meeting = meeting!(org)
+      {:ok, _} = Meetings.invite_external_user(held, ext.email)
+      {:ok, _} = Meetings.invite_external_user(meeting, ext.email)
+      on_exit(fn -> Platform.Meetings.State.broadcast_left(ext.id) end)
+
+      %{ext: ext, held: held, meeting: meeting}
+    end
+
+    test "the lobby names the held call in place of Join, and a pushed join is refused",
+         %{conn: conn, ext: ext, held: held, meeting: meeting} do
+      member_conn = conn |> login(ext) |> on_meet_host()
+
+      {:ok, first, _} = live(member_conn, "/meetings/#{held.slug}")
+      first |> element(~s([data-role="meeting-lobby-join"])) |> render_click()
+      assert_push_event(first, "join-meeting", %{})
+
+      {:ok, view, _} = live(member_conn, "/meetings/#{meeting.slug}")
+      refute has_element?(view, ~s([data-role="meeting-lobby-join"]))
+
+      assert view
+             |> element(~s([data-role="meeting-lobby"] [data-role="meeting-call-elsewhere"]))
+             |> render() =~ "Leave your call in #{held.name} to join this one."
+
+      render_click(view, "join_meeting", %{})
+      refute_push_event(view, "join-meeting", _)
+      assert Repo.get_by(Room, space_id: meeting.chat_space_id) == nil
+    end
+  end
+
   # ── The denied member ──────────────────────────────────────────────────
 
   describe "denied member on the meet host" do

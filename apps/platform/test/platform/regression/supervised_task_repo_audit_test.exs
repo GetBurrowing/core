@@ -131,6 +131,12 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     # nothing to leak.
     "lib/platform/memory.ex",
 
+    # `Platform.Mobile.NativeCall`'s move-over (task 01a2ba9f) spawns
+    # `remove_own_identity/2`: one `Meetings.remove_livekit_participant/2`
+    # Twirp POST (app env + Req, no `Repo.*`) and a `Logger.warning/1` on
+    # failure. Nothing in the spawned body touches the sandbox.
+    "lib/platform/mobile/native_call.ex",
+
     # `Platform.Chat.add_message_attention/4` hands routing to an unlinked
     # `Platform.TaskSupervisor` worker. Every post-commit step, worker
     # included, runs inside `attention_side_effect/4`, whose generic

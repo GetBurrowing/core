@@ -198,8 +198,8 @@ defmodule Platform.RepoLookupBoundaryTest do
     {"platform/calendar/agent_access.ex", :platform_uuid_guard, "-", 3, :must_cast,
      "revoke/2 guards the agent id, authority/3 guards the Calendar owner id, and target/4 guards the event id before their typed queries; malformed boundary values fail closed"},
     # Task 01a1e82a stage 1: the in-call top bar's roster.
-    {"platform_web/live/meeting_bar_presence.ex", :platform_uuid_guard, "-", 1, :must_cast,
-     "assign_roster/1 guards the shell's :meeting_space_id, which arrives from a Meetings.State join broadcast (and from tests and the dev evidence endpoint as an arbitrary string), before Meetings.active_participants_for_space/1; a malformed id answers an empty roster"},
+    {"platform_web/live/meeting_bar_presence.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "assign_roster/1 and holds_call?/2 (task 01a2ba9f stage 3, the strip's View call) guard the shell's :meeting_space_id, which arrives from a Meetings.State join broadcast (and from tests and the dev evidence endpoint as an arbitrary string), before Meetings.active_participants_for_space/1 and active_participant_for_user_in_space/2; a malformed id answers an empty roster or no held call"},
     # Task 01a1e82a stage 2: the in-call toasts and the host check.
     {"platform_web/live/meeting_presence_events.ex", :platform_uuid_guard, "-", 4, :must_cast,
      "track/1, left_payload/1 and end_for_everyone/1 (stage 3) guard the shell's :meeting_space_id (a Meetings.State join broadcast, or an arbitrary string from tests and the dev evidence endpoint) before Meetings.get_live_meeting_for_space/1 and active_participants_for_space/1, and host_participant/1 guards Meeting.host_participant_id before Chat.get_participant/1; a malformed id answers no meeting, an empty room or no host"},

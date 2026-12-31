@@ -79,7 +79,8 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       push_event: 3,
       put_flash: 3,
       connected?: 1,
-      get_connect_params: 1
+      get_connect_params: 1,
+      push_patch: 2
     ]
 
   alias Platform.Accounts
@@ -113,6 +114,19 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     socket =
       socket
       |> assign(:in_meeting, false)
+      # Task 01a2ba9f stage 1: whether the in-chat call view (phone overlay,
+      # desktop rail) is up. Server-held so the banner, a reload and a
+      # history entry all agree with what is on screen. See `set_call_view/2`.
+      |> assign(:call_view_open, false)
+      |> assign(:call_name, nil)
+      # A call the person holds in ANOTHER space (`call_elsewhere/2`): hides
+      # this chat's Call, as `:in_meeting` does. See `assign_call_elsewhere/1`.
+      |> assign(:call_elsewhere, false)
+      |> assign(:call_elsewhere_held, nil)
+      # The call the person held when this view mounted: the Room its
+      # meeting client adopts, so a later `meeting_left` knows its own call
+      # even if the person has moved to another since. See `left_own_call/2`.
+      |> assign(:mounted_call_space_id, held_call_space_id(socket.assigns[:user_id]))
       |> assign(:meetings_enabled, Meetings.enabled?())
       |> assign(:mic_enabled, true)
       |> assign(:camera_enabled, true)
@@ -166,6 +180,13 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
       assign(socket, :meeting_counts, Meetings.active_meeting_counts(space_ids))
     else
       socket
+    end
+  end
+
+  defp held_call_space_id(user_id) do
+    case MeetingState.get_for_user(user_id) do
+      %{space_id: id} when is_binary(id) -> id
+      _ -> nil
     end
   end
 
@@ -1251,6 +1272,21 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     {:halt, join(socket)}
   end
 
+  # The "left" toast's Rejoin (assets/js/meeting_presence.js `rejoinAt`)
+  # pushes the call room's explicit Join, `join_meeting`. MeetingLive owns
+  # that event (its lobby Join), so only ChatLive maps it onto its own
+  # explicit join here (task 01a2ba9f stage 1). It is a click on Rejoin,
+  # never a URL: `?call=open` does not reach this.
+  defp handle_event("join_meeting", _params, %{view: PlatformWeb.ChatLive} = socket) do
+    {:halt, join(socket)}
+  end
+
+  # The call view's "Chat" (minimize). The call carries on behind the
+  # banner; only the server-held view state changes (task 01a2ba9f stage 1).
+  defp handle_event("call_view_minimize", _params, socket) do
+    {:halt, set_call_view(socket, false)}
+  end
+
   defp handle_event("meeting_rejoin_token", params, socket) do
     {result, socket} = rejoin_token(socket, params)
     {:halt, rejoin_reply(result), socket}
@@ -1272,9 +1308,13 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   # tab was replaced by the same user's other connection (the iOS app, another
   # tab), which is still in the call, so the shared participant row stays
   # open (task 01a2391c stage 6). This tab's own call UI still ends.
+  #
+  # A leave touches only its OWN call (task 01a2ba9f, the Switch finding):
+  # the person may already be in another call by the time it lands (the
+  # app's Switch, or a ring answered on the phone that took this tab's
+  # identity off the LiveKit room). See `left_own_call/2`.
   defp handle_event("meeting_left", params, socket) do
-    stamp_local_left(socket, disconnect_reason: left_reason(params))
-    MeetingState.broadcast_left(socket.assigns.user_id)
+    left_own_call(socket, disconnect_reason: left_reason(params))
     {:halt, reset_meeting_state(socket)}
   end
 
@@ -2112,9 +2152,55 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
   @doc false
   @spec stamp_local_left(Phoenix.LiveView.Socket.t(), keyword()) :: :ok
   def stamp_local_left(socket, opts \\ []) do
-    with space when not is_nil(space) <- socket.assigns[:active_space],
-         user_id when is_binary(user_id) <- socket.assigns[:user_id] do
-      Meetings.leave_for_user(space.id, user_id, opts)
+    # The CALL's space first: `:active_space` moves when the person opens
+    # another chat during the call, and stamping that space left the call's
+    # own row open (task 01a2ba9f stage 4 review). A view that did not join
+    # (a fresh ChatLive after a hop) knows the call only from `MeetingState`.
+    with user_id when is_binary(user_id) <- socket.assigns[:user_id],
+         space_id when is_binary(space_id) <- left_space_id(socket, user_id) do
+      Meetings.leave_for_user(space_id, user_id, opts)
+    end
+
+    :ok
+  end
+
+  defp left_space_id(%{assigns: %{call_space_id: id}}, _user_id) when is_binary(id), do: id
+
+  defp left_space_id(socket, user_id) do
+    case MeetingState.get_for_user(user_id) do
+      %{space_id: id} when is_binary(id) ->
+        id
+
+      _ ->
+        case socket.assigns[:active_space] do
+          %{id: id} -> id
+          _ -> nil
+        end
+    end
+  end
+
+  # A Disconnected report (`meeting_left`) closes only the call this view was
+  # in: the one it joined (`:call_space_id`), else the one the person held
+  # when it mounted, whose Room the hook adopts (`:mounted_call_space_id`).
+  # Never the CURRENT `MeetingState` entry: by the time a late leave lands
+  # it can name a call the person has since moved to, and stamping or
+  # deleting that would take them out of it. The state entry is deleted only
+  # while it still names this call; a view that knows no call of its own
+  # ends its display and writes nothing.
+  @doc false
+  @spec left_own_call(Phoenix.LiveView.Socket.t(), keyword()) :: :ok
+  def left_own_call(socket, opts \\ []) do
+    user_id = socket.assigns[:user_id]
+    own = socket.assigns[:call_space_id] || socket.assigns[:mounted_call_space_id]
+
+    if is_binary(user_id) and is_binary(own) do
+      Meetings.leave_for_user(own, user_id, opts)
+
+      case MeetingState.get_for_user(user_id) do
+        %{space_id: ^own} -> MeetingState.broadcast_left(user_id)
+        nil -> MeetingState.broadcast_left(user_id)
+        _another_call -> :ok
+      end
     end
 
     :ok
@@ -2483,6 +2569,7 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     # and the `MeetingState` broadcasts.
     with space when not is_nil(space) <- socket.assigns[:active_space],
          user_id when is_binary(user_id) <- socket.assigns[:user_id],
+         nil <- call_elsewhere(user_id, space.id),
          display_name = resolve_display_name(socket),
          {:ok, %{token: token, room: room, participant: participant}} <-
            Meetings.join_for_user(space.id, user_id, display_name) do
@@ -2510,6 +2597,12 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
         socket
         |> assign(:current_participant, participant)
         |> assign(:in_meeting, true)
+        # A join (explicit, a reconnect restore, or a banner tap that
+        # restored a held call) shows the call view. Minimizing closes it;
+        # see `set_call_view/2`.
+        |> set_call_view(true)
+        # The call view's title: the channel, or the DM's other person.
+        |> assign(:call_name, call_name(space, user_id))
         # The space and room this call was joined in. `:active_space` can
         # move during the call; a rejoin token must follow the call.
         |> assign(:call_space_id, space.id)
@@ -2535,10 +2628,14 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
           meeting_id: call_meeting && call_meeting.id
         })
 
-      meeting_slug =
+      # The call kind and its meeting slug (task 01a2ba9f stage 1). Only a
+      # live `meetings` row has a slug; a channel quick call and a DM call
+      # have none, and the CHANNEL slug is not one (it sent the banner to
+      # `/meetings/general`, "Meeting not found.").
+      {call_kind, meeting_slug} =
         case live_meeting do
-          %{slug: slug} when is_binary(slug) -> slug
-          _ -> space.slug
+          %{slug: slug} when is_binary(slug) -> {:meeting, slug}
+          _ -> {chat_call_kind(space), nil}
         end
 
       socket =
@@ -2547,7 +2644,14 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
         |> hold_dm_call_topic(if(is_nil(live_meeting), do: call_meeting))
         |> PlatformWeb.ChatLive.MeetingServiceHooks.enter(room)
 
-      MeetingState.broadcast_joined(user_id, space.id, space.name, space.slug, meeting_slug)
+      MeetingState.broadcast_joined(
+        user_id,
+        space.id,
+        call_name(space, user_id),
+        space.slug,
+        meeting_slug,
+        call_kind
+      )
 
       # A fresh bar mount that just adopted us on `:meeting_joined` has no
       # mic/camera signal yet — emit the initial truth (both enabled per
@@ -2591,6 +2695,17 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
 
       nil ->
         {:refused, socket}
+
+      # One call at a time: the person is still in a call in another space.
+      # A second join would open a second Room and a second participant row,
+      # and the first row would never close (task 01a2ba9f stage 4 review).
+      # Nothing is written; the Call buttons that led here are hidden too.
+      %{space_id: _} = held ->
+        {:refused,
+         socket
+         |> assign(:call_elsewhere, true)
+         |> assign(:call_elsewhere_held, held)
+         |> Phoenix.LiveView.put_flash(:error, in_another_call_message(held))}
 
       _ ->
         {:refused, socket}
@@ -2869,7 +2984,9 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     |> release_roster_topic()
     |> PlatformWeb.ChatLive.MeetingServiceHooks.leave()
     |> assign(:in_meeting, false)
+    |> set_call_view(false)
     |> assign(:call_space_id, nil)
+    |> assign(:mounted_call_space_id, nil)
     |> assign(:call_room_name, nil)
     |> assign(:speaking_identities, MapSet.new())
     |> assign(:muted_identities, MapSet.new())
@@ -2879,4 +2996,197 @@ defmodule PlatformWeb.ChatLive.MeetingHooks do
     |> assign_native_call_defaults()
     |> assign_screen_share(false)
   end
+
+  # ── The call view and its Return-to-call target (task 01a2ba9f stage 1) ──
+
+  @doc """
+  Open or minimize the in-chat call view (`:call_view_open`), and recompute
+  the shell's `:in_call_room` so the banner hides exactly while the view
+  is up in the call's own chat.
+  """
+  @spec set_call_view(Phoenix.LiveView.Socket.t(), boolean()) :: Phoenix.LiveView.Socket.t()
+  def set_call_view(socket, open?) when is_boolean(open?) do
+    socket
+    |> assign(:call_view_open, open?)
+    |> PlatformWeb.MeetingBarPresence.refresh_in_call_room()
+  end
+
+  @doc """
+  Consume `?call=open`, the banner's target for a chat or DM call
+  (`PlatformWeb.MeetingBarLive.return_to_call_path/1`). Pipe ChatLive's
+  `handle_params/3` result through it.
+
+  It opens the view of a call the viewer is ALREADY in, and never joins:
+
+    * in this space's call already (same LiveView) — open the view;
+    * not in a call in this LiveView, but holding a joined call in this
+      space (a `MeetingState` row for it and a live participant row: the
+      banner tap from another page, which mounted a fresh ChatLive) —
+      restore it the way a reconnect does (`do_join/1`), which re-adopts the
+      Room the client kept connected (`meeting_client.js` adopts a
+      connected Room of the same name), then open the view. This is the
+      chat twin of MeetingLive's `holds_joined_call?/2` restore;
+    * anything else (no call here, or someone else's call) — nothing.
+
+  Then the parameter is removed with a replace patch, so the URL never
+  carries the open state: minimizing keeps the URL, and a reload or a
+  history entry must not reopen the view.
+  """
+  @spec apply_call_param({:noreply, Phoenix.LiveView.Socket.t()}, map(), String.t()) ::
+          {:noreply, Phoenix.LiveView.Socket.t()}
+  # Every chat route also re-reads `:call_elsewhere` for the space it opened.
+  def apply_call_param({:noreply, socket}, params, url),
+    do: open_call_param({:noreply, assign_call_elsewhere(socket)}, params, url)
+
+  def apply_call_param(result, _params, _url), do: result
+
+  # A route that already redirected (a denied space) keeps its redirect. The
+  # dead render leaves the parameter alone: a patch there is an HTTP
+  # redirect, which would drop it before the connected mount could read it.
+  defp open_call_param({:noreply, %{redirected: nil} = socket}, %{"call" => "open"}, url)
+       when is_binary(url) do
+    if connected?(socket) do
+      socket = open_held_call_view(socket)
+      {:noreply, push_patch(socket, to: without_call_param(url), replace: true)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  defp open_call_param(result, _params, _url), do: result
+
+  defp open_held_call_view(socket) do
+    space = socket.assigns[:active_space]
+    user_id = socket.assigns[:user_id]
+
+    cond do
+      is_nil(space) ->
+        socket
+
+      socket.assigns[:in_meeting] == true ->
+        if socket.assigns[:call_space_id] == space.id,
+          do: set_call_view(socket, true),
+          else: socket
+
+      holds_joined_call?(user_id, space.id) ->
+        do_join(socket)
+
+      true ->
+        socket
+    end
+  end
+
+  defp holds_joined_call?(user_id, space_id) when is_binary(user_id) do
+    with %{space_id: ^space_id} <- MeetingState.get_for_user(user_id),
+         %{} <- Meetings.active_participant_for_user_in_space(space_id, user_id) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  defp holds_joined_call?(_user_id, _space_id), do: false
+
+  defp without_call_param(url) do
+    uri = URI.parse(url)
+
+    query =
+      (uri.query || "")
+      |> URI.decode_query()
+      |> Map.delete("call")
+
+    if query == %{}, do: uri.path, else: uri.path <> "?" <> URI.encode_query(query)
+  end
+
+  # ── One call at a time (task 01a2ba9f stage 4 review) ──────────────────
+
+  @doc """
+  The call `user_id` holds in a space OTHER than `space_id`, as its
+  `MeetingState` entry, or nil. "Holds" is the banner's own test plus a
+  participant row still open there, so a state entry whose row was closed
+  (the LiveKit webhook after a crash) never blocks a new call.
+
+  A fresh ChatLive (a hop through Tasks) mounts with `:in_meeting` false, so
+  `:in_meeting` alone let another chat's Call open a second Room and a second
+  participant row beside the first. `attempt_join/1` refuses that join and
+  `assign_call_elsewhere/1` hides those Call buttons. The banner (Return to
+  call, Leave) is the way to the held call.
+  """
+  @spec call_elsewhere(binary() | nil, binary() | nil) :: map() | nil
+  defdelegate call_elsewhere(user_id, space_id), to: Meetings
+
+  @doc """
+  Assign `:call_elsewhere` (a boolean) and `:call_elsewhere_held` (the held
+  call's state map, or nil) for the open space (`call_elsewhere/2`).
+  MeetingLive names the held call in place of its Join.
+  """
+  @spec assign_call_elsewhere(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def assign_call_elsewhere(socket) do
+    space_id =
+      case socket.assigns[:active_space] do
+        %{id: id} -> id
+        _ -> nil
+      end
+
+    held = call_elsewhere(socket.assigns[:user_id], space_id)
+
+    socket
+    |> assign(:call_elsewhere, held != nil)
+    |> assign(:call_elsewhere_held, held)
+  end
+
+  @doc """
+  `assign_call_elsewhere/1` on a view that carries `:call_elsewhere` (one
+  these hooks are attached to); any other view is returned as it is.
+
+  `ShellLive`'s on_mount hook consumes `:meeting_joined` / `:meeting_left`
+  (it halts them, ahead of every view hook), so it calls this from both:
+  a join or leave on any surface re-reads whether this chat's Call hides.
+  """
+  @spec refresh_call_elsewhere(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def refresh_call_elsewhere(%{assigns: %{call_elsewhere: _}} = socket),
+    do: assign_call_elsewhere(socket)
+
+  def refresh_call_elsewhere(socket), do: socket
+
+  @doc false
+  def in_another_call_message(held) do
+    "You're in a call #{where_held(held)}. Leave it to start another."
+  end
+
+  @doc """
+  The line a meeting page shows in place of Join while the person is in a
+  call elsewhere: where that call is, and that they leave it first.
+  """
+  @spec call_elsewhere_line(map() | nil) :: String.t()
+  def call_elsewhere_line(held), do: "Leave your call #{where_held(held)} to join this one."
+
+  @doc """
+  Where the held call is, for a line that names it: "with <name>" for a DM
+  or group-DM call (the banner names the other person), "in <name>" for a
+  channel or a meeting.
+  """
+  @spec where_held(map() | nil) :: String.t()
+  def where_held(%{call_kind: :dm_call, space_name: name}) when is_binary(name) and name != "",
+    do: "with " <> name
+
+  def where_held(%{space_name: name}) when is_binary(name) and name != "", do: "in " <> name
+  def where_held(_held), do: "in another chat"
+
+  # A DM or group-DM call has no `meetings` row and no /meetings page
+  # (ADR 0067); everything else without a live meeting is a channel call.
+  defp chat_call_kind(%{kind: kind}) when kind in ["dm", "group"], do: :dm_call
+  defp chat_call_kind(_space), do: :chat_call
+
+  @doc """
+  The name the banner shows for a call in `space`: a channel's name, and
+  for a DM or group DM the other person or people, as the DM list names
+  them (`Chat.display_name_for_space/3`), never "Meeting".
+  """
+  @spec call_name(map(), binary() | nil) :: String.t() | nil
+  def call_name(%{kind: kind} = space, user_id) when kind in ["dm", "group"] do
+    Chat.display_name_for_space(space, Chat.list_participants(space.id), user_id)
+  end
+
+  def call_name(space, _user_id), do: space.name
 end

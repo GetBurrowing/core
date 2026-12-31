@@ -53,6 +53,8 @@ import MarkdownEditor from "./markdown_editor"
 import LocalTime from "./local_time"
 import MeetingAskFloorVeil from "./meeting_ask_floor_veil"
 import MeetingBar from "./meeting_bar"
+import {loadIsland} from "../lib/load_island"
+import {openLayer} from "../lib/dismissable_overlay"
 import MeetingCaptions, { MeetingCaptionsPersist } from "./meeting_captions"
 import MeetingClient from "./meeting_client"
 import MeetingLobbyPreview from "./meeting_lobby_preview"
@@ -171,6 +173,8 @@ export default {
   MarkdownEditor,
   MeetingAskFloorVeil,
   MeetingBar,
+  // The phone call view's back (task 01a2ba9f stage 4): js/call_view_layer_island.js.
+  CallViewLayer: {mounted() { loadIsland("call_view_layer", "__burrow_call_view_layer").then((a) => a(this, openLayer), () => {}) }},
   MeetingCaptions,
   MeetingCaptionsPersist,
   MeetingClient,

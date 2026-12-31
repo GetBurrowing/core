@@ -6405,6 +6405,32 @@ defmodule Platform.Meetings do
 
   def active_participant_for_user_in_space(_space_id, _user_id), do: nil
 
+  @doc """
+  The call `user_id` holds in a space OTHER than `space_id`, as its
+  `Platform.Meetings.State` entry, or nil (task 01a2ba9f stage 4). "Holds"
+  is the in-call strip's own test plus a participant row still open there,
+  so a state entry whose row was closed (the LiveKit webhook after a crash)
+  never blocks a new call.
+
+  One call at a time: every join surface refuses a join while this is set
+  (the web join in `PlatformWeb.ChatLive.MeetingHooks`, MeetingLive's
+  start, and `Platform.Mobile.NativeCall.join/2`), because a second join
+  opens a second Room and a second participant row and the first row never
+  closes.
+  """
+  @spec call_elsewhere(binary() | nil, binary() | nil) :: map() | nil
+  def call_elsewhere(user_id, space_id) when is_binary(user_id) do
+    with %{space_id: other} = held when is_binary(other) and other != space_id <-
+           Platform.Meetings.State.get_for_user(user_id),
+         %{} <- active_participant_for_user_in_space(other, user_id) do
+      held
+    else
+      _ -> nil
+    end
+  end
+
+  def call_elsewhere(_user_id, _space_id), do: nil
+
   @doc "Count active participants for a space's current meeting."
   @spec active_participant_count(binary()) :: non_neg_integer()
   def active_participant_count(space_id) do
@@ -10873,10 +10899,13 @@ defmodule Platform.Meetings do
 
   This is the LOW-LEVEL WIRE CALL and does NO authorization: it will remove
   any identity, human or agent, from any room the configured credentials can
-  administer. Its only sanctioned caller is `remove_agent_from_call/3`, which
-  enforces host-only and agent-only before it gets here; do not call this
-  from a LiveView, a tool, or anything reachable by a client-supplied
-  identity.
+  administer. It has two sanctioned callers. `remove_agent_from_call/3`
+  enforces host-only and agent-only before it gets here. The native app's
+  move-over (`Platform.Mobile.NativeCall.join/2`, task 01a2ba9f) removes the
+  SIGNED-IN person's own identity (`"user:" <> user.id` of the
+  authenticated user, never a client-supplied value) from the call they
+  just left by answering a ring elsewhere. Do not call this from a
+  LiveView, a tool, or anything reachable by a client-supplied identity.
 
   Built exactly as `list_livekit_participants/1` is: the `roomAdmin` token
   scoped to the room, the injectable `:livekit_req_client`, the ws->http

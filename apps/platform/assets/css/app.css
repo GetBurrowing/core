@@ -11925,3 +11925,64 @@ html.gaming-document body {
   overflow-y: auto;
   overscroll-behavior: auto;
 }
+
+/* The in-call strip is never covered below lg (task 01a2ba9f stage 4).
+   Going back to Calendar from a call opened the event sheet, and its scrim
+   (z 59) covered the strip, so Return to call could not be tapped. Below lg
+   the strip (in flow, `relative`) rises above every sheet and scrim: the
+   generic <.sheet> (z 100), the calendar's details and quick-plan sheets
+   (z 59-63) and their scrims. A tall bottom sheet is capped at the viewport
+   minus `--call-strip-bottom` (the strip's bottom edge, set by
+   js/lib/call_strip_inset.js while the strip is mounted), so its header sits
+   below the strip instead of under it. The cap is zero-specificity
+   (`:where`) plus `.sheet-panel`, so a sheet that sets its own height (the
+   More sheet, which the tab bar bounds, and the attach sheet) keeps it; the
+   generic 90vh lives in @layer components, which this unlayered rule beats.
+   Desktop is unchanged: the strip
+   heads the content column there and nothing covers it. `width < 64rem` is
+   Tailwind's own `max-lg`, the breakpoint the strip's markup uses. */
+@media (width < 64rem) {
+  #meeting-top-bar {
+    z-index: 101;
+  }
+  :where(:root:has(#meeting-top-bar) .sheet) .sheet-panel {
+    max-height: min(90vh, calc(100dvh - var(--call-strip-bottom, 0px)));
+  }
+  :root:has(#meeting-top-bar) .cal-details {
+    max-height: min(78dvh, calc(100dvh - var(--call-strip-bottom, 0px)));
+  }
+  /* The full-window panels start below the strip (Moore's review after the
+     canvas merge): the phone Live Canvas panel and its version history, the
+     picture viewer and the file detail drawer are fixed from the top at
+     z 40-50, so the strip (z 101) covered their top bar and the content
+     under it. While the strip is mounted each starts at
+     `--call-strip-bottom`, and a close bar does not add the top safe-area
+     inset a second time: the strip already clears it. */
+  :root:has(#meeting-top-bar) #canvas-mobile-overlay,
+  :root:has(#meeting-top-bar) #chat-viewer,
+  :root:has(#meeting-top-bar) [data-role="files-detail-mobile"] {
+    top: var(--call-strip-bottom, 0px);
+  }
+  :root:has(#meeting-top-bar) #canvas-mobile-overlay > .overlay-close-bar,
+  :root:has(#meeting-top-bar) #chat-viewer > .overlay-close-bar {
+    height: 3.5rem;
+    padding-top: 0;
+  }
+  :root:has(#meeting-top-bar) [id^="canvas-versions-panel-mobile-"] {
+    top: calc(var(--call-strip-bottom, 0px) + 3.5rem);
+  }
+}
+
+/* Notices stack below the in-call strip, at every width (task 01a2ba9f
+   stage 4 review). A top toast (the flash group's server flashes and
+   reconnect toasts, the nav-rollback toast) is fixed 1rem under the safe
+   area, which is where the strip sits: on desktop the toast covered the
+   strip's Mute, Cam and Leave, and on the phone the strip (z 101, above)
+   hid the toast's message. While the strip is mounted its bottom edge is
+   `--call-strip-bottom` (js/lib/call_strip_inset.js, in the
+   meeting_bar_conn island, never app.js), so the toast starts 1rem below
+   it. Unlayered, so it beats the toasts' `top-[...]` utility. The strip
+   already clears the safe area, so the inset is not added again. */
+:root:has(#meeting-top-bar) .toast.toast-top {
+  top: calc(var(--call-strip-bottom, 0px) + 1rem);
+}

@@ -1063,6 +1063,13 @@ defmodule PlatformWeb.ChatLive.Partials do
       `CallShell`'s moduledoc.
   """
   attr(:in_meeting, :boolean, required: true)
+  # Task 01a2ba9f stage 1: the server-held open/minimized state of the call
+  # view (`MeetingHooks.set_call_view/2`), and the call's own name.
+  attr(:call_view_open, :boolean, default: false)
+  attr(:call_name, :string, default: nil)
+  # Task 01a2ba9f stage 4: the space the call was joined in. The view shows
+  # only there; see `call_view_shown?/3`.
+  attr(:call_space_id, :string, default: nil)
   attr(:active_space, :any, default: nil)
   attr(:mic_enabled, :boolean, required: true)
   attr(:camera_enabled, :boolean, required: true)
@@ -1132,22 +1139,43 @@ defmodule PlatformWeb.ChatLive.Partials do
   attr(:meeting_service, :map, default: nil)
 
   def meeting_panel(assigns) do
+    # The call view (phone overlay, desktop rail, captions) shows only in the
+    # call's OWN space and only while the server-held view is open (task
+    # 01a2ba9f stage 4). `@in_meeting` follows the person into every chat; a
+    # view keyed on it alone came back full-screen in another chat.
+    assigns =
+      assign(
+        assigns,
+        :call_view_open,
+        call_view_shown?(assigns.call_view_open, assigns.call_space_id, assigns.active_space)
+      )
+
     ~H"""
     <div
       :if={@in_meeting}
       id="meeting-panel"
-      class="relative hidden lg:flex w-80 min-w-0 flex-shrink-0 flex-col border-l border-edge bg-base-100"
+      data-call-view-open={to_string(@call_view_open)}
+      class={[
+        "relative hidden w-80 min-w-0 flex-shrink-0 flex-col border-l border-edge bg-base-100",
+        @call_view_open && "lg:flex"
+      ]}
     >
-      <div class="flex h-12 flex-shrink-0 items-center justify-between border-b border-edge px-4">
+      <div class="flex min-h-12 flex-shrink-0 items-center justify-between gap-2 border-b border-edge px-4 py-2">
         <div class="flex items-center gap-2 min-w-0">
           <span class="bg-success rounded-full w-2 h-2 animate-pulse flex-shrink-0"></span>
-          <p class="text-sm font-semibold truncate">
-            {(@active_space && @active_space.name) || "Meeting"}
+          <%!-- The call's FULL name, wrapped, never an ellipsis: the strip
+               clamps a long name, and this is where it can be read whole
+               (task 01a2ba9f stage 4 review). --%>
+          <p
+            data-role="call-view-title"
+            class="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]"
+          >
+            {@call_name || "Call"}
           </p>
           <%!-- No clock here: the top bar's meeting clock is the one clock
                (task 01a1e82a remediation round 2). --%>
         </div>
-        <div class="flex items-center gap-1">
+        <div class="flex shrink-0 items-center gap-1">
           <.soundboard_menu id="soundboard-menu-desktop" />
           <button
             phx-click="meeting_leave"
@@ -1321,19 +1349,29 @@ defmodule PlatformWeb.ChatLive.Partials do
 
     <div
       :if={@in_meeting}
+      id="quickmeet-mobile-overlay"
+      phx-hook="CallViewLayer"
       data-role="quickmeet-mobile-overlay"
       data-in-call="true"
-      class="fixed inset-0 z-50 flex flex-col bg-base-100 lg:hidden safe-area-x"
+      data-call-view-open={to_string(@call_view_open)}
+      class={[
+        "fixed inset-0 z-50 flex flex-col bg-base-100 lg:hidden safe-area-x",
+        !@call_view_open && "hidden"
+      ]}
     >
-      <header class="flex h-12 flex-shrink-0 items-center justify-between border-b border-edge px-4 safe-area-top">
-        <div class="flex items-center gap-2 min-w-0">
+      <header class="flex flex-shrink-0 items-center justify-between gap-2 border-b border-edge px-4 safe-area-top">
+        <div class="flex min-h-12 items-center gap-2 min-w-0 py-2">
           <span class="bg-success rounded-full w-2 h-2 animate-pulse flex-shrink-0"></span>
-          <p class="text-sm font-semibold truncate">
-            {(@active_space && @active_space.name) || "Meeting"}
+          <%!-- The full name, wrapped (see the desktop rail's title). --%>
+          <p
+            data-role="call-view-title"
+            class="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]"
+          >
+            {@call_name || "Call"}
           </p>
           <%!-- No clock here: the top bar's meeting clock is the one clock. --%>
         </div>
-        <div class="flex items-center gap-1">
+        <div class="flex shrink-0 items-center gap-1">
           <%!-- Opens the hoisted call rail as a bottom sheet. Mobile-only:
                at `lg` the rail is an in-flow column and always visible.
                Before task 01a05b14 stage 6 there was no way to reach
@@ -1356,14 +1394,19 @@ defmodule PlatformWeb.ChatLive.Partials do
           <%!-- Minimizes, never leaves (task 01a1e82a remediation): the
                overlay hides, the call carries on behind the green strip
                and the tab bar is reachable again. Leave is the explicit
-               control in the call controls below. --%>
+               control in the call controls below. The hide is SERVER state
+               (`call_view_minimize`, task 01a2ba9f stage 1), not a client
+               class: a sticky `JS.add_class` outlived every patch, so the
+               banner's return to this chat could never show the view. --%>
+          <%!-- `data-native-back="close"`: the iPhone app's native Back
+               clicks this rather than the chat header's Back underneath
+               (assets/js/hooks/native_back.js prefers a visible Close). --%>
           <button
             type="button"
             data-role="quickmeet-minimize"
-            phx-click={
-              JS.add_class("hidden", to: ~s([data-role="quickmeet-mobile-overlay"]))
-              |> JS.dispatch("meeting-presence:minimized")
-            }
+            data-native-back="close"
+            aria-label="Back to chat"
+            phx-click={JS.push("call_view_minimize") |> JS.dispatch("meeting-presence:minimized")}
             class="btn btn-ghost btn-xs"
             title="Back to chat (the call stays on)"
           >
@@ -1567,6 +1610,7 @@ defmodule PlatformWeb.ChatLive.Partials do
       data-rail-open={to_string(@rail_open)}
       class={[
         "flex flex-col bg-base-100",
+        !@call_view_open && "!hidden",
         "fixed inset-x-0 top-12 z-[55] transition-transform duration-200 ease-out",
         "bottom-[calc(env(safe-area-inset-bottom)+var(--bottom-nav-height,0px))]",
         if(@rail_open,
@@ -1638,11 +1682,21 @@ defmodule PlatformWeb.ChatLive.Partials do
       data-role="meeting-captions"
       phx-hook="MeetingCaptions"
       phx-update="ignore"
-      class="pointer-events-none fixed z-[60] rounded-lg bg-base-300/80 px-3 py-2 text-sm opacity-0 transition-opacity duration-300 inset-x-4 bottom-32 lg:inset-x-auto lg:right-3 lg:w-[22rem]"
+      class={[
+        "pointer-events-none fixed z-[60] rounded-lg bg-base-300/80 px-3 py-2 text-sm opacity-0 transition-opacity duration-300 inset-x-4 bottom-32 lg:inset-x-auto lg:right-3 lg:w-[22rem]",
+        !@call_view_open && "hidden"
+      ]}
     >
     </div>
     """
   end
+
+  @doc false
+  # Open, and in the space the call was joined in.
+  def call_view_shown?(true, call_space_id, %{id: call_space_id}) when is_binary(call_space_id),
+    do: true
+
+  def call_view_shown?(_open?, _call_space_id, _active_space), do: false
 
   @doc """
   Server-presence participant roster for the /chat quick-meet panel

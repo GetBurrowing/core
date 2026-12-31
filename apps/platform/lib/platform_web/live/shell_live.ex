@@ -199,9 +199,13 @@ defmodule PlatformWeb.ShellLive do
       |> assign(:meeting_space_name, nil)
       |> assign(:meeting_space_slug, nil)
       |> assign(:meeting_slug, nil)
+      |> assign(:meeting_call_kind, nil)
       |> assign(:meeting_started_at, nil)
       |> assign(:in_call_room, false)
       |> assign(:meeting_presence_sub, nil)
+      # Task 01a2ba9f stage 3: "Call ended · <name>" for a moment after the
+      # call ends (`show_meeting_ended/2`), else nil.
+      |> assign(:meeting_ended, nil)
       |> MeetingBarPresence.reset()
       # Task 01a1e82a stage 2: the live meeting behind the bar (toasts, the
       # host-ended broadcast, "End for everyone"). See MeetingPresenceEvents.
@@ -320,10 +324,17 @@ defmodule PlatformWeb.ShellLive do
           if params["more"] == "1", do: assign(socket, :more_sheet_open, true), else: socket
 
         # Task 01a1e82a stage 1: the top bar hides ONLY in the call room
-        # (`/meetings/<meeting_slug>`). The meeting's own chat
-        # (`/chat/<slug>` or `/chat/<space_id>`) now shows it like every
-        # other page. One definition: `MeetingBarPresence.in_call_room?/2`.
-        in_call_room = MeetingBarPresence.in_call_room?(uri.path, socket.assigns[:meeting_slug])
+        # (`/meetings/<meeting_slug>`, or a chat call's own chat while its
+        # call view is open, task 01a2ba9f stage 1). One definition:
+        # `MeetingBarPresence.in_call_room?/3`. `:call_view_open` here is
+        # the value BEFORE the host's `handle_params`; ChatLive refreshes
+        # `:in_call_room` itself when it opens or minimizes the view.
+        in_call_room =
+          MeetingBarPresence.in_call_room?(
+            uri.path,
+            MeetingBarPresence.call(socket.assigns),
+            socket.assigns[:call_view_open] == true
+          )
 
         # Task 01a01b29 stage 1: navigating INTO a channel is what calls
         # `mark_read_at_channel_tip/2` (`chat/messages_hooks.ex`), which moves
@@ -448,15 +459,12 @@ defmodule PlatformWeb.ShellLive do
           end
 
         {:meeting_joined, payload}, socket ->
-          path = socket.assigns[:current_path] || "/"
           space_id = payload[:space_id]
           space_name = payload[:space_name]
           space_slug = payload[:space_slug] || space_id
           meeting_slug = payload[:meeting_slug]
+          call_kind = MeetingState.call_kind(payload[:call_kind], meeting_slug)
           started_at = payload[:started_at] || DateTime.utc_now()
-
-          # See the `:track_path` hook above: only the call room hides the bar.
-          in_call_room = MeetingBarPresence.in_call_room?(path, meeting_slug)
 
           # Task 01a1e82a stage 2: the restore-on-reconnect join re-broadcasts
           # `:meeting_joined` for a user who never left; that is not a join to
@@ -472,11 +480,18 @@ defmodule PlatformWeb.ShellLive do
             |> assign(:meeting_space_name, space_name)
             |> assign(:meeting_space_slug, space_slug)
             |> assign(:meeting_slug, meeting_slug)
+            |> assign(:meeting_call_kind, call_kind)
             |> assign(:meeting_started_at, started_at)
-            |> assign(:in_call_room, in_call_room)
+            |> assign(:meeting_ended, nil)
+            # See the `:track_path` hook above: only the call room hides the bar.
+            |> MeetingBarPresence.refresh_in_call_room()
             |> MeetingBarPresence.assign_roster()
             |> MeetingPresenceEvents.track()
             |> MeetingBarPresence.schedule_subscribe()
+            # A chat under this shell hides its Call while the call is
+            # elsewhere (task 01a2ba9f stage 4 review); this hook halts the
+            # message before the chat's own hooks would see it.
+            |> PlatformWeb.ChatLive.MeetingHooks.refresh_call_elsewhere()
 
           socket =
             if rejoin?,
@@ -500,13 +515,19 @@ defmodule PlatformWeb.ShellLive do
         {:meeting_ended, %Meetings.Meeting{} = meeting}, socket ->
           socket =
             if MeetingPresenceEvents.current_meeting?(socket, meeting) do
+              # Task 01a2ba9f stage 3: the strip says "Call ended" for a
+              # moment where it was showing (not in the call room, which has
+              # its own ended screen). Read before the leave resets it.
+              strip? = socket.assigns[:in_call_room] != true
+              name = socket.assigns[:meeting_space_name]
+
               # Toast first: it names the meeting from assigns the leave resets.
               {socket, _left} =
                 socket
                 |> MeetingPresenceEvents.push_ended(meeting)
                 |> shell_leave_meeting()
 
-              socket
+              if strip?, do: show_meeting_ended(socket, name), else: socket
             else
               socket
             end
@@ -611,14 +632,18 @@ defmodule PlatformWeb.ShellLive do
           # room's or the chat's own Leave) still says "You left <name>". The
           # shell's own leave paths reset `:meeting_active` before this
           # broadcast loops back, so they are not announced twice.
-          socket =
+          left =
             if socket.assigns[:meeting_active] == true,
-              do:
-                MeetingPresenceEvents.push_left(
-                  socket,
-                  MeetingPresenceEvents.left_payload(socket)
-                ),
-              else: socket
+              do: MeetingPresenceEvents.left_payload(socket)
+
+          socket = if left, do: MeetingPresenceEvents.push_left(socket, left), else: socket
+
+          # Task 01a2ba9f stage 3: a chat or DM call has no host, so it ends
+          # when the last person leaves. This leave left nobody behind: the
+          # strip (where it showed) says "Call ended" for a moment.
+          ended_name =
+            if left && left.count == 0 && socket.assigns[:in_call_room] != true,
+              do: socket.assigns[:meeting_space_name]
 
           socket =
             socket
@@ -629,6 +654,7 @@ defmodule PlatformWeb.ShellLive do
             |> assign(:meeting_space_name, nil)
             |> assign(:meeting_space_slug, nil)
             |> assign(:meeting_slug, nil)
+            |> assign(:meeting_call_kind, nil)
             |> assign(:meeting_started_at, nil)
             |> assign(:in_call_room, false)
             |> MeetingBarPresence.release()
@@ -638,13 +664,45 @@ defmodule PlatformWeb.ShellLive do
             |> assign(:shell_bar_mic_on, true)
             |> assign(:shell_bar_camera_on, false)
             |> assign(:shell_bar_native, nil)
+            |> PlatformWeb.ChatLive.MeetingHooks.refresh_call_elsewhere()
 
-          send_update(PlatformWeb.MeetingBarLive,
-            id: "meeting-bar",
-            native: nil,
-            mic_pending: false
-          )
+          reset_bar()
 
+          socket = if left && ended_name, do: show_meeting_ended(socket, ended_name), else: socket
+
+          {:halt, socket}
+
+        {:meeting_bar_ended_clear, at}, socket ->
+          socket =
+            if match?(%{at: ^at}, socket.assigns[:meeting_ended]),
+              do: assign(socket, :meeting_ended, nil),
+              else: socket
+
+          {:halt, socket}
+
+        # Task 01a2ba9f stage 3: the strip's View call (its page has no Room
+        # for a call the server still lists). A call this user still holds
+        # is restored by its own room, so go there; anything else says
+        # "Call unavailable", whose Close clears the stale record.
+        :meeting_bar_view_call, socket ->
+          call = MeetingBarPresence.call(socket.assigns)
+
+          socket =
+            if call &&
+                 MeetingBarPresence.holds_call?(
+                   socket.assigns[:current_user_id],
+                   socket.assigns[:meeting_space_id]
+                 ) do
+              push_navigate(socket, to: PlatformWeb.MeetingBarLive.return_to_call_path(call))
+            else
+              send_update(PlatformWeb.MeetingBarLive, id: "meeting-bar", conn: "unavailable")
+              socket
+            end
+
+          {:halt, socket}
+
+        :meeting_bar_dismiss, socket ->
+          {socket, _left} = shell_leave_meeting(socket)
           {:halt, socket}
 
         :meeting_bar_leave, socket ->
@@ -814,6 +872,26 @@ defmodule PlatformWeb.ShellLive do
            |> assign(:shell_bar_camera_on, camera)}
 
         "meeting_media_confirmed", _params, socket ->
+          {:halt, socket}
+
+        # Task 01a2ba9f stage 2: the iOS app's NATIVE call, seen from a page
+        # with no call client mounted (/tasks, /calendar, a chat other than
+        # the call's). `meeting_client.js` is what normally reports the native
+        # call, and it is gone with its element, so the bar's
+        # `meeting_bar_native` island talks to the plugin itself and reports
+        # here: `pending` while a mute it asked for is unconfirmed, then the
+        # call's CONFIRMED pair (or `null` for a mic the call would not
+        # report, which the strip shows as "Microphone status unavailable").
+        #
+        # Only from a LIVE native call (`live: true`, Moore's review): the
+        # strip shows in the app for a call on any device, and an idle
+        # plugin's `mic: false` broadcast here turned the computer's web
+        # strip to "Microphone off" over a live mic. Anything else is dropped
+        # before it is stored or fanned out.
+        "meeting_bar_native", %{"live" => true} = params, socket ->
+          {:halt, shell_native_media(socket, params)}
+
+        "meeting_bar_native", _params, socket ->
           {:halt, socket}
 
         # Task 01a1e82a stage 2: the explicit leave the full-load guard
@@ -1169,13 +1247,14 @@ defmodule PlatformWeb.ShellLive do
         space_slug: space_slug,
         meeting_slug: meeting_slug,
         started_at: started_at
-      } ->
+      } = state ->
         socket
         |> assign(:meeting_active, true)
         |> assign(:meeting_space_id, space_id)
         |> assign(:meeting_space_name, space_name)
         |> assign(:meeting_space_slug, space_slug)
         |> assign(:meeting_slug, meeting_slug)
+        |> assign(:meeting_call_kind, MeetingState.call_kind(state[:call_kind], meeting_slug))
         |> assign(:meeting_started_at, started_at)
         |> MeetingBarPresence.assign_roster()
         |> MeetingPresenceEvents.track()
@@ -1215,6 +1294,7 @@ defmodule PlatformWeb.ShellLive do
       |> assign(:meeting_space_name, nil)
       |> assign(:meeting_space_slug, nil)
       |> assign(:meeting_slug, nil)
+      |> assign(:meeting_call_kind, nil)
       |> assign(:meeting_started_at, nil)
       |> assign(:in_call_room, false)
       |> MeetingBarPresence.release()
@@ -1231,13 +1311,36 @@ defmodule PlatformWeb.ShellLive do
       MeetingState.broadcast_left(uid)
     end
 
+    reset_bar()
+
+    {socket, left}
+  end
+
+  # The strip's per-call state back to a fresh mount's: no native call, no
+  # mute in flight, the microphone unreported and the call connected (task
+  # 01a2ba9f stage 3), so the next join never inherits this one's.
+  defp reset_bar do
     send_update(PlatformWeb.MeetingBarLive,
       id: "meeting-bar",
       native: nil,
-      mic_pending: false
+      mic_pending: false,
+      mic_on: nil,
+      conn: "connected",
+      reconnect: true
     )
+  end
 
-    {socket, left}
+  # How long "Call ended" stays before the strip goes (direction canvas
+  # 01a2baa1: "briefly show 'Call ended' before removing the strip").
+  @meeting_ended_ms 4_000
+
+  @doc false
+  def meeting_ended_ms, do: @meeting_ended_ms
+
+  defp show_meeting_ended(socket, name) do
+    at = System.unique_integer([:monotonic])
+    Process.send_after(self(), {:meeting_bar_ended_clear, at}, @meeting_ended_ms)
+    assign(socket, :meeting_ended, %{name: name, at: at})
   end
 
   # The meeting this shell is in moved: take the new project's topic
@@ -1537,6 +1640,54 @@ defmodule PlatformWeb.ShellLive do
   # same `%{want: bool}` MeetingHooks sends, and the bar changes only when
   # `meeting_client.js` reports the CONFIRMED state. Where no MeetingClient
   # is mounted the ask goes nowhere and the bar keeps showing the truth.
+  # See the `meeting_bar_native` event. The native map is what the call's
+  # `capabilities()` said (or, without them, what the shell already holds);
+  # it rides the same `:meeting_media_state` broadcast MeetingHooks sends, so
+  # the bar, MeetingState and other tabs converge on the call's truth.
+  defp shell_native_media(socket, params) do
+    mic = params["mic"]
+    camera = params["camera"]
+    pending? = params["pending"] == true
+
+    # A mic the call has not reported cannot be shown or toggled: the strip
+    # says "Microphone status unavailable" and offers no Mute until it does
+    # (an unknown is not a mute in flight, so it is not `mic_pending`).
+    native =
+      case {shell_native_caps(params["caps"], socket.assigns[:shell_bar_native]), mic} do
+        {caps, m} when is_boolean(m) -> caps
+        {caps, _unknown} -> %{caps | mic: false}
+      end
+
+    mic_on = if is_boolean(mic), do: mic, else: socket.assigns[:shell_bar_mic_on] != false
+
+    camera_on =
+      if is_boolean(camera), do: camera, else: socket.assigns[:shell_bar_camera_on] == true
+
+    if uid = socket.assigns[:current_user_id] do
+      MeetingState.broadcast_media_state(uid, %{
+        mic_enabled: mic_on,
+        camera_enabled: camera_on,
+        native: native,
+        mic_pending: pending?
+      })
+    end
+
+    socket
+    |> assign(:shell_bar_native, native)
+    |> assign(:shell_bar_mic_on, mic_on)
+    |> assign(:shell_bar_camera_on, camera_on)
+  end
+
+  defp shell_native_caps(%{} = caps, _held),
+    do: %{
+      mic: caps["mic"] == true,
+      camera: false,
+      active_speakers: caps["activeSpeakers"] == true
+    }
+
+  defp shell_native_caps(_caps, %{} = held), do: held
+  defp shell_native_caps(_caps, _held), do: %{mic: false, camera: false, active_speakers: false}
+
   defp shell_meeting_toggle(%{assigns: %{shell_bar_native: %{mic: true}}} = socket, :mic) do
     push_event(socket, "toggle-mic", %{want: !socket.assigns.shell_bar_mic_on})
   end

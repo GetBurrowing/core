@@ -346,7 +346,7 @@ describe("toasts", () => {
     presence.mount({ ...CALL, inCallRoom: true }, host)
     expect(toasts).toEqual([])
     presence.mount(CALL, host)
-    expect(toasts.map((t) => [t.spec.title, t.spec.body])).toEqual([["Still in Weekly sync", "Tap the green bar to go back."]])
+    expect(toasts.map((t) => [t.spec.title, t.spec.body])).toEqual([["Still in Weekly sync", "Tap Return to call to go back."]])
   })
 
   it("renders joined / left / ended copy from the server events", () => {
@@ -703,10 +703,26 @@ describe("remediation finding 4: the phone overlay minimizes", () => {
     presence.mount(CALL, host)
     presence.noteMinimized()
     presence.noteMinimized()
-    expect(toasts.map((t) => [t.spec.title, t.spec.body])).toEqual([["Still in Weekly sync", "Tap the green bar to go back."]])
+    expect(toasts.map((t) => [t.spec.title, t.spec.body])).toEqual([["Still in Weekly sync", "Tap Return to call to go back."]])
     // A navigation after it does not repeat it.
     presence.mount(CALL, host)
     expect(toasts.length).toBe(1)
+  })
+
+  it("fires from the call room itself: at the tap the page is still the call room", () => {
+    const { presence, toasts, host } = setup({ phone: true })
+    presence.mount({ ...CALL, inCallRoom: true }, host)
+    expect(toasts.length).toBe(0)
+    presence.noteMinimized()
+    expect(toasts.map((t) => t.spec.title)).toEqual(["Still in Weekly sync"])
+  })
+
+  it("an explicit leave is not a minimize", () => {
+    const { presence, toasts, host } = setup({ phone: true })
+    presence.mount({ ...CALL, inCallRoom: true }, host)
+    presence.noteBarLeave()
+    presence.noteMinimized()
+    expect(toasts.length).toBe(0)
   })
 })
 

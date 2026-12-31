@@ -1370,13 +1370,97 @@ defmodule PlatformWeb.ShellLiveTest do
       assert assigns.in_call_room == false
       refute Map.has_key?(assigns, :on_meeting_page)
 
+      assert assigns.meeting_call_kind == :meeting
+
       alias PlatformWeb.MeetingBarPresence
-      assert MeetingBarPresence.in_call_room?("/meetings/tracked-meeting", "tracked-meeting")
-      refute MeetingBarPresence.in_call_room?("/chat/tracked-space", "tracked-meeting")
-      refute MeetingBarPresence.in_call_room?("/chat/space-track-1", "tracked-meeting")
-      refute MeetingBarPresence.in_call_room?("/meetings/other", "tracked-meeting")
-      refute MeetingBarPresence.in_call_room?("/tasks", "tracked-meeting")
+
+      call = %{
+        kind: :meeting,
+        meeting_slug: "tracked-meeting",
+        space_slug: "tracked-space",
+        space_id: "space-track-1"
+      }
+
+      assert MeetingBarPresence.in_call_room?("/meetings/tracked-meeting", call)
+      # A meeting's own chat is never its call room, view open or not.
+      refute MeetingBarPresence.in_call_room?("/chat/tracked-space", call, true)
+      refute MeetingBarPresence.in_call_room?("/chat/space-track-1", call)
+      refute MeetingBarPresence.in_call_room?("/meetings/other", call)
+      refute MeetingBarPresence.in_call_room?("/tasks", call)
       refute MeetingBarPresence.in_call_room?("/meetings/tracked-meeting", nil)
+
+      :ok = MeetingState.broadcast_left(user_id)
+    end
+
+    # Task 01a2ba9f stage 1: a chat or DM call's room is its own chat, and
+    # only while the server-held call view is open. Minimizing keeps the URL,
+    # so the path alone must never hide the bar.
+    test "a chat call's room is its own chat with the call view open" do
+      alias PlatformWeb.MeetingBarPresence
+
+      chat = %{kind: :chat_call, meeting_slug: nil, space_slug: "general", space_id: "sp-1"}
+      dm = %{kind: :dm_call, meeting_slug: nil, space_slug: nil, space_id: "dm-1"}
+
+      assert MeetingBarPresence.in_call_room?("/chat/general", chat, true)
+      assert MeetingBarPresence.in_call_room?("/chat/sp-1", chat, true)
+      refute MeetingBarPresence.in_call_room?("/chat/general", chat, false)
+      refute MeetingBarPresence.in_call_room?("/chat/general", chat)
+      refute MeetingBarPresence.in_call_room?("/chat/random", chat, true)
+      refute MeetingBarPresence.in_call_room?("/meetings/general", chat, true)
+      refute MeetingBarPresence.in_call_room?("/tasks", chat, true)
+
+      assert MeetingBarPresence.in_call_room?("/chat/dm-1", dm, true)
+      refute MeetingBarPresence.in_call_room?("/chat/dm-1", dm, false)
+    end
+
+    test "a chat call's :meeting_joined carries its kind and no meeting slug to the bar",
+         %{conn: conn} do
+      conn = authenticated_conn(conn)
+      user_id = conn.private.plug_session["current_user_id"]
+      {:ok, view, _html} = live(conn, ~p"/tasks")
+
+      :ok =
+        MeetingState.broadcast_joined(
+          user_id,
+          "space-cc-1",
+          "general",
+          "general",
+          nil,
+          :chat_call
+        )
+
+      html = render(view)
+      assigns = :sys.get_state(view.pid).socket.assigns
+      assert assigns.meeting_call_kind == :chat_call
+      assert assigns.meeting_slug == nil
+      assert assigns.in_call_room == false
+
+      doc = LazyHTML.from_fragment(html)
+
+      assert doc |> LazyHTML.query("[data-role=meeting-return]") |> LazyHTML.attribute("href") ==
+               ["/chat/general?call=open"]
+
+      # "Back to call" on the still-in toast reads the same target.
+      assert doc |> LazyHTML.query("#meeting-presence") |> LazyHTML.attribute("data-return-path") ==
+               ["/chat/general?call=open"]
+
+      :ok = MeetingState.broadcast_left(user_id)
+    end
+
+    test "a fresh shell mount seeds the call kind from the stored state", %{conn: conn} do
+      conn = authenticated_conn(conn)
+      user_id = conn.private.plug_session["current_user_id"]
+
+      :ok = MeetingState.broadcast_joined(user_id, "dm-seed-1", "Sam Rivera", nil, nil, :dm_call)
+
+      {:ok, view, html} = live(conn, ~p"/tasks")
+      assigns = :sys.get_state(view.pid).socket.assigns
+      assert assigns.meeting_call_kind == :dm_call
+
+      assert html
+             |> LazyHTML.from_fragment()
+             |> LazyHTML.query("[data-role=meeting-return]")
+             |> LazyHTML.attribute("href") == ["/chat/dm-seed-1?call=open"]
 
       :ok = MeetingState.broadcast_left(user_id)
     end
@@ -1404,9 +1488,18 @@ defmodule PlatformWeb.ShellLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/tasks")
 
-      # Default bar state: Mic on.
+      # Task 01a2ba9f stage 3: nothing reported yet, so nothing claimed.
       render(view)
-      assert view |> element("[data-bar-mic]") |> render() =~ "on"
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone status unavailable")
+      refute has_element?(view, "[data-role=meeting-mic-state]", "Microphone on")
+
+      # The page's Room reports the mic on (the MeetingBar hook's sync).
+      view
+      |> with_target("#meeting-bar-mount")
+      |> render_hook("meeting_bar_state", %{"mic" => true, "camera" => false})
+
+      assert has_element?(view, "[data-bar-mic]", "Mute")
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone on")
       assert view |> element("[data-bar-mic]") |> render() =~ ~s(title="Mute mic")
 
       # Broadcast the authoritative post-toggle state. ShellLive's
@@ -1424,8 +1517,9 @@ defmodule PlatformWeb.ShellLiveTest do
       _ = render_settled(view)
 
       mic = view |> element("[data-bar-mic]") |> render()
-      assert mic =~ "off"
+      assert mic =~ "Unmute"
       assert mic =~ ~s(title="Unmute mic")
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone off")
       # Camera flipped on too.
       assert view |> element("[data-bar-camera]") |> render() =~ "Cam on"
 
@@ -1589,13 +1683,175 @@ defmodule PlatformWeb.ShellLiveTest do
       refute_push_event(view, "toggle-mic", %{})
 
       # The loopback repaints the bar from the confirmed pair.
-      html = view |> element("[data-bar-mic]") |> render()
-      assert html =~ "off"
+      assert has_element?(view, "[data-bar-mic]", "Unmute")
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone off")
       assert view |> element("[data-bar-camera]") |> render() =~ "Cam on"
 
       # A malformed payload is ignored, not a crash.
       render_hook(view, "meeting_media_confirmed", %{"mic" => "nope"})
       assert Process.alive?(view.pid)
+
+      :ok = MeetingState.broadcast_left(user_id)
+    end
+
+    # Task 01a2ba9f stage 2: the iPhone app's NATIVE call on a page with no
+    # call client (the reporter's case). The strip's meeting_bar_native island
+    # reports the call's own state; the strip says "Microphone status
+    # unavailable" until the call confirms, a pending mute is pending, and
+    # Leave is there throughout.
+    test "meeting_bar_native: the native call's strip, unconfirmed then confirmed",
+         %{conn: conn} do
+      conn = authenticated_conn(conn)
+      user_id = conn.private.plug_session["current_user_id"]
+      :ok = MeetingState.subscribe(user_id)
+
+      :ok =
+        MeetingState.broadcast_joined(
+          user_id,
+          "space-native-1",
+          "Design sync",
+          "design-sync",
+          nil,
+          :chat_call
+        )
+
+      {:ok, view, _html} = live(conn, ~p"/tasks")
+      assert_receive {:meeting_joined, %{user_id: ^user_id}}
+      caps = %{"mic" => true, "camera" => false, "activeSpeakers" => true}
+
+      # Before the call reports a mic: unavailable, never "on", and no Mute to
+      # tap (an unknown is not a mute in flight), but Leave is there.
+      render_hook(view, "meeting_bar_native", %{
+        "live" => true,
+        "mic" => nil,
+        "camera" => nil,
+        "caps" => caps
+      })
+
+      assert_receive {:meeting_media_state,
+                      %{user_id: ^user_id, mic_pending: false, native: %{mic: false}}}
+
+      _ = render_settled(view)
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone status unavailable")
+      refute has_element?(view, "[data-bar-mic]")
+      assert has_element?(view, "#meeting-top-bar [data-bar-leave]", "Leave")
+
+      # The call confirms the mic is on.
+      render_hook(view, "meeting_bar_native", %{
+        "live" => true,
+        "mic" => true,
+        "camera" => false,
+        "caps" => caps
+      })
+
+      assert_receive {:meeting_media_state,
+                      %{
+                        mic_enabled: true,
+                        mic_pending: false,
+                        native: %{mic: true, camera: false}
+                      }}
+
+      _ = render_settled(view)
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone on")
+      assert has_element?(view, "[data-bar-mic]", "Mute")
+      # Native: no web device carets, no camera chip.
+      refute has_element?(view, "[data-bar-mic-devices]")
+      refute has_element?(view, "[data-bar-camera]")
+
+      # A mute in flight: pending, and the mic line will not claim either way.
+      render_hook(view, "meeting_bar_native", %{
+        "live" => true,
+        "pending" => true,
+        "mic" => true,
+        "camera" => false,
+        "caps" => caps
+      })
+
+      assert_receive {:meeting_media_state, %{mic_pending: true}}
+      _ = render_settled(view)
+      assert has_element?(view, "[data-bar-mic][disabled]", "Muting…")
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone status unavailable")
+
+      # The call confirms the mute.
+      render_hook(view, "meeting_bar_native", %{
+        "live" => true,
+        "mic" => false,
+        "camera" => false,
+        "caps" => caps
+      })
+
+      assert_receive {:meeting_media_state, %{mic_enabled: false, mic_pending: false}}
+      _ = render_settled(view)
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone off")
+      assert has_element?(view, "[data-bar-mic]", "Unmute")
+      refute has_element?(view, "[data-bar-mic][disabled]")
+      # No `toggle-mic` push to a MeetingClient that is not here.
+      refute_push_event(view, "toggle-mic", %{})
+
+      # A build whose page cannot drive the mic: no Mute, nothing claimed.
+      render_hook(view, "meeting_bar_native", %{
+        "live" => true,
+        "mic" => true,
+        "camera" => false,
+        "caps" => %{"mic" => false}
+      })
+
+      _ = render_settled(view)
+      refute has_element?(view, "[data-bar-mic]")
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone status unavailable")
+      assert has_element?(view, "#meeting-top-bar [data-bar-leave]")
+
+      :ok = MeetingState.broadcast_left(user_id)
+    end
+
+    # Moore's review of task 01a2ba9f: the strip shows in the iPhone app as
+    # soon as the person is in a call on ANY device. With no call on the
+    # phone its plugin answers `phase: "idle"`, `mic: false`, and the island
+    # sent that up as a confirmed "off": broadcast to every page the person
+    # has and stored in MeetingState, so the computer's strip read
+    # "Microphone off" (and native, with no Mute) over a live web mic. The
+    # island now reports only a live native call and says so (`live: true`);
+    # the shell takes no other report.
+    test "an idle app's report never touches a web call on the person's other page",
+         %{conn: conn} do
+      conn = authenticated_conn(conn)
+      user_id = conn.private.plug_session["current_user_id"]
+      :ok = MeetingState.subscribe(user_id)
+
+      :ok =
+        MeetingState.broadcast_joined(
+          user_id,
+          "space-idle-app",
+          "Design sync",
+          "design-sync",
+          nil,
+          :chat_call
+        )
+
+      # The computer: a web call, mic confirmed on by its Room.
+      {:ok, web, _html} = live(conn, ~p"/tasks")
+      assert_receive {:meeting_joined, %{user_id: ^user_id}}
+      render_hook(web, "meeting_media_confirmed", %{"mic" => true, "camera" => false})
+      assert_receive {:meeting_media_state, %{mic_enabled: true}}
+      _ = render_settled(web)
+      assert has_element?(web, "[data-role=meeting-mic-state]", "Microphone on")
+      assert has_element?(web, "[data-bar-mic]", "Mute")
+      assert MeetingState.media_intent(user_id).mic_enabled == true
+
+      # The phone: the app opened, its plugin idle. What the island sent.
+      {:ok, app, _html} = live(conn, ~p"/calendar")
+      caps = %{"mic" => true, "camera" => false, "activeSpeakers" => true}
+      render_hook(app, "meeting_bar_native", %{"mic" => false, "camera" => false, "caps" => caps})
+      render_hook(app, "meeting_bar_native", %{"mic" => nil, "camera" => nil, "caps" => caps})
+
+      refute_receive {:meeting_media_state, _}, 100
+      _ = render_settled(web)
+      assert has_element?(web, "[data-role=meeting-mic-state]", "Microphone on")
+      assert has_element?(web, "[data-bar-mic]", "Mute")
+      refute has_element?(web, "[data-bar-mic][disabled]")
+      assert MeetingState.media_intent(user_id).mic_enabled == true
+      assert :sys.get_state(web.pid).socket.assigns[:shell_bar_native] == nil
+      assert :sys.get_state(app.pid).socket.assigns[:shell_bar_native] == nil
 
       :ok = MeetingState.broadcast_left(user_id)
     end
@@ -1931,13 +2187,17 @@ defmodule PlatformWeb.ShellLiveTest do
       end
     end
 
-    test "sits first in the main column, before the phone top strip", ctx do
+    # Task 01a2ba9f stage 2: below the app navigation (the phone top strip),
+    # above the notices and the page, which stack below it.
+    test "sits below the phone top strip and above the page's notices", ctx do
       join!(ctx)
       {:ok, _view, html} = live(ctx.conn, ~p"/calendar")
 
       {bar_at, _} = :binary.match(html, ~s(id="meeting-top-bar"))
       {strip_at, _} = :binary.match(html, ~s(id="phone-top-bar"))
-      assert bar_at < strip_at
+      {flash_at, _} = :binary.match(html, ~s(id="flash-group"))
+      assert strip_at < bar_at
+      assert bar_at < flash_at
 
       refute html =~ "--meeting-bar-height"
     end
@@ -2596,6 +2856,318 @@ defmodule PlatformWeb.ShellLiveTest do
 
       top = view |> element("header#phone-top-bar") |> render()
       refute top =~ "account-menu"
+    end
+  end
+
+  # ---------------------------------------------------------------------
+  # Task 01a2ba9f stage 3: the strip tells the truth when the call ends or
+  # drops (direction canvas 01a2baa1, node `body`). The server's MeetingState
+  # row outlives the media, so the page reports what it can see
+  # (`meeting_bar_conn`, from the meeting_bar_conn island) and the strip
+  # says it. Real space, meeting, room and participant rows.
+  # ---------------------------------------------------------------------
+  describe "the strip when the call ends or drops (task 01a2ba9f stage 3)" do
+    alias Platform.Meetings
+    alias Platform.Meetings.Meeting
+    alias Platform.Meetings.State, as: MeetingState
+    alias Platform.Tasks.Project
+
+    setup %{conn: conn} do
+      _ = start_supervised(MeetingState)
+      {conn, user} = authenticated_conn_with_user(conn)
+      acme = Tenancy.get_org_by_slug!("acme")
+
+      {:ok, project} =
+        %Project{}
+        |> Project.changeset(%{
+          name: "Strip Project #{System.unique_integer([:positive])}",
+          slug: "strip-project-#{System.unique_integer([:positive])}",
+          org_id: acme.id
+        })
+        |> Repo.insert()
+
+      {:ok, space} =
+        Chat.create_space(%{
+          name: "Design sync",
+          slug: "strip-#{System.unique_integer([:positive])}",
+          kind: "channel"
+        })
+
+      {:ok, host_row} =
+        Chat.add_participant(space.id, %{
+          participant_type: "user",
+          participant_id: user.id,
+          display_name: user.name,
+          joined_at: DateTime.utc_now()
+        })
+
+      meeting_id = Platform.Types.UUIDv7.generate()
+
+      {:ok, meeting} =
+        %Meeting{id: meeting_id}
+        |> Meeting.changeset(%{
+          project_id: project.id,
+          chat_space_id: space.id,
+          host_participant_id: host_row.id,
+          slug: "design-sync-#{System.unique_integer([:positive])}",
+          name: "Design sync",
+          status: "live",
+          started_at: DateTime.utc_now(),
+          livekit_room_name: "meeting-#{meeting_id}"
+        })
+        |> Repo.insert()
+
+      {:ok, room} = Meetings.ensure_room(space.id)
+      {:ok, room} = Meetings.activate_room(room)
+
+      {:ok, _me} =
+        Meetings.upsert_live_participant(room, %{identity: "user:#{user.id}", name: user.name})
+
+      on_exit(fn -> MeetingState.broadcast_left(user.id) end)
+      %{conn: conn, user: user, space: space, meeting: meeting, room: room}
+    end
+
+    defp strip_join_meeting!(%{user: user, space: space, meeting: meeting}),
+      do:
+        :ok =
+          MeetingState.broadcast_joined(user.id, space.id, space.name, space.slug, meeting.slug)
+
+    defp strip_join_chat!(%{user: user, space: space}),
+      do:
+        :ok =
+          MeetingState.broadcast_joined(
+            user.id,
+            space.id,
+            space.name,
+            space.slug,
+            nil,
+            :chat_call
+          )
+
+    defp strip_other!(%{room: room}) do
+      other =
+        Repo.insert!(%User{
+          email: "strip_other_#{System.unique_integer([:positive])}@example.com",
+          name: "Sam Example",
+          oidc_sub: "oidc-strip-other-#{System.unique_integer([:positive])}"
+        })
+
+      {:ok, _} =
+        Meetings.upsert_live_participant(room, %{
+          identity: "user:#{other.id}",
+          name: "Sam Example"
+        })
+
+      other
+    end
+
+    # The island's report, sent the way the MeetingBar hook's
+    # `pushEventTo(this.el, ...)` does: to the strip's LiveComponent.
+    defp strip_conn(view, payload) do
+      view |> with_target("#meeting-bar-mount") |> render_hook("meeting_bar_conn", payload)
+    end
+
+    defp strip_text(view, selector) do
+      view
+      |> element(selector)
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.text()
+      |> String.replace(~r/\s+/, " ")
+      |> String.trim()
+    end
+
+    defp strip_clear_ended(view) do
+      %{at: at} = :sys.get_state(view.pid).socket.assigns.meeting_ended
+      send(view.pid, {:meeting_bar_ended_clear, at})
+      render(view)
+    end
+
+    test "a host-ended meeting says \"Call ended\", then the strip is gone", ctx do
+      strip_join_meeting!(ctx)
+      {:ok, view, _html} = live(ctx.conn, ~p"/tasks")
+      _ = render(view)
+      assert has_element?(view, "#meeting-top-bar")
+
+      {:ok, _ended} = Meetings.end_meeting(ctx.meeting)
+      _ = render(view)
+
+      refute has_element?(view, "#meeting-top-bar")
+      assert strip_text(view, "#meeting-ended-strip") == "Call ended · Design sync"
+      refute has_element?(view, "#meeting-ended-strip button")
+      assert PlatformWeb.ShellLive.meeting_ended_ms() in 2_000..6_000
+
+      strip_clear_ended(view)
+      refute has_element?(view, "#meeting-ended-strip")
+      refute has_element?(view, "#meeting-top-bar")
+    end
+
+    test "a chat call ends when the last person leaves: \"Call ended\", then gone", ctx do
+      strip_join_chat!(ctx)
+      {:ok, view, _html} = live(ctx.conn, ~p"/calendar")
+      _ = render(view)
+      assert has_element?(view, "#meeting-top-bar")
+
+      # The chat's own Leave (another surface) and nobody else is in.
+      :ok = Meetings.leave_for_user(ctx.space.id, ctx.user.id)
+      :ok = MeetingState.broadcast_left(ctx.user.id)
+      _ = render(view)
+
+      refute has_element?(view, "#meeting-top-bar")
+      assert strip_text(view, "#meeting-ended-strip") == "Call ended · Design sync"
+
+      strip_clear_ended(view)
+      refute has_element?(view, "#meeting-ended-strip")
+    end
+
+    test "a chat call others are still in did not end: no \"Call ended\"", ctx do
+      _other = strip_other!(ctx)
+      strip_join_chat!(ctx)
+      {:ok, view, _html} = live(ctx.conn, ~p"/calendar")
+      _ = render(view)
+
+      :ok = Meetings.leave_for_user(ctx.space.id, ctx.user.id)
+      :ok = MeetingState.broadcast_left(ctx.user.id)
+      _ = render(view)
+
+      refute has_element?(view, "#meeting-top-bar")
+      refute has_element?(view, "#meeting-ended-strip")
+    end
+
+    test "a new join clears a \"Call ended\" still showing", ctx do
+      strip_join_meeting!(ctx)
+      {:ok, view, _html} = live(ctx.conn, ~p"/tasks")
+      {:ok, _ended} = Meetings.end_meeting(ctx.meeting)
+      _ = render(view)
+      assert has_element?(view, "#meeting-ended-strip")
+
+      strip_join_chat!(ctx)
+      _ = render(view)
+      refute has_element?(view, "#meeting-ended-strip")
+      assert has_element?(view, "#meeting-top-bar")
+    end
+
+    test "unknown: no Room on this page, so call and microphone are unavailable, with View call",
+         ctx do
+      strip_join_chat!(ctx)
+      {:ok, view, _html} = live(ctx.conn, ~p"/tasks")
+      _ = render(view)
+
+      # Even a microphone the page once reported is not claimed once the
+      # call itself cannot be seen.
+      view
+      |> with_target("#meeting-bar-mount")
+      |> render_hook("meeting_bar_state", %{"mic" => true, "camera" => false})
+
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone on")
+
+      strip_conn(view, %{"state" => "unknown"})
+
+      assert strip_text(view, "[data-role=meeting-title]") ==
+               "Call status unavailable · Design sync"
+
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone status unavailable")
+      refute has_element?(view, "[data-role=meeting-mic-state]", "Microphone on")
+      assert has_element?(view, "#meeting-top-bar[data-conn=unknown]")
+      assert has_element?(view, "[data-role=meeting-view-call]", "View call")
+      assert has_element?(view, "#meeting-top-bar [data-bar-leave]", "Leave")
+      refute has_element?(view, "[data-role=meeting-return]")
+      refute has_element?(view, "[data-bar-mic]")
+    end
+
+    test "View call on a call still held goes to it (its room restores it)", ctx do
+      strip_join_chat!(ctx)
+      {:ok, view, _html} = live(ctx.conn, ~p"/tasks")
+      strip_conn(view, %{"state" => "unknown"})
+
+      view |> element("[data-role=meeting-view-call]") |> render_click()
+      assert_redirect(view, "/chat/#{ctx.space.slug}?call=open")
+    end
+
+    test "View call on a call no longer held says \"Call unavailable\"; Close clears it", ctx do
+      strip_join_chat!(ctx)
+      {:ok, view, _html} = live(ctx.conn, ~p"/tasks")
+      strip_conn(view, %{"state" => "unknown"})
+
+      # The participant row closed while the MeetingState row stayed.
+      :ok = Meetings.leave_for_user(ctx.space.id, ctx.user.id)
+
+      view |> element("[data-role=meeting-view-call]") |> render_click()
+      _ = render(view)
+
+      assert strip_text(view, "[data-role=meeting-title]") == "Call unavailable · Design sync"
+      assert has_element?(view, "[data-role=meeting-close]", "Close")
+      refute has_element?(view, "[data-role=meeting-view-call]")
+      refute has_element?(view, "[data-bar-leave]")
+      refute has_element?(view, "[data-role=meeting-mic-state]")
+
+      # A late "unknown" from the island never puts View call back.
+      strip_conn(view, %{"state" => "unknown"})
+      assert has_element?(view, "[data-role=meeting-close]")
+
+      view |> element("[data-role=meeting-close]") |> render_click()
+      _ = render(view)
+
+      refute has_element?(view, "#meeting-top-bar")
+      assert is_nil(MeetingState.get_for_user(ctx.user.id))
+      refute_push_event(view, "meeting_presence:toast", %{kind: "left"})
+    end
+
+    test "lost: Disconnected, whether reconnection is available, Reconnect and Leave", ctx do
+      strip_join_chat!(ctx)
+      {:ok, view, _html} = live(ctx.conn, ~p"/tasks")
+      _ = render(view)
+
+      strip_conn(view, %{"state" => "lost", "reconnect" => true})
+
+      assert strip_text(view, "[data-role=meeting-title]") == "Disconnected · Design sync"
+      assert has_element?(view, "[data-role=meeting-reconnect-state]", "Reconnection available")
+      assert has_element?(view, "[data-role=meeting-reconnect][data-bar-rejoin]", "Reconnect")
+      assert has_element?(view, "#meeting-top-bar [data-bar-leave]", "Leave")
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone status unavailable")
+      refute has_element?(view, "[data-role=meeting-return]")
+      refute has_element?(view, "[data-bar-mic]")
+      assert has_element?(view, "#meeting-top-bar[data-conn=lost]")
+
+      # Offline: say reconnecting is not possible now, and offer only Leave.
+      strip_conn(view, %{"state" => "lost", "reconnect" => false})
+
+      assert has_element?(
+               view,
+               "[data-role=meeting-reconnect-state]",
+               "Reconnection unavailable while offline"
+             )
+
+      refute has_element?(view, "[data-role=meeting-reconnect]")
+      assert has_element?(view, "#meeting-top-bar [data-bar-leave]")
+
+      # The Room came back: the live strip returns.
+      strip_conn(view, %{"state" => "connected"})
+      assert has_element?(view, "[data-role=meeting-return]", "Return to call")
+      # The hidden "Disconnected" twin rides in the markup while connected
+      # (stage 4: the reconnect contract's data-lost swaps them).
+      assert strip_text(view, "[data-role=meeting-conn-title]") == "In call"
+      assert strip_text(view, "[data-role=meeting-name]") == "Design sync"
+    end
+
+    test "a leave resets the strip, so the next call starts connected and unreported", ctx do
+      strip_join_chat!(ctx)
+      {:ok, view, _html} = live(ctx.conn, ~p"/tasks")
+
+      view
+      |> with_target("#meeting-bar-mount")
+      |> render_hook("meeting_bar_state", %{"mic" => true, "camera" => false})
+
+      strip_conn(view, %{"state" => "lost", "reconnect" => true})
+
+      send(view.pid, :meeting_bar_leave)
+      _ = render(view)
+      strip_join_chat!(ctx)
+      _ = render(view)
+
+      assert has_element?(view, "#meeting-top-bar[data-conn=connected]")
+      assert has_element?(view, "[data-role=meeting-return]")
+      assert has_element?(view, "[data-role=meeting-mic-state]", "Microphone status unavailable")
     end
   end
 

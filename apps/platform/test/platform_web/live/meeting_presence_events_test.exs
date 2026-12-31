@@ -195,6 +195,89 @@ defmodule PlatformWeb.MeetingPresenceEventsTest do
     refute_push_event(view, @event, %{kind: "left"})
   end
 
+  # Task 01a2ba9f leave fix: the strip's Leave closes the row and the
+  # MeetingState entry in its own event. A navigation right after the tap
+  # puts the channel's `phx_leave` in the view's mailbox right behind the
+  # click, AHEAD of the `:meeting_bar_leave` the click's handler sends the
+  # view itself, so the view stops before that message runs. The test
+  # builds exactly that mailbox: the click and the `phx_leave` frames are
+  # sent to the view back to back, as the socket hands them over.
+  test "a strip Leave followed at once by a navigation still closes the row", ctx do
+    join!(ctx)
+    {:ok, view, html} = live(ctx.conn, ~p"/calendar")
+    assert has_element?(view, "#meeting-top-bar [data-bar-leave]")
+
+    [cid] =
+      html
+      |> LazyHTML.from_document()
+      |> LazyHTML.query("[data-phx-component]:has(#meeting-top-bar)")
+      |> LazyHTML.attribute("data-phx-component")
+
+    ref = Process.monitor(view.pid)
+    topic = "lv:#{view.id}"
+
+    send(view.pid, %Phoenix.Socket.Message{
+      topic: topic,
+      event: "event",
+      payload: %{
+        "type" => "click",
+        "event" => "leave_meeting",
+        "value" => %{},
+        "cid" => String.to_integer(cid)
+      },
+      ref: "98"
+    })
+
+    send(view.pid, %Phoenix.Socket.Message{
+      topic: topic,
+      event: "phx_leave",
+      payload: %{},
+      ref: "99"
+    })
+
+    assert_receive {:DOWN, ^ref, :process, _, _}, 2_000
+
+    refute is_nil(left_at(ctx.me))
+    assert MeetingState.get_for_user(ctx.user.id) == nil
+  end
+
+  test "a strip Leave answers meeting_bar_left, so the page drops the media after the server has it",
+       ctx do
+    join!(ctx)
+    {:ok, view, _html} = live(ctx.conn, ~p"/calendar")
+    _ = render(view)
+
+    view |> element("#meeting-top-bar [data-bar-leave]") |> render_click()
+
+    assert_push_event(view, "meeting_bar_left", %{})
+    refute is_nil(left_at(ctx.me))
+    assert_push_event(view, @event, %{kind: "left", names: ["Sam Example"], count: 1})
+    refute has_element?(view, "#meeting-top-bar")
+    # The event's own broadcast loops back after the reset: one "You left".
+    _ = render(view)
+    refute_push_event(view, @event, %{kind: "left"})
+  end
+
+  # Task 01a2ba9f stage 1: for a chat call, Rejoin's target is the chat's
+  # BARE path. meeting_presence.js compares it with `location.pathname` and
+  # then pushes `join_meeting`, which ChatLive now answers; a `?call=open`
+  # here would never match, and `/meetings/<channel slug>` never existed.
+  test "a chat call's \"You left\" Rejoin goes to the chat's bare path", ctx do
+    %{user: user, space: space} = ctx
+
+    :ok =
+      MeetingState.broadcast_joined(user.id, space.id, space.name, space.slug, nil, :chat_call)
+
+    {:ok, view, _html} = live(ctx.conn, ~p"/calendar")
+    _ = render(view)
+
+    send(view.pid, :meeting_bar_leave)
+    _ = render(view)
+
+    assert_push_event(view, @event, %{kind: "left", return_path: return_path})
+    assert return_path == "/chat/#{space.slug}"
+  end
+
   test "a leave from another surface still says \"You left\"", ctx do
     join!(ctx)
     {:ok, view, _html} = live(ctx.conn, ~p"/inbox")
@@ -384,14 +467,46 @@ defmodule PlatformWeb.MeetingPresenceEventsTest do
     assert has_element?(other, ~s(#meeting-top-bar[data-started-at="#{iso}"]))
   end
 
-  # Task 01a1e82a remediation, finding 8: the desktop bar's End for everyone.
-  test "the bar's End for everyone ends the meeting for its host", ctx do
+  # Task 01a1e82a remediation, finding 8, behind a confirmation since task
+  # 01a2ba9f stage 2: the first tap only asks; Keep backs out.
+  test "the bar's End call for everyone asks first, then ends the meeting for its host", ctx do
     join!(ctx)
     {:ok, view, _html} = live(ctx.conn, ~p"/tasks")
     _ = render(view)
 
-    assert has_element?(view, "#meeting-top-bar [data-bar-end]", "End for everyone")
-    view |> element("#meeting-top-bar [data-bar-end]") |> render_click()
+    refute has_element?(view, "#meeting-top-bar [data-bar-end]")
+
+    view
+    |> element("#meeting-top-bar [data-bar-end-ask]", "End call for everyone")
+    |> render_click()
+
+    assert Repo.get!(Meeting, ctx.meeting.id).status != "ended"
+
+    confirm = "#meeting-bar-end-confirm"
+    assert has_element?(view, ~s(#{confirm}[role="group"]))
+
+    assert has_element?(
+             view,
+             "#{confirm} #meeting-bar-end-confirm-title",
+             "End the call for everyone in"
+           )
+
+    assert has_element?(view, "#{confirm} [data-bar-end-cancel]", "Keep the call")
+    assert view |> element("#{confirm} [data-bar-end-cancel]") |> render() =~ "focus"
+    assert view |> element("#{confirm} [data-bar-end]") |> render() =~ "meeting_presence_end"
+    refute has_element?(view, "#meeting-top-bar [data-bar-end-ask]")
+
+    view |> element("#meeting-bar-end-confirm [data-bar-end-cancel]") |> render_click()
+    refute has_element?(view, "#meeting-bar-end-confirm")
+    assert has_element?(view, "#meeting-top-bar [data-bar-end-ask]")
+    assert Repo.get!(Meeting, ctx.meeting.id).status != "ended"
+
+    view |> element("#meeting-top-bar [data-bar-end-ask]") |> render_click()
+
+    view
+    |> element("#meeting-bar-end-confirm [data-bar-end]", "End call for everyone")
+    |> render_click()
+
     _ = render(view)
 
     assert Repo.get!(Meeting, ctx.meeting.id).status == "ended"

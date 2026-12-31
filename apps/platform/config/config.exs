@@ -481,6 +481,41 @@ config :esbuild,
     cd: Path.expand("../assets", __DIR__)
   ]
 
+# The in-call strip's native-call controller (task 01a2ba9f stage 2): inside
+# the iOS app, with no call client mounted, js/hooks/meeting_bar.js fetches it
+# (through js/lib/load_island.js) to mute and leave the native call and to
+# read its confirmed microphone. Separate so app.js stays under its byte
+# ceiling; same reasoning as the islands above.
+config :esbuild,
+  meeting_bar_native: [
+    args:
+      ~w(js/meeting_bar_native_island.js --bundle --target=es2022 --outdir=../priv/static/assets/js),
+    cd: Path.expand("../assets", __DIR__)
+  ]
+
+# Whether the in-call strip's call is still reachable from this page (task
+# 01a2ba9f stage 3): js/hooks/meeting_bar.js fetches it (through
+# js/lib/load_island.js) when the strip mounts, to say "Call status
+# unavailable" or "Disconnected" instead of a microphone it cannot see.
+# Separate so app.js stays under its byte ceiling.
+config :esbuild,
+  meeting_bar_conn: [
+    args:
+      ~w(js/meeting_bar_conn_island.js --bundle --target=es2022 --outdir=../priv/static/assets/js),
+    cd: Path.expand("../assets", __DIR__)
+  ]
+
+# The phone call view's back (task 01a2ba9f stage 4): the dismissable-layer
+# wiring for the in-chat call overlay, fetched by the `CallViewLayer` hook.
+# Separate so app.js stays under its byte ceiling; the hook passes openLayer
+# in, so this bundle never carries dismissable_overlay.js.
+config :esbuild,
+  call_view_layer: [
+    args:
+      ~w(js/call_view_layer_island.js --bundle --target=es2022 --outdir=../priv/static/assets/js),
+    cd: Path.expand("../assets", __DIR__)
+  ]
+
 # The expanded embed view (task 01a2ba1f), fetched by
 # js/hooks/embed_canvas_scale.js (through js/lib/load_island.js) on the first
 # tap of an embed's expand control. Separate so app.js stays under its byte

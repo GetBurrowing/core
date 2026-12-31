@@ -125,27 +125,6 @@
        content height, which on long chat threads pushes the bottom-tab
        nav out of the visible viewport on iOS. --%>
   <div class="flex flex-1 flex-col overflow-hidden min-w-0 min-h-0">
-    <%!-- In-call top bar (task 01a1e82a stage 1; replaced the bottom
-         ribbon). First in the main column, so at lg it spans the column
-         right of the sidebar and below lg it sits under the status bar (the
-         shell root's `safe-area-top` already clears it), above the phone top
-         strip. In flow, not fixed: it pushes the page down rather than
-         covering it, so nothing reserves an offset for it. Hidden only in
-         the call room; see `PlatformWeb.MeetingBarPresence`. --%>
-    <.live_component
-      module={PlatformWeb.MeetingBarLive}
-      id="meeting-bar"
-      meeting_active={@meeting_active}
-      meeting_space_id={@meeting_space_id}
-      meeting_space_name={@meeting_space_name}
-      meeting_space_slug={@meeting_space_slug}
-      meeting_slug={@meeting_slug}
-      meeting_started_at={@meeting_started_at}
-      in_call_room={@in_call_room}
-      meeting_roster={@meeting_roster}
-      meeting_here_count={@meeting_here_count}
-      meeting_can_end={assigns[:meeting_can_end] == true}
-    />
     <%!-- Phone top strip (was #utility-bar; renamed in place by Burrow
          redesign 22 stage 1). `lg:hidden`: at lg the sidebar carries what
          this strip carried (the mask chip, the theme mode, the account), and
@@ -243,6 +222,31 @@
         />
       </div>
     </header>
+    <%!-- In-call strip (task 01a1e82a stage 1; replaced the bottom ribbon).
+         Task 01a2ba9f stage 2 moved it BELOW the app navigation: below lg it
+         sits under the phone top strip, at lg (where that strip is hidden) it
+         is first in the column right of the sidebar. In flow, not fixed: it
+         reserves its own height and pushes the page down rather than
+         covering it, and the notices that follow (gaming modes, support
+         banner, flash) stack below it. Hidden only in the call room; see
+         `PlatformWeb.MeetingBarPresence`. --%>
+    <.live_component
+      module={PlatformWeb.MeetingBarLive}
+      id="meeting-bar"
+      meeting_active={@meeting_active}
+      meeting_space_id={@meeting_space_id}
+      meeting_space_name={@meeting_space_name}
+      meeting_space_slug={@meeting_space_slug}
+      meeting_slug={@meeting_slug}
+      meeting_call_kind={assigns[:meeting_call_kind]}
+      meeting_started_at={@meeting_started_at}
+      in_call_room={@in_call_room}
+      meeting_roster={@meeting_roster}
+      meeting_here_count={@meeting_here_count}
+      meeting_can_end={assigns[:meeting_can_end] == true}
+      meeting_ended={assigns[:meeting_ended]}
+      current_user_id={assigns[:current_user_id]}
+    />
     <div
       :if={gaming? && @current_path not in ["/studio", "/studio/chat", "/studio/playtest"]}
       class="cg-workspace-modes lg:hidden"
@@ -381,9 +385,7 @@
       data-meeting-name={@meeting_space_name}
       data-return-path={
         PlatformWeb.MeetingBarLive.return_to_call_path(
-          @meeting_slug,
-          @meeting_space_slug,
-          @meeting_space_id
+          PlatformWeb.MeetingBarPresence.call(assigns) || %{}
         )
       }
       data-call-room={to_string(@in_call_room == true)}
