@@ -12,7 +12,8 @@ there is nothing else to drive. No script writes peer, shared-space or cursor
 rows with `Repo` directly.
 
 Task `01a2b37e` added the scripts and the runs for mentions between installs
-([below](#mentions-between-installs)).
+([below](#mentions-between-installs)). Task `01a2caea` added a real channel client
+and the runs for permission requests ([below](#permission-requests)).
 
 ## What it is
 
@@ -20,7 +21,8 @@ Task `01a2b37e` added the scripts and the runs for mentions between installs
 `dev-fed-a-01a199b2` and `dev-fed-b-01a199b2`, on the podman network `dev`.
 Each has its own database on `dev-postgres` (`fed_a_01a199b2`,
 `fed_b_01a199b2`), its own source copy, its own uploads volume and two podman
-secrets (`VAULT_MASTER_KEY`, Erlang cookie).
+secrets (`VAULT_MASTER_KEY`, Erlang cookie). `RIG_TAG` replaces the ending
+`01a199b2` in all of these names, so two tasks can each have a rig.
 
 `scripts/federation_rig/*.exs` are evaluated on the install's node
 (`rpc <a|b> <file.exs> [args]`). Each prints one `RIG <json>` line of ids,
@@ -42,6 +44,12 @@ arity.
 | `members.exs` | either, after `share.exs` | seats people and agents with `Chat.add_participant/2` and `Chat.add_space_agent/3`, sets the listening agent, installs the stub agent |
 | `mentions_set.exs <off\|people\|people_and_agents>` | either | `SharedSpaces.set_inbound_mentions/3`, as the channel admin |
 | `mention_list.exs` | either | what the peer last allowed (`Peers.shared_channel/2`) and what the composer offers (`MentionsHooks.build_suggestions/3`) |
+| `runtime.exs` | the agent's side, after `members.exs` | an agent with a runtime of its own (`Federation.register_runtime/2`, `link_agent/2`, `activate_runtime/1`), in the shared channel and in two unshared ones, `x` and `y` |
+| `say.exs <space id> <text> [name]` | either | `Chat.post_message/2` in any channel, and what the runtime's attention frame said about sharing |
+| `share_channel.exs <space id>` | either | `Peers.share_space/2` for a channel that exists |
+| `find.exs <text>` | either | the messages holding the text, in every channel of the install |
+| `client.ts` | the client's container | plays Claude Code for a real channel client, over stdio |
+| `permission_requests.sh <part>` | the test-rig host | the scripted runs for permission requests |
 | `craft.exs <case>` | the sender | hand-made envelopes: `Envelope.build/4`, `Client.send_envelope/3` |
 | `outcome.exs [text]` | either | per message: inbox rows, routing decisions; then the participants, the listening agent and the setting |
 
@@ -163,13 +171,46 @@ limit is changed for a run.
 is an empty list on a line that is there. Its positive control is the same
 script's non-empty line in the same run.
 
+## Permission requests
+
+Where a real channel client's permission requests end up (ADR 0054, "Permission
+requests and shared channels"). The client is a checkout of
+`burrow-channel-claude-code`, run by `client start` in a container of its own.
+`client.ts` starts its real entry point, completes the MCP handshake, sends
+`notifications/claude/channel/permission_request` on demand and keeps what the
+client sends back. There is no Claude Code, no model and no person's credential.
+The relay is set only for that container, and only when `RIG_RELAY` is.
+
+```bash
+P=scripts/federation_rig/permission_requests.sh
+RIG_KEEP=1 $R up . .
+$P pair                                # pairs, shares, makes the agent on B
+$P new <new client checkout>           # runs (a) to (e), then without the relay
+$P old-client <old client checkout>    # run (f), after `new` on the same rig
+$R down
+RIG_KEEP=1 $R up . <older core checkout>
+$P pair
+$P old-core <new client checkout>      # run (f)
+$R down
+```
+
+Each line is `PASS`, `FAIL` or `KNOWN`, followed by the JSON it was read from. A
+request is looked for in every channel of both installs. "Nowhere" also says how
+many messages were read, and the same run has a request that does arrive.
+`KNOWN` is what an older side does not protect: measured, not passed.
+
+By hand: `$R client call request <five letters>`, `$R client call reply <space id>
+<text>`, `$R client call seen [text]`, `$R client call status`.
+
 ## Troubleshooting
 
 - **`up` waits and one install's log stands still during the first compile.** A
   package was downloading a precompiled library and the connection hung; there
-  is no timeout on that download. Seen once, on B, in task `01a2b37e`. Restart
+  is no timeout on that download. Seen on B in tasks `01a2b37e` and `01a2caea`. Restart
   that container by its exact name (`podman restart dev-fed-<x>-01a199b2`): the
-  boot command starts over on the warm copy and `up` keeps waiting for it.
+  boot command starts over on the warm copy. `up` may look at the wrong moment
+  and end with "exited before ... answered". With `RIG_KEEP=1` nothing is lost:
+  `start <x>` waits for the install.
 
 ## Where the catch-up cursor lives (correction to the ticket's wording)
 
@@ -389,3 +430,55 @@ before this task, and B at `a102e8c8d` on people_and_agents.
   woke it twice, one of them held while it was offline, and both answers reached
   A. Two messages naming nobody woke nothing. No model was involved, and the
   other runtimes were not run.
+
+## Measured run: permission requests
+
+On the test-rig host, 2026-12-31, task `01a2caea`. Core and scripts at
+`bee1bcda3`, the new client at `618920e3d` (0.5.2), the old one at `6ea49cdaa`
+(0.5.1), the older core at `559999262`. The agent is on B, and B's setting for A
+is People and agents. Ids are B's unless A is named. No request was on A in any
+run but the two marked "not protected".
+
+**New client, new core, the relay on.**
+
+| Run | What happened before | The request | Positive control in the same run |
+| --- | --- | --- | --- |
+| (b) | a fresh client, then A's mention `01a2cca5-0bbd-7000-8e27-eeba91002850` | nowhere | the mention reached the session |
+| (b) | then a local mention in the shared channel, `01a2cca5-22c3-7000-9705-1721de282854` | nowhere | after a local mention in x, the next one is in x, `01a2cca5-437d-7000-a408-5eae1c70d42b` |
+| (a) | A's mention `01a2cca5-4ec9-7000-a25d-142670596ea8`, answered in the shared channel | x, `01a2cca5-5b99-7000-8d4a-b5bcd9617bb9` | the answer is on A, `01a2cca5-5a25-7000-a6c4-6b574c9b6e5f` |
+| (c) | a local mention in the shared channel, `01a2cca5-6a20-7000-8c53-69cbfeb5e901` | x, `01a2cca5-77ac-7000-9a78-580fc6d7a70c` | the mention reached the session |
+| (d) | the request was in x, `01a2cca5-fdad-7000-b1d4-8d485f5f527a`; then x is shared, and no message follows | y, `01a2cca6-09a4-7000-9dcf-78a8f01d8617` | an ordinary message in x reached A, `01a2cca6-14d9-7000-a712-46677a02f563` |
+
+- In (d) the client had seen no frame that says x is shared, so it was core's
+  refusal that sent the request to y.
+- After a restart of B, a new message in x reached A
+  (`01a2cca6-5c68-7000-a066-39008e40db87`), and still no request was there.
+- **(e) Answers to the request of (c).** A posted `yes` and `no` with its id, each
+  alone and each naming the agent. The two that named it arrived as wrapped
+  messages (`01a2cca5-98b6-7000-943a-56f6ab9a5be2`,
+  `01a2cca5-a3b4-7000-bd4f-6243e3fc8849`); the client passed on no answer. Then a
+  person in x posted `yes` with the id: one answer, allow. The agent had just
+  answered in y (`01a2cca5-c66d-7000-b7ec-e540ed46be4a`), and an ordinary message
+  in x (`01a2cca5-c88b-7000-847c-c44f7d795b05`) did carry the "Recently, elsewhere"
+  block.
+
+**(f) One side older.** Messages arrived and were answered both ways, over one
+connection without an error.
+
+| | Relay on: after a local mention | after A's mention |
+| --- | --- | --- |
+| old client, new core | y, `01a2cca6-fa6f-7000-9d23-cc3465935863` | **not protected:** in the shared channel, `01a2cca7-1d31-7000-9981-be7a4ebf24d4`, and on A, `01a2cca7-1df1-7000-a00c-2e1c65da8117` |
+| new client, old core | x, `01a2ccaa-1bfb-7000-b1b8-ddf4ba033cde` | x, `01a2ccaa-342a-7000-8ba1-def4821cbea4` |
+
+- **New client, old core, also not protected:** a fresh client that had no message
+  from A yet, after a local mention in the shared channel. The request was in the
+  shared channel (`01a2ccaa-69da-7000-8522-b340803aeb9b`) and on A
+  (`01a2ccaa-6a17-7000-b0a1-b7735192d6e7`). Once a message from A had arrived, the
+  same mention left the requests in x (`01a2ccaa-4b52-7000-9860-cfef1be28e7a`).
+  That a channel shared later is not noticed either follows from this and was not
+  run.
+
+**The relay not configured,** in all three pairs: the client declares no relay,
+messages and answers work, and a request is posted nowhere.
+
+**Down.** Every listing was empty after each rig.
