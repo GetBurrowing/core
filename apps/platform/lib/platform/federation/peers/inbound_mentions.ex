@@ -1,7 +1,7 @@
 defmodule Platform.Federation.Peers.InboundMentions do
   @moduledoc """
-  Whom a peer install's shared-channel message notifies here (task 01a2b37e
-  stage 1, ADR 0054 "Mentions between installs").
+  Whom a peer install's shared-channel message notifies here (task 01a2b37e,
+  ADR 0054 "Mentions between installs").
 
   `Platform.Federation.Peers.Ingest` calls `resolve/4` after it has won the
   claim for the message and before it posts. The answer is a list of
@@ -13,7 +13,16 @@ defmodule Platform.Federation.Peers.InboundMentions do
 
   `federation_shared_spaces.inbound_mentions` is this install's own choice per
   channel. `off` (the default) answers `[]` without reading the text. `people`
-  and `people_and_agents` both answer people only: no agent is ever returned.
+  answers people. `people_and_agents` also answers agents, for a message a
+  PERSON wrote.
+
+  ## An agent never wakes an agent across installs
+
+  Two installs whose agents name each other would answer forever, and the
+  local agent-to-agent cooldown does not see a peer's author (a `system`
+  participant). So for `author_kind` `agent` only people are answered, and for
+  `system` nobody. The peer states the kind and could lie: the bound that holds
+  regardless is `MentionLimit.wake_limit/0` per channel.
 
   ## Which tokens count
 
@@ -31,13 +40,17 @@ defmodule Platform.Federation.Peers.InboundMentions do
   ## Who can be meant
 
   Only current participants of the channel: people who are not archived and
-  agents, never `system` participants. Names are compared case-insensitively
+  agents, never `system` participants. An agent must also be on the channel's
+  roster (`AttentionRouter.mention_roster_ok?/1`, the rule a local mention
+  obeys). Names are compared case-insensitively
   after `Ingest.author_name/1`, the cleaning the peer applied to the name it
   shows. The match is counted across people AND agents before the setting
   filters, so a name that two participants share stays plain text.
 
-  A message that names more than `max_targets/0` recipients notifies nobody,
-  and neither does one over `Platform.Federation.Peers.MentionLimit`.
+  A message that names more than `max_targets/0` recipients, people and agents
+  together, notifies nobody, and neither does one over the sender or peer
+  limit of `Platform.Federation.Peers.MentionLimit`. Over the wake limit only
+  the agents are left out.
   """
 
   require Logger
@@ -66,28 +79,60 @@ defmodule Platform.Federation.Peers.InboundMentions do
   fields with `:content` already cut to the 32 KB cap.
   """
   @spec resolve(Peer.t(), SharedSpace.t() | nil, Space.t(), map()) :: [String.t()]
-  def resolve(%Peer{} = peer, %SharedSpace{inbound_mentions: setting}, %Space{} = space, fields)
-      when setting in ["people", "people_and_agents"] do
-    case fields.content |> named_here() |> targets(space.id) do
+  def resolve(%Peer{} = peer, %SharedSpace{} = shared, %Space{} = space, fields) do
+    case allowed_types(shared.inbound_mentions, fields.author_kind) do
       [] -> []
-      ids when length(ids) > @max_targets -> refuse(peer, space, ids, :too_many_targets)
-      ids -> limit(peer, space, fields.author_key, ids)
+      types -> resolve_types(peer, space, fields, types)
     end
   end
 
-  def resolve(_peer, _shared, _space, _fields), do: []
+  def resolve(_peer, nil, _space, _fields), do: []
 
-  defp limit(peer, space, author_key, ids) do
-    case MentionLimit.take(peer.id, author_key, length(ids)) do
-      :ok -> ids
-      {:error, reason} -> refuse(peer, space, ids, reason)
+  # The participant types this message may notify.
+  defp allowed_types("people_and_agents", "person"), do: ["user", "agent"]
+
+  defp allowed_types(setting, kind)
+       when setting in ["people", "people_and_agents"] and kind in ["person", "agent"],
+       do: ["user"]
+
+  defp allowed_types(_setting, _kind), do: []
+
+  defp resolve_types(peer, space, fields, types) do
+    targets = fields.content |> named_here() |> targets(space.id, types)
+
+    if length(targets) > @max_targets do
+      refuse(peer, space, targets, :too_many_targets)
+    else
+      limit(peer, space, fields.author_key, targets)
     end
   end
 
-  defp refuse(peer, space, ids, reason) do
+  # The wake limit first: agents it leaves out must not use up the
+  # notifications of the people. One clock reading, so what is given back goes
+  # to the window it was taken from.
+  defp limit(peer, space, author_key, targets) do
+    now = System.system_time(:millisecond)
+    {agents, people} = Enum.split_with(targets, &(&1.participant_type == "agent"))
+
+    agents =
+      if agents == [] or MentionLimit.take_wakes(space.id, length(agents), now) == :ok,
+        do: agents,
+        else: refuse(peer, space, agents, :wake_limit)
+
+    with [_ | _] = allowed <- people ++ agents,
+         {:error, reason} <- MentionLimit.take(peer.id, author_key, length(allowed), now) do
+      if agents != [], do: MentionLimit.return_wakes(space.id, length(agents), now)
+      refuse(peer, space, allowed, reason)
+    else
+      [] -> []
+      :ok -> Enum.map(people ++ agents, & &1.id)
+    end
+  end
+
+  defp refuse(peer, space, targets, reason) do
     Logger.warning(
       "[federation] inbound mentions not notified peer_id=#{peer.id} space_id=#{space.id} " <>
-        "targets=#{length(ids)} reason=#{reason}"
+        "targets=#{length(targets)} reason=#{reason}"
     )
 
     []
@@ -108,16 +153,18 @@ defmodule Platform.Federation.Peers.InboundMentions do
     |> Enum.uniq()
   end
 
-  defp targets([], _space_id), do: []
+  defp targets([], _space_id, _types), do: []
 
-  # People only. When agents are returned here too, they count toward
-  # `max_targets/0` together with the people: `resolve/4` caps this one list.
-  defp targets(names, space_id) do
+  # The one participant each name means, if its type may be notified. The
+  # match is counted before the type filters (see the moduledoc).
+  defp targets(names, space_id, types) do
     by_name = space_id |> candidates() |> Enum.group_by(&key(Ingest.author_name(&1.display_name)))
 
     for name <- names,
-        [%Participant{participant_type: "user", id: id}] <- [Map.get(by_name, name, [])],
-        do: id
+        [%Participant{participant_type: type} = participant] <- [Map.get(by_name, name, [])],
+        type in types,
+        type == "user" or AttentionRouter.mention_roster_ok?(participant),
+        do: participant
   end
 
   # A participant without a display name has no name to be mentioned by

@@ -209,6 +209,60 @@ defmodule Platform.Chat.AgentResponderAuthorIdentityTest do
     end
   end
 
+  # Task 01a2b37e stage 2: the frame an external runtime receives when a
+  # person on another install mentions its agent.
+  describe "a peer install's mention" do
+    test "arrives wrapped, from a system author with no user or agent id" do
+      {space, _author} = space_with_author()
+      {agent, participant, topic} = active_external_agent(space)
+
+      {:ok, remote} =
+        Chat.add_participant(space.id, %{
+          participant_type: "system",
+          participant_id: Ecto.UUID.generate(),
+          display_name: "Pat (via Remote)",
+          joined_at: DateTime.utc_now()
+        })
+
+      content =
+        "Shared from Remote by Pat\n\n" <>
+          Platform.Security.ExternalContent.wrap("please look",
+            source: :federation,
+            sender: "Pat (via Remote)"
+          )
+
+      {:ok, message} =
+        Chat.post_message(
+          %{
+            space_id: space.id,
+            participant_id: remote.id,
+            content_type: "text",
+            content: content,
+            metadata: %{"source" => "federation_inbound", "skip_mention_scan" => true}
+          },
+          peer_mentions: [participant.id]
+        )
+
+      assert :ok = GenServer.call(AttentionRouter, :__drain__)
+      payload = await_broadcast(topic, message.id)
+
+      assert payload.message.content == content
+      assert payload.message.author == "Pat (via Remote)"
+      assert payload.message.author_type == "system"
+      assert payload.message.author_user_id == nil
+      assert payload.message.author_agent_id == nil
+
+      assert payload.signal.reason == :mention
+      assert payload.signal.agent_id == agent.id
+      assert payload.signal.space_id == space.id
+      # A client may take a system author WITH a task id for the task router.
+      refute Map.has_key?(payload.signal, :task_id)
+
+      # Once.
+      refute_receive %Phoenix.Socket.Broadcast{topic: ^topic, event: "attention"}, 200
+    end
+  end
+
   describe "external_message/2" do
     test "an agent author is typed agent and carries no user id" do
       agent_id = Ecto.UUID.generate()

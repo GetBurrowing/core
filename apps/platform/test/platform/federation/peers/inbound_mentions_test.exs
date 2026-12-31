@@ -4,6 +4,9 @@ defmodule Platform.Federation.Peers.InboundMentionsTest do
   a peer's message notifies a PERSON who is already in the shared channel,
   only when this install's own setting allows it.
 
+  With `people_and_agents` a PERSON's mention also wakes an agent already on
+  the channel's roster (stage 2); an agent's never does.
+
   Messages go through the real `Envelope.verify/3` and `Inbound.handle/1`.
   Mention tokens are built at runtime; none is written literally.
   """
@@ -20,7 +23,7 @@ defmodule Platform.Federation.Peers.InboundMentionsTest do
   alias Platform.Accounts.User
   alias Platform.Agents.Agent
   alias Platform.Chat
-  alias Platform.Chat.{AttentionRouter, Message, Participant}
+  alias Platform.Chat.{ActiveAgentStore, AttentionRouter, Message, Participant}
   alias Platform.ExternalUserFixtures
   alias Platform.Federation.Peers.Envelope
   alias Platform.Federation.Peers.Inbound
@@ -28,13 +31,28 @@ defmodule Platform.Federation.Peers.InboundMentionsTest do
   alias Platform.Federation.Peers.InstallIdentity
   alias Platform.Federation.Peers.MentionLimit
   alias Platform.Federation.Peers.NonceCache
+  alias Platform.Federation.Peers.Relay
   alias Platform.Federation.Peers.SharedSpace
   alias Platform.Federation.Peers.SharedSpaces
 
   @audit_event "federation.shared_space.inbound_mentions_changed"
 
+  # Answers nothing, so no reply is posted and routed in turn.
+  defmodule SilentAgentChat do
+    def chat(message, opts) do
+      if pid = Application.get_env(:platform, :chat_agent_test_pid) do
+        send(pid, {:agent_called, opts[:participant_id], message})
+      end
+
+      {:error, :ignore}
+    end
+  end
+
   setup do
     enable_federation!()
+    put_env_restored(:chat_agent_module, SilentAgentChat)
+    put_env_restored(:chat_agent_dispatch_mode, :sync)
+    put_env_restored(:chat_agent_test_pid, self())
 
     for reset <- [&NonceCache.reset/0, &MentionLimit.reset/0] do
       reset.()
@@ -44,6 +62,8 @@ defmodule Platform.Federation.Peers.InboundMentionsTest do
     InstallIdentity.ensure!()
     router = Process.whereis(AttentionRouter) || start_supervised!({AttentionRouter, []})
     Sandbox.allow(Repo, self(), router)
+    store = Process.whereis(ActiveAgentStore) || start_supervised!({ActiveAgentStore, []})
+    Sandbox.allow(Repo, self(), store)
 
     remote = remote_install()
     peer = peer_for!(remote)
@@ -89,21 +109,37 @@ defmodule Platform.Federation.Peers.InboundMentionsTest do
   end
 
   defp agent_member!(space, name) do
-    agent =
-      %Agent{}
-      |> Agent.changeset(%{
-        slug: "#{String.downcase(name)}-#{System.unique_integer([:positive])}",
-        name: name,
-        status: "active",
-        max_concurrent: 1,
-        sandbox_mode: "off",
-        model_config: %{"primary" => "anthropic/claude-sonnet-4-6"}
-      })
-      |> Repo.insert!()
-
+    agent = agent!(name)
     {:ok, participant} = Chat.add_agent_participant(space.id, agent, display_name: name)
     Chat.add_space_agent(space.id, agent.id, role: "member")
     {agent, participant}
+  end
+
+  defp agent!(name) do
+    slug = name |> String.downcase() |> String.replace(" ", "-")
+
+    %Agent{}
+    |> Agent.changeset(%{
+      slug: "#{slug}-#{System.unique_integer([:positive])}",
+      name: name,
+      status: "active",
+      max_concurrent: 1,
+      sandbox_mode: "off",
+      model_config: %{"primary" => "anthropic/claude-sonnet-4-6"}
+    })
+    |> Repo.insert!()
+  end
+
+  defp by(kind), do: %{"author" => %{"id" => "remote-author-1", "name" => "Pat", "kind" => kind}}
+
+  # Every agent call so far, as participant ids. Routing is drained by
+  # `ingest!/4` and dispatch is synchronous, so none can still be on its way.
+  defp woken(acc \\ []) do
+    receive do
+      {:agent_called, id, _body} -> woken([id | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
   end
 
   defp token(name), do: "@" <> "[" <> name <> "]"
@@ -211,16 +247,15 @@ defmodule Platform.Federation.Peers.InboundMentionsTest do
       assert [%{kind: "chat_mention"}] = inbox(kim)
     end
 
-    test "people_and_agents notifies people and, for now, no agent", ctx do
-      space = shared_channel!(ctx.peer, "people_and_agents")
+    test "people: an agent named beside a person is not woken", ctx do
+      space = shared_channel!(ctx.peer, "people")
       {kim, kim_p} = member!(space, "Kim")
-      {_agent, agent_p} = agent_member!(space, "Nova")
+      agent_member!(space, "Nova")
 
       message = ingest!(ctx, space, ours("Kim") <> " and " <> ours("Nova"))
       assert [_] = inbox(kim)
       assert message.metadata["peer_mentions"] == [kim_p.id]
-      {:ok, decisions} = AttentionRouter.route(message)
-      refute Enum.any?(decisions, &(&1.participant_id == agent_p.id))
+      assert woken() == []
     end
 
     test "the setting in force is the row's, never the payload's", ctx do
@@ -362,6 +397,192 @@ defmodule Platform.Federation.Peers.InboundMentionsTest do
       ingest!(ctx, space, ours("Lee") <> String.duplicate("a", 33_000) <> ours("Kim"))
       assert inbox(kim) == []
       assert [_] = inbox(lee)
+    end
+  end
+
+  # ── agents ───────────────────────────────────────────────────────────────
+
+  describe "people_and_agents" do
+    test "the named agent is called once with the wrapped text; the mutex stays", ctx do
+      space = shared_channel!(ctx.peer, "people_and_agents")
+      {_, local} = member!(space, "Lee")
+      {_agent, nova_p} = agent_member!(space, "Nova")
+      {_agent, holder_p} = agent_member!(space, "Holder")
+      ActiveAgentStore.set_active(space.id, holder_p.id)
+      nova_id = nova_p.id
+
+      p = payload(space, "please look " <> ours("Nova"), by("person"))
+      {:ok, :message_ingested, %{"message_id" => id}} = deliver(ctx, p)
+      drain()
+      message = Repo.get!(Message, id)
+
+      assert_received {:agent_called, ^nova_id, body}
+      assert body == String.trim(message.content)
+      assert body =~ Platform.Security.ExternalContent.warning()
+      assert woken() == []
+      assert ActiveAgentStore.get_active(space.id) == holder_p.id
+
+      assert {:ok, :already_applied, _} = deliver(ctx, p)
+      drain()
+      assert woken() == []
+
+      {:ok, decisions} = AttentionRouter.route(message)
+      assert decisions == [%{participant_id: nova_p.id, reason: :mention}]
+      assert woken() == [nova_p.id]
+
+      # POSITIVE CONTROL: a local mention arms the mutex.
+      post!(space, local, "please look " <> token("Nova"))
+      assert woken() == [nova_p.id]
+      assert ActiveAgentStore.get_active(space.id) == nova_p.id
+    end
+
+    test "a peer's message that names nobody reaches no agent, the listening one included",
+         ctx do
+      space = shared_channel!(ctx.peer, "people_and_agents")
+      {_agent, holder_p} = agent_member!(space, "Holder")
+      ActiveAgentStore.set_active(space.id, holder_p.id)
+
+      ingest!(ctx, space, "hello everyone", by("person"))
+      assert woken() == []
+      assert ActiveAgentStore.get_active(space.id) == holder_p.id
+    end
+
+    test "an agent outside the channel is neither added nor called", ctx do
+      space = shared_channel!(ctx.peer, "people_and_agents")
+      ingest!(ctx, space, "hello", by("person"))
+      before = participant_count(space)
+      agent!("Nova")
+
+      ingest!(ctx, space, ours("Nova"), by("person"))
+      assert woken() == []
+      assert participant_count(space) == before
+    end
+
+    test "an agent in the channel but off its roster is not called", ctx do
+      space = shared_channel!(ctx.peer, "people_and_agents")
+      {_agent, nova_p} = agent_member!(space, "Nova")
+      {:ok, _} = Chat.update_participant(nova_p, %{role: "observer"})
+
+      message = ingest!(ctx, space, ours("Nova"), by("person"))
+      assert woken() == []
+      refute Map.has_key?(message.metadata, "peer_mentions")
+    end
+
+    test "an agent author wakes nobody but still notifies a person", ctx do
+      space = shared_channel!(ctx.peer, "people_and_agents")
+      {kim, kim_p} = member!(space, "Kim")
+      agent_member!(space, "Nova")
+
+      message = ingest!(ctx, space, ours("Nova") <> ours("Kim"), by("agent"))
+      assert woken() == []
+      assert [_] = inbox(kim)
+      assert message.metadata["peer_mentions"] == [kim_p.id]
+    end
+
+    test "a missing author kind counts as a person", ctx do
+      space = shared_channel!(ctx.peer, "people_and_agents")
+      {_agent, nova_p} = agent_member!(space, "Nova")
+
+      ingest!(ctx, space, ours("Nova"))
+      assert woken() == [nova_p.id]
+    end
+
+    test "a system author, an unknown kind and a kind that is no string reach nobody", ctx do
+      space = shared_channel!(ctx.peer, "people_and_agents")
+      {kim, _} = member!(space, "Kim")
+      agent_member!(space, "Nova")
+
+      for kind <- ["system", "robot", "Person", "", nil, %{"person" => true}, 1] do
+        message = ingest!(ctx, space, ours("Nova") <> ours("Kim"), by(kind))
+        refute Map.has_key?(message.metadata, "peer_mentions"), inspect(kind)
+      end
+
+      assert woken() == []
+      assert inbox(kim) == []
+    end
+
+    test "two installs whose agents name each other wake nobody", ctx do
+      space = shared_channel!(ctx.peer, "people_and_agents")
+      {_agent, nova_p} = agent_member!(space, "Nova")
+      shared = SharedSpaces.get_by_local_space(space.id)
+
+      # What THIS version sends for its own agent's message, delivered as the
+      # peer would send its agent's. Nova stands for the agent on either side.
+      own = post!(space, nova_p, ours("Nova"))
+      sent = Relay.payload(shared, own)
+      assert sent["author"]["kind"] == "agent"
+
+      for _ <- 1..3 do
+        ingest!(ctx, space, sent["content"], %{"author" => sent["author"]})
+      end
+
+      assert woken() == []
+    end
+
+    test "a peer that hides the kind gets six wakes; people are notified all the same", ctx do
+      space = shared_channel!(ctx.peer, "people_and_agents")
+      {kim, kim_p} = member!(space, "Kim")
+      {_agent, nova_p} = agent_member!(space, "Nova")
+
+      for _ <- 1..6, do: ingest!(ctx, space, ours("Nova"))
+      assert woken() == List.duplicate(nova_p.id, 6)
+
+      log =
+        capture_log(fn ->
+          message = ingest!(ctx, space, ours("Nova") <> ours("Kim"))
+          assert message.metadata["peer_mentions"] == [kim_p.id]
+        end)
+
+      assert log =~ "reason=wake_limit"
+      assert woken() == []
+      assert [_] = inbox(kim)
+
+      # The agents left out did not use up the sender's notifications: six
+      # wakes and one person make seven of ten.
+      for _ <- 1..5, do: ingest!(ctx, space, ours("Nova"))
+      for _ <- 1..3, do: ingest!(ctx, space, ours("Kim"))
+      assert length(inbox(kim)) == 4
+    end
+
+    test "a message refused for its sender gives its wakes back", ctx do
+      space = shared_channel!(ctx.peer, "people_and_agents")
+      {_agent, nova_p} = agent_member!(space, "Nova")
+      :ok = MentionLimit.take(ctx.peer.id, "remote-author-1", MentionLimit.author_limit())
+
+      for _ <- 1..6, do: ingest!(ctx, space, ours("Nova"))
+      assert woken() == []
+
+      other = %{"author" => %{"id" => "remote-author-2", "name" => "Sam"}}
+      for _ <- 1..6, do: ingest!(ctx, space, ours("Nova"), other)
+      assert woken() == List.duplicate(nova_p.id, 6)
+    end
+
+    test "people and agents count together toward the five targets", ctx do
+      space = shared_channel!(ctx.peer, "people_and_agents")
+      people = for n <- 1..3, do: "Kim #{n}"
+      agents = for n <- 1..3, do: "Nova #{n}"
+      [{kim, _} | _] = for name <- people, do: member!(space, name)
+      for name <- agents, do: agent_member!(space, name)
+
+      ingest!(ctx, space, Enum.map_join(people ++ agents, " ", &ours/1))
+      assert inbox(kim) == []
+      assert woken() == []
+
+      # POSITIVE CONTROL: one fewer is five.
+      ingest!(ctx, space, Enum.map_join(people ++ tl(agents), " ", &ours/1))
+      assert [_] = inbox(kim)
+      assert length(woken()) == 2
+    end
+
+    test "attention a local member adds to a peer's message still reaches no agent", ctx do
+      space = shared_channel!(ctx.peer, "people_and_agents")
+      {_, local} = member!(space, "Lee")
+      {_agent, nova_p} = agent_member!(space, "Nova")
+      message = ingest!(ctx, space, ours("Nova"))
+      assert woken() == [nova_p.id]
+
+      assert {:ok, []} = AttentionRouter.route_attention(message, [nova_p.id], local)
+      assert woken() == []
     end
   end
 

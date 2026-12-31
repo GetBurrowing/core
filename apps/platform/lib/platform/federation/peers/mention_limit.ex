@@ -1,7 +1,7 @@
 defmodule Platform.Federation.Peers.MentionLimit do
   @moduledoc """
   How many local participants a peer install's messages may notify (task
-  01a2b37e stage 1, ADR 0054 "Mentions between installs").
+  01a2b37e, ADR 0054 "Mentions between installs").
 
   Fixed 10-minute windows, counted in notified targets:
 
@@ -12,6 +12,11 @@ defmodule Platform.Federation.Peers.MentionLimit do
   limit is the real bound. It is checked first, so a peer over it adds no
   further author counters. A message that does not fit is refused whole and
   counts nothing.
+
+  Agent wakes have a bucket of their own (`take_wakes/3`): `wake_limit/0` per
+  shared channel, all agents and senders together. It is what bounds a peer
+  that lies about who wrote a message. Only agents are held back by it; the
+  people in the same message are notified all the same.
 
   One ETS counter per bucket, owned by this GenServer for the table's
   lifecycle (the `Platform.SupportAccess.JunkLimit` shape). Per node, lost on
@@ -24,6 +29,7 @@ defmodule Platform.Federation.Peers.MentionLimit do
   @sweep_interval_ms 300_000
   @author_limit 10
   @peer_limit 60
+  @wake_limit 6
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -33,6 +39,26 @@ defmodule Platform.Federation.Peers.MentionLimit do
 
   @doc "Notified targets allowed per peer and window."
   def peer_limit, do: @peer_limit
+
+  @doc "Agent wakes allowed per shared channel and window."
+  def wake_limit, do: @wake_limit
+
+  @doc "Reserves `count` agent wakes in `space_id`, or refuses them all."
+  @spec take_wakes(String.t(), pos_integer(), integer()) :: :ok | {:error, :wake_limit}
+  def take_wakes(space_id, count, now_ms \\ System.system_time(:millisecond)) do
+    if reserve(wakes(space_id, now_ms), count, @wake_limit),
+      do: :ok,
+      else: {:error, :wake_limit}
+  end
+
+  @doc "Gives back wakes of a message that notified nobody after all (same `now_ms`)."
+  @spec return_wakes(String.t(), pos_integer(), integer()) :: :ok
+  def return_wakes(space_id, count, now_ms) do
+    give_back(wakes(space_id, now_ms), count)
+    :ok
+  end
+
+  defp wakes(space_id, now_ms), do: {{:wakes, space_id}, div(now_ms, @window_ms)}
 
   @doc """
   Reserves `count` notifications for one message, or refuses the whole

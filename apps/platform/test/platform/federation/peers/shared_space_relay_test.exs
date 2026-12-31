@@ -232,7 +232,7 @@ defmodule Platform.Federation.Peers.SharedSpaceRelayTest do
       assert p["space_id"] == shared.remote_space_id
       assert p["message_id"] == msg.id
       assert p["content"] == "ping-01a0d90f-a"
-      assert p["author"] == %{"id" => author.id, "name" => "Local Pat"}
+      assert p["author"] == %{"id" => author.id, "name" => "Local Pat", "kind" => "person"}
       assert Enum.sort(Map.keys(p)) == ~w(author content message_id sent_at space_id)
 
       assert assert_eventually(fn -> cursor(shared.id) end) == msg.id
@@ -241,6 +241,34 @@ defmodule Platform.Federation.Peers.SharedSpaceRelayTest do
                SharedSpaces.list_links(peer.id)
 
       assert local_id == msg.id
+    end
+
+    test "the author's kind is sent, their user or agent id never", %{peer: peer} do
+      {space, _author} = local_space!()
+      shared = shared!(peer, space, "owner")
+
+      for {type, kind} <- [{"user", "person"}, {"agent", "agent"}, {"system", "system"}] do
+        account_id = Ecto.UUID.generate()
+
+        {:ok, author} =
+          Chat.add_participant(space.id, %{
+            participant_type: type,
+            participant_id: account_id,
+            display_name: "Local #{type}",
+            joined_at: DateTime.utc_now()
+          })
+
+        payload = Relay.payload(shared, post!(space, author, "hello"))
+
+        assert payload["author"] == %{
+                 "id" => author.id,
+                 "name" => "Local #{type}",
+                 "kind" => kind
+               }
+
+        assert Enum.sort(Map.keys(payload)) == ~w(author content message_id sent_at space_id)
+        refute Jason.encode!(payload) =~ account_id
+      end
     end
 
     test "replica: a local message goes as message.submit", %{peer: peer} do

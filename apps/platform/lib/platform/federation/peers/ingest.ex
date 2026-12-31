@@ -23,15 +23,16 @@ defmodule Platform.Federation.Peers.Ingest do
        mention legs skip it. The one thing read past it is the id list below;
     3. metadata `"source" => "federation_inbound"` makes
        `AttentionRouter.untrusted_inbound?/1` true, which yields no agent
-       decision at all (not the armed mutex holder either) and fires no
-       chat-pattern responsibility;
+       decision (not the armed mutex holder either) except for an agent whose
+       id this install itself resolved, under this install's own setting
+       (below), and fires no chat-pattern responsibility;
     4. the author is ONLY the local system participant built here. The
        message attrs are a fixed literal: the payload is never passed
        through or merged, so a payload `author_user_id` or `author_agent_id`
        never reaches `Chat.post_message/2`, which would otherwise keep a
        caller-supplied author snapshot (ADR 0054, stage 1 finding).
 
-  ## A mention may notify a person who is already here
+  ## A mention may reach somebody who is already here
 
   After the claim is won and before the post,
   `Platform.Federation.Peers.InboundMentions` reads the RAW body (after the
@@ -40,7 +41,11 @@ defmodule Platform.Federation.Peers.Ingest do
   allows it (off by default). The ids travel as the `:peer_mentions` option of
   `Chat.post_message/2`, the only writer of that metadata key, so neither the
   text nor a payload field can put anybody on the list. Nobody is added to the
-  channel, and `author_user_id` stays nil. An agent is never on the list.
+  channel, and `author_user_id` stays nil. An agent is on the list only when
+  the setting includes agents and a PERSON wrote the message. The payload's
+  `author.kind` says who did; a missing one counts as a person, because only
+  an install older than that key omits it, and such an install never wakes its
+  own agents for our messages, so no loop can close.
 
   ## One system participant per (peer, space, remote author)
 
@@ -118,7 +123,8 @@ defmodule Platform.Federation.Peers.Ingest do
          message_id: String.downcase(message_id),
          content: String.replace_invalid(content),
          author_key: author_key(author),
-         author_name: author_name(author["name"])
+         author_name: author_name(author["name"]),
+         author_kind: author_kind(author)
        }}
     else
       {:error, :invalid_payload}
@@ -131,6 +137,10 @@ defmodule Platform.Federation.Peers.Ingest do
     do: id
 
   defp author_key(_), do: "unknown"
+
+  defp author_kind(%{"kind" => kind}) when kind in ["person", "agent"], do: kind
+  defp author_kind(%{"kind" => _}), do: "system"
+  defp author_kind(_), do: "person"
 
   @doc """
   A display name as it crosses between installs: one line, sanitized, trimmed,

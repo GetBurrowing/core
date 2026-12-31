@@ -7,7 +7,10 @@ defmodule Platform.Chat.AttentionRouter do
 
   0. **Untrusted inbound** (`metadata["source"]` is `"email_inbound"` or
      `"federation_inbound"`) — no agent decision in any space kind, ahead of
-     every rule below. See `untrusted_inbound?/1`.
+     every rule below. See `untrusted_inbound?/1`. The one exception (task
+     01a2b37e): in a channel or group, an agent a peer install's message
+     names, on the list this install itself resolved (`peer_mention?/2`),
+     gets `:mention`. The mutex is neither armed nor cleared by it.
   1. **Execution spaces** — `log_only` messages are silently skipped.
      **Voice tab records in a DM** (`dm_voice_record?/2`) are skipped too:
      no agent decision, no mutex, no push (reason `:voice_record`).
@@ -701,12 +704,16 @@ defmodule Platform.Chat.AttentionRouter do
   # `:email_addressed`); it must be a deliberate new branch here, not a
   # fall-through into activity routing. Human routing is unchanged.
   #
+  # `route_peer_mentions/4` is such a branch (task 01a2b37e stage 2): it reads
+  # only the server-written `peer_mentions` list, which no email or support
+  # message can use, and never `ActiveAgentStore`.
+  #
   # Returns `{decisions, silenced_skipped}`; only the un-mentioned branch of
   # `route_agents_by_activity/4` ever skips an agent for being silenced.
   defp route_agents(%Space{} = space, %Message{} = message, agent_recipients, wake) do
     cond do
       untrusted_inbound?(message) ->
-        {[], []}
+        {route_peer_mentions(space, message, agent_recipients, wake), []}
 
       role_key = role_scoped_dispatch_role(message) ->
         {route_role_scoped(space, message, agent_recipients, role_key), []}
@@ -715,6 +722,19 @@ defmodule Platform.Chat.AttentionRouter do
         route_agents_by_activity(space, message, agent_recipients, wake)
     end
   end
+
+  # Agents a peer install's message names, among `agent_recipients` (so the
+  # wake gate already held). Attention a local member adds to such a message
+  # later stays without an agent decision, as before.
+  defp route_peer_mentions(%Space{kind: kind}, message, agent_recipients, %{attention?: false})
+       when kind in ["channel", "group"] do
+    for participant <- agent_recipients,
+        peer_mention?(participant, message),
+        mention_roster_ok?(participant),
+        do: %{participant_id: participant.id, reason: :mention}
+  end
+
+  defp route_peer_mentions(_space, _message, _agent_recipients, _wake), do: []
 
   # The registry's read permission for a chat space (`Platform.Access.Registry`).
   @chat_read "chat.read"
@@ -837,8 +857,9 @@ defmodule Platform.Chat.AttentionRouter do
   `"support_inbound"` (a vendor support agent's message, stamped by
   `Platform.SupportAccess.stamp_message_source/1`, task 01a232d8 stage 3,
   ADR 0064). Such a message
-  never produces an agent routing decision, and never fires a chat-pattern
-  responsibility (`Platform.Responsibilities.Router`).
+  never produces an agent routing decision, except for an agent on a peer
+  message's own `peer_mentions` list (`peer_mention?/2`), and never fires a
+  chat-pattern responsibility (`Platform.Responsibilities.Router`).
   """
   @spec untrusted_inbound?(Message.t()) :: boolean()
   def untrusted_inbound?(%Message{metadata: %{"source" => source}})
@@ -969,9 +990,11 @@ defmodule Platform.Chat.AttentionRouter do
   # `nil -> roster == []`, which routed a mention to an off-roster agent
   # whenever the roster happened to be empty: an "everyone is allowed because
   # nobody is listed" fallback, which is the opposite of what an allow-list
-  # means. Task 01a0ac64 stage 3.
-  defp mention_roster_ok?(%{role: role}) when role in ["principal", "member"], do: true
-  defp mention_roster_ok?(_roster_entry), do: false
+  # means. Task 01a0ac64 stage 3. A roster entry's role IS its participant
+  # row's role (`Chat.list_space_agents/1`), so either may be passed.
+  @doc false
+  def mention_roster_ok?(%{role: role}) when role in ["principal", "member"], do: true
+  def mention_roster_ok?(_roster_entry), do: false
 
   # The `chat_participants.id` of the agent a human-authored message replies
   # to (moduledoc rule 3), or nil. Top-level: the author of

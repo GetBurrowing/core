@@ -34,6 +34,20 @@ defmodule Platform.Federation.Peers.MentionLimitTest do
     assert MentionLimit.take("peer-a", "last", 1, @now) == {:error, :peer_limit}
   end
 
+  test "agent wakes have their own bucket per channel" do
+    assert MentionLimit.take_wakes("space-a", 4, @now) == :ok
+    assert MentionLimit.take_wakes("space-a", 3, @now) == {:error, :wake_limit}
+    assert MentionLimit.take_wakes("space-a", 2, @now) == :ok
+    assert MentionLimit.take_wakes("space-a", 1, @now) == {:error, :wake_limit}
+
+    assert MentionLimit.take_wakes("space-b", 6, @now) == :ok
+    assert MentionLimit.take_wakes("space-a", 6, @now + @window) == :ok
+    assert MentionLimit.take("peer-a", "author", 10, @now) == :ok
+
+    assert MentionLimit.return_wakes("space-a", 2, @now) == :ok
+    assert MentionLimit.take_wakes("space-a", 2, @now) == :ok
+  end
+
   test "rotating author keys does not get past the peer's limit" do
     results =
       for n <- 1..(MentionLimit.peer_limit() + 1),

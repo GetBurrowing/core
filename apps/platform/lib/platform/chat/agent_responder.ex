@@ -1164,7 +1164,9 @@ defmodule Platform.Chat.AgentResponder do
   #
   # The agent's recent activity in its OTHER conversations, as one fenced
   # block ahead of the body handed over. Skipped for a TaskRouter post, a
-  # message the agent wrote itself, and a space that is not a channel, dm or
+  # message the agent wrote itself, a message from outside this install (the
+  # answer to a peer install's message goes back to another company, task
+  # 01a2b37e), and a space that is not a channel, dm or
   # group. DROPPED, never trimmed into, when the space's own history plus the
   # block would pass `history_total_max_bytes/0`: the space's own turns come
   # first. A raise or exit while building is logged without content and
@@ -1181,6 +1183,7 @@ defmodule Platform.Chat.AgentResponder do
 
   defp skip_elsewhere?(%Agent{id: agent_id}, author, message) do
     task_router_post?(message) or
+      Platform.Chat.AttentionRouter.untrusted_inbound?(message) or
       match?(%Participant{participant_type: "agent", participant_id: ^agent_id}, author)
   end
 
