@@ -40,7 +40,8 @@ defmodule Platform.Chat.AttentionRouter do
   5. **No mention + agents not awake** (`chat_spaces.agents_awake == false`,
      the space's master switch) — no agent decision at all.
   6. **No mention + active agent** — route to the mutex holder, refresh
-     timeout, unless the holder is silenced.
+     timeout, unless the holder is silenced. Not when the author is an agent
+     that a peer install's mention woke (`InboundMentions.answering?/2`).
   7. **Execution spaces + no active** — route to the assigned task agent
      (`:watch`), unless that agent is silenced.
   8. **No mention, nobody routed yet, channel or group** — the space's
@@ -166,6 +167,7 @@ defmodule Platform.Chat.AttentionRouter do
   alias Platform.Chat.MentionIdentity
   alias Platform.Chat.ReplyFailure
   alias Platform.Chat.PubSub, as: ChatPubSub
+  alias Platform.Federation.Peers.InboundMentions
   alias Platform.Repo
   alias Platform.Roles
   alias Platform.Tasks.Task, as: TaskRecord
@@ -1100,11 +1102,23 @@ defmodule Platform.Chat.AttentionRouter do
   # Channel / group (and any other non-DM kind): the mutex holder, then the
   # space's attention policy (moduledoc rule 8).
   defp route_awake_no_mention(%Space{} = space, message, agent_recipients, wake, roster) do
-    case route_mutex_holder(space, agent_recipients) do
-      [] -> route_by_policy(space, message, agent_recipients, wake, roster)
-      decisions -> decisions
+    if answers_peer?(message) do
+      []
+    else
+      case route_mutex_holder(space, agent_recipients) do
+        [] -> route_by_policy(space, message, agent_recipients, wake, roster)
+        decisions -> decisions
+      end
     end
   end
+
+  # An agent another install's mention woke does not hold the mutex (rule 0),
+  # so its answer would wake whoever does: one outside mention, two agents
+  # answering, the second as if a local agent had asked it.
+  defp answers_peer?(%Message{author_participant_type: "agent"} = message),
+    do: InboundMentions.answering?(message.space_id, message.participant_id)
+
+  defp answers_peer?(_message), do: false
 
   defp route_by_policy(%Space{kind: kind} = space, _message, agent_recipients, wake, roster)
        when kind in ["channel", "group"] do

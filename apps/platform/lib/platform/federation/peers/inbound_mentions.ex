@@ -47,6 +47,13 @@ defmodule Platform.Federation.Peers.InboundMentions do
   shows. The match is counted across people AND agents before the setting
   filters, so a name that two participants share stays plain text.
 
+  ## The answer wakes nobody else
+
+  An agent woken from here does not become the channel's listening agent, so
+  without a rule its answer would reach the one that is: an outside mention
+  would wake a second agent, which would take it for a local agent's message.
+  `answering?/2` is that rule's question, asked by `AttentionRouter`.
+
   A message that names more than `max_targets/0` recipients, people and agents
   together, notifies nobody, and neither does one over the sender or peer
   limit of `Platform.Federation.Peers.MentionLimit`. Over the wake limit only
@@ -60,12 +67,14 @@ defmodule Platform.Federation.Peers.InboundMentions do
   alias Platform.Agents.Agent
   alias Platform.Chat
   alias Platform.Chat.AttentionRouter
+  alias Platform.Chat.Message
   alias Platform.Chat.Participant
   alias Platform.Chat.Space
   alias Platform.Federation.Peers.Ingest
   alias Platform.Federation.Peers.MentionLimit
   alias Platform.Federation.Peers.Peer
   alias Platform.Federation.Peers.SharedSpace
+  alias Platform.Federation.Peers.SharedSpaces
   alias Platform.Repo
 
   @max_targets 5
@@ -195,6 +204,44 @@ defmodule Platform.Federation.Peers.InboundMentions do
     |> Repo.all()
     |> Enum.filter(&(&1.participant_type == "agent" or MapSet.member?(people, &1.id)))
     |> Enum.reject(&(String.trim(&1.display_name) == ""))
+  end
+
+  @answer_minutes 30
+  @answer_messages 200
+
+  @doc """
+  True when a peer's message in this shared channel named the agent
+  `participant_id` in the last #{@answer_minutes} minutes, so what it writes
+  now may be the answer. Looks at the newest #{@answer_messages} messages, and
+  only in a channel that is shared.
+  """
+  @spec answering?(String.t(), String.t() | nil) :: boolean()
+  def answering?(_space_id, nil), do: false
+
+  def answering?(space_id, participant_id) do
+    case SharedSpaces.get_by_local_space(space_id) do
+      %SharedSpace{status: "active"} -> named_recently?(space_id, participant_id)
+      _not_shared -> false
+    end
+  end
+
+  defp named_recently?(space_id, participant_id) do
+    since = DateTime.add(DateTime.utc_now(), -@answer_minutes, :minute)
+
+    newest =
+      from(m in Message,
+        where: m.space_id == ^space_id,
+        order_by: [desc: m.id],
+        limit: @answer_messages,
+        select: %{metadata: m.metadata, inserted_at: m.inserted_at}
+      )
+
+    from(m in subquery(newest),
+      where: m.inserted_at >= ^since,
+      where: fragment("?->>'source' = 'federation_inbound'", m.metadata),
+      where: fragment("jsonb_exists(?->'peer_mentions', ?)", m.metadata, ^participant_id)
+    )
+    |> Repo.exists?()
   end
 
   defp key(name), do: name |> String.trim() |> String.downcase()
