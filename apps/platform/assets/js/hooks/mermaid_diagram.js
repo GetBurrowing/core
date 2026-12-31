@@ -8,7 +8,7 @@ function ensureMermaid() {
 
   mermaidReady = new Promise((resolve, reject) => {
     if (window.mermaid) {
-      window.mermaid.initialize({ startOnLoad: false, theme: "neutral" });
+      window.mermaid.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict" });
       resolve(window.mermaid);
       return;
     }
@@ -16,7 +16,7 @@ function ensureMermaid() {
     const script = document.createElement("script");
     script.src = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js";
     script.onload = () => {
-      window.mermaid.initialize({ startOnLoad: false, theme: "neutral" });
+      window.mermaid.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict" });
       resolve(window.mermaid);
     };
     script.onerror = reject;
@@ -50,11 +50,13 @@ const MermaidDiagram = {
       this.el.querySelector(".mermaid-container").innerHTML = svg;
     } catch (err) {
       console.error("[MermaidDiagram] render failed:", err);
-      this.el.querySelector(".mermaid-container").innerHTML =
+      const container = this.el.querySelector(".mermaid-container");
+      container.innerHTML =
         `<div class="text-xs">
           <p class="text-error mb-2">Diagram render failed</p>
-          <pre class="whitespace-pre-wrap text-subtle font-mono text-[11px] bg-base-200 rounded p-2">${source}</pre>
+          <pre class="whitespace-pre-wrap text-subtle font-mono text-[11px] bg-base-200 rounded p-2"></pre>
         </div>`;
+      container.querySelector("pre").textContent = source;
     }
   },
 };

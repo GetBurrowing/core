@@ -183,6 +183,7 @@ defmodule PlatformWeb.Components.ChatMessage do
         <.message_pill
           :if={!@read_only}
           msg={@msg}
+          participants_map={@participants_map}
           quick_emojis={@quick_emojis}
           reply?={
             MapSet.member?(@agent_participant_ids, @msg.participant_id) and
@@ -372,8 +373,7 @@ defmodule PlatformWeb.Components.ChatMessage do
                with no `:link_cards` (thread panel, search) renders plain
                anchors exactly as before. --%>
           <% rendered_content =
-            Platform.Chat.ContentRenderer.render_message(
-              Platform.Chat.human_content(@msg),
+            message_html(@msg, @participants_map,
               cards:
                 Platform.Chat.LinkCards.bare_urls(Map.get(@msg, :link_cards)) ++
                   for(
@@ -695,7 +695,7 @@ defmodule PlatformWeb.Components.ChatMessage do
                       />
                     </div>
                     <div class="msg-text">
-                      {Platform.Chat.ContentRenderer.render_message(Platform.Chat.human_content(tmsg))}
+                      {message_html(tmsg, @participants_map)}
                     </div>
                     <.refused_summon_notice
                       :if={Map.has_key?(@refused_summons, tmsg.id)}
@@ -901,6 +901,7 @@ defmodule PlatformWeb.Components.ChatMessage do
   defp voice_head(_msg), do: nil
 
   attr(:msg, :map, required: true)
+  attr(:participants_map, :map, required: true)
   attr(:quick_emojis, :list, required: true)
   # An agent-authored top-level message (task 01a174f5 stage 2): the arrow is
   # 'Reply', a main-log reply through the composer chip (`start_reply`,
@@ -987,7 +988,7 @@ defmodule PlatformWeb.Components.ChatMessage do
         aria-label="Copy"
         title="Copy"
         data-role="message-pill-copy"
-        data-clipboard-text={Platform.Chat.human_content(@msg) || ""}
+        data-clipboard-text={message_copy_text(@msg, @participants_map)}
       >
         <span class="message-pill-copy-glyph" aria-hidden="true">⧉</span>
         <span class="message-pill-copy-check hero-check size-4" aria-hidden="true"></span>

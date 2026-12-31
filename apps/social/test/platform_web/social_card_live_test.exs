@@ -74,6 +74,29 @@ defmodule PlatformWeb.SocialCardLiveTest do
     assert Floki.attribute(plain, selector, "style") in [[], [""]]
   end
 
+  test "the card's link is a link only when it is a web address", ctx do
+    render_link = fn link_url ->
+      {_post, card} = pending_post!(ctx, ctx.a, %{link_url: link_url})
+
+      render_component(PlatformWeb.SocialCardComponent,
+        id: "link-card-#{card.id}",
+        card_id: card.id,
+        rev: 1,
+        canvas_id: card.canvas_id,
+        viewer: {:user, ctx.h1.id}
+      )
+      |> Floki.parse_document!()
+      |> Floki.find("[data-role='social-card-link']")
+    end
+
+    web = render_link.("https://example.com/a")
+    assert Floki.attribute(web, "a", "href") == ["https://example.com/a"]
+
+    other = render_link.("Data:text/plain,x")
+    assert Floki.find(other, "a") == []
+    assert Floki.text(other) =~ "Data:text/plain,x"
+  end
+
   test "a non-approving profile reader gets visibly actionable exact-post links", ctx do
     ctx = with_ideas_runtime(ctx)
     view = open(ctx.n, ctx)

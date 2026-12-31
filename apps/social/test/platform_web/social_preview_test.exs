@@ -247,4 +247,18 @@ defmodule PlatformWeb.SocialPreviewTest do
       end
     end
   end
+
+  for platform <- ~w(linkedin x) do
+    test "#{platform}: a link that is not a web address is text, not a card", %{conn: conn} do
+      attrs = %{platform: unquote(platform), body: "Hello", media: []}
+
+      view = mount_preview(conn, Map.put(attrs, :link_url, "Data:text/plain,x"))
+      refute has_element?(view, "[data-role=link-card]")
+      assert has_element?(view, "p[data-role=plain-link]", "Data:text/plain,x")
+
+      view = mount_preview(conn, Map.put(attrs, :link_url, "https://example.com/a"))
+      assert has_element?(view, "a[data-role=link-card][href='https://example.com/a']")
+      refute has_element?(view, "p[data-role=plain-link]")
+    end
+  end
 end

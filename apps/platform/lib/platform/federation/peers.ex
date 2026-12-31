@@ -630,6 +630,34 @@ defmodule Platform.Federation.Peers do
 
   def channel_share(_space, _user_id), do: {nil, nil}
 
+  @doc """
+  True when the channel is shared with another install right now: its row is
+  `active`. Never shared, revoked, or not a space id at all is false.
+  """
+  @spec space_shared?(term()) :: boolean()
+  def space_shared?(space_id) do
+    Platform.UUID.valid?(space_id) and
+      match?(%SharedSpace{status: "active"}, SharedSpaces.get_by_local_space(space_id))
+  end
+
+  @doc """
+  `space_shared?/1` for a caller that must not leak: a lookup that fails
+  counts as shared, and is logged without raising.
+  """
+  @spec space_maybe_shared?(term()) :: boolean()
+  def space_maybe_shared?(space_id) do
+    space_shared?(space_id)
+  rescue
+    error -> shared_lookup_failed(inspect(error.__struct__))
+  catch
+    :exit, _reason -> shared_lookup_failed("exit")
+  end
+
+  defp shared_lookup_failed(reason) do
+    Logger.warning("[federation] shared-space lookup failed, counted as shared: #{reason}")
+    true
+  end
+
   @doc "See `Platform.Federation.Peers.SharedSpaces.set_inbound_mentions/3`."
   defdelegate set_inbound_mentions(actor_user_id, local_space_id, value), to: SharedSpaces
 

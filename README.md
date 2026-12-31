@@ -1,13 +1,13 @@
 # Burrow Core
 
-An open-source, agent-native collaboration platform built with Elixir, Phoenix LiveView, and PostgreSQL.
+A source-available, agent-native collaboration platform built with Elixir, Phoenix LiveView, and PostgreSQL.
 
 Burrow is a modular business suite where AI agents are first-class participants — not bolted-on assistants. Agents join conversations, create live canvases, manage tasks, and respond to natural attention cues, all within a real-time collaborative environment.
 
 Burrow used to be called Startup Suite. A phone that installed the app to its home screen before the rename can keep showing the old name under the icon; remove the icon and add it again from the browser to pick up the new one.
 
 [![CI](https://github.com/GetBurrowing/core/actions/workflows/ci.yml/badge.svg)](https://github.com/GetBurrowing/core/actions/workflows/ci.yml)
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![License: BUSL 1.1](https://img.shields.io/badge/License-BUSL%201.1-blue.svg)](LICENSE)
 
 ---
 
@@ -258,4 +258,13 @@ Contributions are welcome. Please:
 
 ## License
 
-Apache License 2.0 — see [LICENSE](LICENSE) for details.
+Business Source License 1.1 — see [LICENSE](LICENSE).
+
+- **Free:** reading, modifying and running Burrow Core for development, testing and evaluation; and running it in production for your own personal, family or household use, or inside a non-profit organization or educational institution. Under this free use you may not host or manage it for others.
+- **Free for business use on Burrow Credits:** a business may run it in production, for its own team, delivered to its clients or hosted for them, as long as all AI model usage of every installation it runs or delivers this way is bought through Burrow Credits. The small models Burrow supplies itself (for example for memory search and on-device speech) do not count. **Burrow Credits are not yet available on self-hosted installs.** Until they are, a business that self-hosts needs a commercial agreement if it uses any AI models other than the ones Burrow supplies.
+- **Hosted by us:** if we host your Burrow, your subscription covers your use of it, whatever AI you connect.
+- **Needs a commercial agreement:** any other production use, including a business that uses its own model keys, subscriptions or locally run models.
+- **Later:** each version becomes available under the Apache License 2.0 four years after it was first published.
+- **Earlier versions:** every version published here without the Business Source License file was released under the Apache License 2.0 ([LICENSE-APACHE-2.0](LICENSE-APACHE-2.0)) and stays available under it.
+
+Third-party components keep their own licenses; see the notices shipped with them. The example plugins under `examples/plugins` are under the MIT License, so you can copy them to start your own.

@@ -5331,6 +5331,44 @@ defmodule PlatformWeb.TasksLiveTest do
       plan
     end
 
+    test "a check's evidence is a link when it is a web address, else its text", %{conn: conn} do
+      project = create_project()
+      task = create_task(project, %{title: "Evidence task", status: "in_progress"})
+      plan = insert_active_plan!(task)
+      stage_attrs = %{plan_id: plan.id, position: 1, name: "Build", status: "running"}
+      {:ok, stage} = Tasks.create_stage(stage_attrs)
+
+      check = fn kind, url ->
+        evidence = %{"url" => url}
+
+        {:ok, check} =
+          Tasks.create_validation(%{
+            stage_id: stage.id,
+            kind: kind,
+            status: "passed",
+            evidence: evidence
+          })
+
+        check
+      end
+
+      web = check.("test_pass", "https://example.com/run/1")
+      path = check.("lint_pass", "/canvases/x")
+      other = check.("type_check", "Data:text/plain,x")
+
+      {:ok, view, _html} = live(authenticated_conn(conn), ~p"/tasks/#{task.id}")
+      badge = &"[data-role=stage-validation-badge][data-validation-id='#{&1.id}']"
+
+      assert has_element?(
+               view,
+               "#{badge.(web)} a[href='https://example.com/run/1'][target=_blank]"
+             )
+
+      assert has_element?(view, "#{badge.(path)} a[href='/canvases/x'][data-in-app-link=path]")
+      refute has_element?(view, "#{badge.(other)} a")
+      assert has_element?(view, "#{badge.(other)} [data-role=evidence-text]", "Data:text/plain,x")
+    end
+
     test "test_pass + lint_pass badges render INSIDE the stage card, not in a flat list",
          %{conn: conn} do
       project = create_project()
