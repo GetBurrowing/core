@@ -77,7 +77,9 @@ defmodule Platform.Regression.InstallIdentityGuardTest do
     "apps/platform/lib/platform/feedback/github_publisher/broker.ex" => 2,
     # KEEP: a license has to name who grants it (the Licensor line and the
     # copyright line of the Business Source License parameters)
-    "LICENSE" => 2
+    "LICENSE" => 2,
+    # KEEP: the MIT file of the example plugins names its copyright holder
+    "examples/plugins/LICENSE" => 1
   }
 
   # Empty since the pre-public scrub. Its one entry, the security guard
