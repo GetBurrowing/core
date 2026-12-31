@@ -1144,6 +1144,31 @@ html {
   color: inherit;
 }
 
+/* Tall html embeds on a touch screen (task 01a2ba1f stage 1). A swipe begun
+   over an inline embed iframe went to the iframe's own document, so a
+   2000px-tall embed stopped the canvas from scrolling past it and could
+   leave the person with no visible way out. On a coarse pointer the INLINE,
+   non-scripted embed frame takes no pointer events, so the swipe scrolls the
+   page or panel behind it; the expand control is the explicit way into the
+   embed (pinch-zoom lives in the expand overlay) and is fully opaque with a
+   44x44 target here. Scripted embeds (no data-srcdoc) and the prototype kind
+   keep their pointer events because their content owns its gestures. A fine
+   pointer (desktop) is unchanged. Guarded by
+   assets/test/hooks/embed_canvas_scale.test.js. */
+@media (pointer: coarse) {
+  [phx-hook="EmbedCanvasScale"][data-srcdoc] > iframe {
+    pointer-events: none;
+  }
+  [data-embed-expand] {
+    opacity: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}
+
 .sidebar-resizing {
   user-select: none;
   cursor: col-resize;
@@ -3304,6 +3329,39 @@ body, .font-suite {
   pointer-events: none;
 }
 
+/* The next-message suggestion (task 01a2b499), painted in place of the
+   placeholder while the field is empty AND focused. Same --color-subtle ink
+   as the placeholder, so it reads as not-yet-typed; it may wrap, and ends
+   in a Tab hint. Set by the ComposeSuggestion hook, never by the server. */
+.compose-field[data-suggestion]:empty:focus::before {
+  content: attr(data-suggestion) "\00a0\00a0Tab \21E5";
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+/* The touch form of the suggestion: a chip above the pill, one line,
+   tappable. Only the hook creates it, and only on a coarse pointer. */
+.compose-suggestion-chip {
+  display: block;
+  max-width: 100%;
+  align-self: flex-start;
+  margin: 0 4px;
+  padding: 8px 14px;
+  min-height: 44px;
+  border-radius: 9999px;
+  background: var(--color-base-200);
+  color: var(--color-base-content);
+  font-size: 0.875rem;
+  line-height: 1.75rem;
+  text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 1px solid var(--color-base-300);
+  cursor: pointer;
+}
+
 /* A picked name: base-300 fill, base-content medium text. Inline, so it
    wraps with the text around it and never truncates; a long name breaks
    across lines with its fill on each fragment. */
@@ -3409,6 +3467,12 @@ body, .font-suite {
 @media (max-width: 1023.98px) {
   #compose-form > .mention-list:not(.mention-list--pick) .mention-list-box {
     max-height: min(212px, var(--compose-mention-max-h, 212px));
+  }
+
+  /* The line under the rows (another install takes no mentions) needs room
+     inside the same space. */
+  #compose-form > .mention-list .mention-list-box:has(+ [data-role="mention-list-notice"]) {
+    max-height: calc(min(212px, var(--compose-mention-max-h, 212px)) - 48px);
   }
 }
 
@@ -5295,6 +5359,20 @@ body, .font-suite {
    panel ends at the bar's top edge (.more-sheet .sheet-panel below). */
 :root:has(#more-sheet.sheet-open) .bottom-nav {
   z-index: 110;
+}
+
+/* The phone Live Canvas panel in chat (#canvas-mobile-overlay, fixed z-50,
+   live/chat/partials.ex canvas_overlay/1; task 01a2ba1f stage 2) covered the
+   bar, so Chat, Tasks and Meetings were unreachable while it was open. The
+   bar now rises above the panel; the panel's scroller pads its end with
+   --phone-chrome-bottom (.clears-tab-bar) so the last content clears the
+   glass, and its mobile version-history sheet already ends at the bar's top
+   edge. Phone widths only: from lg up nothing changes. Guarded by
+   assets/test/hooks/canvas_mobile_panel.test.js. */
+@media (max-width: 1023.98px) {
+  :root:has(#canvas-mobile-overlay) .bottom-nav {
+    z-index: 60;
+  }
 }
 
 /* Inside the iOS app with the native tab bar (task 01a1557b stage 3). The

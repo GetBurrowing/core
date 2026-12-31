@@ -691,6 +691,9 @@ defmodule PlatformWeb.ChatLive.Partials.Composer do
   # A main-log reply to an agent message (task 01a174f5 stage 2): nil, or
   # `ReplyHooks`' `%{message_id, author, preview, agent_slot, space_id}`.
   attr(:reply_target, :map, default: nil)
+  # The next-message suggestion (task 01a2b499): nil, or
+  # `ComposerSuggestionHooks`' `%{text, key, space_id}`.
+  attr(:suggestion, :map, default: nil)
 
   @doc """
   The compose input area: the compose form with its in-flow @mention list, the
@@ -767,6 +770,25 @@ defmodule PlatformWeb.ChatLive.Partials.Composer do
             :if={@reply_target && @reply_target.space_id == @active_space.id}
             target={@reply_target}
           />
+        </div>
+
+        <%!-- The next-message suggestion (task 01a2b499). Always rendered
+             and box-less, like the slots above, so a suggestion arriving
+             never adds a sibling ahead of the pill. `phx-update="ignore"`:
+             the ComposeSuggestion hook owns the children (the touch chip)
+             and LiveView still merges the data attributes it reads. On a
+             fine pointer the hook paints `data-text` as ghost text in the
+             empty field; on touch it shows a chip here. --%>
+        <div
+          id="compose-suggestion"
+          class="contents"
+          phx-hook="ComposeSuggestion"
+          phx-update="ignore"
+          data-role="compose-suggestion"
+          data-field={@compose_form[:text].id}
+          data-text={suggestion_for(@suggestion, @active_space)[:text]}
+          data-key={suggestion_for(@suggestion, @active_space)[:key]}
+        >
         </div>
 
         <%!-- Pill-shaped compose bar --%>
@@ -940,6 +962,14 @@ defmodule PlatformWeb.ChatLive.Partials.Composer do
   end
 
   defp masked_space_name(assigns, name), do: ChatLive.masked_space_name(assigns, name)
+
+  # Only a suggestion computed for the space on screen; `%{}` otherwise, so
+  # the attributes render absent.
+  defp suggestion_for(%{space_id: id, text: text, key: key}, %{id: id})
+       when is_binary(text) and text != "",
+       do: %{text: text, key: key}
+
+  defp suggestion_for(_suggestion, _space), do: %{}
 
   # ── Large file uploads (task 01a120be) ───────────────────────────────
 

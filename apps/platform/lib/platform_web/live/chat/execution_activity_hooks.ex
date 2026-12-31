@@ -1,56 +1,78 @@
 defmodule PlatformWeb.ChatLive.ExecutionActivityHooks do
-  @moduledoc "Keeps execution-space activity on the same server projection as Tasks."
+  @moduledoc """
+  Keeps execution-space activity on the same server projection as Tasks.
+
+  `PlatformWeb.ExecutionActivity` decides when it is read; this module says
+  which task (the one the open space belongs to) and who may see it.
+  """
+  @behaviour PlatformWeb.ExecutionActivity
+
   import Phoenix.LiveView
   import Phoenix.Component
-  alias Platform.Orchestration.ExecutionStatus
+  alias PlatformWeb.ExecutionActivity
 
   def attach(socket) do
-    if connected?(socket) do
-      Platform.Tasks.subscribe_board()
-      Process.send_after(self(), :chat_execution_tick, 1_000)
-    end
-
+    # Board topic: `ShellLive`'s on_mount subscribed this pid, and a second
+    # subscription would deliver every event twice. An embedded chat has no shell
+    # and no `@access_scope`, so it may read no task and shows no activity.
     socket
     |> assign(:chat_execution_activity, nil)
-    |> refresh()
+    |> ExecutionActivity.attach(__MODULE__)
+    |> ExecutionActivity.follow(task_id(socket.assigns[:active_space]))
     |> attach_hook(:execution_activity, :handle_info, &info/2)
     |> PlatformWeb.ChatLive.PresenceHooks.attach()
   end
 
-  def assign_space(socket, space), do: socket |> assign(:active_space, space) |> refresh()
+  @doc """
+  Every write of `:active_space` comes through here, the same space again
+  included (a rename). Only another task starts over.
+  """
+  def assign_space(socket, space) do
+    socket = assign(socket, :active_space, space)
+    id = task_id(space)
 
-  def refresh(socket) do
-    task_id =
-      case socket.assigns[:active_space] do
-        %{metadata: metadata} when is_map(metadata) -> metadata["task_id"]
-        _ -> nil
-      end
-
-    # A non-matching clause (e.g. a backlog %Task{}) must not fall through as
-    # the status: a struct is a map, so is_map/1 would accept it.
-    status =
-      with true <- Platform.UUID.valid?(task_id),
-           true <- readable?(socket.assigns[:access_scope], task_id),
-           %{status: "in_progress"} = task <- Platform.Tasks.get_task_record(task_id) do
-        ExecutionStatus.for_task(task, socket.assigns[:access_scope])
-      else
-        _ -> nil
-      end
-
-    assign(socket, :chat_execution_activity, status)
+    if id == ExecutionActivity.following(socket),
+      do: socket,
+      else: ExecutionActivity.follow(socket, id)
   end
+
+  @doc "The viewer's access changed: ask again now."
+  def access_changed(socket) do
+    if ExecutionActivity.following(socket),
+      do: ExecutionActivity.reload(socket),
+      else: socket
+  end
+
+  @impl ExecutionActivity
+  def tasks(socket) do
+    id = ExecutionActivity.following(socket)
+
+    if readable?(socket.assigns[:access_scope], id),
+      do: List.wrap(Platform.Tasks.get_task_record(id)),
+      else: []
+  end
+
+  @impl ExecutionActivity
+  def show(socket, statuses) do
+    id = ExecutionActivity.following(socket)
+    assign(socket, :chat_execution_activity, id && statuses[id])
+  end
+
+  defp task_id(%{metadata: %{"task_id" => id}}) do
+    if Platform.UUID.valid?(id), do: id
+  end
+
+  defp task_id(_space), do: nil
 
   defp readable?(%Platform.Access.Scope{} = scope, id),
     do: Platform.Access.can?(scope, "tasks.read", {:task, id})
 
   defp readable?(_, _), do: false
 
-  defp info(:chat_execution_tick, socket) do
-    Process.send_after(self(), :chat_execution_tick, 1_000)
-    {:halt, refresh(socket)}
-  end
+  defp info({evt, _} = message, socket)
+       when evt in [:runtime_event, :blocker_verification_requested],
+       do: {:halt, ExecutionActivity.event(socket, message)}
 
-  defp info({:runtime_event, _}, socket), do: {:halt, refresh(socket)}
-  defp info({:blocker_verification_requested, _}, socket), do: {:halt, refresh(socket)}
-  defp info(_message, socket), do: {:cont, socket}
+  # Others read these too (the shell's badge, the page), so they go on.
+  defp info(message, socket), do: {:cont, ExecutionActivity.event(socket, message)}
 end

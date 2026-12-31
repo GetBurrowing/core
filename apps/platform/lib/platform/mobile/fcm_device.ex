@@ -10,10 +10,13 @@ defmodule Platform.Mobile.FcmDevice do
   `inspect/1` of the struct or of a changeset. Never log it, tag telemetry
   with it, or return it in a response body.
 
-  `package_name` is the Android applicationId. Production is
-  `com.koboai.burrow` (no hyphen; it is NOT the iOS bundle id
-  `com.kobo-ai.burrow`). `config :platform, :fcm, allowed_packages: [...]`
-  adds more, so a debug build (`com.koboai.burrow.debug`) can register on dev.
+  `package_name` is the Android applicationId. Two are accepted: the current
+  store app and the one before it (task 01a2b0ee), so phones with either app
+  keep getting pushes. Neither is the iOS bundle id. Sending does not read
+  it: FCM addresses the token alone, so both apps must belong to the Firebase
+  project of the server's sending key.
+  `config :platform, :fcm, allowed_packages: [...]` adds more, so a debug
+  build can register on dev.
   """
   use Ecto.Schema
   import Ecto.Changeset
@@ -21,7 +24,17 @@ defmodule Platform.Mobile.FcmDevice do
   @primary_key {:id, Platform.Types.UUIDv7, autogenerate: true}
   @foreign_key_type :binary_id
 
-  @package_name "com.koboai.burrow"
+  # The current applicationId first, then the one it replaced. Remove the old
+  # one when no device has registered with it for 60 days. An app registers
+  # again when it is opened, so on a server this counts the phones that still
+  # use it, and the answer has to be 0:
+  #
+  #     SELECT count(*) FROM fcm_devices
+  #     WHERE package_name = 'com.koboai.burrow'
+  #       AND last_registered_at > now() - interval '60 days';
+  #
+  # Every server has its own table, and the push relay is not told the id.
+  @package_names ["ing.getburrow.app", "com.koboai.burrow"]
 
   # FCM registration tokens are opaque; observed shapes are an instance id,
   # a colon, then a base64url body, ~150-200 characters.
@@ -46,13 +59,10 @@ defmodule Platform.Mobile.FcmDevice do
 
   @type t :: %__MODULE__{}
 
-  @doc "The production Android applicationId."
-  def package_name, do: @package_name
-
-  @doc "Every applicationId allowed to register: production plus config."
+  @doc "Every applicationId allowed to register: the store apps plus config."
   def allowed_packages do
     extra = Application.get_env(:platform, :fcm, [])[:allowed_packages] || []
-    Enum.uniq([@package_name | List.wrap(extra)])
+    Enum.uniq(@package_names ++ List.wrap(extra))
   end
 
   def changeset(device, attrs) do

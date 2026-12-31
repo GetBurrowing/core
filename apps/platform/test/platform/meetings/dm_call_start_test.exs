@@ -798,7 +798,7 @@ defmodule Platform.Meetings.DmCallStartTest do
       grace = DmCall.stale_grace_seconds()
       call = backdated_call!(ctx.dm, ctx.alice, ago(grace + 600))
 
-      assert {:noreply, nil} = MeetingSweeper.handle_info(:tick, nil)
+      assert {:noreply, _} = MeetingSweeper.handle_info(:tick, nil)
       assert status(call) == "ended"
     end
   end

@@ -181,6 +181,9 @@ defmodule Platform.Application do
          # owner (PressWindow shape), no DB and no PubSub; it must exist
          # before the Endpoint accepts the first inbox POST.
          Platform.Federation.Peers.NonceCache,
+         # How many people a peer's mentions may notify (task 01a2b37e).
+         # Pure ETS owner, same shape and same reason to start here.
+         Platform.Federation.Peers.MentionLimit,
          # Per-peer outbound connections (task 01a0d90f stage 4, ADR 0054
          # section 4). The Registry names each peer's connection
          # `{:peer, id}` and its wrapper `{:peer_sup, id}`; it must start
@@ -198,6 +201,10 @@ defmodule Platform.Application do
          Platform.Federation.Peers.Boot,
          # Task supervisor for parallel agent dispatch (ADR 0027)
          {Task.Supervisor, name: Platform.TaskSupervisor},
+         # Tells active peers whom they may mention in shared channels (task
+         # 01a2b37e), every 60 s. :ignore when federation is off. After the
+         # Task.Supervisor its sends run under.
+         Platform.Federation.Peers.MentionListSync,
          # Code mode (task 01a114a8 stage 2): burrow_run's concurrency slots
          # and its ephemeral ETS store (NonceCache shape). No DB, no
          # PubSub; both must exist before the Endpoint takes a tools/call.
@@ -221,6 +228,8 @@ defmodule Platform.Application do
          # lifecycle owner (NonceCache shape); must exist before the
          # Endpoint takes a relay POST. Idle on installs not in relay mode.
          Platform.Push.RelayRateLimit,
+         # Notifications the push relay could not take just now (task 01a2b0fc).
+         Platform.Push.RelayRetry,
          Platform.Calendar.BookingRateLimit,
          # Per-runtime single-flight gate for RuntimeChannel joins (task
          # 01a2522c). Pure ETS owner; must exist before the Endpoint accepts
@@ -250,6 +259,10 @@ defmodule Platform.Application do
          # owns the :chat_context_summary_cache ETS table. No Repo, no
          # PubSub: a lifecycle owner only, lost on restart by design.
          Platform.Chat.ContextSummaryCache,
+         # Composer suggestion per-user throttle (task 01a2b499) — owns the
+         # :chat_composer_suggest_throttle ETS table. Lifecycle owner only;
+         # lost on restart by design.
+         Platform.Chat.ComposerSuggest.Throttle,
          # Reply-failure notice dedupe (task 01a10322 stage 1) — owns the
          # :chat_reply_failure_notices table. ETS lifecycle owner only
          # (NonceCache shape); lost on restart by design.
@@ -433,6 +446,7 @@ defmodule Platform.Application do
     |> maybe_add_module_app_watch(flag)
     |> maybe_add_container_purger(flag)
     |> maybe_add_file_purger(flag)
+    |> maybe_add_identity_deletion_sweeper(flag)
     |> maybe_add_prototype_purger(flag)
     |> maybe_add_insight_purger(flag)
     |> maybe_add_habits_pruner(flag)
@@ -867,6 +881,18 @@ defmodule Platform.Application do
     if flag.(:platform, :start_file_purger, true) do
       idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
       List.insert_at(children, idx, Platform.Files.Purger)
+    else
+      children
+    end
+  end
+
+  # IdentityDeletion.Sweeper (task 01a2b09a): repeats the deletion of a
+  # deleted account's sign-in identity until pocket-id confirms it. Needs
+  # Repo. Disabled in config/test.exs: tests call `retry_pending/0`.
+  defp maybe_add_identity_deletion_sweeper(children, flag) do
+    if flag.(:platform, :start_identity_deletion_sweeper, true) do
+      idx = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint)) || length(children)
+      List.insert_at(children, idx, Platform.SignInAdmin.IdentityDeletion.Sweeper)
     else
       children
     end

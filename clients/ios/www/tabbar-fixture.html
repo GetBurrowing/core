@@ -13,6 +13,9 @@
          #events. A button marked data-ink="auto" adds the Burrow preset's
          inks for the page's own colour scheme (BURROW_INK, pinned to
          app.css by native_tab_bar_contract.test.js, task 01a174e8).
+         data-ink="light|dark" is a theme switch as the app makes it: it sets
+         data-theme, so the page's ground changes, and sends that theme's
+         inks and scheme (task 01a1fe95).
          ?mode=silent is a document that never sends a state (the bar must
          hide after didFinish); ?mode=auto sends one on load (it must stay). Rows under the bar give the glass something
          to refract. ?backdrop=white|black (task 01a174e8 stage 3) fills the
@@ -27,6 +30,10 @@
     <style>
       :root { color-scheme: light dark; --ink: #221f1b; --ground: #fbfaf9; --edge: #d9d3c9; }
       @media (prefers-color-scheme: dark) { :root { --ink: #eeeff1; --ground: #191b20; --edge: #383b42; } }
+      /* The theme picked on the page (the Ink light / Ink dark buttons),
+         over the system's, as app.css does. */
+      :root[data-theme="light"] { color-scheme: light; --ink: #221f1b; --ground: #fbfaf9; --edge: #d9d3c9; }
+      :root[data-theme="dark"] { color-scheme: dark; --ink: #eeeff1; --ground: #191b20; --edge: #383b42; }
       html, body { margin: 0; background: var(--ground); color: var(--ink); font: 16px -apple-system, system-ui, sans-serif; }
       main { padding: calc(env(safe-area-inset-top) + 12px) 16px 160px; }
       h1 { font-size: 22px; margin: 0 0 8px; }
@@ -111,11 +118,14 @@
           dark: { selected: "#f47721ff", unselected: "#eeeff1ff" },
         };
         function pageScheme() {
+          var theme = document.documentElement.getAttribute("data-theme");
+          if (theme) return theme;
           return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
         }
         function withInk(state, which) {
           if (!which) return state;
-          var scheme = which === "auto" ? pageScheme() : which;
+          if (which !== "auto") document.documentElement.setAttribute("data-theme", which);
+          var scheme = pageScheme();
           state.ink = BURROW_INK[scheme];
           state.scheme = scheme;
           return state;

@@ -29,6 +29,16 @@ defmodule Platform.Push.RelayServer do
   token, a sealed blob, or any install-supplied string (an unknown key is
   echoed to the CALLER, never logged).
 
+  ## One server can't use up another's share (task 01a2b0fc)
+
+  Each install may send `rate_per_minute` notifications a minute, its own number or the
+  relay's, and at most `max_at_once/0` requests at the same time. Above either the
+  answer is a 429, which the install tries again.
+
+  Every item names the install it comes from, and that must be the registered address
+  (`check_host/2`). Another one is refused as `host_mismatch`: either the server has
+  moved and has to be registered again, or it speaks for somebody else.
+
   ## Credentials never leave the relay
 
   Responses carry only `{"results": [{"status": ...}]}` or an error code.
@@ -49,6 +59,7 @@ defmodule Platform.Push.RelayServer do
   @allowed ~w(platform token environment install_host unread_count unread_as_of sealed collapse_id)
   @max_items 100
   @default_rate_per_minute 1200
+  @max_at_once 4
   @touch_interval_seconds 60
 
   @alert %{"title" => "Burrow", "body" => "New notification"}
@@ -70,7 +81,11 @@ defmodule Platform.Push.RelayServer do
   @spec enabled?() :: boolean()
   def enabled?, do: server_config()[:enabled] == true
 
-  @doc "Items per install per minute."
+  @doc "How many requests one install may have in progress at the same time."
+  @spec max_at_once() :: pos_integer()
+  def max_at_once, do: @max_at_once
+
+  @doc "Items per minute of an install that has no number of its own."
   @spec rate_per_minute() :: pos_integer()
   def rate_per_minute do
     case server_config()[:rate_per_minute] do
@@ -186,7 +201,7 @@ defmodule Platform.Push.RelayServer do
       {"platform", item["platform"] in ["ios", "android"]},
       {"token", valid_token?(item["platform"], item["token"])},
       {"environment", valid_environment?(item["platform"], item["environment"])},
-      {"install_host", is_binary(item["install_host"]) and item["install_host"] =~ @host},
+      {"install_host", valid_host?(item["install_host"])},
       {"unread_count", is_nil(item["unread_count"]) or non_neg_int?(item["unread_count"])},
       {"unread_as_of", is_nil(item["unread_as_of"]) or iso8601?(item["unread_as_of"])},
       {"sealed", is_nil(item["sealed"]) or valid_sealed?(item["sealed"])},
@@ -219,12 +234,43 @@ defmodule Platform.Push.RelayServer do
   defp valid_collapse?(s) when is_binary(s), do: s != "" and String.length(s) <= 64
   defp valid_collapse?(_), do: false
 
-  # ── rate limit ───────────────────────────────────────────────────────────
+  @doc "Whether `host` can be an install's address: a name, with a port or without."
+  @spec valid_host?(term()) :: boolean()
+  def valid_host?(host), do: is_binary(host) and host =~ @host
+
+  # ── each install's own share ─────────────────────────────────────────────
+
+  @doc "Whether every item names the address this install is registered with."
+  @spec check_host(RelayInstall.t(), [map()]) :: :ok | {:error, :host_mismatch}
+  def check_host(%RelayInstall{host: host}, items) do
+    registered = normal_host(host)
+
+    if Enum.all?(items, &(normal_host(&1["install_host"]) == registered)),
+      do: :ok,
+      else: {:error, :host_mismatch}
+  end
+
+  defp normal_host(host) do
+    host |> String.downcase() |> String.replace_suffix(":443", "") |> String.trim_trailing(".")
+  end
 
   @doc "Count a batch against the install's window."
   @spec check_rate(RelayInstall.t(), non_neg_integer()) :: :ok | {:error, :rate_limited}
-  def check_rate(%RelayInstall{id: id}, count),
-    do: RelayRateLimit.check(id, count, rate_per_minute())
+  def check_rate(%RelayInstall{id: id, rate_per_minute: own}, count),
+    do: RelayRateLimit.check(id, count, own || rate_per_minute())
+
+  @doc """
+  Run `fun` as one of the install's requests in progress, or answer
+  `{:error, :too_many_at_once}` without running it.
+  """
+  @spec one_of_few(RelayInstall.t(), (-> result)) :: result | {:error, :too_many_at_once}
+        when result: term()
+  def one_of_few(%RelayInstall{id: id}, fun) do
+    case RelayRateLimit.at_once({:install, id}, @max_at_once, fun) do
+      {:ok, result} -> result
+      :full -> {:error, :too_many_at_once}
+    end
+  end
 
   # ── delivery ─────────────────────────────────────────────────────────────
 

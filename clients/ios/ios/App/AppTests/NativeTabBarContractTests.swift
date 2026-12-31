@@ -101,11 +101,13 @@ final class NativeTabBarContractTests: XCTestCase {
         XCTAssertTrue(source.contains("detail.key === \"more\""))
     }
 
-    /// Items come from `IconRail.mobile_tab_keys/0 ++ [:more]` (data-items on
-    /// `#native-tab-bridge`); native's catalog draws exactly those, in order.
+    /// A person picks their own bar items (data-items on
+    /// `#native-tab-bridge`); the web lists the ones this app can draw in
+    /// `IconRail.native_catalog_keys/0` and shows any other in More.
+    /// Native's catalog is exactly that list plus More, in order.
     func testCatalogIsTheWebTabKeysPlusMore() throws {
         let rail = try read("apps/platform/lib/platform_web/components/icon_rail.ex")
-        let pattern = try NSRegularExpression(pattern: #"def mobile_tab_keys, do: \[([^\]]*)\]"#)
+        let pattern = try NSRegularExpression(pattern: #"def native_catalog_keys, do: \[([^\]]*)\]"#)
         let match = try XCTUnwrap(pattern.firstMatch(in: rail, range: NSRange(rail.startIndex..., in: rail)))
         let list = String(rail[try XCTUnwrap(Range(match.range(at: 1), in: rail))])
         let webKeys = list.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ":", with: "") }

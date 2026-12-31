@@ -794,6 +794,88 @@ defmodule Platform.SignInAdminTest do
     end
   end
 
+  describe "IdentityDeletion: a deletion pocket-id did not confirm (task 01a2b09a)" do
+    alias Platform.Audit
+    alias Platform.SignInAdmin.IdentityDeletion
+
+    defp failed_deletion!(label) do
+      person = suite_user!(label)
+      agent = fake!(users: [pid_user(person.oidc_sub, person.email)])
+      fail!(agent, :delete, 500)
+      capture_log(fn -> assert {:ok, _} = Accounts.delete_own_account(person) end)
+      {person, agent}
+    end
+
+    defp requests_of(person, action) do
+      [event_type: "platform.sign_in.identity_deletion", resource_id: person.id]
+      |> Audit.list()
+      |> Enum.filter(&(&1.action == action))
+    end
+
+    defp works_again!(agent), do: Agent.update(agent, &Map.put(&1, :fail, %{}))
+
+    defp age!(person) do
+      from(e in Audit.Event, where: e.resource_id == ^person.id)
+      |> Repo.update_all(set: [inserted_at: DateTime.add(DateTime.utc_now(), -2, :hour)])
+    end
+
+    test "stays open and is repeated until pocket-id confirms, then never again" do
+      {person, agent} = failed_deletion!("retry")
+      sub = person.oidc_sub
+
+      capture_log(fn -> assert %{done: 0, open: 1} = IdentityDeletion.retry_pending() end)
+      assert Map.has_key?(Agent.get(agent, & &1.users), sub)
+
+      works_again!(agent)
+      assert %{done: 1, open: 0} = IdentityDeletion.retry_pending()
+      refute Map.has_key?(Agent.get(agent, & &1.users), sub)
+      assert [%{metadata: %{"result" => "deleted"}}] = requests_of(person, "done")
+
+      _ = requests()
+      assert %{done: 0, open: 0} = IdentityDeletion.retry_pending()
+      assert requests() == []
+    end
+
+    test "the stored request names nobody" do
+      {person, _agent} = failed_deletion!("nameless")
+      assert [%{metadata: %{"sub" => _} = metadata}] = requests_of(person, "requested")
+      assert Map.keys(metadata) == ["sub"]
+    end
+
+    test "is overdue after an hour, and then logged as an error" do
+      {person, _agent} = failed_deletion!("overdue")
+      assert IdentityDeletion.overdue_count() == 0
+      age!(person)
+      assert IdentityDeletion.overdue_count() == 1
+      assert capture_log(fn -> IdentityDeletion.retry_pending() end) =~ "[error]"
+    end
+
+    test "leaves the identity alone when the person signed up again with it" do
+      {person, agent} = failed_deletion!("back")
+
+      {:ok, fresh} =
+        Accounts.find_or_create_from_oidc(%{
+          sub: person.oidc_sub,
+          email: person.email,
+          name: "Back"
+        })
+
+      works_again!(agent)
+      assert %{done: 1, open: 0} = IdentityDeletion.retry_pending()
+      assert Map.has_key?(Agent.get(agent, & &1.users), fresh.oidc_sub)
+      assert [%{metadata: %{"result" => "in_use_again"}}] = requests_of(person, "done")
+    end
+
+    test "an install with its own provider stores no request" do
+      Application.put_env(:platform, :sign_in_admin_enabled, false)
+      person = suite_user!("external-oidc")
+      fake!(users: [])
+      assert {:ok, _} = Accounts.delete_own_account(person)
+      assert requests_of(person, "requested") == []
+      assert requests() == []
+    end
+  end
+
   describe "remove/2 and the restore path" do
     test "remove is soft; a re-invite relinks a new identity onto the same Suite user",
          %{admin: admin} do

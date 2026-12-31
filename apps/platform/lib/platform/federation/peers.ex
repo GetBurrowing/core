@@ -62,6 +62,7 @@ defmodule Platform.Federation.Peers do
   alias Platform.Federation.Peers.Config
   alias Platform.Federation.Peers.Envelope
   alias Platform.Federation.Peers.InstallIdentity
+  alias Platform.Federation.Peers.MentionListSync
   alias Platform.Federation.Peers.Peer
   alias Platform.Federation.Peers.PeerConnection
   alias Platform.Federation.Peers.PeerKey
@@ -531,14 +532,21 @@ defmodule Platform.Federation.Peers do
 
   Refused: a revoked or pending peer, a DM or execution space, an archived
   space, or a space already shared (v1 shares a space with one peer).
-  `opts`: `:name` overrides the name sent to the peer.
+  `opts`: `:name` overrides the name sent to the peer. `:inbound_mentions`
+  (`"off"`, `"people"` or `"people_and_agents"`) is this install's own choice
+  for the peer's mentions; without it nobody has chosen and it is off. It is
+  never sent, and any value but off is audited with the system as actor. See
+  `SharedSpaces.set_inbound_mentions/3` for changing it later.
   """
   @spec share_space(Peer.t(), String.t(), keyword()) ::
           {:ok, SharedSpace.t()} | {:error, term()}
   def share_space(peer, space_id, opts \\ [])
 
   def share_space(%Peer{status: "active"} = peer, space_id, opts) do
+    choice = Keyword.get(opts, :inbound_mentions)
+
     with :ok <- require_enabled(),
+         :ok <- SharedSpaces.known_inbound_mentions(choice || "off"),
          {:ok, space} <- shareable_space(space_id),
          :ok <- not_already_shared(space.id) do
       cursor = SharedSpaces.latest_message_id(space.id)
@@ -547,8 +555,10 @@ defmodule Platform.Federation.Peers do
       with {:ok, {raw, headers}} <- Envelope.build("space.share", payload, peer, []),
            {:ok, response} <- Client.send_envelope(peer, raw, headers),
            {:ok, remote_space_id} <- replica_space_id(response),
-           {:ok, shared} <- SharedSpaces.create_owner(peer, space.id, remote_space_id, cursor) do
+           {:ok, shared} <-
+             SharedSpaces.create_owner(peer, space.id, remote_space_id, cursor, choice) do
         PeerConnection.refresh(peer.id)
+        MentionListSync.peer_changed(peer.id)
         {:ok, shared}
       end
     end
@@ -556,6 +566,72 @@ defmodule Platform.Federation.Peers do
 
   def share_space(%Peer{status: status}, _space_id, _opts),
     do: {:error, {:peer_not_active, status}}
+
+  @doc """
+  What a member sees about a shared channel (task 01a2b37e stage 3), or nil
+  when `space` has no active share:
+
+    * `install`: the other install's name (`SharedSpaces.peer_label/1`),
+      sanitized external text;
+    * `inbound_mentions` and `chosen?`: this install's setting for the peer's
+      mentions, and whether anybody has decided;
+    * `can_change?`: whether `user_id` may change it, the rule
+      `set_inbound_mentions/3` enforces;
+    * `peer_members`: the other install's members that can be mentioned, as it
+      last sent them (`MentionList`), or nil when it never sent a list;
+    * `peer_off?`: true only when it said its setting for this channel is off.
+  """
+  @spec shared_channel(Space.t(), String.t() | nil) ::
+          %{
+            install: String.t(),
+            inbound_mentions: String.t(),
+            chosen?: boolean(),
+            can_change?: boolean(),
+            peer_members: [map()] | nil,
+            peer_off?: boolean()
+          }
+          | nil
+  def shared_channel(space, user_id), do: space |> channel_share(user_id) |> elem(0)
+
+  @doc """
+  `{shared_channel, ended_with}`: `shared_channel/2`, and the other install's
+  name when the channel's share was revoked. At most one of them is not nil.
+  """
+  @spec channel_share(Space.t(), String.t() | nil) :: {map() | nil, String.t() | nil}
+  def channel_share(%Space{id: space_id, kind: kind} = space, user_id)
+      when kind in @shareable_kinds do
+    from(s in SharedSpace,
+      join: p in Peer,
+      on: p.id == s.peer_id,
+      where: s.local_space_id == ^space_id,
+      select: {s, p}
+    )
+    |> Repo.all()
+    |> case do
+      [{%SharedSpace{status: "active"} = shared, peer}] ->
+        state = %{
+          install: SharedSpaces.peer_label(peer),
+          inbound_mentions: shared.inbound_mentions,
+          chosen?: shared.inbound_mentions_set_at != nil,
+          can_change?: Chat.can_summon_agents?(space, user_id),
+          peer_members: if(shared.peer_mentionables_at, do: shared.peer_mentionables),
+          peer_off?: shared.peer_inbound_mentions == "off"
+        }
+
+        {state, nil}
+
+      [{_revoked, peer}] ->
+        {nil, SharedSpaces.peer_label(peer)}
+
+      [] ->
+        {nil, nil}
+    end
+  end
+
+  def channel_share(_space, _user_id), do: {nil, nil}
+
+  @doc "See `Platform.Federation.Peers.SharedSpaces.set_inbound_mentions/3`."
+  defdelegate set_inbound_mentions(actor_user_id, local_space_id, value), to: SharedSpaces
 
   defp shareable_space(space_id) do
     case Chat.get_space(space_id) do

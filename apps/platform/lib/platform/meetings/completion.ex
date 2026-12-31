@@ -14,6 +14,8 @@ defmodule Platform.Meetings.Completion do
     CompletionRun,
     CompletionPrompt,
     Triage,
+    MeetingBriefing,
+    MeetingBriefings,
     MeetingCandidate
   }
 
@@ -29,6 +31,10 @@ defmodule Platform.Meetings.Completion do
   @first_backoff_seconds 120
 
   @parked_statuses ~w(scribe_failed triage_failed)
+
+  # Swept at every tick; older ones once an hour (`sweep/1`).
+  @recent_seconds 48 * 3600
+  @waiting_seconds 7 * 86_400
 
   # Only a real meeting opens a completion run: a `dm_call` (ADR 0067) has no
   # scribe, triage, brief synthesis or briefing canvas, so it answers like a
@@ -164,14 +170,85 @@ defmodule Platform.Meetings.Completion do
     :ok
   end
 
-  def sweep do
-    Repo.all(
-      from(m in Meeting, where: m.status == "ended", select: m.id)
-      |> Meeting.only_meetings()
-    )
-    |> Enum.each(&resume/1)
+  @doc """
+  Retry what no event will: a role that was away, a parked run, the briefing
+  deadline, a delivery that failed.
 
-    :ok
+  ONE query decides who needs it (`due_query/1`), so a meeting that is filed and
+  delivered costs nothing, however many there are. `older?: false` looks only at
+  meetings that ended in the last #{div(@recent_seconds, 3600)} hours; the older
+  ones are for `Platform.Meetings.MeetingSweeper` to ask for once an hour.
+
+  A run that is still "waiting" #{div(@waiting_seconds, 86_400)} days after its meeting ended leaves the sweep:
+  most such meetings never had a transcript and never will. It is not lost. A
+  transcript that comes later calls `resume/1` itself (`transcript_changed/1`). A
+  PARKED run stays for good: it waits for a role to change hands, and no event
+  tells it.
+
+  So nothing may count on the sweep to bring a CHANGE into a delivered briefing:
+  the place that makes the change delivers it (`transcript_changed/1`,
+  `synthesis_changed/4`, `MeetingBriefings.refresh_for_candidate/1` and
+  `refresh_for_task/1`).
+  """
+  @spec sweep(keyword()) :: :ok
+  def sweep(opts \\ []) do
+    opts
+    |> Keyword.get(:older?, true)
+    |> due_query()
+    |> Repo.all()
+    |> Enum.each(&retry/1)
+  end
+
+  # One meeting that raises must not cost the others their turn.
+  defp retry(meeting_id) do
+    resume(meeting_id)
+  rescue
+    error ->
+      require Logger
+      Logger.warning("Meeting #{meeting_id} retry failed: #{Platform.LogShape.of(error)}")
+      :ok
+  end
+
+  # The ended meetings with something left to do: not filed, a synthesis nobody
+  # has started, or a briefing that is not with every attendee. A synthesis that
+  # was started and never came back is not retried by `resume/1`; it only holds the
+  # briefing until the deadline, which the last condition covers.
+  defp due_query(older?) do
+    waiting_since = DateTime.add(DateTime.utc_now(), -@waiting_seconds)
+
+    unfinished =
+      dynamic(
+        [_m, r, _b],
+        is_nil(r.id) or r.status != "filed" or
+          fragment(
+            "(? ->> 'status' = 'pending' AND ? ->> 'snapshot_hash' = ? AND ? ->> 'claimed' IS DISTINCT FROM 'true')",
+            r.synthesis,
+            r.synthesis,
+            r.snapshot_hash,
+            r.synthesis
+          ) or ^MeetingBriefings.undelivered()
+      )
+
+    from(m in Meeting,
+      left_join: r in CompletionRun,
+      on: r.meeting_id == m.id,
+      left_join: b in MeetingBriefing,
+      on: b.meeting_id == m.id,
+      where: m.status == "ended",
+      where: is_nil(r.id) or r.status != "waiting" or m.ended_at >= ^waiting_since,
+      where: ^unfinished,
+      order_by: [asc: m.ended_at, asc: m.id],
+      select: m.id
+    )
+    |> Meeting.only_meetings()
+    |> recent(older?)
+  end
+
+  defp recent(query, true), do: query
+
+  defp recent(query, false) do
+    since = DateTime.add(DateTime.utc_now(), -@recent_seconds)
+    where(query, [m], m.ended_at >= ^since)
   end
 
   def scribe_complete(agent_id, params) do

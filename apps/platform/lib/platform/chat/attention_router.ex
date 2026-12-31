@@ -7,7 +7,10 @@ defmodule Platform.Chat.AttentionRouter do
 
   0. **Untrusted inbound** (`metadata["source"]` is `"email_inbound"` or
      `"federation_inbound"`) — no agent decision in any space kind, ahead of
-     every rule below. See `untrusted_inbound?/1`.
+     every rule below. See `untrusted_inbound?/1`. The one exception (task
+     01a2b37e): in a channel or group, an agent a peer install's message
+     names, on the list this install itself resolved (`peer_mention?/2`),
+     gets `:mention`. The mutex is neither armed nor cleared by it.
   1. **Execution spaces** — `log_only` messages are silently skipped.
      **Voice tab records in a DM** (`dm_voice_record?/2`) are skipped too:
      no agent decision, no mutex, no push (reason `:voice_record`).
@@ -37,7 +40,8 @@ defmodule Platform.Chat.AttentionRouter do
   5. **No mention + agents not awake** (`chat_spaces.agents_awake == false`,
      the space's master switch) — no agent decision at all.
   6. **No mention + active agent** — route to the mutex holder, refresh
-     timeout, unless the holder is silenced.
+     timeout, unless the holder is silenced. Not when the author is an agent
+     that a peer install's mention woke (`InboundMentions.answering?/2`).
   7. **Execution spaces + no active** — route to the assigned task agent
      (`:watch`), unless that agent is silenced.
   8. **No mention, nobody routed yet, channel or group** — the space's
@@ -163,6 +167,7 @@ defmodule Platform.Chat.AttentionRouter do
   alias Platform.Chat.MentionIdentity
   alias Platform.Chat.ReplyFailure
   alias Platform.Chat.PubSub, as: ChatPubSub
+  alias Platform.Federation.Peers.InboundMentions
   alias Platform.Repo
   alias Platform.Roles
   alias Platform.Tasks.Task, as: TaskRecord
@@ -701,12 +706,16 @@ defmodule Platform.Chat.AttentionRouter do
   # `:email_addressed`); it must be a deliberate new branch here, not a
   # fall-through into activity routing. Human routing is unchanged.
   #
+  # `route_peer_mentions/4` is such a branch (task 01a2b37e stage 2): it reads
+  # only the server-written `peer_mentions` list, which no email or support
+  # message can use, and never `ActiveAgentStore`.
+  #
   # Returns `{decisions, silenced_skipped}`; only the un-mentioned branch of
   # `route_agents_by_activity/4` ever skips an agent for being silenced.
   defp route_agents(%Space{} = space, %Message{} = message, agent_recipients, wake) do
     cond do
       untrusted_inbound?(message) ->
-        {[], []}
+        {route_peer_mentions(space, message, agent_recipients, wake), []}
 
       role_key = role_scoped_dispatch_role(message) ->
         {route_role_scoped(space, message, agent_recipients, role_key), []}
@@ -715,6 +724,19 @@ defmodule Platform.Chat.AttentionRouter do
         route_agents_by_activity(space, message, agent_recipients, wake)
     end
   end
+
+  # Agents a peer install's message names, among `agent_recipients` (so the
+  # wake gate already held). Attention a local member adds to such a message
+  # later stays without an agent decision, as before.
+  defp route_peer_mentions(%Space{kind: kind}, message, agent_recipients, %{attention?: false})
+       when kind in ["channel", "group"] do
+    for participant <- agent_recipients,
+        peer_mention?(participant, message),
+        mention_roster_ok?(participant),
+        do: %{participant_id: participant.id, reason: :mention}
+  end
+
+  defp route_peer_mentions(_space, _message, _agent_recipients, _wake), do: []
 
   # The registry's read permission for a chat space (`Platform.Access.Registry`).
   @chat_read "chat.read"
@@ -837,8 +859,9 @@ defmodule Platform.Chat.AttentionRouter do
   `"support_inbound"` (a vendor support agent's message, stamped by
   `Platform.SupportAccess.stamp_message_source/1`, task 01a232d8 stage 3,
   ADR 0064). Such a message
-  never produces an agent routing decision, and never fires a chat-pattern
-  responsibility (`Platform.Responsibilities.Router`).
+  never produces an agent routing decision, except for an agent on a peer
+  message's own `peer_mentions` list (`peer_mention?/2`), and never fires a
+  chat-pattern responsibility (`Platform.Responsibilities.Router`).
   """
   @spec untrusted_inbound?(Message.t()) :: boolean()
   def untrusted_inbound?(%Message{metadata: %{"source" => source}})
@@ -969,9 +992,11 @@ defmodule Platform.Chat.AttentionRouter do
   # `nil -> roster == []`, which routed a mention to an off-roster agent
   # whenever the roster happened to be empty: an "everyone is allowed because
   # nobody is listed" fallback, which is the opposite of what an allow-list
-  # means. Task 01a0ac64 stage 3.
-  defp mention_roster_ok?(%{role: role}) when role in ["principal", "member"], do: true
-  defp mention_roster_ok?(_roster_entry), do: false
+  # means. Task 01a0ac64 stage 3. A roster entry's role IS its participant
+  # row's role (`Chat.list_space_agents/1`), so either may be passed.
+  @doc false
+  def mention_roster_ok?(%{role: role}) when role in ["principal", "member"], do: true
+  def mention_roster_ok?(_roster_entry), do: false
 
   # The `chat_participants.id` of the agent a human-authored message replies
   # to (moduledoc rule 3), or nil. Top-level: the author of
@@ -1077,11 +1102,23 @@ defmodule Platform.Chat.AttentionRouter do
   # Channel / group (and any other non-DM kind): the mutex holder, then the
   # space's attention policy (moduledoc rule 8).
   defp route_awake_no_mention(%Space{} = space, message, agent_recipients, wake, roster) do
-    case route_mutex_holder(space, agent_recipients) do
-      [] -> route_by_policy(space, message, agent_recipients, wake, roster)
-      decisions -> decisions
+    if answers_peer?(message) do
+      []
+    else
+      case route_mutex_holder(space, agent_recipients) do
+        [] -> route_by_policy(space, message, agent_recipients, wake, roster)
+        decisions -> decisions
+      end
     end
   end
+
+  # An agent another install's mention woke does not hold the mutex (rule 0),
+  # so its answer would wake whoever does: one outside mention, two agents
+  # answering, the second as if a local agent had asked it.
+  defp answers_peer?(%Message{author_participant_type: "agent"} = message),
+    do: InboundMentions.answering?(message.space_id, message.participant_id)
+
+  defp answers_peer?(_message), do: false
 
   defp route_by_policy(%Space{kind: kind} = space, _message, agent_recipients, wake, roster)
        when kind in ["channel", "group"] do
@@ -1398,7 +1435,7 @@ defmodule Platform.Chat.AttentionRouter do
       reason: reason,
       # A peer install's message shows its plain remote author and unwrapped
       # body to the human (task 01a199c7); the stored form stays the agents'.
-      author: Platform.Chat.human_author_name(message) || sender_name,
+      author: push_author(reason, message, sender_name),
       author_type: author_type,
       author_id: author_id,
       author_avatar_url: avatar_url,
@@ -1417,6 +1454,13 @@ defmodule Platform.Chat.AttentionRouter do
       app_name: Platform.Branding.app_name()
     })
   end
+
+  # A mention from another install keeps the stored `<author> (via <install>)`,
+  # so its title says where it comes from (task 01a2b37e).
+  defp push_author(:mention, _message, sender_name), do: sender_name
+
+  defp push_author(_reason, message, sender_name),
+    do: Platform.Chat.human_author_name(message) || sender_name
 
   defp sender_identity(%Participant{} = p),
     do: {p.display_name || "Someone", p.participant_type, p.participant_id}
@@ -1783,11 +1827,28 @@ defmodule Platform.Chat.AttentionRouter do
 
       name_match or id_match or keyword_match
     else
-      false
+      peer_mention?(p, message)
     end
   end
 
   def mentioned?(_participant, _message, _opts), do: false
+
+  @doc """
+  True when `participant` is on the list of local participants a peer
+  install's message notifies: metadata `"peer_mentions"`, resolved by
+  `Platform.Federation.Peers.InboundMentions` and written only by the
+  `:peer_mentions` option of `Platform.Chat.post_message/2`. Only a
+  `"federation_inbound"` message can carry it; on any other source the key
+  means nothing. `mentioned?/3` answers with this when the text scan is off.
+  """
+  @spec peer_mention?(Participant.t(), Message.t()) :: boolean()
+  def peer_mention?(%Participant{id: id}, %Message{
+        metadata: %{"source" => "federation_inbound", "peer_mentions" => ids}
+      })
+      when is_list(ids),
+      do: id in ids
+
+  def peer_mention?(_participant, _message), do: false
 
   # Bracketed tokens only: see `Platform.Chat.MentionIdentity` for why slugs
   # are never offered to the legacy substring zone.

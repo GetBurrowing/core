@@ -34,6 +34,7 @@ defmodule Platform.Memory.Insights.Parser do
 
   require Logger
 
+  alias Platform.LogShape
   alias Platform.Memory.Insight
 
   @block_regex ~r/<synthesis-insight([^>]*)>([\s\S]*?)<\/synthesis-insight>/
@@ -127,8 +128,11 @@ defmodule Platform.Memory.Insights.Parser do
 
   defp fetch_enum(attrs, key, allowed) do
     case Map.get(attrs, key) do
-      nil -> {:error, "missing #{key}"}
-      val -> if val in allowed, do: {:ok, val}, else: {:error, "invalid #{key}=#{inspect(val)}"}
+      nil ->
+        {:error, "missing #{key}"}
+
+      val ->
+        if val in allowed, do: {:ok, val}, else: {:error, "invalid #{key}=#{LogShape.of(val)}"}
     end
   end
 
@@ -147,8 +151,7 @@ defmodule Platform.Memory.Insights.Parser do
   defp log_skip(reason, attr_string, body) do
     Logger.warning(
       "[memory.insights] skipped malformed synthesis-insight block: #{reason} " <>
-        "attrs=#{inspect(String.slice(attr_string, 0, 80))} " <>
-        "body_preview=#{inspect(String.slice(body, 0, 80))}"
+        "attrs=#{LogShape.of(extract_attrs(attr_string))} body=#{LogShape.of(body)}"
     )
 
     []

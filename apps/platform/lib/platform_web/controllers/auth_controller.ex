@@ -212,10 +212,13 @@ defmodule PlatformWeb.AuthController do
       |> delete_session(:post_login_path)
       |> delete_session(:signed_in_with_email_code)
 
+    # No address: nothing here says who it belongs to, so it could never be
+    # removed when that person deletes their account. A refused sign-in, which
+    # is what an attack looks like, keeps its address.
     :telemetry.execute(
       [:platform, :auth, :login],
       %{system_time: System.system_time()},
-      %{action: "redirect", ip_address: format_ip(conn.remote_ip)}
+      %{action: "redirect"}
     )
 
     case OIDC.missing_settings() do
@@ -703,7 +706,9 @@ defmodule PlatformWeb.AuthController do
         action: "logout",
         actor_id: user_id,
         actor_type: if(user_id, do: "user", else: "anonymous"),
-        ip_address: format_ip(conn.remote_ip)
+        # Nobody signed in: the last step of deleting an account lands here,
+        # right after that person's address was removed from the audit trail.
+        ip_address: user_id && format_ip(conn.remote_ip)
       }
     )
 
