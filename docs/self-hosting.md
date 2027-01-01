@@ -308,8 +308,19 @@ All of it fits into Docker's default of 10 seconds between the signal to stop an
 one changes nothing. If you run core without our `compose.yaml`, keep at least 10 seconds:
 `docker stop --time 10`, or `StopTimeout=10` in a Podman quadlet (both are the default).
 
-A stop during a database migration ends core at once, with exit status 1. The migration that was
-running is rolled back and counts as not done, and the next start runs it again.
+A stop during a database migration ends core at once, with exit status 1. What the next start does
+depends on the migration that was running:
+
+- Most migrations run in a transaction. The database rolls the migration back, it counts as not
+  done, and the next start runs it again.
+- A few build an index without a transaction, so that the table stays usable meanwhile. The next
+  start runs them again, and that repairs or completes what is there.
+- One old migration, `20260418120000` (April 2026), has no transaction either and can't be repeated
+  once it has changed something. Core then fails at every start with
+  `column "document" of relation "chat_canvases" already exists`. Stop core and empty its database,
+  `core_platform`. On a new install, start core again. On an older one, first restore the backup
+  made before the update into the empty database. If you used **Update now**, the updater may have
+  saved one: see [Updates](burrow/installs.md#updates), "Releases that cannot be rolled back".
 
 ## Runtime plugins
 
