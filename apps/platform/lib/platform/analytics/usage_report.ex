@@ -387,7 +387,7 @@ defmodule Platform.Analytics.UsageReport do
 
       true ->
         {marks, first_ever?} = catch_up_marks(report, base)
-        {:write, rows(report, base_values, marks, first_ever?)}
+        {:write, rows(report, zero(), marks, first_ever?)}
     end
   end
 
