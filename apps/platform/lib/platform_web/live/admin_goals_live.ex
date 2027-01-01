@@ -689,7 +689,7 @@ defmodule PlatformWeb.AdminGoalsLive do
       Open space
     </.link>
     <span :if={!@entry.path} class="self-center text-sm text-subtle" data-role="goal-private">
-      Private conversation
+      {if @entry.kind == "channel", do: "Private channel", else: "Private conversation"}
     </span>
     <button
       :if={!@entry.goal.hidden}

@@ -475,7 +475,8 @@ defmodule PlatformWeb.AdminGoalsLiveTest do
         assert cell(view, space, "goal") =~
                  "Private goal. Only people who are in the space can see it."
 
-        assert cell(view, space, "actions") == "Private conversation Clear goal"
+        called = if space.kind == "channel", do: "channel", else: "conversation"
+        assert cell(view, space, "actions") == "Private #{called} Clear goal"
         assert cell(view, space, "last") == "Not yet"
         before = Repo.all(from(p in Participant, where: p.space_id == ^space.id, select: p.id))
 

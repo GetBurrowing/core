@@ -159,6 +159,7 @@ defmodule Platform.SpaceGoals do
           goal: t(),
           next: String.t() | nil,
           name: String.t(),
+          kind: String.t(),
           path: String.t() | nil
         }
 
@@ -223,6 +224,7 @@ defmodule Platform.SpaceGoals do
       goal;
     * `name` - the space: "#name" for a channel, the members of a group, and
       "AGENT (DM with PERSON)";
+    * `kind` - "channel", "group" or "dm";
     * `path` - the segment of its page under `/chat`, or nil where this admin
       can't open it.
 
@@ -254,6 +256,7 @@ defmodule Platform.SpaceGoals do
            goal: goal,
            next: next_line(goal),
            name: names[space.id],
+           kind: space.kind,
            path: if(goal.hidden, do: nil, else: Chat.space_path_segment(space))
          }
        end}
