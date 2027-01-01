@@ -11,8 +11,11 @@ defmodule PlatformWeb.UsageReportE2ETest do
 
   import Ecto.Query
   import ExUnit.CaptureLog
-  import Phoenix.ChannelTest
+  # Phoenix.ConnTest (from ConnCase) exports connect/2 as well.
+  import Phoenix.ChannelTest, except: [connect: 2, connect: 3]
   import Platform.TenancyFixtures
+
+  require Phoenix.ChannelTest
 
   alias Platform.Agents.Agent
   alias Platform.Analytics
@@ -49,7 +52,7 @@ defmodule PlatformWeb.UsageReportE2ETest do
 
   defp joined_socket(ctx) do
     {:ok, socket} =
-      connect(PlatformWeb.RuntimeSocket, %{
+      Phoenix.ChannelTest.connect(PlatformWeb.RuntimeSocket, %{
         "runtime_id" => ctx.runtime.runtime_id,
         "token" => ctx.token
       })
