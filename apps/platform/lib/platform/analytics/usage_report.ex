@@ -398,7 +398,9 @@ defmodule Platform.Analytics.UsageReport do
 
   defp total(values), do: Enum.reduce(@token_fields, 0, &(values[&1] + &2))
 
-  defp catch_up_marks(report, nil) do
+  defp catch_up_marks(_report, base), do: {%{}, is_nil(base)}
+
+  def old_catch_up_marks(report, nil) do
     case report.started_at do
       %DateTime{} = started_at ->
         if older_than_threshold?(started_at),
@@ -410,7 +412,7 @@ defmodule Platform.Analytics.UsageReport do
     end
   end
 
-  defp catch_up_marks(_report, base) do
+  def old_catch_up_marks(_report, base) do
     if older_than_threshold?(base.inserted_at),
       do: {%{"catch_up" => true, "covers_from" => DateTime.to_iso8601(base.inserted_at)}, false},
       else: {%{}, false}
