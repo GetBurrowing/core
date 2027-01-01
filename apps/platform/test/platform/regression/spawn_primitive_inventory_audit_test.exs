@@ -191,6 +191,14 @@ defmodule Platform.Regression.SpawnPrimitiveInventoryAuditTest do
           "Wasmex.StoreOrCaller.get_fuel/1 on a run's wasm Store (it returns once the Store " <>
           "is idle) and then send/2 to the caller — no Repo call in the spawned process."
     },
+    %{
+      path: "lib/platform/code_loading.ex",
+      primitive: :task_async,
+      justification:
+        "prepare/1: loads the first modules while the app starts, before the Repo and the " <>
+          "supervision tree exist; start/2 awaits it. In test env only code_loading_test.exs " <>
+          "calls it. The spawned body only calls :code.ensure_modules_loaded/1 — no Repo touch."
+    },
 
     # ── Safe: pinned exemptions, must not be supervised away ──
     %{

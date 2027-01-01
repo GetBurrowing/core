@@ -92,9 +92,17 @@ defmodule Platform.MixProject do
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
       deps: deps(),
+      releases: [platform: [steps: [:assemble, &list_code/1]]],
       compilers: [:phoenix_live_view] ++ Mix.compilers(),
       listeners: [Phoenix.CodeReloader]
     ]
+  end
+
+  # The list `Platform.CodeLoading` starts the release with.
+  defp list_code(release) do
+    first = Path.expand("priv/first_modules.txt", __DIR__)
+    :ok = apply(Platform.CodeLoading, :write!, [release.path, first])
+    release
   end
 
   # Configuration for the OTP application.
