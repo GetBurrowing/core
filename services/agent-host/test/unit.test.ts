@@ -20,7 +20,7 @@ import {
   runDir,
   statusFile,
 } from "../src/ids.ts";
-import { loginScreenStatus, observe, parseShow, parseStart, renderEnvFile } from "../src/agents.ts";
+import { holdSecrets, loginScreenStatus, observe, parseShow, parseStart, renderEnvFile } from "../src/agents.ts";
 import { PACKAGED_RUNNER, dropIn, templateUnit } from "../src/units.ts";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -244,13 +244,60 @@ describe("observed state", () => {
 describe("no secret in argv (mirrors suite-cli's assertNoSecretsInArgv)", () => {
   test("an argv carrying a held secret is refused (positive control)", () => {
     const s = new SecretRegistry();
-    s.add("tok-SECRET-01a10322");
+    s.add("tok-SECRET-01a10322", "TEST_KEY");
     expect(() => assertNoSecretsInArgv(["runuser", "x", "--token=tok-SECRET-01a10322"], s)).toThrow(SecretInArgv);
   });
   test("an argv without one passes", () => {
     const s = new SecretRegistry();
-    s.add("tok-SECRET-01a10322");
+    s.add("tok-SECRET-01a10322", "TEST_KEY");
     expect(() => assertNoSecretsInArgv(["systemctl", "restart", `burrow-agent@${A}.service`], s)).not.toThrow();
+  });
+
+  // Core task 01a2ac7c: core marks the settings in `env`; all else is a secret.
+  const ID = "01a10340-e24f-7001-8356-98259d347cbe";
+  const ARGV = ["systemctl", "--now=true", "restart", `burrow-agent@${ID}.service`];
+  const held = (env: Record<string, string>, settings?: unknown) => {
+    const cmd = parseStart({ agent_id: ID, runtime_id: "ada-native-1234abcd", runtime_token: "t".repeat(32), harness: "claude_code", core_url: "http://core:4000", env, settings });
+    if (typeof cmd === "string") throw new Error(cmd);
+    const s = new SecretRegistry();
+    holdSecrets(s, cmd);
+    return { s, env: cmd.env, run: (argv: string[]) => () => assertNoSecretsInArgv(argv, s) };
+  };
+
+  test("a marked setting stops no command, whatever its value; it still reaches the agent", () => {
+    for (const value of ["1", "40", "true", ""]) {
+      const h = held({ SOME_SETTING: value }, ["SOME_SETTING"]);
+      expect(h.run(ARGV)).not.toThrow();
+      expect(h.env).toEqual({ SOME_SETTING: value });
+    }
+  });
+  test("an unmarked value is a secret: an older core marks nothing, a malformed mark counts for nothing", () => {
+    for (const settings of [undefined, null, [], ["OTHER"], "SOME_SETTING", { SOME_SETTING: true }, [["SOME_SETTING"]]]) {
+      expect(held({ SOME_SETTING: "40" }, settings).run(ARGV)).toThrow(SecretInArgv);
+    }
+  });
+  test("a key in a command line is refused, also next to settings, and the message names the variable only", () => {
+    const key = "brk_CANARY-01a2ac7c-key";
+    const { run } = held({ SOME_SETTING: "1", ANTHROPIC_API_KEY: key }, ["SOME_SETTING"]);
+    let message = "";
+    try {
+      run(["burrow", `--key=${key}`])();
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toContain("argument 1 contains a secret value (ANTHROPIC_API_KEY)");
+    expect(message).not.toContain(key);
+    expect(run(["burrow", "t".repeat(32)])).toThrow("(the runtime token)");
+  });
+  test("a credential's name can't be marked as a setting; a count of tokens can", () => {
+    const names = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CODEX_RELAY_KEY", "OPENAI_COMPATIBLE_API_KEY", "CLIENT_SECRET", "DB_PASSWORD"];
+    for (const name of names) expect(held({ [name]: "canary-value" }, [name]).run(["x", "canary-value"])).toThrow(`(${name})`);
+    expect(held({ CLAUDE_CODE_MAX_OUTPUT_TOKENS: "40" }, ["CLAUDE_CODE_MAX_OUTPUT_TOKENS"]).run(ARGV)).not.toThrow();
+  });
+  test("a value that is a setting of one agent and a key of another is still a secret", () => {
+    const { s, run } = held({ ANTHROPIC_API_KEY: "shared-value" });
+    holdSecrets(s, { runtime_token: "t".repeat(32), env: { SOME_SETTING: "shared-value" }, settings: ["SOME_SETTING"] });
+    expect(run(["x", "shared-value"])).toThrow(SecretInArgv);
   });
 });
 

@@ -2,6 +2,7 @@
  * The protocol: core's commands in, observed state out.
  *
  *   in   agent.start | agent.restart  {agent_id, runtime_id, runtime_token, harness, core_url, env, files}
+ *                                     settings: the names in env that are not secrets (agents.ts settingNames)
  *        agent.restart + ref          the same, answered by agent.restarted (tools.ts)
  *        agent.stop                   {agent_id}
  *        agent.logs                   {agent_id, lines, ref}

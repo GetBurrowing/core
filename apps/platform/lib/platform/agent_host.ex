@@ -31,7 +31,8 @@ defmodule Platform.AgentHost do
       drifted key (`NativeAgents.force_keys/1`); an `openai_compatible` agent's
       start also carries `endpoint` `%{base_url, model}` (or nil), and its
       endpoint key only as an `env` entry (task 01a2337d); no other harness's
-      start carries `endpoint`;
+      start carries `endpoint`; `settings` names the entries of `env` that are
+      no secrets (`NativeLogin.setting_names/1`), left out when there are none;
     * `agent.stop` `{agent_id}`;
     * `agent.logs` `{agent_id, lines, ref}`;
     * `agent.pane` `{agent_id, lines, ref}`: the agent's recent pane text, for
