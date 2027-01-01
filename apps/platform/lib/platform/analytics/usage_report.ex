@@ -153,7 +153,7 @@ defmodule Platform.Analytics.UsageReport do
       where:
         fragment("(?->'reported_total') IS NOT NULL", e.metadata) or
           fragment("?->>'harness' = 'claude-code'", e.metadata),
-      order_by: [desc: e.inserted_at, desc: e.id],
+      order_by: [asc: e.inserted_at, asc: e.id],
       limit: 1
     )
   end
