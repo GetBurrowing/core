@@ -141,7 +141,7 @@ defmodule Platform.Analytics.UsageReport do
   def running_total?(attrs) do
     case Map.fetch(attrs, "running_total") do
       {:ok, marked} -> marked == true
-      :error -> harness(attrs) == "claude-code"
+      :error -> false
     end
   end
 
