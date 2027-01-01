@@ -191,7 +191,6 @@ defmodule Platform.Analytics.UsageReport do
       lock_key = @lock_prefix <> session_key
 
       Repo.transaction(fn ->
-        Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [lock_key])
 
         base = load_base(session_key)
 
