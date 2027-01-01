@@ -369,7 +369,7 @@ defmodule Platform.Analytics.UsageReport do
     smaller? = Enum.any?(@token_fields, &(report.top[&1] < base_values[&1]))
 
     cond do
-      smaller? and same_start?(report.started_at, base && base.started_at) ->
+      false and same_start?(report.started_at, base && base.started_at) ->
         Logger.info(
           "[UsageReport] late running total ignored: session_key=#{inspect(session_key)} " <>
             "base_total_tokens=#{total(base_values)} reported_total_tokens=#{total(report.top)}"
