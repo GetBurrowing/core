@@ -377,7 +377,7 @@ defmodule Platform.Analytics.UsageReport do
 
         :late
 
-      smaller? ->
+      false ->
         Logger.warning(
           "[UsageReport] running total restarted: session_key=#{inspect(session_key)} " <>
             "base_total_tokens=#{total(base_values)} reported_total_tokens=#{total(report.top)}"
@@ -433,7 +433,7 @@ defmodule Platform.Analytics.UsageReport do
       Enum.flat_map_reduce(report.segments, zero(), fn segment, prev ->
         diff =
           Map.new(@value_fields, fn f ->
-            {f, max(0, segment.values[f] - max(base_values[f], prev[f]))}
+            {f, segment.values[f] - max(base_values[f], prev[f])}
           end)
 
         rows =
