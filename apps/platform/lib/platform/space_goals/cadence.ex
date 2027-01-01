@@ -11,7 +11,7 @@ defmodule Platform.SpaceGoals.Cadence do
   # The shortest rhythm an agent may ask for by itself. Everything reads it from
   # here: the refusal, and the text the agent's tool shows. People may always go
   # down to the first stop. Must be a stop.
-  @agent_min_minutes 1
+  @agent_min_minutes 60
 
   @type mode :: :every | :daily | :off
   @type t :: %{

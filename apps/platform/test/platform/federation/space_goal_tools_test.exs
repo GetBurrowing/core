@@ -220,13 +220,46 @@ defmodule Platform.Federation.SpaceGoalToolsTest do
     assert %{check_in_minutes: 60, priority: 10} = set!(ctx.first, ctx.space, %{"priority" => 10})
   end
 
-  test "7 minutes is stored as the nearest stop, and the reply says so", ctx do
-    goal = set!(ctx.first, ctx.space, %{"check_in_minutes" => 7})
+  test "100 minutes is stored as the nearest stop, and the reply says so", ctx do
+    goal = set!(ctx.first, ctx.space, %{"check_in_minutes" => 100})
 
-    assert %{check_in_minutes: 5, cadence: "Every 5 minutes"} = goal
+    assert %{check_in_minutes: 120, cadence: "Every 2 hours"} = goal
 
     assert goal.message =~
-             "Check-ins: Every 5 minutes (the nearest to the 7 minutes you asked for)."
+             "Check-ins: Every 2 hours (the nearest to the 100 minutes you asked for)."
+
+    assert row(ctx.space).every_minutes == 120
+  end
+
+  test "an agent may not ask for less than an hour; a person may go down to a minute", ctx do
+    assert {:error, %{code: :invalid_check_in_minutes, error: error}} =
+             call("set", ctx.first, ctx.space.id, %{"goal" => @text, "check_in_minutes" => 59})
+
+    assert error == "space_goal_set: `check_in_minutes` must be a whole number, 60 to 2880"
+    assert row(ctx.space) == nil
+
+    assert %{check_in_minutes: 60, cadence: "Every hour"} =
+             set!(ctx.first, ctx.space, %{"check_in_minutes" => 60})
+
+    by = {:user, admin!(ctx.space).id}
+    assert {:ok, %{every_minutes: 1}} = SpaceGoals.set(by, ctx.space.id, %{every_minutes: 1})
+
+    # What the tool tells an agent is the same limit.
+    tool = Enum.find(ToolSurface.list_tools(["space"]), &(&1.name == "space_goal_set"))
+    words = tool.parameters.check_in_minutes.description
+    assert words =~ "Minutes between check-ins, 60 to 2880, stored as the nearest of 60, 120,"
+  end
+
+  test "an agent that changes only text or priority keeps a shorter rhythm a person chose", ctx do
+    set!(ctx.first, ctx.space)
+    by = {:user, admin!(ctx.space).id}
+    {:ok, _} = SpaceGoals.set(by, ctx.space.id, %{every_minutes: 5})
+
+    assert %{goal: "Find four", check_in_minutes: 5} =
+             set!(ctx.first, ctx.space, %{"goal" => "Find four"})
+
+    assert %{priority: 90, check_in_minutes: 5, cadence: "Every 5 minutes"} =
+             set!(ctx.first, ctx.space, %{"goal" => "Find four", "priority" => 90})
 
     assert row(ctx.space).every_minutes == 5
   end
