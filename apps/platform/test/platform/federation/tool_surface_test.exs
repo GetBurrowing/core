@@ -210,7 +210,9 @@ defmodule Platform.Federation.ToolSurfaceTest do
       # +1 `plugin_call` in `messaging` (task 01a249a1 stage 2): ONE generic
       # entry however many plugins exist; no declared tool name is listed.
       # +1 read-only `canvas_responses_list` in `canvas` (task 01a2b8c9).
-      assert length(tools) == 169
+      # +3 `space_goal_get`, `space_goal_set`, `space_goal_clear` in `space`
+      # (task 01a2cdeb-95e6 stage 3).
+      assert length(tools) == 172
 
       tool_names = Enum.map(tools, & &1.name)
       assert "calendar_list" in tool_names
@@ -228,6 +230,9 @@ defmodule Platform.Federation.ToolSurfaceTest do
       assert "space_list_agents" in tool_names
       assert "space_leave" in tool_names
       assert "space_rename" in tool_names
+      assert "space_goal_get" in tool_names
+      assert "space_goal_set" in tool_names
+      assert "space_goal_clear" in tool_names
       assert "canvas_create" in tool_names
       assert "canvas_patch" in tool_names
       assert "canvas_describe" in tool_names
@@ -9454,6 +9459,9 @@ defmodule Platform.Federation.ToolSurfaceTest do
       refute ToolSurface.external_chat_tool?("task_create")
       refute ToolSurface.external_chat_tool?("canvas_create")
       refute ToolSurface.external_chat_tool?("space_leave")
+      refute ToolSurface.external_chat_tool?("space_goal_get")
+      refute ToolSurface.external_chat_tool?("space_goal_set")
+      refute ToolSurface.external_chat_tool?("space_goal_clear")
       refute ToolSurface.external_chat_tool?("principal_search")
     end
 
@@ -9469,6 +9477,9 @@ defmodule Platform.Federation.ToolSurfaceTest do
       refute "task_create" in names
       refute "canvas_create" in names
       refute "space_leave" in names
+      refute "space_goal_get" in names
+      refute "space_goal_set" in names
+      refute "space_goal_clear" in names
       refute "principal_search" in names
       refute "canvas_list" in names
     end

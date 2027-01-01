@@ -795,7 +795,10 @@ defmodule Platform.Agents.SystemEventSchedulerT6E2ETest do
     # +1 `canvas_responses_list` in the canvas bundle (task 01a2b8c9), a
     # read-only read of votes and feedback on a canvas; it adds no historian
     # scheduler endpoint or T6 trigger.
-    @t6_baseline_tool_count 169
+    # +3 `space_goal_get`, `space_goal_set` and `space_goal_clear` in the space
+    # bundle (task 01a2cdeb-95e6 stage 3), which add no historian scheduler
+    # endpoint or T6 trigger.
+    @t6_baseline_tool_count 172
 
     defp t6_root, do: Mix.Project.project_file() |> Path.dirname()
 

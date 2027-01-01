@@ -279,7 +279,11 @@ defmodule Platform.Federation.ToolArgumentsTest do
   # `Platform.Chat.Canvas.ResponseHandlers.list/3` reads it under its declared
   # key only and hands it to `ToolAccess.fetch_for_read/3`, which answers an
   # absent id with the not-found envelope. No alias, no context fallback.
-  @surveyed_required_count 249
+  # +4 adds `space_id` on space_goal_get, space_goal_set and space_goal_clear,
+  # and space_goal_set's `goal` (task 01a2cdeb-95e6 stage 3). HONEST:
+  # `ToolSurface` and `SpaceGoalTools.set/2` read them under their declared
+  # keys only; an absent one is refused. No alias, no context fallback.
+  @surveyed_required_count 253
 
   defp read_source(relative) do
     # Resolved from __DIR__ (apps/platform/test/platform/federation) rather

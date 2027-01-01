@@ -8,6 +8,11 @@ defmodule Platform.SpaceGoals.Cadence do
   @max_minutes 2880
   @default_minutes 1440
 
+  # The shortest rhythm an agent may ask for by itself. Everything reads it from
+  # here: the refusal, and the text the agent's tool shows. People may always go
+  # down to the first stop. Must be a stop.
+  @agent_min_minutes 1
+
   @type mode :: :every | :daily | :off
   @type t :: %{
           required(:mode) => mode(),
@@ -27,6 +32,10 @@ defmodule Platform.SpaceGoals.Cadence do
   @doc "The cadence a new goal starts with: once a day."
   @spec default_minutes() :: pos_integer()
   def default_minutes, do: @default_minutes
+
+  @doc "The shortest cadence an agent may set, in minutes. A person's is the first stop."
+  @spec agent_min_minutes() :: pos_integer()
+  def agent_min_minutes, do: @agent_min_minutes
 
   @doc "The stop nearest to `minutes` on a log scale."
   @spec snap(pos_integer()) :: pos_integer()

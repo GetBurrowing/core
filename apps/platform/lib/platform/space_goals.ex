@@ -54,6 +54,8 @@ defmodule Platform.SpaceGoals do
     * `:leader_not_in_space`, `:leader_not_active`, `:leader_cannot_receive` -
       the chosen agent cannot lead here;
     * `:text_required` - no goal text;
+    * `:too_often` - an agent asked for a shorter cadence than
+      `Cadence.agent_min_minutes/0`;
     * `:unknown_project` - a project this space may not use, or one the
       person may not see (`project_options/2`);
     * `:project_locked` - another project, or none, in a game's development
@@ -595,6 +597,7 @@ defmodule Platform.SpaceGoals do
 
     with {:ok, text} <- text(space, attrs),
          {:ok, leader_id} <- leader(actor, space, attrs, new?),
+         :ok <- check_cadence(actor, attrs),
          {:ok, metadata} <- metadata(actor, space, attrs) do
       space_changes = %{goal: text, leader_agent_id: leader_id, metadata: metadata}
       leader_changed? = leader_id != space.leader_agent_id
@@ -837,6 +840,14 @@ defmodule Platform.SpaceGoals do
   def unset(space), do: %{fresh(space) | mode: :off}
 
   defp setting(space_id), do: Repo.one(from(g in Setting, where: g.space_id == ^space_id))
+
+  # What an agent asks for. A shorter one a person chose stays when the agent
+  # changes something else.
+  defp check_cadence({:agent, _}, %{every_minutes: minutes}) when is_integer(minutes) do
+    if minutes < Cadence.agent_min_minutes(), do: {:error, :too_often}, else: :ok
+  end
+
+  defp check_cadence(_actor, _attrs), do: :ok
 
   defp setting_attrs(attrs) do
     case Map.take(attrs, @setting_fields) do

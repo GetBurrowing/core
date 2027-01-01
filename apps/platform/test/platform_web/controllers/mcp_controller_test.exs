@@ -1063,6 +1063,9 @@ defmodule PlatformWeb.MCPControllerTest do
       refute "task_create" in names
       refute "canvas_create" in names
       refute "space_leave" in names
+      refute "space_goal_get" in names
+      refute "space_goal_set" in names
+      refute "space_goal_clear" in names
     end
 
     test "external owner: tools/call task_create is forbidden with -32001", %{conn: conn} do

@@ -788,11 +788,24 @@ defmodule Platform.GameStream.ExtensionParityTest do
     # every earlier definition stays byte-for-byte pinned without a re-pin.
     #
     # `design_critique_complete` (the native Designer's critique return
-    # path, task 01a1eb2f) is additive the same way.
+    # path, task 01a1eb2f) is additive the same way, and so are the three
+    # space goal tools (task 01a2cdeb-95e6 stage 3).
     defp pre_calendar_tool_definitions do
-      {summary_return, defs} =
+      {space_goals, defs} =
         Enum.split_with(
           ToolSurface.tool_definitions(),
+          &String.starts_with?(&1.name, "space_goal_")
+        )
+
+      assert Enum.map(space_goals, &{&1.name, &1.bundle}) == [
+               {"space_goal_get", "space"},
+               {"space_goal_set", "space"},
+               {"space_goal_clear", "space"}
+             ]
+
+      {summary_return, defs} =
+        Enum.split_with(
+          defs,
           &(&1.name in ["meeting_summary_complete", "design_critique_complete"])
         )
 
