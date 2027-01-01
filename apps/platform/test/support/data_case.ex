@@ -102,48 +102,51 @@ defmodule Platform.DataCase do
     test_pid = self()
 
     on_exit(fn ->
-      # Sync `:__drain__` barrier on the Repo-using singletons (AttentionRouter,
-      # ContextPlane, and since task 01a0d4d6 stage 1 DeadLetterReplay), in
-      # BOTH modes and FIRST. A timeout now warns, naming the singleton.
-      Platform.SandboxHelpers.settle_singletons()
+      # The owner is stopped by `run_teardown/3`, in its `after`, LAST:
+      # everything in the steps needs a live connection. It sits in `after` so
+      # that a step that fails still gives the shared connection back; the
+      # failure then turns this one test red and not every test after it.
+      Platform.SandboxHelpers.run_teardown(owner, fn ->
+        # Sync `:__drain__` barrier on the Repo-using singletons (AttentionRouter,
+        # ContextPlane, and since task 01a0d4d6 stage 1 DeadLetterReplay), in
+        # BOTH modes and FIRST. A timeout now warns, naming the singleton.
+        Platform.SandboxHelpers.settle_singletons()
 
-      # Task 01a0d4d6 stage 2: no TaskRouter may outlive the owner. Supervised
-      # routers are stopped through the production path; routers a test
-      # start_link'ed are already exiting with it and are waited for. Either
-      # way `TaskRouter.terminate/2`'s log write lands on a live connection.
-      # Before the drain, which then waits for the settle watch a stopped
-      # router ends. Shared mode only, for the same reason as
-      # `drain_or_warn/1`; see `Platform.SandboxHelpers.stop_task_routers_or_warn/1`.
-      if shared_mode?, do: Platform.SandboxHelpers.stop_task_routers_or_warn()
+        # Task 01a0d4d6 stage 2: no TaskRouter may outlive the owner. Supervised
+        # routers are stopped through the production path; routers a test
+        # start_link'ed are already exiting with it and are waited for. Either
+        # way `TaskRouter.terminate/2`'s log write lands on a live connection.
+        # Before the drain, which then waits for the settle watch a stopped
+        # router ends. Shared mode only, for the same reason as
+        # `drain_or_warn/1`; see `Platform.SandboxHelpers.stop_task_routers_or_warn/1`.
+        if shared_mode?, do: Platform.SandboxHelpers.stop_task_routers_or_warn()
 
-      # Task 01a0d265 stage 2. TWO things before the owner is stopped, in BOTH
-      # modes, because both modes leak the same way.
-      #
-      # The UNCONDITIONAL drain stays shared-mode ONLY — that rule and its
-      # reason are untouched (`Platform.SandboxHelpers`' moduledoc): async
-      # modules run concurrently and `Platform.TaskSupervisor`'s child set
-      # belongs to other modules as much as to this one.
-      #
-      # The SCOPED quiesce covers what the unconditional drain cannot see and
-      # what async mode had NOTHING for: the children THIS test started,
-      # transitively, through the same `:"$callers"` chain that gives them the
-      # sandbox connection in the first place. The measured leak it closes is
-      # `run_architect_edge`'s fire-and-forget edge (task 01a0d265 Class 3):
-      # its runner parks in a `receive` on a 30-minute budget, so a wait-only
-      # drain gives up and the owner exits under a live client — 14
-      # "owner exited, client still using a connection" events in the baseline
-      # full-suite log, every one withholding a pool connection. The quiesce
-      # terminates those leftovers BEFORE the owner stops, which is the order
-      # the connection error is defined against; it is a no-op (one poll) for
-      # a test whose children have already exited, and it leaves a dead owner
-      # exactly as it found it (see `quiesce_own_or_warn/3` — the beyond-drain
-      # construction gates on that).
-      if shared_mode?, do: Platform.SandboxHelpers.drain_or_warn()
+        # Task 01a0d265 stage 2. TWO things before the owner is stopped, in BOTH
+        # modes, because both modes leak the same way.
+        #
+        # The UNCONDITIONAL drain stays shared-mode ONLY — that rule and its
+        # reason are untouched (`Platform.SandboxHelpers`' moduledoc): async
+        # modules run concurrently and `Platform.TaskSupervisor`'s child set
+        # belongs to other modules as much as to this one.
+        #
+        # The SCOPED quiesce covers what the unconditional drain cannot see and
+        # what async mode had NOTHING for: the children THIS test started,
+        # transitively, through the same `:"$callers"` chain that gives them the
+        # sandbox connection in the first place. The measured leak it closes is
+        # `run_architect_edge`'s fire-and-forget edge (task 01a0d265 Class 3):
+        # its runner parks in a `receive` on a 30-minute budget, so a wait-only
+        # drain gives up and the owner exits under a live client — 14
+        # "owner exited, client still using a connection" events in the baseline
+        # full-suite log, every one withholding a pool connection. The quiesce
+        # terminates those leftovers BEFORE the owner stops, which is the order
+        # the connection error is defined against; it is a no-op (one poll) for
+        # a test whose children have already exited, and it leaves a dead owner
+        # exactly as it found it (see `quiesce_own_or_warn/3` — the beyond-drain
+        # construction gates on that).
+        if shared_mode?, do: Platform.SandboxHelpers.drain_or_warn()
 
-      Platform.SandboxHelpers.quiesce_own_or_warn(test_pid, owner)
-
-      # LAST. Everything above needs a live connection.
-      Sandbox.stop_owner(owner)
+        Platform.SandboxHelpers.quiesce_own_or_warn(test_pid, owner)
+      end)
     end)
 
     :ok
