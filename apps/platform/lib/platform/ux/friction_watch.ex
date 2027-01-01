@@ -77,6 +77,18 @@ defmodule Platform.Ux.FrictionWatch do
   fingerprint function is shared; if both land, a shared normalizer is a
   follow-up for whichever merges second.
 
+  ## The classifier agent (task 01a29fec)
+
+  The assigned agent (the designer) is native and has no model endpoint, so
+  the model call goes through a separate EXTERNAL classifier agent passed as
+  the `:classifier_agent` option (the handler resolves it with
+  `Platform.Ux.FrictionClassifier.resolve/0`, the `"ux.friction_classify"`
+  override). The classifier only answers the model call: scope, signals,
+  recipient and findings stay on the designer, so a space only the
+  classifier is in is never read. With no usable classifier the pass ends
+  `:no_classifier` (with `classifier_reason`) and makes no model call; it
+  never falls back to the designer.
+
   ## Test seam
 
   `:ux_friction_watch_provider`: the provider module (default
@@ -97,6 +109,7 @@ defmodule Platform.Ux.FrictionWatch do
   alias Platform.Repo
   alias Platform.Security.ExternalContent
   alias Platform.Ux.Finding
+  alias Platform.Ux.FrictionClassifier
 
   @template_slug "ux.friction_watch.v1"
   @nil_uuid "00000000-0000-0000-0000-000000000000"
@@ -110,7 +123,14 @@ defmodule Platform.Ux.FrictionWatch do
 
   @type summary :: %{
           status:
-            :ran | :unassigned | :no_signals | :provider_failed | :rejected_output | :crashed,
+            :ran
+            | :unassigned
+            | :no_signals
+            | :no_classifier
+            | :provider_failed
+            | :rejected_output
+            | :crashed,
+          classifier_reason: FrictionClassifier.reason() | nil,
           signals: non_neg_integer(),
           groups: non_neg_integer(),
           created: [String.t()],
@@ -166,14 +186,19 @@ defmodule Platform.Ux.FrictionWatch do
   and writes nothing).
 
   Options: `:now` (window end, default now), `:workspace_id`, `:org_id`,
-  `:recipient_user_id`. Never raises.
+  `:recipient_user_id`, `:classifier_agent` (the external agent whose model
+  is called; see `Platform.Ux.FrictionClassifier.check/1`). Never raises.
+
+  With no usable `:classifier_agent` the status is `:no_classifier` whatever
+  the signal count (signals are still counted), `classifier_reason` says why
+  (`:unset`, `:not_external`, `:no_endpoint`), and no model call is made.
   """
   @spec run(map() | nil, keyword()) :: {:ok, summary()}
   def run(agent, opts \\ [])
 
   def run(nil, _opts), do: {:ok, empty(:unassigned, [], nil)}
 
-  def run(%{id: agent_id} = agent, opts) when is_binary(agent_id) do
+  def run(%{id: agent_id}, opts) when is_binary(agent_id) do
     now = Keyword.get(opts, :now) || DateTime.utc_now()
     window_start = DateTime.add(now, -@window_seconds, :second)
     {payload, variant} = experiment(Keyword.get(opts, :workspace_id))
@@ -187,10 +212,20 @@ defmodule Platform.Ux.FrictionWatch do
       |> Enum.with_index(1)
       |> Enum.map(fn {m, i} -> Map.put(m, :signal_id, i) end)
 
-    if signals == [] do
-      {:ok, empty(:no_signals, space_ids, variant)}
-    else
-      classify_and_write(agent, signals, payload, variant, space_ids, opts)
+    case FrictionClassifier.check(Keyword.get(opts, :classifier_agent)) do
+      {:error, reason} ->
+        {:ok,
+         %{
+           empty(:no_classifier, space_ids, variant)
+           | signals: length(signals),
+             classifier_reason: reason
+         }}
+
+      {:ok, _classifier} when signals == [] ->
+        {:ok, empty(:no_signals, space_ids, variant)}
+
+      {:ok, classifier} ->
+        classify_and_write(classifier, signals, payload, variant, space_ids, opts)
     end
   rescue
     error ->
@@ -198,10 +233,12 @@ defmodule Platform.Ux.FrictionWatch do
       {:ok, empty(:crashed, [], nil)}
   end
 
-  defp classify_and_write(agent, signals, payload, variant, space_ids, opts) do
+  # `classifier` is the external classifier agent, never the designer: it
+  # supplies only the model endpoint and credentials for the call.
+  defp classify_and_write(classifier, signals, payload, variant, space_ids, opts) do
     messages = build_messages(signals, payload)
 
-    case ToollessChat.call(provider_module(), agent, messages,
+    case ToollessChat.call(provider_module(), classifier, messages,
            temperature: 0.0,
            max_tokens: @max_tokens,
            log_tag: "[ux.friction_watch]",
@@ -507,7 +544,8 @@ defmodule Platform.Ux.FrictionWatch do
       below_threshold: [],
       failed: [],
       scope_space_ids: space_ids,
-      variant: variant
+      variant: variant,
+      classifier_reason: nil
     }
   end
 

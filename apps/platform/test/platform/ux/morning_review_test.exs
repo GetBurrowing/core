@@ -61,6 +61,7 @@ defmodule Platform.Ux.MorningReviewTest do
       |> Repo.insert!()
 
     {:ok, _} = Roles.assign_role("designer", agent.id)
+    set_classifier!()
     {:ok, project} = Tasks.create_project(%{name: "Core #{u()}"})
     sponsor = user!()
 
@@ -68,6 +69,27 @@ defmodule Platform.Ux.MorningReviewTest do
   end
 
   defp u, do: System.unique_integer([:positive])
+
+  # The external classifier agent the friction watch's model call goes
+  # through (task 01a29fec): the designer is native and has no endpoint.
+  defp set_classifier! do
+    classifier =
+      %Agent{}
+      |> Agent.changeset(%{
+        slug: "ux-classifier-#{System.unique_integer([:positive])}",
+        name: "Friction Classifier",
+        status: "active",
+        kind: "external",
+        runtime_type: "external",
+        endpoint_kind: "openai_compat",
+        base_url: "http://classifier.test:9",
+        model: "fw-classifier-model"
+      })
+      |> Repo.insert!()
+
+    {:ok, _} = Platform.Roles.set_override("ux.friction_classify", classifier.id)
+    classifier
+  end
 
   defp user! do
     n = u()
