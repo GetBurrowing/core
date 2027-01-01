@@ -154,6 +154,27 @@ defmodule Platform.SpaceGoalsTest do
       assert_raise ArgumentError, fn -> SpaceGoals.set(ctx.by, ctx.space.id, %{leader: "x"}) end
     end
 
+    test "is stored as one line, from a person and from an agent", ctx do
+      for by <- [ctx.by, {:agent, ctx.leader.id}] do
+        text = " Find leads\r\n\tuntil   Friday\n"
+
+        assert {:ok, %{text: "Find leads until Friday"}} =
+                 SpaceGoals.set(by, ctx.space.id, %{text: text})
+
+        assert Repo.reload!(ctx.space).goal == "Find leads until Friday"
+
+        assert SpaceGoals.set(by, ctx.space.id, %{text: " \n\t "}) == {:error, :text_required}
+        :ok = SpaceGoals.clear(by, ctx.space.id)
+      end
+
+      # Counted as it is stored: 502 characters as typed, 500 as one line.
+      long = String.duplicate("a", 249)
+      assert {:ok, _} = SpaceGoals.set(ctx.by, ctx.space.id, %{text: "#{long}\n\n\n#{long}a"})
+
+      assert {:error, %Ecto.Changeset{}} =
+               SpaceGoals.set(ctx.by, ctx.space.id, %{text: "#{long}\n\n\n#{long}aaa"})
+    end
+
     test "a blank leader is refused, and an omitted one leaves the goal paused", ctx do
       for blank <- [nil, ""] do
         assert SpaceGoals.set(ctx.by, ctx.space.id, %{text: @text, leader_agent_id: blank}) ==

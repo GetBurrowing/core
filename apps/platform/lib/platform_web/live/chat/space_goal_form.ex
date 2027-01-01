@@ -28,6 +28,7 @@ defmodule PlatformWeb.ChatLive.SpaceGoalForm do
   in the viewer's zone.
   """
 
+  alias Platform.SpaceGoals
   alias Platform.SpaceGoals.Cadence
 
   @track_max 1000
@@ -77,7 +78,7 @@ defmodule PlatformWeb.ChatLive.SpaceGoalForm do
     listed? = Enum.any?(leaders.options, &(&1.agent_id == stored))
 
     %{
-      text: goal.text || "",
+      text: SpaceGoals.one_line(goal.text || ""),
       leader: if(listed?, do: stored, else: new.leader),
       mode: goal.mode,
       minutes: goal.every_minutes || new.minutes,

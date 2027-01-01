@@ -398,6 +398,27 @@ defmodule PlatformWeb.ChatLiveSpaceGoalTest do
       assert says(view, "set-by") =~ "Last changed by #{ctx.admin.name}"
     end
 
+    # The field is a single line: a browser drops a line break from its value
+    # and puts nothing in its place. LiveViewTest doesn't, so this does.
+    test "a changed priority leaves the words of a two-line goal apart", ctx do
+      save_priority = fn priority ->
+        view = open(ctx.conn, ctx.admin, ctx.space)
+        [value] = view |> nodes(~s(input[name="goal[text]"])) |> Floki.attribute("value")
+        in_field = String.replace(value, ["\r", "\n"], "")
+        view |> goal_form(%{"text" => in_field, "priority" => priority}) |> render_submit()
+        {Repo.reload!(ctx.space).goal, row(ctx.space).priority}
+      end
+
+      {:ok, _} =
+        SpaceGoals.set({:agent, ctx.leader.id}, ctx.space.id, %{text: "Find leads\nuntil Friday"})
+
+      assert save_priority.("70") == {"Find leads until Friday", 70}
+
+      # Stored before goals were one line.
+      Repo.update!(Ecto.Changeset.change(Repo.reload!(ctx.space), goal: "Old goal\nfrom before"))
+      assert save_priority.("30") == {"Old goal from before", 30}
+    end
+
     test "checks in once a day at a time of their own zone, or not at all", ctx do
       set!(ctx)
       view = open(ctx.conn, ctx.admin, ctx.space, %{"timezone" => "Asia/Tokyo"})

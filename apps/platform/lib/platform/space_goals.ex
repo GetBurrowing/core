@@ -453,6 +453,17 @@ defmodule Platform.SpaceGoals do
     end
   end
 
+  @doc """
+  A goal's text as it is stored: one line, every run of white space one space.
+
+  People edit it in a single-line field, where a browser drops a line break and
+  leaves nothing in its place, so the words on either side would grow together.
+  A goal stored before this rule can still hold one: a form shows it through
+  this function.
+  """
+  @spec one_line(String.t()) :: String.t()
+  def one_line(text) when is_binary(text), do: text |> String.split() |> Enum.join(" ")
+
   # ── Writes ──────────────────────────────────────────────────────────────
 
   @doc """
@@ -461,7 +472,7 @@ defmodule Platform.SpaceGoals do
   `attrs` (atom keys, all optional except `:text` on a new goal; an omitted
   field keeps its value, an unknown one raises):
 
-    * `:text`
+    * `:text` - stored as `one_line/1`
     * `:leader_agent_id` - people only. Omitted on a new goal, a one-agent DM
       takes its agent and any other space starts without a leader; a form
       that asks for one passes its value, blank included, and is refused with
@@ -919,7 +930,10 @@ defmodule Platform.SpaceGoals do
   defp text(space, attrs) do
     case Map.get(attrs, :text, space.goal) do
       text when is_binary(text) ->
-        if blank?(text), do: {:error, :text_required}, else: {:ok, String.trim(text)}
+        case one_line(text) do
+          "" -> {:error, :text_required}
+          line -> {:ok, line}
+        end
 
       _ ->
         {:error, :text_required}
