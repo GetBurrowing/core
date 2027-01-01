@@ -6,14 +6,23 @@ images under FIXED tags (core-<sha>, play-<sha>, tree-<tree id>). The MOVING
 tags, which installs follow, move at the very end and only here:
 
   agent-host-needed TREE
-      ``needed=true|false`` for $GITHUB_OUTPUT: false when the agent-host image
-      of this tree is in the registry, whatever the push changed. Every push of
-      that image restarts agents, so an existing one is never pushed again.
-      "Missing" is a 404 and nothing else.
+      Four lines for $GITHUB_OUTPUT. ``needed=true|false``: false when there is
+      an agent-host image of this tree whose system packages are recent enough,
+      whatever the push changed. A new image restarts agents, so one that will
+      do is never built again. "Missing" is a 404 and nothing else.
+      ``image=<tag>``: the tag that image has, or gets. ``since=<UTC>``: how old
+      the packages may be, see packages_since. ``no_cache=true|false``: whether
+      the last image's layers are too old to build on.
 
-  agent-host-tag TREE DIGEST
-      Give an agent-host image that was pushed without a tag its tree-<TREE>
-      tag. Another run may have been faster with the same tree: its image stays.
+      The tag is tree-<TREE>. An image of the same tree built again for its
+      packages gets tree-<TREE>-<since> beside it: tree-<TREE> is what
+      full_machine installs load, only to take our files out, and those are the
+      same. So it stays, and so does the label that names it.
+
+  agent-host-tag TAG DIGEST SINCE
+      Give an agent-host image that was pushed without a tag the tag from
+      above, unless its packages are older than SINCE. Another run may have
+      been faster with the same tag: its image stays.
       This is the one tag set before core's tests are done (task 01a2ad40). It
       says "the image of this content exists", nothing about a commit; nobody
       pulls it unless a tagged core names it in its label; and the image's own
@@ -26,6 +35,8 @@ tags, which installs follow, move at the very end and only here:
           and nothing moves.
         * core-<SHA> and play-<SHA> must exist, be built from SHA, and name an
           agent-host image that exists.
+        * The agent host's image is the one its job chose (that job's
+          `agent_host_tag` output), and must be of the tree core names.
         * burrow-agent-host:<SHA>, under both names, is set first: like
           core-<SHA> it is a fixed tag that says "tested".
         * Only forward: a tag moves when the commit it carries is an ancestor
@@ -41,11 +52,13 @@ tags, which installs follow, move at the very end and only here:
 
 Environment: RELEASE_IMAGES (default ghcr.io/getburrowing), REGISTRY_USER and
 REGISTRY_PASSWORD (optional, for reading private packages), and for tests
-RELEASE_IMAGETOOLS (default `docker buildx imagetools`), RELEASE_GIT and
+RELEASE_IMAGETOOLS (default `docker buildx imagetools`), RELEASE_GIT,
+RELEASE_NOW, RELEASE_PACKAGES_FILE and
 RELEASE_BACKOFF (seconds before the second try, doubled each time; default 2).
 """
 
 import base64
+import datetime
 import json
 import os
 import re
@@ -79,6 +92,12 @@ TREE_LABEL = "burrow.agent-host.tree"
 HEX40 = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 TRIES = 5
+AGENT_HOST_JOB = "build-and-push-agent-host"
+AGENT_HOST_TAG = re.compile(r"tree-([0-9a-f]{40})(-[0-9]{8}T[0-9]{4})?")
+PACKAGES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent-host-packages.txt")
+PACKAGES_PERIOD = datetime.timedelta(weeks=2)
+FIRST_PERIOD = datetime.datetime(2026, 12, 21, tzinfo=datetime.timezone.utc)  # a Monday
+MINUTE = "%Y-%m-%dT%H:%MZ"
 INDEX_TYPES = (
     "application/vnd.oci.image.index.v1+json",
     "application/vnd.docker.distribution.manifest.list.v2+json",
@@ -192,8 +211,8 @@ class Registry:
             raise ReleaseError(f"{ref}: the registry gave no digest")
         return digest
 
-    def labels(self, ref):
-        """The labels of a tag's image; None when the tag does not exist."""
+    def config(self, ref):
+        """The image config of a tag or digest; None when it does not exist."""
         name, tag = ref.split(":", 1)
         found = self.get(name, f"manifests/{tag}")
         if found is None:
@@ -214,7 +233,31 @@ class Registry:
         found = self.get(name, f"blobs/{manifest['config']['digest']}")
         if found is None:
             raise ReleaseError(f"{ref} has no image config")
-        return (json.loads(found[1]).get("config") or {}).get("Labels") or {}
+        return json.loads(found[1])
+
+    def labels(self, ref):
+        """The labels of a tag's image; None when the tag does not exist."""
+        config = self.config(ref)
+        return None if config is None else (config.get("config") or {}).get("Labels") or {}
+
+    def packages_built(self, ref):
+        """When an image's system packages were installed; None: no such image.
+
+        The step's own time, which a build that takes the layer from another
+        image keeps: the image's `created` would say "now".
+        """
+        config = self.config(ref)
+        if config is None:
+            return None
+        times = [
+            step["created"]
+            for step in config.get("history") or []
+            if "apt-get install" in step.get("created_by", "") and step.get("created")
+        ]
+        if not times:
+            raise ReleaseError(f"{ref} does not say when its packages were installed")
+        # Whole seconds: Python 3.10 reads no nanoseconds.
+        return datetime.datetime.fromisoformat(min(times)[:19] + "+00:00")
 
 
 # --- writing tags -------------------------------------------------------------
@@ -273,18 +316,64 @@ def hex40(value, what):
     return value
 
 
+def minute(text, what):
+    try:
+        when = datetime.datetime.strptime(text, MINUTE)
+    except ValueError:
+        raise ReleaseError(f"{what} is {text!r}, not like 2026-12-21T00:00Z") from None
+    return when.replace(tzinfo=datetime.timezone.utc)
+
+
+def packages_since():
+    """How old the agent host's packages may be: from the start of the present
+    two weeks, or from the moment in agent-host-packages.txt if that is later."""
+    fixed_now = os.environ.get("RELEASE_NOW")
+    now = (
+        minute(fixed_now, "RELEASE_NOW")
+        if fixed_now
+        else datetime.datetime.now(FIRST_PERIOD.tzinfo)
+    )
+    path = os.environ.get("RELEASE_PACKAGES_FILE") or PACKAGES_FILE
+    with open(path, encoding="utf-8") as handle:
+        lines = [ln.strip() for ln in handle if ln.strip() and not ln.startswith("#")]
+    by_hand = minute(" ".join(lines), os.path.basename(path))
+    if by_hand > now:
+        raise ReleaseError(f"{os.path.basename(path)} names a moment to come: {lines[0]}")
+    return max(by_hand, FIRST_PERIOD + (now - FIRST_PERIOD) // PACKAGES_PERIOD * PACKAGES_PERIOD)
+
+
 def agent_host_needed(tree):
-    ref = f"{AGENT_HOST}:tree-{hex40(tree, 'the tree')}"
-    digest = Registry().digest(ref)
-    log(f"{ref} is missing: building it" if digest is None else f"{ref} exists: not pushed again")
-    print(f"needed={'true' if digest is None else 'false'}")
+    registry, since = Registry(), packages_since()
+    tag = f"tree-{hex40(tree, 'the tree')}"
+    built = registry.packages_built(f"{AGENT_HOST}:{tag}")
+    if built is not None and built < since:
+        log(f"{AGENT_HOST}:{tag} exists, with packages from {built:{MINUTE}}")
+        tag = f"{tag}-{since:%Y%m%dT%H%M}"
+        built = registry.packages_built(f"{AGENT_HOST}:{tag}")
+    needed = built is None
+    no_cache = False
+    if needed:
+        last = registry.packages_built(f"{AGENT_HOST}:latest")
+        no_cache = last is not None and last < since
+        log(f"{AGENT_HOST}:{tag} is missing: building it, packages from {since:{MINUTE}} on")
+    else:
+        log(f"{AGENT_HOST}:{tag} exists: not built again")
+    print(f"needed={'true' if needed else 'false'}")
+    print(f"image={tag}")
+    print(f"since={since:{MINUTE}}")
+    print(f"no_cache={'true' if no_cache else 'false'}")
 
 
-def agent_host_tag(tree, digest):
-    ref = f"{AGENT_HOST}:tree-{hex40(tree, 'the tree')}"
+def agent_host_tag(tag, digest, since):
+    ref = f"{AGENT_HOST}:{tag}"
+    if not AGENT_HOST_TAG.fullmatch(tag):
+        raise ReleaseError(f"{tag!r} is not a tag for an agent host's tree")
     if not DIGEST.fullmatch(digest):
         raise ReleaseError(f"{digest!r} is not a digest")
     registry = Registry()
+    built = registry.packages_built(f"{AGENT_HOST}:{digest}")
+    if built is None or built < minute(since, "SINCE"):
+        raise ReleaseError(f"{AGENT_HOST}@{digest} has packages from {built}, wanted {since} on")
     if registry.digest(ref) not in (None, digest):
         log(f"::notice::{ref} was published by another run in the meantime; it stays")
         return
@@ -299,13 +388,13 @@ def check_needs():
     bad = {job: (n or {}).get("result") for job, n in needs.items()}
     bad = {job: result for job, result in bad.items() if result != "success"}
     if not bad:
-        return
+        return needs
     # A skipped job is a consequence; the job that failed is the reason.
     reasons = {j: r for j, r in bad.items() if r != "skipped"} or bad
     raise ReleaseError("not finished: " + ", ".join(f"{j} ({r})" for j, r in reasons.items()))
 
 
-def plan(registry, sha):
+def plan(registry, sha, image):
     """[(tag, source, digest)] still to move, in order; raises before anything moves."""
     source = {}
     trees = set()
@@ -324,9 +413,15 @@ def plan(registry, sha):
             raise ReleaseError(
                 f"{AGENT_HOST}:tree-{tree}, which this release names, does not exist"
             )
-        source["agent-host"] = (AGENT_HOST, digest)
     if len(trees) != 1:
         raise ReleaseError(f"the flavours name different agent hosts: {sorted(trees)}")
+    named = AGENT_HOST_TAG.fullmatch(image or "")
+    if not named or named[1] != tree:
+        raise ReleaseError(f"the agent-host job chose {image!r}, not an image of tree-{tree}")
+    digest = registry.digest(f"{AGENT_HOST}:{image}")
+    if digest is None:
+        raise ReleaseError(f"{AGENT_HOST}:{image} does not exist")
+    source["agent-host"] = (AGENT_HOST, digest)
 
     host = source["agent-host"]
     fixed = [
@@ -363,9 +458,10 @@ def plan(registry, sha):
 
 def move(sha):
     hex40(sha, "the commit")
-    check_needs()
+    needs = check_needs()
     registry = Registry()
-    todo = plan(registry, sha)
+    image = ((needs.get(AGENT_HOST_JOB) or {}).get("outputs") or {}).get("agent_host_tag")
+    todo = plan(registry, sha, image)
     for done, (tag, name, digest) in enumerate(todo):
         try:
             point(registry, [tag], f"{name}@{digest}", digest)
@@ -381,7 +477,7 @@ def move(sha):
 
 COMMANDS = {
     "agent-host-needed": (agent_host_needed, 1),
-    "agent-host-tag": (agent_host_tag, 2),
+    "agent-host-tag": (agent_host_tag, 3),
     "move": (move, 1),
 }
 
@@ -389,7 +485,10 @@ COMMANDS = {
 def main(argv):
     command, count = COMMANDS.get(argv[0] if argv else "", (None, 0))
     if command is None or len(argv) != count + 1:
-        log("usage: release_tags.py agent-host-needed TREE | agent-host-tag TREE DIGEST | move SHA")
+        log(
+            "usage: release_tags.py agent-host-needed TREE"
+            " | agent-host-tag TAG DIGEST SINCE | move SHA"
+        )
         return 2
     try:
         command(*argv[1:])

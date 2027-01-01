@@ -1,0 +1,11 @@
+# The agent-host image's system packages are never older than this moment (UTC),
+# and never older than the last Monday of a two-week period (the first one was
+# 2026-12-21; release_tags.py counts from there). For a security update that
+# can't wait: set it to the present minute and merge. The next release then
+# builds the image afresh. That restarts the agents of installs that run the
+# agent host as a container; full_machine installs take only our files out of
+# the image and notice nothing.
+#
+# It stands outside services/agent-host on purpose: a change in there is a new
+# agent host for every install, and restarts every agent.
+2026-12-21T00:00Z
