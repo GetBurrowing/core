@@ -273,7 +273,9 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeTest do
       })
 
     line = fire_prompt!(ctx.agent) |> measurement_line()
-    assert line == "Measurement: 5 open tasks (up 4 since the previous run). Use this number as given."
+
+    assert line ==
+             "Measurement: 5 open tasks (up 4 since the previous run). Use this number as given."
 
     row = reload!(space).metadata["goal_heartbeat"]
     refute Map.has_key?(row, "project_id")
