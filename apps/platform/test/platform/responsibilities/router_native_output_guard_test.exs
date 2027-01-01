@@ -119,6 +119,7 @@ defmodule Platform.Responsibilities.RouterNativeOutputGuardTest do
       # Bounded: neither slice swallowed the other, which is what would
       # happen if the terminator search ran past the function's own `end`.
       refute Enum.any?(native, &String.contains?(&1, "safe_dispatch(responsibility"))
+
       refute Enum.any?(
                external,
                &String.contains?(&1, "call_agent_responder(signal, trigger_meta)")
