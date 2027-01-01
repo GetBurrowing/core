@@ -149,6 +149,21 @@ class InstallOpener(
     }
 
     /**
+     * Another page of the install that is showing (a notification, a
+     * conversation shortcut). While the install is still being opened that
+     * page becomes what is opened: loaded on its own it would be replaced a
+     * moment later by the one-time URL already on its way. That is every tap
+     * after Android ended the process in the background: the restored
+     * activity opens the start page, then gets the notification.
+     */
+    fun openPage(
+        install: Install,
+        url: String,
+    ) {
+        if (target != null) open(install, url) else shell.load(url)
+    }
+
+    /**
      * "Try again", or the app came back to the front: do not wait for the
      * pause to end. Does nothing while a try is running or none is needed.
      */
