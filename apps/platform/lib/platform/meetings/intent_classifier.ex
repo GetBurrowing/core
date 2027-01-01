@@ -1330,9 +1330,9 @@ defmodule Platform.Meetings.IntentClassifier do
     Candidates.close(skeleton, {reason, note})
     :ok
   rescue
-    error -> log_candidate_failure("close", skeleton.meeting_id, Exception.message(error))
+    error -> log_candidate_failure("close", skeleton.meeting_id, LogShape.of(error))
   catch
-    :exit, reason -> log_candidate_failure("close", skeleton.meeting_id, inspect(reason))
+    :exit, reason -> log_candidate_failure("close", skeleton.meeting_id, LogShape.of(reason))
   end
 
   # The pre-classification write. Wrapped exactly like
@@ -1363,18 +1363,18 @@ defmodule Platform.Meetings.IntentClassifier do
 
       {:error, reason} ->
         unless reason in [:no_meeting_id, :no_chunk_id] do
-          log_candidate_failure("record_heard", meeting_id, inspect(reason))
+          log_candidate_failure("record_heard", meeting_id, LogShape.of(reason))
         end
 
         nil
     end
   rescue
     error ->
-      log_candidate_failure("record_heard", meeting_id, Exception.message(error))
+      log_candidate_failure("record_heard", meeting_id, LogShape.of(error))
       nil
   catch
     :exit, reason ->
-      log_candidate_failure("record_heard", meeting_id, inspect(reason))
+      log_candidate_failure("record_heard", meeting_id, LogShape.of(reason))
       nil
   end
 
@@ -1606,7 +1606,7 @@ defmodule Platform.Meetings.IntentClassifier do
     error ->
       Logger.warning(
         "[IntentClassifier] per-meeting enqueue failed meeting_id=#{meeting_id} " <>
-          "error=#{Exception.message(error)}"
+          "error=#{LogShape.of(error)}"
       )
 
       :queue_unavailable
@@ -1614,7 +1614,7 @@ defmodule Platform.Meetings.IntentClassifier do
     :exit, reason ->
       Logger.warning(
         "[IntentClassifier] per-meeting enqueue exited meeting_id=#{meeting_id} " <>
-          "reason=#{inspect(reason)}"
+          "reason=#{LogShape.of(reason)}"
       )
 
       :queue_unavailable
@@ -1828,7 +1828,7 @@ defmodule Platform.Meetings.IntentClassifier do
     error ->
       Logger.warning(
         "[IntentClassifier] correction exemplar lookup failed — classifying without them " <>
-          "error=#{Exception.message(error)}"
+          "error=#{LogShape.of(error)}"
       )
 
       format_correction_exemplars([])
@@ -1865,7 +1865,7 @@ defmodule Platform.Meetings.IntentClassifier do
     error ->
       Logger.warning(
         "[IntentClassifier] agent roster lookup failed — classifying without it " <>
-          "error=#{Exception.message(error)}"
+          "error=#{LogShape.of(error)}"
       )
 
       []
@@ -2100,7 +2100,7 @@ defmodule Platform.Meetings.IntentClassifier do
       end
     rescue
       exception ->
-        emit_model_error(room_id, {:raised, Exception.message(exception)})
+        emit_model_error(room_id, {:raised, exception})
         {:error, :model_error}
     catch
       kind, reason ->
@@ -2178,7 +2178,7 @@ defmodule Platform.Meetings.IntentClassifier do
     :telemetry.execute(
       [:platform, :meetings, :intent_classifier, :model_error],
       %{count: 1},
-      %{room_id: room_id, reason: inspect(reason)}
+      %{room_id: room_id, reason: LogShape.of(reason)}
     )
   end
 
@@ -2516,12 +2516,9 @@ defmodule Platform.Meetings.IntentClassifier do
     :telemetry.execute(
       [:platform, :meetings, :intent_classifier, :parse_error],
       %{count: 1},
-      %{room_id: room_id, raw_content: preview(raw)}
+      %{room_id: room_id, raw_content: LogShape.of(raw)}
     )
   end
-
-  defp preview(binary) when is_binary(binary), do: String.slice(binary, 0, 200)
-  defp preview(other), do: inspect(other)
 
   # One read of the room's un-left participants per chunk. Any failure
   # (a non-UUID room id, a raise, a dead Repo) is `nil`, which the

@@ -36,6 +36,7 @@ defmodule Platform.Vault.OAuth do
       Application.put_env(:platform, :oauth_req_client, Req.new(plug: {Req.Test, :my_stub}))
   """
 
+  alias Platform.LogShape
   alias Platform.Vault
 
   @ets_table :vault_oauth_states
@@ -207,7 +208,7 @@ defmodule Platform.Vault.OAuth do
         :telemetry.execute(
           [:platform, :vault, :oauth_refresh_failed],
           %{system_time: System.system_time()},
-          %{slug: slug, reason: inspect(reason)}
+          %{slug: slug, reason: LogShape.of(reason)}
         )
 
         {:error, reason}

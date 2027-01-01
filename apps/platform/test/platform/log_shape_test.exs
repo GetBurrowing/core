@@ -31,6 +31,38 @@ defmodule Platform.LogShapeTest do
     assert LogShape.of(error) == "Jason.DecodeError"
   end
 
+  test "a refused changeset: fields and rules, a database error: its code" do
+    changeset =
+      {%{}, %{title: :string, size: :integer}}
+      |> Ecto.Changeset.cast(%{title: @sentence, size: @sentence}, [:title, :size])
+      |> Ecto.Changeset.validate_length(:title, max: 3)
+      |> Ecto.Changeset.add_error(:base, @sentence)
+
+    assert LogShape.of(changeset) == "changeset(base=invalid title=length size=cast)"
+    assert LogShape.of({:error, changeset}) =~ "title=length"
+
+    assert LogShape.of(%Postgrex.Error{postgres: %{code: :undefined_table, detail: @sentence}}) ==
+             "Postgrex.Error(:undefined_table)"
+  end
+
+  test "names the fixed answers of a sign-in provider" do
+    answer = %{"error" => "invalid_grant", "error_description" => @sentence}
+
+    assert LogShape.of({:http_error, 400, answer}) ==
+             "{:http_error, 400, map(error=invalid_grant error_description=string(43 bytes))}"
+
+    assert LogShape.of(%{error: "login_required"}) == "map(error=login_required)"
+  end
+
+  test "names no other answer, and no such word anywhere else" do
+    for error <- ["invalid_grant for Al", "INVALID_GRANT", "invalid_grants", @sentence] do
+      assert LogShape.of(%{"error" => error}) == "map(error=string(#{byte_size(error)} bytes))"
+    end
+
+    assert LogShape.of(%{"note" => "invalid_grant"}) == "map(note=string(13 bytes))"
+    assert LogShape.of("invalid_grant") == "string(13 bytes)"
+  end
+
   test "a key that is no name is only counted" do
     assert LogShape.of(%{@sentence => 1, 7 => 2, "ok" => 3}) == "map(ok=integer +2 keys)"
     many = Map.new(1..25, &{"key#{&1}", &1})

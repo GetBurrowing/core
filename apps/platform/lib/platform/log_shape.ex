@@ -13,6 +13,13 @@ defmodule Platform.LogShape do
   never raises.
   """
 
+  # The fixed answers of a sign-in provider (RFC 6749, OpenID Connect): they say
+  # whether a person has to sign in again or a setting is wrong.
+  @sign_in_codes ~w(invalid_request invalid_client invalid_grant unauthorized_client
+                    unsupported_grant_type invalid_scope access_denied server_error
+                    temporarily_unavailable login_required consent_required
+                    interaction_required)
+
   @max_keys 20
   @max_depth 3
 
@@ -38,6 +45,23 @@ defmodule Platform.LogShape do
     end
   end
 
+  # Which fields were refused and by which rule, never what was in them.
+  defp shape(%Ecto.Changeset{errors: errors}, _depth) do
+    "changeset(" <>
+      Enum.map_join(errors, " ", fn {field, {_message, opts}} ->
+        rule = opts[:validation] || opts[:constraint]
+        "#{field}=#{if is_atom(rule) and rule != nil, do: rule, else: "invalid"}"
+      end) <> ")"
+  end
+
+  defp shape(%Postgrex.Error{postgres: %{code: code}}, _depth) when is_atom(code),
+    do: "Postgrex.Error(#{inspect(code)})"
+
+  # An HTTP client's error with the answer in it: the status.
+  defp shape(%module{__exception__: true, response: %{status: status}}, _depth)
+       when is_integer(status),
+       do: "#{inspect(module)}(#{status})"
+
   # `:timeout`, `:econnrefused` and the like say what went wrong.
   defp shape(%module{__exception__: true, reason: reason}, _depth)
        when is_atom(reason) and not is_nil(reason),
@@ -55,7 +79,10 @@ defmodule Platform.LogShape do
       named
       |> Enum.sort_by(&elem(&1, 0))
       |> Enum.take(@max_keys)
-      |> Enum.map(fn {name, value} -> "#{name}=#{shape(value, 1)}" end)
+      |> Enum.map(fn
+        {"error", code} when code in @sign_in_codes -> "error=#{code}"
+        {name, value} -> "#{name}=#{shape(value, 1)}"
+      end)
 
     left_out = length(unnamed) + max(length(named) - @max_keys, 0)
     more = if left_out > 0, do: ["+#{left_out} keys"], else: []
