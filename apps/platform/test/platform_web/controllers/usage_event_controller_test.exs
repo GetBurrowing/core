@@ -1,8 +1,12 @@
 defmodule PlatformWeb.UsageEventControllerTest do
   use PlatformWeb.ConnCase, async: false
 
+  import Ecto.Query
+  import ExUnit.CaptureLog
+
   alias Platform.Accounts.User
   alias Platform.Agents.{Agent, AgentRuntime}
+  alias Platform.Analytics.UsageEvent
   alias Platform.Repo
 
   @valid_body %{
@@ -19,6 +23,11 @@ defmodule PlatformWeb.UsageEventControllerTest do
   # An active runtime bound to an agent, unless `attrs` says otherwise
   # (`status:`, or `agent: false` for an agentless row).
   defp create_runtime_with_token(attrs \\ []) do
+    {raw_token, _runtime} = create_runtime(attrs)
+    raw_token
+  end
+
+  defp create_runtime(attrs) do
     n = System.unique_integer([:positive])
 
     user =
@@ -43,7 +52,7 @@ defmodule PlatformWeb.UsageEventControllerTest do
     raw_token = AgentRuntime.generate_token()
     hashed = AgentRuntime.hash_token(raw_token)
 
-    {:ok, _runtime} =
+    {:ok, runtime} =
       %AgentRuntime{}
       |> AgentRuntime.changeset(%{
         runtime_id: "usage-rt-#{n}",
@@ -54,7 +63,7 @@ defmodule PlatformWeb.UsageEventControllerTest do
       })
       |> Repo.insert()
 
-    raw_token
+    {raw_token, runtime}
   end
 
   defp post_usage(conn, token) do
@@ -62,6 +71,17 @@ defmodule PlatformWeb.UsageEventControllerTest do
     |> put_req_header("authorization", "Bearer #{token}")
     |> put_req_header("content-type", "application/json")
     |> post(~p"/api/internal/usage-events", @valid_body)
+  end
+
+  defp post_usage(conn, token, body) do
+    conn
+    |> put_req_header("authorization", "Bearer #{token}")
+    |> put_req_header("content-type", "application/json")
+    |> post(~p"/api/internal/usage-events", body)
+  end
+
+  defp usage_rows(session_key) do
+    Repo.all(from(e in UsageEvent, where: e.session_key == ^session_key))
   end
 
   describe "POST /api/internal/usage-events" do
@@ -136,4 +156,125 @@ defmodule PlatformWeb.UsageEventControllerTest do
       assert Map.has_key?(errors, "session_key")
     end
   end
+
+  # Task 01a2acfd stage 1: a value the integer column cannot hold is a 422
+  # naming the field, not a DBConnection.EncodeError and a 500; each row says
+  # which runtime sent it; and a refused token's sender is named in the log.
+  describe "column range, sender and request log" do
+    setup do
+      level = Logger.level()
+      Logger.configure(level: :info)
+      on_exit(fn -> Logger.configure(level: level) end)
+    end
+
+    test "cache_read_tokens past the column: 422 naming it, no row", %{conn: conn} do
+      token = create_runtime_with_token()
+
+      body =
+        Map.merge(@valid_body, %{
+          "session_key" => "sess-rt-0001",
+          "cache_read_tokens" => 2_924_641_294
+        })
+
+      assert %{"errors" => errors} = json_response(post_usage(conn, token, body), 422)
+      assert errors["cache_read_tokens"] == ["must be less than or equal to 2147483647"]
+      assert usage_rows("sess-rt-0001") == []
+    end
+
+    test "parts that fit but sum past the column: 422 naming total_tokens", %{conn: conn} do
+      token = create_runtime_with_token()
+
+      body =
+        Map.merge(@valid_body, %{
+          "session_key" => "sess-rt-0002",
+          "input_tokens" => 600_000_000,
+          "output_tokens" => 600_000_000,
+          "cache_read_tokens" => 600_000_000,
+          "cache_write_tokens" => 600_000_000
+        })
+
+      assert %{"errors" => errors} = json_response(post_usage(conn, token, body), 422)
+      assert errors["total_tokens"] == ["must be less than or equal to 2147483647"]
+      refute Map.has_key?(errors, "input_tokens")
+      refute Map.has_key?(errors, "cache_read_tokens")
+      assert usage_rows("sess-rt-0002") == []
+    end
+
+    test "a client-sent metadata.runtime_id is replaced by the token's runtime", %{conn: conn} do
+      {token, runtime} = create_runtime([])
+
+      body =
+        Map.merge(@valid_body, %{
+          "session_key" => "sess-rt-0003",
+          "metadata" => %{"runtime_id" => "spoofed", "harness" => "claude-code"}
+        })
+
+      log =
+        capture_log([level: :info], fn ->
+          assert %{"id" => _} = json_response(post_usage(conn, token, body), 201)
+        end)
+
+      assert [event] = usage_rows("sess-rt-0003")
+      assert event.metadata["runtime_id"] == runtime.runtime_id
+      assert event.metadata["harness"] == "claude-code"
+
+      assert log =~ "status=201"
+      assert log =~ "runtime_id=#{runtime.runtime_id}"
+      assert log =~ ~s(harness="claude-code")
+      assert log =~ "running_total_present=false"
+      assert log =~ ~s(session_key="sess-rt-0003")
+      refute log =~ "spoofed"
+      refute log =~ token
+    end
+
+    test "a body without metadata is stored with the token's runtime id", %{conn: conn} do
+      {token, runtime} = create_runtime([])
+      body = Map.put(@valid_body, "session_key", "sess-rt-0004")
+
+      assert %{"id" => _} = json_response(post_usage(conn, token, body), 201)
+      assert [event] = usage_rows("sess-rt-0004")
+      assert event.metadata["runtime_id"] == runtime.runtime_id
+    end
+
+    test "401 for a revoked token names its runtime, never the token", %{conn: conn} do
+      {token, runtime} = create_runtime(status: "revoked")
+
+      log =
+        capture_log([level: :info], fn ->
+          assert %{"error" => "invalid token"} = json_response(post_usage(conn, token), 401)
+        end)
+
+      assert log =~ "status=401"
+      assert log =~ "runtime_id=#{runtime.runtime_id}"
+      assert log =~ "revoked"
+      refute log =~ token
+      refute log =~ AgentRuntime.hash_token(token)
+    end
+
+    test "a 401 for a suspended or agentless runtime's token names why", %{conn: conn} do
+      {suspended, suspended_rt} = create_runtime(status: "suspended")
+      {agentless, agentless_rt} = create_runtime(agent: false)
+
+      log =
+        capture_log([level: :info], fn ->
+          assert json_response(post_usage(conn, suspended), 401)
+          assert json_response(post_usage(conn, agentless), 401)
+        end)
+
+      assert log =~ "runtime_id=#{suspended_rt.runtime_id} reason=suspended"
+      assert log =~ "runtime_id=#{agentless_rt.runtime_id} reason=agentless"
+    end
+
+    test "a 401 for a token of no runtime says so", %{conn: conn} do
+      log =
+        capture_log([level: :info], fn ->
+          assert json_response(post_usage(conn, "tok-matches-nothing-0001"), 401)
+        end)
+
+      assert log =~ "status=401"
+      assert log =~ "matches no runtime"
+      refute log =~ "tok-matches-nothing-0001"
+    end
+  end
+
 end

@@ -89,6 +89,67 @@ defmodule Platform.AnalyticsTest do
     end
   end
 
+  # Task 01a2acfd stage 1: the token and latency columns are Postgres
+  # `integer`. A value they cannot hold used to raise DBConnection.EncodeError
+  # inside Repo.insert; it is now a changeset error naming the field.
+  @range_fields ~w(input_tokens output_tokens cache_read_tokens cache_write_tokens latency_ms)a
+
+  describe "integer column range" do
+    for field <- @range_fields do
+      test "refuses #{field} above 2_147_483_647 with an error naming it" do
+        attrs = Map.put(@valid_attrs, unquote(field), 2_147_483_648)
+
+        assert {:error, changeset} = Analytics.record_usage_event(attrs)
+        errors = errors_on(changeset)
+        assert errors[unquote(field)] == ["must be less than or equal to 2147483647"]
+      end
+
+      test "refuses #{field} below -2_147_483_648 with an error naming it" do
+        attrs = Map.put(@valid_attrs, unquote(field), -2_147_483_649)
+
+        assert {:error, changeset} = Analytics.record_usage_event(attrs)
+        assert Map.has_key?(errors_on(changeset), unquote(field))
+      end
+    end
+
+    test "the 25 Dec value is refused, not raised" do
+      attrs = Map.put(@valid_attrs, :cache_read_tokens, 2_924_641_294)
+
+      assert {:error, changeset} = Analytics.record_usage_event(attrs)
+      assert Map.has_key?(errors_on(changeset), :cache_read_tokens)
+    end
+
+    test "parts that each fit but sum past the column are refused on total_tokens" do
+      attrs =
+        Map.merge(@valid_attrs, %{
+          input_tokens: 600_000_000,
+          output_tokens: 600_000_000,
+          cache_read_tokens: 600_000_000,
+          cache_write_tokens: 600_000_000
+        })
+
+      assert {:error, changeset} = Analytics.record_usage_event(attrs)
+      errors = errors_on(changeset)
+      assert errors[:total_tokens] == ["must be less than or equal to 2147483647"]
+      refute Map.has_key?(errors, :input_tokens)
+    end
+
+    test "the column's edges are accepted, and so are negative values accepted today" do
+      attrs =
+        Map.merge(@valid_attrs, %{
+          input_tokens: 2_147_483_647,
+          output_tokens: -5,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          latency_ms: -2_147_483_648
+        })
+
+      assert {:ok, event} = Analytics.record_usage_event(attrs)
+      assert event.total_tokens == 2_147_483_642
+      assert event.latency_ms == -2_147_483_648
+    end
+  end
+
   describe "binary_id validation" do
     # Ecto's `cast/4` does not check UUID shape for `:binary_id`; without an
     # explicit validation the failure is a RAISED Ecto.ChangeError at dump
