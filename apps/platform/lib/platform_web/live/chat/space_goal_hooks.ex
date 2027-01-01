@@ -25,7 +25,7 @@ defmodule PlatformWeb.ChatLive.SpaceGoalHooks do
 
   ## Changes made elsewhere
 
-  `{:space_goal_changed, _}` on `SpaceGoals.topic/0`, and a message from the
+  What `SpaceGoals.topic/0` carries, and a message from the
   leader, which answers a check-in and may carry a new "Next:" line, re-read
   the goal. An open form is rebased: what this person typed stays.
 
@@ -130,6 +130,7 @@ defmodule PlatformWeb.ChatLive.SpaceGoalHooks do
       # `SpaceGoals.Policy.get/0`, for the line that says who can.
       who_can_set: "admins",
       archived?: false,
+      channel?: false,
       # The module that runs the check-ins, when the goal is claimed and it has a name.
       claimed_by: nil,
       # The count behind the goal, when it has one this viewer may see.
@@ -163,13 +164,49 @@ defmodule PlatformWeb.ChatLive.SpaceGoalHooks do
       end
 
     viewer = viewer(socket)
-    goal = SpaceGoals.get(space, viewer: viewer)
     can_edit? = SpaceGoals.can_edit?(viewer, space)
+    read(old, space, viewer, can_edit?, socket.assigns[:goal_time_zone])
+  end
+
+  @doc """
+  The state behind the form of a goal that is set, for an install admin who
+  need not be in the space: what the admin page's Edit dialog draws. `old` is the
+  state it has on screen, whose typed text stays. Nil when there is nothing to
+  edit: no goal, or one that is hidden from this admin.
+  """
+  @spec admin_state(Platform.SpaceGoals.actor(), binary(), String.t() | nil, map() | nil) ::
+          map() | nil
+  def admin_state(viewer, space_id, zone, old \\ nil) do
+    space = if Platform.UUID.valid?(space_id), do: Chat.get_space(space_id)
+
+    if goal_space?(space) and SpaceGoals.can_edit?(viewer, space, admin: true) do
+      state = read(old || empty(space.id), space, viewer, true, zone)
+      if state.goal, do: state
+    end
+  end
+
+  @doc """
+  A submitted form applied to `state`: the form to keep on screen, and the
+  attributes for `SpaceGoals.set/4`.
+  """
+  @spec submitted(map(), map()) :: {map(), map()}
+  def submitted(state, params) do
+    form = SpaceGoalForm.change(state.form || SpaceGoalForm.new(stored_draft(state)), params)
+
+    project? =
+      not state.projects.locked? and not (state.goal != nil and state.goal.project_hidden)
+
+    {kept(form, state), SpaceGoalForm.attrs(form.draft, project?)}
+  end
+
+  defp read(old, space, viewer, can_edit?, zone) do
+    goal = SpaceGoals.get(space, viewer: viewer)
     state = %{old | loaded?: true, starting?: false, goal: goal, can_edit?: can_edit?}
 
     state = %{
       state
       | who_can_set: SpaceGoals.Policy.get(),
+        channel?: space.kind == "channel",
         archived?: not is_nil(space.archived_at) or not is_nil(space.deletion_scheduled_at),
         claimed_by:
           if(goal && goal.state == :claimed, do: Extensions.space_goal_claimed_by(space.id)),
@@ -180,7 +217,7 @@ defmodule PlatformWeb.ChatLive.SpaceGoalHooks do
     }
 
     if can_edit? and not (goal != nil and goal.hidden),
-      do: put_form(state, old, space, viewer, socket.assigns[:goal_time_zone]),
+      do: put_form(state, old, space, viewer, zone),
       else: %{state | form: nil}
   end
 
@@ -329,12 +366,9 @@ defmodule PlatformWeb.ChatLive.SpaceGoalHooks do
   defp event(_event, _params, _state, socket), do: socket
 
   defp save(socket, state, params) do
-    form = SpaceGoalForm.change(state.form || SpaceGoalForm.new(stored_draft(state)), params)
+    {form, attrs} = submitted(state, params)
 
-    project? =
-      not state.projects.locked? and not (state.goal != nil and state.goal.project_hidden)
-
-    case SpaceGoals.set(viewer(socket), state.space_id, SpaceGoalForm.attrs(form.draft, project?)) do
+    case SpaceGoals.set(viewer(socket), state.space_id, attrs) do
       {:ok, _goal} ->
         socket
         |> put(form: nil)
@@ -343,7 +377,7 @@ defmodule PlatformWeb.ChatLive.SpaceGoalHooks do
 
       {:error, reason} ->
         # What was typed stays on screen, with the reason beside it.
-        socket |> put(form: state.form && kept(form, state)) |> refuse(reason)
+        socket |> put(form: state.form && form) |> refuse(reason)
     end
   end
 
@@ -365,12 +399,13 @@ defmodule PlatformWeb.ChatLive.SpaceGoalHooks do
     socket |> load() |> put(error: SpaceGoalForm.refusal(reason, place))
   end
 
-  # A message about an empty field goes when the field is no longer empty.
-  defp still_wrong({:text, _} = error, %{draft: %{text: text}}),
+  @doc "The error that `form` still has: one about an empty field goes when it is filled."
+  @spec still_wrong(tuple() | nil, map()) :: tuple() | nil
+  def still_wrong({:text, _} = error, %{draft: %{text: text}}),
     do: if(String.trim(text) == "", do: error)
 
-  defp still_wrong({:leader, _} = error, %{draft: %{leader: ""}}), do: error
-  defp still_wrong(_error, _form), do: nil
+  def still_wrong({:leader, _} = error, %{draft: %{leader: ""}}), do: error
+  def still_wrong(_error, _form), do: nil
 
   # ── Changes from elsewhere ────────────────────────────────────────────
 
@@ -381,6 +416,14 @@ defmodule PlatformWeb.ChatLive.SpaceGoalHooks do
     case socket.assigns[:space_goal] do
       %{space_id: ^id, loaded?: true} -> {:cont, load(socket, id)}
       _ -> {:cont, socket}
+    end
+  end
+
+  # The page says who may set a goal, and draws the form for those who may.
+  defp handle_info(:space_goal_policy_changed, socket) do
+    case socket.assigns[:space_goal] do
+      %{loaded?: true} -> {:halt, load(socket)}
+      _ -> {:halt, socket}
     end
   end
 

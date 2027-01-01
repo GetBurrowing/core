@@ -816,6 +816,21 @@ defmodule PlatformWeb.ChatLiveSpaceGoalTest do
                "Members of this install who are in this space can set and change its goal."
     end
 
+    test "an open page follows the setting", ctx do
+      member = person!()
+      seat!(ctx.space, "user", member.id)
+      set!(ctx)
+      view = open(ctx.conn, member, ctx.space)
+      assert says(view, "who") =~ "Only admins of this install"
+      assert role(view, "form") == []
+
+      everyone!(ctx)
+      assert role(view, "form") != []
+      {:ok, _} = Policy.update(ctx.admin, %{who_can_set: "admins"})
+      assert role(view, "form") == []
+      assert says(view, "who") =~ "Only admins of this install"
+    end
+
     test "a save prepared before the setting went back to admins is refused, and says so", ctx do
       everyone!(ctx)
       member = person!()
@@ -824,7 +839,9 @@ defmodule PlatformWeb.ChatLiveSpaceGoalTest do
       press(view, "new")
       {:ok, _} = Policy.update(ctx.admin, %{who_can_set: "admins"})
 
-      view |> goal_form(%{text: @text, leader: ctx.leader.id}) |> render_submit()
+      # The form goes with the setting; the save was on its way.
+      assert role(view, "form") == []
+      render_submit(view, "space_goal_save", params(ctx.space, %{"leader" => ctx.leader.id}))
       assert stored(ctx.space) == {nil, nil, nil}
       assert says(view, "error") == forbidden()
       assert role(view, "new") == []

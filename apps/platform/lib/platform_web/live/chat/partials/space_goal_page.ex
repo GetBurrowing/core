@@ -146,15 +146,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceGoalPage do
     >
       {AgentsGoalHeartbeat.format_measurement(@state.measurement)}
     </p>
-    <p
-      :if={@goal.state == :claimed}
-      class="mt-2 flex items-start gap-2 text-sm text-base-content"
-      data-role="space-goal-claimed"
-    >
-      <span class="hero-information-circle mt-0.5 size-4 shrink-0 text-info" aria-hidden="true">
-      </span>
-      <span>{claimed_words(@state.claimed_by)}</span>
-    </p>
+    <.claimed :if={@goal.state == :claimed} by={@state.claimed_by} />
     {@form && goal_form(assigns)}
     <dl class="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3.5 gap-y-1.5 text-sm">
       <dt class="text-subtle">Next check-in</dt>
@@ -253,32 +245,50 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceGoalPage do
     """
   end
 
-  defp paused_words(:none, _name, true), do: "Pick a leader to resume check-ins."
-  defp paused_words(:archived, name, true), do: "#{name} was archived. " <> pick_new()
-  defp paused_words(:left, name, true), do: "#{name} left this space. " <> pick_new()
-  defp paused_words(:none, _name, false), do: "Check-ins resume when someone picks a leader."
+  @doc "Why a goal is paused, for someone who can or can't change it."
+  @spec paused_words(atom(), String.t() | nil, boolean()) :: String.t()
+  def paused_words(:none, _name, true), do: "Pick a leader to resume check-ins."
+  def paused_words(:archived, name, true), do: "#{name} was archived. " <> pick_new()
+  def paused_words(:left, name, true), do: "#{name} left this space. " <> pick_new()
+  def paused_words(:none, _name, false), do: "Check-ins resume when someone picks a leader."
 
-  defp paused_words(:archived, name, false),
+  def paused_words(:archived, name, false),
     do: "#{name} was archived. Check-ins resume when someone picks a new leader."
 
-  defp paused_words(:left, name, false),
+  def paused_words(:left, name, false),
     do: "#{name} left this space. Check-ins resume when someone picks a new leader."
 
-  defp paused_words(:agent_paused, name, _),
+  def paused_words(:agent_paused, name, _),
     do: "#{name} is paused. Check-ins resume when it is active again."
 
-  defp paused_words(:cannot_receive, name, _),
+  def paused_words(:cannot_receive, name, _),
     do: "#{name} can't receive check-ins. They resume when it can, or with another leader."
 
-  defp paused_words(:agents_off, _name, _),
+  def paused_words(:agents_off, _name, _),
     do: "Agents are turned off in this space. Check-ins resume when they are on again."
 
-  defp paused_words(:leader_silenced, name, _),
+  def paused_words(:leader_silenced, name, _),
     do: "#{name} is silenced in this space. Check-ins resume when it may speak again."
 
-  defp paused_words(:space_archived, _name, _), do: "This space is archived."
+  def paused_words(:space_archived, _name, _), do: "This space is archived."
 
   defp pick_new, do: "Pick a new leader to resume check-ins."
+
+  attr(:by, :string, required: true, doc: "the module's name, or nil")
+
+  # Why the rhythm and the priority can't be changed here.
+  defp claimed(assigns) do
+    ~H"""
+    <p
+      class="mt-2 flex items-start gap-2 text-sm text-base-content"
+      data-role="space-goal-claimed"
+    >
+      <span class="hero-information-circle mt-0.5 size-4 shrink-0 text-info" aria-hidden="true">
+      </span>
+      <span>{claimed_words(@by)}</span>
+    </p>
+    """
+  end
 
   defp claimed_words(nil), do: "Check-ins for this space are run by a module of this install."
   defp claimed_words(name), do: "Check-ins for this space are run by the #{name} module."
@@ -343,15 +353,18 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceGoalPage do
 
   defp goal_form(assigns) do
     fresh? = is_nil(assigns.goal)
+    dialog? = assigns[:dialog?] == true
 
     # A box only where the page shows the goal above it. The fields contrast
     # with what is behind them: the surface, or the box, which is its opposite.
-    behind =
-      if fresh? == (assigns.surface == :sheet), do: "base-100", else: "base-200"
+    boxed? = not fresh? and not dialog?
+    behind = if boxed? == (assigns.surface == :sheet), do: "base-200", else: "base-100"
 
     assigns =
       assigns
       |> assign(:fresh?, fresh?)
+      |> assign(:dialog?, dialog?)
+      |> assign(:boxed?, boxed?)
       |> assign(:draft, assigns.form.draft)
       |> assign(:off?, assigns.goal != nil and assigns.goal.state == :claimed)
       |> assign(:field, [
@@ -368,13 +381,13 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceGoalPage do
       phx-change="space_goal_change"
       class={[
         "flex flex-col gap-4",
-        !@fresh? && "mt-3 rounded-box border border-edge p-3",
-        !@fresh? && if(@surface == :sheet, do: "bg-base-200", else: "bg-base-100")
+        @boxed? && "mt-3 rounded-box border border-edge p-3",
+        @boxed? && if(@surface == :sheet, do: "bg-base-200", else: "bg-base-100")
       ]}
       data-role="space-goal-form"
     >
       <input type="hidden" name="goal[space_id]" value={@state.space_id} />
-      <h3 class="text-sm font-semibold text-base-content">Goal settings</h3>
+      <h3 :if={!@dialog?} class="text-sm font-semibold text-base-content">Goal settings</h3>
 
       <div>
         <.label for={@id <> "-text"}>Goal</.label>
@@ -387,7 +400,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceGoalPage do
           autocomplete="off"
           placeholder="Close backlog items"
           phx-debounce="300"
-          phx-mounted={@fresh? && JS.focus()}
+          phx-mounted={(@fresh? or @dialog?) && JS.focus()}
           aria-invalid={error?(@state, :text) && "true"}
           aria-describedby={error?(@state, :text) && @id <> "-text-error"}
           class={["input", @field, touch(@surface), error?(@state, :text) && "input-error"]}
@@ -510,7 +523,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceGoalPage do
 
       {project_field(assigns)}
 
-      <div>
+      <div :if={!@dialog?}>
         <div class="flex flex-wrap items-center gap-2">
           <button type="submit" class={["btn btn-primary", button_size(@surface)]}>
             {if @fresh?, do: "Save goal", else: "Save changes"}
@@ -713,14 +726,77 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceGoalPage do
 
   defp mask(text, _real, _shown), do: text
 
+  # ── The edit dialog ───────────────────────────────────────────────────
+
+  attr(:state, :map, required: true, doc: "`SpaceGoalHooks.admin_state/4`")
+  attr(:name, :string, required: true)
+  attr(:zone, :string, default: nil)
+
+  @doc """
+  The page's form in a dialog, for the admin page. Its buttons stand below the
+  scrolling part, and so does a message about a field: the field it is about may
+  be out of sight.
+  """
+  def edit_dialog(assigns) do
+    assigns =
+      assigns
+      |> assign(now: DateTime.utc_now(), goal: assigns.state.goal, form: assigns.state.form)
+      |> assign(surface: :sheet, dialog?: true, id: "space-goal-edit-#{assigns.state.space_id}")
+
+    ~H"""
+    <.sheet id="space-goal-edit" open placement={:bottom} on_close="space_goal_edit_close">
+      <:title>Edit goal</:title>
+      <section id={@id} phx-hook="SpaceGoal" aria-label="Goal settings">
+        <p class="mb-4 text-sm text-subtle wrap-anywhere" data-role="space-goal-edit-space">
+          {@name}
+        </p>
+        <div :if={@goal.state == :claimed} class="mb-4">
+          <.claimed by={@state.claimed_by} />
+        </div>
+        {goal_form(assigns)}
+      </section>
+      <:actions>
+        <div class="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+          <p
+            :if={@state.error}
+            role={elem(@state.error, 0) == :form && "alert"}
+            class="basis-full text-sm text-error"
+            data-role="space-goal-edit-error"
+          >
+            {elem(@state.error, 1)}
+          </p>
+          <button
+            type="button"
+            phx-click="space_goal_edit_close"
+            class="btn border-edge bg-base-100 min-h-11 lg:min-h-9"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            form={@id <> "-form"}
+            phx-disable-with="Saving…"
+            class="btn btn-primary min-h-11 lg:min-h-9"
+            data-role="space-goal-edit-save"
+          >
+            Save
+          </button>
+        </div>
+      </:actions>
+    </.sheet>
+    """
+  end
+
   # ── The clear dialog ──────────────────────────────────────────────────
 
   attr(:state, :map, required: true)
   attr(:name, :string, required: true)
+  attr(:then_focus, :string, default: nil, doc: "what takes focus once the goal is gone")
 
   @doc """
   The one confirmation, rendered once at the page's root for both surfaces: a
-  bottom sheet on a phone, a centred card on a desktop.
+  bottom sheet on a phone, a centred card on a desktop. The admin page has it
+  too, where a hidden goal is named by its space alone.
   """
   def clear_dialog(assigns) do
     ~H"""
@@ -746,7 +822,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceGoalPage do
         </button>
         <button
           type="button"
-          phx-click={JS.push("space_goal_clear", value: %{space_id: @state.space_id})}
+          phx-click={clear(@state.space_id, @then_focus)}
           class="btn btn-error min-h-11 lg:min-h-9"
           data-role="space-goal-clear-confirm"
         >
@@ -756,6 +832,9 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceGoalPage do
     </.sheet>
     """
   end
+
+  defp clear(space_id, nil), do: JS.push("space_goal_clear", value: %{space_id: space_id})
+  defp clear(space_id, focus), do: space_id |> clear(nil) |> JS.focus(to: focus)
 
   defp clear_subject(%{text: text}) when is_binary(text), do: "“#{text}”"
   defp clear_subject(_goal), do: "The goal"
@@ -768,17 +847,22 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceGoalPage do
 
   # ── Small parts ───────────────────────────────────────────────────────
 
+  @doc "Who set or changed a goal, and when."
   attr(:person, :any, required: true)
   attr(:at, :any, required: true)
   attr(:zone, :any, required: true)
   attr(:now, :any, required: true)
+  attr(:stacked, :boolean, default: false, doc: "the date on a line of its own")
 
-  defp person(assigns) do
+  def person(assigns) do
     ~H"""
     <%= if named?(@person) do %>
       {@person.name}
       <.pill :if={@person.type == "agent"}>agent</.pill>
-      <span :if={@at}>· {SpaceGoalForm.moment(@at, @zone, @now)}</span>
+      <span :if={@at && !@stacked}>· {SpaceGoalForm.moment(@at, @zone, @now)}</span>
+      <span :if={@at && @stacked} class="block text-subtle">
+        {SpaceGoalForm.moment(@at, @zone, @now)}
+      </span>
     <% else %>
       <span class="text-subtle">Not recorded</span>
     <% end %>
@@ -788,19 +872,26 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceGoalPage do
   defp named?(%{name: name}) when is_binary(name), do: true
   defp named?(_person), do: false
 
-  attr(:tone, :atom, default: :neutral)
+  @doc "A state in words; the colour only repeats them."
+  attr(:tone, :atom, default: :neutral, values: [:neutral, :success, :warning, :error, :info])
   slot(:inner_block, required: true)
 
-  defp pill(assigns) do
+  def pill(assigns) do
     ~H"""
     <span class={[
       "inline-flex items-center whitespace-nowrap rounded-full border px-2 text-xs leading-5",
-      if(@tone == :error, do: "border-error text-error", else: "border-edge text-subtle")
+      tone(@tone)
     ]}>
       {render_slot(@inner_block)}
     </span>
     """
   end
+
+  defp tone(:success), do: "border-success text-success"
+  defp tone(:warning), do: "border-warning text-warning"
+  defp tone(:error), do: "border-error text-error"
+  defp tone(:info), do: "border-info text-info"
+  defp tone(:neutral), do: "border-edge text-subtle"
 
   attr(:for, :string, required: true)
   slot(:inner_block, required: true)

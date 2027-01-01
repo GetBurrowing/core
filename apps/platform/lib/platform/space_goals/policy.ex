@@ -68,7 +68,8 @@ defmodule Platform.SpaceGoals.Policy do
   @doc """
   Set which people may set a goal. Install (root) admin only; upserts the
   singleton. The change and its audit row commit together; saving the value it
-  already has writes neither.
+  already has writes neither. A change is told on `Platform.SpaceGoals.topic/0`
+  as `:space_goal_policy_changed`, for pages that say who may.
   """
   @spec update(User.t() | term(), map()) ::
           {:ok, t()} | {:error, Ecto.Changeset.t() | :unauthorized}
@@ -86,13 +87,29 @@ defmodule Platform.SpaceGoals.Policy do
         with %{valid?: true, changes: changes} when changes != %{} <- changeset,
              {:ok, saved} <- Repo.insert_or_update(changeset),
              {:ok, _event} <- audit(user_id, stored.who_can_set, saved) do
-          saved
+          {:changed, saved}
         else
           {:error, reason} -> Repo.rollback(reason)
           %Ecto.Changeset{valid?: false} -> Repo.rollback(changeset)
-          %Ecto.Changeset{} -> stored
+          %Ecto.Changeset{} -> {:same, stored}
         end
       end)
+      |> case do
+        {:ok, {:changed, saved}} ->
+          Phoenix.PubSub.broadcast(
+            Platform.PubSub,
+            Platform.SpaceGoals.topic(),
+            :space_goal_policy_changed
+          )
+
+          {:ok, saved}
+
+        {:ok, {:same, stored}} ->
+          {:ok, stored}
+
+        error ->
+          error
+      end
     end
   end
 

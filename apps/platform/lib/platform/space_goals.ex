@@ -155,6 +155,12 @@ defmodule Platform.SpaceGoals do
           paused_reason: paused_reason() | nil,
           state: state()
         }
+  @type listed :: %{
+          goal: t(),
+          next: String.t() | nil,
+          name: String.t(),
+          path: String.t() | nil
+        }
 
   defdelegate stops, to: Cadence
   defdelegate snap(minutes), to: Cadence
@@ -167,7 +173,8 @@ defmodule Platform.SpaceGoals do
   @doc """
   The topic that carries `{:space_goal_changed, %{space_id: id, action: a}}`,
   `a` one of `:set | :changed | :cleared`, after a write commits. Ids only:
-  a subscriber reads what its viewer may see.
+  a subscriber reads what its viewer may see. And `:space_goal_policy_changed`,
+  after `Platform.SpaceGoals.Policy` changed who may set goals.
   """
   @spec topic() :: String.t()
   def topic, do: @topic
@@ -197,46 +204,65 @@ defmodule Platform.SpaceGoals do
   def get(space_id, opts) when is_binary(space_id), do: space_id |> Chat.get_space() |> get(opts)
 
   def get(%Space{goal: goal} = space, opts) when is_binary(goal) and goal != "" do
-    setting = setting(space.id) || unset(space)
-    leader = agent(space.leader_agent_id)
-    paused_reason = paused_reason(space, leader)
-    names = names([setting.set_by_id, setting.changed_by_id])
-    hidden? = Keyword.has_key?(opts, :viewer) and hidden?(opts[:viewer], space)
-    project_id = (space.metadata || %{})[@project_key]
-    project_hidden? = not may_see_project?(opts[:viewer], project_id)
-
-    setting
-    |> Map.take([
-      :space_id,
-      :mode,
-      :every_minutes,
-      :at_hour_utc,
-      :priority,
-      :rail,
-      :set_at,
-      :changed_at,
-      :next_check_at,
-      :last_check_at,
-      :answered_at,
-      :unanswered_since,
-      :passed_over_since
-    ])
-    |> Map.merge(%{
-      hidden: hidden?,
-      text: if(hidden?, do: nil, else: goal),
-      leader: leader_map(leader),
-      cadence_words: Cadence.words(setting),
-      priority_label: Cadence.priority_label(setting.priority),
-      project_id: if(project_hidden?, do: nil, else: project_id),
-      project_hidden: project_hidden?,
-      set_by: person(setting.set_by_type, setting.set_by_id, names),
-      changed_by: person(setting.changed_by_type, setting.changed_by_id, names),
-      paused_reason: paused_reason,
-      state: state_of(setting, paused_reason, now(opts))
-    })
+    [goal] = read([space], opts)
+    goal
   end
 
   def get(_space, _opts), do: nil
+
+  @doc """
+  Every goal of this install, for the admin page: of each channel, group and DM
+  that is not archived nor scheduled for deletion, by id. Install admins only,
+  whether or not they are in the space.
+
+  Each entry is:
+
+    * `goal` - as `get/2` reads it for this admin: a hidden one has `hidden`
+      true and no text;
+    * `next` - the leader's last "Next:" line; nil without one, and for a hidden
+      goal;
+    * `name` - the space: "#name" for a channel, the members of a group, and
+      "AGENT (DM with PERSON)";
+    * `path` - the segment of its page under `/chat`, or nil where this admin
+      can't open it.
+
+  The queries do not grow with the goals, but for one per goal that is not
+  hidden: its "Next:" line. `opts[:now]` as in `get/2`.
+  """
+  @spec list_all(actor() | term(), keyword()) :: {:ok, [listed()]} | {:error, :forbidden}
+  def list_all(actor, opts \\ [])
+
+  def list_all({:user, user_id} = viewer, opts) do
+    user = live_user(user_id)
+
+    if user && may_set_goal?(user, nil, true) do
+      spaces =
+        Repo.all(
+          from(s in Space,
+            where: s.kind in @goal_kinds and not is_nil(s.goal) and s.goal != "",
+            where: is_nil(s.archived_at) and is_nil(s.deletion_scheduled_at),
+            order_by: s.id
+          )
+        )
+
+      names = space_names(spaces)
+      goals = read(spaces, Keyword.put(opts, :viewer, viewer))
+
+      {:ok,
+       for {space, goal} <- Enum.zip(spaces, goals) do
+         %{
+           goal: goal,
+           next: next_line(goal),
+           name: names[space.id],
+           path: if(goal.hidden, do: nil, else: Chat.space_path_segment(space))
+         }
+       end}
+    else
+      {:error, :forbidden}
+    end
+  end
+
+  def list_all(_actor, _opts), do: {:error, :forbidden}
 
   @doc """
   The ids among `spaces` whose goal is hidden from `viewer` (an actor), as a
@@ -414,8 +440,11 @@ defmodule Platform.SpaceGoals do
   goal is hidden from the viewer.
   """
   @spec last_next_line(Space.t() | binary(), actor()) :: String.t() | nil
-  def last_next_line(space, viewer) do
-    with %{hidden: false, leader: %{agent_id: leader_id}} = goal <- get(space, viewer: viewer),
+  def last_next_line(space, viewer), do: space |> get(viewer: viewer) |> next_line()
+
+  # `goal` as it was read for whoever gets the line.
+  defp next_line(goal) do
+    with %{hidden: false, leader: %{agent_id: leader_id}} <- goal,
          %{content: content} <-
            Chat.latest_agent_message_since(goal.space_id, [leader_id], goal.set_at,
              matching: "(^|\n)[ \t]*next:[ \t]*[^[:space:]]"
@@ -810,27 +839,23 @@ defmodule Platform.SpaceGoals do
   defp quiet?(nil, _now), do: false
   defp quiet?(since, now), do: DateTime.diff(now, since, :second) > @quiet_after_hours * 3600
 
-  defp paused_reason(%Space{archived_at: at, deletion_scheduled_at: deletion}, _leader)
+  defp paused_reason(%Space{archived_at: at, deletion_scheduled_at: deletion}, _leader, _seat)
        when not is_nil(at) or not is_nil(deletion),
        do: :space_archived
 
-  defp paused_reason(_space, nil), do: :none
-  defp paused_reason(_space, %Agent{status: "archived"}), do: :archived
+  defp paused_reason(_space, nil, _seat), do: :none
+  defp paused_reason(_space, %Agent{status: "archived"}, _seat), do: :archived
 
-  # Membership and both switches people have come from the one public reader of
-  # them, `Chat.agent_attention_state/1`. Core has no "may this agent be
-  # reached here" function: the attention router decides inline, and an
-  # @mention still routes with either switch off, where a check-in must not.
-  defp paused_reason(space, leader) do
-    attention = Chat.agent_attention_state(space.id) || %{agents_awake: true, agents: []}
-    here = Enum.find(attention.agents, &(&1.agent_id == leader.id))
-
+  # Core has no "may this agent be reached here" function: the attention router
+  # decides inline, and an @mention still routes with either switch off, where a
+  # check-in must not.
+  defp paused_reason(_space, leader, seat) do
     cond do
-      is_nil(here) -> :left
+      is_nil(seat) -> :left
       leader.status != "active" -> :agent_paused
       not can_lead?(leader) -> :cannot_receive
-      not attention.agents_awake -> :agents_off
-      here.silenced -> :leader_silenced
+      not seat.agents_awake -> :agents_off
+      seat.silenced -> :leader_silenced
       true -> nil
     end
   end
@@ -959,10 +984,15 @@ defmodule Platform.SpaceGoals do
 
   # Only a person is refused a project: nil is a trusted read, and an agent in
   # the space is given the count in its check-in anyway.
-  defp may_see_project?({:user, _} = viewer, project_id) when is_binary(project_id),
-    do: MapSet.member?(visible_project_ids(viewer), project_id)
+  defp seen_project_ids({:user, _} = viewer, project_ids) do
+    if Enum.any?(project_ids, &is_binary/1), do: visible_project_ids(viewer), else: MapSet.new()
+  end
 
-  defp may_see_project?(_viewer, _project_id), do: true
+  defp seen_project_ids(_viewer, _project_ids), do: :all
+
+  defp may_see_project?(:all, _project_id), do: true
+  defp may_see_project?(_seen, project_id) when not is_binary(project_id), do: true
+  defp may_see_project?(seen, project_id), do: MapSet.member?(seen, project_id)
 
   defp visible_project_ids({:user, user_id}) do
     case live_user(user_id) do
@@ -1007,6 +1037,140 @@ defmodule Platform.SpaceGoals do
 
   # ── Lookups ─────────────────────────────────────────────────────────────
 
+  # `get/2` for several spaces that all have goal text, in their order and in a
+  # fixed number of queries.
+  defp read(spaces, opts) do
+    viewer = opts[:viewer]
+    now = now(opts)
+    ids = Enum.map(spaces, & &1.id)
+
+    settings =
+      Map.new(Repo.all(from(g in Setting, where: g.space_id in ^ids)), &{&1.space_id, &1})
+
+    leaders = agents(Enum.map(spaces, & &1.leader_agent_id))
+    seats = seats(spaces)
+
+    names =
+      settings |> Map.values() |> Enum.flat_map(&[&1.set_by_id, &1.changed_by_id]) |> names()
+
+    hidden =
+      if Keyword.has_key?(opts, :viewer), do: hidden_space_ids(viewer, spaces), else: MapSet.new()
+
+    seen_projects =
+      seen_project_ids(viewer, Enum.map(spaces, &(&1.metadata || %{})[@project_key]))
+
+    for space <- spaces do
+      setting = settings[space.id] || unset(space)
+      leader = leaders[space.leader_agent_id]
+      paused_reason = paused_reason(space, leader, seats[{space.id, space.leader_agent_id}])
+      hidden? = MapSet.member?(hidden, space.id)
+      project_id = (space.metadata || %{})[@project_key]
+      project_hidden? = not may_see_project?(seen_projects, project_id)
+
+      setting
+      |> Map.take([
+        :space_id,
+        :mode,
+        :every_minutes,
+        :at_hour_utc,
+        :priority,
+        :rail,
+        :set_at,
+        :changed_at,
+        :next_check_at,
+        :last_check_at,
+        :answered_at,
+        :unanswered_since,
+        :passed_over_since
+      ])
+      |> Map.merge(%{
+        hidden: hidden?,
+        text: if(hidden?, do: nil, else: space.goal),
+        leader: leader_map(leader),
+        cadence_words: Cadence.words(setting),
+        priority_label: Cadence.priority_label(setting.priority),
+        project_id: if(project_hidden?, do: nil, else: project_id),
+        project_hidden: project_hidden?,
+        set_by: person(setting.set_by_type, setting.set_by_id, names),
+        changed_by: person(setting.changed_by_type, setting.changed_by_id, names),
+        paused_reason: paused_reason,
+        state: state_of(setting, paused_reason, now)
+      })
+    end
+  end
+
+  defp agents(ids) do
+    case ids |> Enum.reject(&is_nil/1) |> Enum.uniq() do
+      [] -> %{}
+      ids -> Map.new(Repo.all(from(a in Agent, where: a.id in ^ids)), &{&1.id, &1})
+    end
+  end
+
+  # The leaders that are in their space, with the two switches people have
+  # there, by `{space id, agent id}`. Read fresh, as `Chat.agent_attention_state/1`
+  # does: the space at hand can be as old as a page.
+  defp seats(spaces) do
+    led = Enum.reject(spaces, &is_nil(&1.leader_agent_id))
+
+    if led == [] do
+      %{}
+    else
+      from(p in Participant,
+        join: s in Space,
+        on: s.id == p.space_id,
+        where: p.space_id in ^Enum.map(led, & &1.id) and p.participant_type == "agent",
+        where: p.participant_id in ^Enum.map(led, & &1.leader_agent_id),
+        select:
+          {{p.space_id, p.participant_id}, %{silenced: p.silenced, agents_awake: s.agents_awake}}
+      )
+      |> Repo.all()
+      |> Map.new()
+    end
+  end
+
+  # What the admin page calls each space, by id.
+  defp space_names(spaces) do
+    ids = for %Space{kind: kind, id: id} <- spaces, kind != "channel", do: id
+
+    members =
+      from(p in Participant,
+        left_join: a in Agent,
+        on: p.participant_type == "agent" and a.id == p.participant_id,
+        left_join: u in User,
+        on: p.participant_type == "user" and u.id == p.participant_id,
+        where: p.space_id in ^ids,
+        order_by: [asc: p.joined_at, asc: p.id],
+        select:
+          {p.space_id, {p.participant_type, coalesce(a.name, coalesce(u.name, p.display_name))}}
+      )
+      |> Repo.all()
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    Map.new(spaces, &{&1.id, space_name(&1, members[&1.id] || [])})
+  end
+
+  defp space_name(%Space{kind: "channel"} = space, _members),
+    do: "#" <> (space.name || space.slug || "channel")
+
+  defp space_name(%Space{kind: "dm"}, members) do
+    {agents, people} = Enum.split_with(members, fn {type, _name} -> type == "agent" end)
+
+    case {joined(agents), joined(people)} do
+      {"", ""} -> "DM"
+      {agents, ""} -> "#{agents} (DM)"
+      {"", people} -> "#{people} (DM)"
+      {agents, people} -> "#{agents} (DM with #{people})"
+    end
+  end
+
+  defp space_name(%Space{kind: "group"} = space, members) do
+    name = if blank?(space.name), do: joined(members), else: space.name
+    if name == "", do: "Group", else: "#{name} (group)"
+  end
+
+  defp joined(members),
+    do: Enum.map_join(members, ", ", fn {_type, name} -> name || "Unnamed" end)
+
   # The agents in the space, by name. A participant row whose agent was
   # deleted is no agent, and a person from another install is a "system" one.
   defp space_agents(space_id) do
@@ -1038,9 +1202,6 @@ defmodule Platform.SpaceGoals do
 
   defp participant_space_ids(_viewer, _space_ids), do: MapSet.new()
 
-  defp agent(nil), do: nil
-  defp agent(id), do: Repo.one(from(a in Agent, where: a.id == ^id))
-
   defp leader_map(nil), do: nil
 
   defp leader_map(%Agent{} = agent),
@@ -1052,7 +1213,7 @@ defmodule Platform.SpaceGoals do
     }
 
   defp names(ids) do
-    case Enum.reject(ids, &is_nil/1) do
+    case ids |> Enum.reject(&is_nil/1) |> Enum.uniq() do
       [] ->
         %{}
 

@@ -1185,8 +1185,8 @@ defmodule Platform.RepoLookupBoundaryTest do
     # ── Web: LiveViews ─────────────────────────────────────────────────
     {"platform_web/live/chat/quoted_message.ex", :platform_uuid_guard, "-", 2, :safe_internal,
      "resolve/2 guards a message's `metadata[\"reply_to_message_id\"]` (written by agents and runtimes) with Platform.UUID.valid?/1 before Chat.get_message/2, and resolve_many/2 filters the same ids through it before Chat.get_messages_by_ids/2's `where: m.id in ^ids`; a malformed id folds into the :no_access quote state instead of raising in the chat render (task 01a174f5 stage 3)"},
-    {"platform_web/live/chat/space_goal_hooks.ex", :platform_uuid_guard, "-", 1, :safe_internal,
-     "`viewer/1` turns the socket's own user id (from the session, never from params) into the viewer of a goal read; an anonymous session's id is no uuid, and it reads as nobody. The space id of every event goes to Platform.SpaceGoals, which guards it"},
+    {"platform_web/live/chat/space_goal_hooks.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "`admin_state/4` (stage 5) guards the space id of the admin page's Edit event, a client params value, before `Chat.get_space/1`; a malformed one is nothing to edit. `viewer/1` turns the socket's own user id (from the session, never from params) into the viewer of a goal read; an anonymous session's id is no uuid, and it reads as nobody. The space id of every other event goes to Platform.SpaceGoals, which guards it"},
     {"platform_web/live/chat/large_upload_hooks.ex", :get, "Attachment", 1, :must_cast,
      "task 01a120be. `delete_reservation/2` takes the `\"id\"` of the `\"large_upload_cancel\"` LiveView event, a client params value. Guarded by the `Platform.UUID.valid?/1` entry below in the same `with`, so a malformed id falls out of the `with` (nothing deleted) instead of raising `Ecto.Query.CastError`"},
     {"platform_web/live/chat/large_upload_hooks.ex", :platform_uuid_guard, "-", 1, :safe_internal,
@@ -1557,9 +1557,10 @@ defmodule Platform.RepoLookupBoundaryTest do
     # Task 01a2cdeb-95e6 stage 1: 0 -> 5, `Platform.SpaceGoals`. Triaged by
     # hand: `locked_space/1` pins the boundary space id only after
     # `Platform.UUID.valid?/1` (recorded in @inventory); `do_set/4` and
-    # `setting/1` pin `space.id` and `agent/1` pins `space.leader_agent_id`,
-    # both off a loaded `%Space{}`; `rail_space/0` pins no id.
-    "platform/space_goals.ex" => 5,
+    # `setting/1` pin `space.id` off a loaded `%Space{}`; `rail_space/0` pins no
+    # id. Stage 5: 5 -> 4, the leader is read with `Repo.all` for any number of
+    # goals.
+    "platform/space_goals.ex" => 4,
     # Same task: `Policy.get/0` and `update/2` read the
     # install_space_goal_settings singleton with `limit: 1` and no where
     # clause, so no id is ever pinned.
