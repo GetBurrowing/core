@@ -433,7 +433,7 @@ defmodule Platform.Analytics.UsageReport do
       Enum.flat_map_reduce(report.segments, zero(), fn segment, prev ->
         diff =
           Map.new(@value_fields, fn f ->
-            {f, max(0, segment.values[f] - max(base_values[f], prev[f]))}
+            if(f in , do: {f, segment.values[f]}, else: {f, max(0, segment.values[f] - max(base_values[f], prev[f]))})
           end)
 
         rows =
