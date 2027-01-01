@@ -4,7 +4,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
 
   `AgentsGoalHeartbeat.goal_scope_projects/1` lists the projects a
   channel's org can see, `put_goal_scope/2` resolves a submitted scope
-  against that list, and `Sidebar.save_goal/4` writes goal text and scope
+  against that list, and `Platform.SpaceGoals.set/4` writes goal text and scope
   in one update onto a freshly re-read space.
 
   Fixture (seeded orgs: R = "acme" root, A = "initech", B = "vandelay_ind"):
@@ -17,10 +17,10 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
   use Platform.DataCase, async: false
 
   alias Platform.Chat
-  alias Platform.Chat.Sidebar
   alias Platform.Chat.Space
   alias Platform.Repo
   alias Platform.Responsibilities.Handlers.AgentsGoalHeartbeat, as: Handler
+  alias Platform.SpaceGoals
   alias Platform.Tasks
   alias Platform.Tenancy
 
@@ -55,7 +55,13 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
 
   # ── fixtures ─────────────────────────────────────────────────────────
 
-  # `save_goal/4` writes only for a root admin who is in the space.
+  # What the Goal page saves, and the space as it is afterwards.
+  defp save_goal(actor, space, text, project_id) do
+    with {:ok, _goal} <- SpaceGoals.set(actor, space.id, %{text: text, project_id: project_id}),
+         do: {:ok, reload!(space)}
+  end
+
+  # Only a root admin who is in the space may write.
   defp seat!(space, {:user, user_id}) do
     {:ok, _} =
       Chat.add_participant(space.id, %{
@@ -137,13 +143,13 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
   test "(b) saving P1 then P2 writes the id and measure/2 counts that project", ctx do
     space = space!(ctx.a.id) |> seat!(ctx.admin)
 
-    assert {:ok, saved} = Sidebar.save_goal(ctx.admin, space, @goal, ctx.p1.id)
+    assert {:ok, saved} = save_goal(ctx.admin, space, @goal, ctx.p1.id)
     assert reload!(space).metadata["goal_project_id"] == ctx.p1.id
     slot = Handler.measure(reload!(space), @goal)
     assert slot.value == 2
     assert slot.unit == "open tasks in #{ctx.p1.name}"
 
-    assert {:ok, _} = Sidebar.save_goal(ctx.admin, saved, @goal, ctx.p2.id)
+    assert {:ok, _} = save_goal(ctx.admin, saved, @goal, ctx.p2.id)
     assert reload!(space).metadata["goal_project_id"] == ctx.p2.id
     assert Handler.measure(reload!(space), @goal).value == 5
   end
@@ -153,7 +159,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
   test "(c) clearing removes the key and the count is install-wide", ctx do
     space = space!(ctx.a.id, %{"goal_project_id" => ctx.p1.id}) |> seat!(ctx.admin)
 
-    assert {:ok, _} = Sidebar.save_goal(ctx.admin, space, @goal, "")
+    assert {:ok, _} = save_goal(ctx.admin, space, @goal, "")
     refute Map.has_key?(reload!(space).metadata, "goal_project_id")
 
     slot = Handler.measure(reload!(space), @goal)
@@ -169,14 +175,14 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
     before = reload!(space)
 
     for raw <- [ctx.pf.id, "not-a-uuid", Ecto.UUID.generate(), ctx.p_arch.id] do
-      assert {:error, :unknown_project} = Sidebar.save_goal(ctx.admin, space, "Changed goal", raw)
+      assert {:error, :unknown_project} = save_goal(ctx.admin, space, "Changed goal", raw)
       after_refusal = reload!(space)
       assert after_refusal.goal == @goal
       assert after_refusal.metadata == before.metadata
     end
 
     # Positive control: the same space accepts an in-org project.
-    assert {:ok, saved} = Sidebar.save_goal(ctx.admin, space, "Changed goal", ctx.p1.id)
+    assert {:ok, saved} = save_goal(ctx.admin, space, "Changed goal", ctx.p1.id)
     assert saved.goal == "Changed goal"
     assert reload!(space).metadata["goal_project_id"] == ctx.p1.id
   end
@@ -185,12 +191,12 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
 
   test "(e) a saved scope change resets the delta to a first measurement", ctx do
     space = space!(ctx.a.id) |> seat!(ctx.admin)
-    {:ok, _} = Sidebar.save_goal(ctx.admin, space, @goal, ctx.p1.id)
+    {:ok, _} = save_goal(ctx.admin, space, @goal, ctx.p1.id)
 
     first = Handler.gather_context(%{}).measurement
     assert first.value == 2
 
-    {:ok, _} = Sidebar.save_goal(ctx.admin, space, @goal, ctx.p2.id)
+    {:ok, _} = save_goal(ctx.admin, space, @goal, ctx.p2.id)
     second = Handler.gather_context(%{}).measurement
     assert second.value == 5
     assert second.delta == nil
@@ -199,7 +205,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
 
   test "(e control) the same scope gathered twice carries an integer delta", ctx do
     space = space!(ctx.a.id) |> seat!(ctx.admin)
-    {:ok, _} = Sidebar.save_goal(ctx.admin, space, @goal, ctx.p1.id)
+    {:ok, _} = save_goal(ctx.admin, space, @goal, ctx.p1.id)
 
     _ = Handler.gather_context(%{})
     again = Handler.gather_context(%{}).measurement
@@ -218,7 +224,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
     refute ctx.pf.id in ids(Handler.goal_scope_projects(space))
 
     assert {:ok, saved} =
-             Sidebar.save_goal(ctx.admin, space, "Close backlog items in Suite", ctx.pf.id)
+             save_goal(ctx.admin, space, "Close backlog items in Suite", ctx.pf.id)
 
     assert saved.goal == "Close backlog items in Suite"
     assert reload!(space).metadata["goal_project_id"] == ctx.pf.id
@@ -228,14 +234,14 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeWriteTest do
 
   test "(g) saving from a pre-baseline struct keeps the recorded baseline", ctx do
     space = space!(ctx.a.id) |> seat!(ctx.admin)
-    {:ok, pre_baseline} = Sidebar.save_goal(ctx.admin, space, @goal, ctx.p1.id)
+    {:ok, pre_baseline} = save_goal(ctx.admin, space, @goal, ctx.p1.id)
     refute Map.has_key?(pre_baseline.metadata, "goal_heartbeat")
 
     _ = Handler.gather_context(%{})
     recorded = reload!(space).metadata["goal_heartbeat"]
     assert recorded["measurement"] == 2
 
-    assert {:ok, _} = Sidebar.save_goal(ctx.admin, pre_baseline, @goal, ctx.p2.id)
+    assert {:ok, _} = save_goal(ctx.admin, pre_baseline, @goal, ctx.p2.id)
     assert reload!(space).metadata["goal_heartbeat"] == recorded
     assert reload!(space).metadata["goal_project_id"] == ctx.p2.id
   end

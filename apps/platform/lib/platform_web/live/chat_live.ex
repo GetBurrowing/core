@@ -49,7 +49,6 @@ defmodule PlatformWeb.ChatLive do
   alias PlatformWeb.ChatLive.ChatListData
   alias PlatformWeb.ChatLive.ChatListHooks
   import PlatformWeb.ChatLive.FirstFrame, only: [span: 2, span: 3]
-  alias PlatformWeb.ChatLive.GoalCadenceForm
   alias PlatformWeb.ChatLive.MeetingHooks
   alias PlatformWeb.ChatLive.MentionsHooks
   alias PlatformWeb.ChatLive.MessageContextHooks
@@ -61,6 +60,7 @@ defmodule PlatformWeb.ChatLive do
   alias PlatformWeb.ChatLive.PrototypeUpload
   alias PlatformWeb.ChatLive.ReadScope
   alias PlatformWeb.ChatLive.SearchHooks
+  alias PlatformWeb.ChatLive.SpaceGoalForm
   alias PlatformWeb.ChatLive.SpaceSheetHooks
   alias PlatformWeb.ChatLive.MembersComponent
   alias PlatformWeb.ChatLive.SettingsComponent
@@ -495,28 +495,16 @@ defmodule PlatformWeb.ChatLive do
       |> assign(:spaces, channels ++ pinned_task_spaces ++ dm_conversations)
       |> assign(:channels, channels)
       |> assign(:pinned_task_spaces, pinned_task_spaces)
-      # Agents goal surface (task 01a0b491 stage 4). `AGENTS_GOAL_SURFACE`
-      # gates only the rail block (`agents_rail_block/0`) and the first-goal
-      # invitation; a space's own `goal_panel/1` does not ask it.
-      #
-      # `@goal_panel` is re-derived in `assign_active_space/2` on every space
-      # change; seeded here because `mount/3` has no active space yet and the
-      # component's attrs are `required: true`.
+      # The rail block (task 01a0b491 stage 4): `AGENTS_GOAL_SURFACE` gates it
+      # and nothing else. A space's own goal is `SpaceGoalHooks`' `@space_goal`.
       |> assign(:agents_block, agents_block)
-      |> assign(:goal_panel, nil)
-      |> assign(:goal_edit, false)
       |> assign(:space_call_off?, false)
-      |> assign(:goal_invite?, false)
-      |> assign(:goal_scope_options, [])
-      |> assign(:goal_scope_error, nil)
-      # Check progress (task 01a0e882 stage 3): the open editor's cadence
-      # selection (nil while closed) and the viewer's zone for its hour
-      # labels. `get_connect_params/1` is root-and-mount-only, so the
-      # embedded child LV (no goal editor) never asks.
-      |> assign(:goal_cadence_form, nil)
+      # The viewer's zone, for the goal's check-in times and the Members sheet.
+      # `get_connect_params/1` is root-and-mount-only, so the embedded child LV
+      # never asks.
       |> assign(
         :goal_time_zone,
-        if(!embedded?, do: GoalCadenceForm.time_zone(get_connect_params(socket)))
+        if(!embedded?, do: SpaceGoalForm.time_zone(get_connect_params(socket)))
       )
       |> assign(:archived_channels, archived_channels)
       |> assign(:restricted_channel_ids, restricted_channel_ids)
@@ -605,11 +593,6 @@ defmodule PlatformWeb.ChatLive do
       # standalone surface AND the embedded child LV (which mounts via
       # `embedded_mount/3` and does not run the LiveAuth on_mount chain).
       |> assign(:root_admin?, Platform.Tenancy.root_admin?(%{id: user_id}))
-      # Who may edit the goal. root-org admin only, mirroring
-      # `:can_cancel_deletion?` above: the goal is org-wide state with a
-      # daily heartbeat behind it, not a per-user preference. This is an
-      # AFFORDANCE — `save_goal` re-checks it server-side before writing.
-      |> assign(:can_edit_goal?, Platform.Tenancy.root_admin?(%{id: user_id}))
       # Explicit "Move to organisation…" (task 019fd76a stage 1).
       # `:reassign_picker` is nil or the `%{channel_id:, channel_name:,
       # destinations:}` the destination chooser renders (one row at a time);
@@ -799,6 +782,9 @@ defmodule PlatformWeb.ChatLive do
       # (the tray guard, then large files; task 01a1557a-9de3).
       |> AttachHooks.attach()
       |> LargeUploadHooks.attach()
+      # Before MessagesHooks, which halts new messages, and SpaceSheetHooks,
+      # whose close must not see the clear dialog's Escape.
+      |> PlatformWeb.ChatLive.SpaceGoalHooks.attach()
       |> MessagesHooks.attach()
       # Before PinHooks, which halts the pin broadcasts the open Pinned page
       # re-reads on (task 01a1557a-8a6d stage 2).
@@ -1397,95 +1383,6 @@ defmodule PlatformWeb.ChatLive do
   # rides to the drawer's input as a data attribute; the SearchFocus
   # hook focuses the field client-side on mount. Openers WITHOUT the intent
   # get a plain browse drawer — no focus, no keyboard.
-  # ── Agents goal editing (task 01a0b491 stage 4) ───────────────────────────
-  #
-  # ONE WRITE, NOT TWO. There is no insert-vs-update split and no "set goal"
-  # event distinct from an "edit goal" event: `save_goal` always goes through
-  # `Platform.SpaceGoals`, which checks who may write. The blank-goal clause
-  # below is an install-level SCOPE gate (task 01a0ca99), not a second write
-  # path: a first goal is refused unless `Sidebar.first_goal_offered?/1` holds.
-  def handle_event("edit_goal", _params, socket) do
-    %{can_edit_goal?: editable?, active_space: space, user_id: user_id} = socket.assigns
-    options = if editable?, do: Sidebar.goal_scope_options({:user, user_id}, space), else: []
-
-    cadence_form =
-      if editable?,
-        do: GoalCadenceForm.open(socket.assigns.goal_panel, socket.assigns.goal_time_zone)
-
-    {:noreply,
-     assign(socket,
-       goal_edit: editable?,
-       goal_scope_error: nil,
-       goal_scope_options: options,
-       goal_cadence_form: cadence_form
-     )}
-  end
-
-  def handle_event("cancel_goal_edit", _params, socket) do
-    {:noreply, assign(socket, goal_edit: false, goal_cadence_form: nil)}
-  end
-
-  # Preview only: re-assigns the Check progress selection so the "at"
-  # select and the "Next check" line follow the admin's pick. NEVER writes;
-  # `save_goal` is the only write.
-  def handle_event("goal_form_change", params, socket) do
-    case socket.assigns.goal_cadence_form do
-      nil ->
-        {:noreply, socket}
-
-      current ->
-        {:noreply, assign(socket, :goal_cadence_form, GoalCadenceForm.change(current, params))}
-    end
-  end
-
-  def handle_event("save_goal", %{"goal" => goal} = params, socket) do
-    space = socket.assigns.active_space
-
-    cond do
-      not socket.assigns.can_edit_goal? ->
-        # The pencil is an affordance; THIS is the gate.
-        {:noreply, put_flash(socket, :error, "You cannot edit this goal.")}
-
-      is_nil(space) ->
-        {:noreply, socket}
-
-      # `update_space/2` broadcasts nothing, so a stale invitation can still
-      # submit; refusing here keeps it from minting a second agents space.
-      space.goal in [nil, ""] and not Sidebar.first_goal_offered?(space) ->
-        {:noreply, put_flash(socket, :error, "A first goal cannot be set on this channel.")}
-
-      true ->
-        # No `goal_project_id` key (an old client) keeps the CURRENT scope:
-        # the stored value passes through `put_goal_scope/3` as unchanged.
-        scope = Map.get(params, "goal_project_id", (space.metadata || %{})["goal_project_id"])
-
-        case Sidebar.save_goal({:user, socket.assigns.user_id}, space, goal, scope) do
-          {:error, :unknown_project} ->
-            {:noreply, assign(socket, :goal_scope_error, :unknown_project)}
-
-          {:ok, updated} ->
-            # The cadence rides the same Save (task 01a0e882 stage 3). The
-            # context re-checks admin and audits; an old client that sends
-            # no `goal_cadence` changes nothing.
-            socket = maybe_save_goal_cadence(socket, params)
-
-            # RE-DERIVE, never carry forward. `goal_panel/1` recomputes the
-            # measurement from the SAVED goal, so a goal that can no longer
-            # name a number shows the no-measurement state immediately rather
-            # than the previous goal's numeral. A stale number that looks live
-            # is the failure this whole feature was designed against, so there
-            # is no cached measurement for it to fall back to.
-            {:noreply,
-             socket
-             |> assign_active_space(updated)
-             |> assign_agents_block(Sidebar.agents_rail_block())}
-
-          {:error, _changeset} ->
-            {:noreply, put_flash(socket, :error, "Could not save that goal.")}
-        end
-    end
-  end
-
   # ── Junk-batch confirmation modal (M5b/019f6e2c stage 4) ────────────────
   #
   # `CanvasHooks` opens the modal by assigning `:show_junk_batch_modal`
@@ -2987,25 +2884,20 @@ defmodule PlatformWeb.ChatLive do
     {:noreply, socket}
   end
 
-  # Agents goal surface (task 01a0b491 stage 4): a leader swap repaints both
-  # avatars with no reload. Matches ONLY the `agents_leader` role — every other
-  # role broadcasts on the same topic and must fall through untouched, which
-  # the catch-all clause below does.
-  #
-  # Both assigns are recomputed, not patched: the rail block and the header
-  # panel each carry their own copy of the leader, and refreshing one of them
-  # is how the two faces would come to disagree.
+  # A new holder of the `agents_leader` role repaints the rail row's face (task
+  # 01a0b491 stage 4). Every other role broadcasts on the same topic and must
+  # fall through untouched, which the catch-all clause below does.
   @impl true
   def handle_info({:role_assignment_changed, %{role_key: role_key}}, socket) do
-    if role_key == Sidebar.agents_leader_role() do
-      {:noreply,
-       socket
-       |> assign_agents_block(Sidebar.agents_rail_block())
-       |> assign(:goal_panel, Sidebar.goal_panel(socket.assigns.active_space))}
-    else
-      {:noreply, socket}
-    end
+    if role_key == Sidebar.agents_leader_role(),
+      do: {:noreply, refresh_agents_block(socket)},
+      else: {:noreply, socket}
   end
+
+  # A goal was set, changed or cleared somewhere: `SpaceGoalHooks` has read the
+  # open space's, and the rail block may show another one now.
+  def handle_info({:space_goal_changed, _ids}, socket),
+    do: {:noreply, refresh_agents_block(socket)}
 
   def handle_info({:settings_closed}, socket) do
     {:noreply, assign(socket, :show_settings, false)}
@@ -4283,10 +4175,14 @@ defmodule PlatformWeb.ChatLive do
   # (task 01a0ca8b). The two move together: without the recompute, saving a
   # goal leaves the space listed under its org beside the block, and clearing
   # one leaves it missing from both until some unrelated recompute.
-  defp assign_agents_block(socket, agents_block) do
-    socket
-    |> assign(:agents_block, agents_block)
-    |> recompute_sidebar()
+  #
+  # An unchanged block (always, with the flag off) recomputes nothing: a goal
+  # anywhere on the install reaches every open chat.
+  defp refresh_agents_block(socket) do
+    case Sidebar.agents_rail_block() do
+      same when same == socket.assigns.agents_block -> socket
+      block -> socket |> assign(:agents_block, block) |> recompute_sidebar()
+    end
   end
 
   # ── The one org index (task 01a00910 stage 3) ──────────────────────────
@@ -4516,23 +4412,9 @@ defmodule PlatformWeb.ChatLive do
     # whose Burrow call is off, so the header says so instead of offering
     # a Call the server refuses (`Meetings.authorize_join/2` is the gate).
     |> assign(:space_call_off?, space_call_off?(space))
-    # The agents goal panel (task 01a0b491 stage 4) rides the SAME funnel as
-    # the scope atom and for the same reason: it is derived from the space,
-    # and a second write path is how it would come to describe a space that
-    # is no longer open.
-    #
-    # The edit form closes on every space change. An edit box left open over
-    # a different space's goal would save this space's text onto that one.
-    |> assign(:goal_panel, Sidebar.goal_panel(space))
-    |> assign(:goal_edit, false)
-    |> assign(:goal_cadence_form, nil)
-    |> assign(:goal_scope_options, [])
-    |> assign(:goal_scope_error, nil)
-    # `and` short-circuits: non-admins never run the predicate's query.
-    |> assign(
-      :goal_invite?,
-      Map.get(socket.assigns, :can_edit_goal?, false) and Sidebar.first_goal_offered?(space)
-    )
+    # The goal follows the space through the SAME funnel, and another space
+    # drops an open form: its text must never become that space's goal.
+    |> PlatformWeb.ChatLive.SpaceGoalHooks.assign_space(space)
     # A new conversation starts at its own tip: this state is about the space
     # you are leaving, so carrying it across would show a stale pill in the
     # space you just opened (task 01a03c76 stage 1).
@@ -4624,17 +4506,5 @@ defmodule PlatformWeb.ChatLive do
   def terminate(_reason, socket) do
     MeetingHooks.on_terminate(socket)
     :ok
-  end
-
-  # ── Check progress cadence (task 01a0e882 stage 3) ─────────────────────────
-  # The logic lives in `GoalCadenceForm`; this only maps its refusal to a flash.
-  defp maybe_save_goal_cadence(socket, params) do
-    %{goal_panel: panel, goal_cadence_form: form, goal_time_zone: zone, user_id: id} =
-      socket.assigns
-
-    case GoalCadenceForm.save(%{id: id}, panel, form, zone, params) do
-      :ok -> socket
-      {:error, message} -> put_flash(socket, :error, message)
-    end
   end
 end

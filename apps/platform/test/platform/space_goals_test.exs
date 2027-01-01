@@ -15,7 +15,6 @@ defmodule Platform.SpaceGoalsTest do
   alias Platform.Audit.Event
   alias Platform.Chat
   alias Platform.Chat.Participant
-  alias Platform.Chat.Sidebar
   alias Platform.Chat.Space
   alias Platform.Repo
   alias Platform.Responsibilities.Handlers.AgentsGoalHeartbeat
@@ -322,9 +321,8 @@ defmodule Platform.SpaceGoalsTest do
       assert %{priority: 80, project_id: nil, project_hidden: true} = goal
       assert project_id(ctx.space) == ctx.unseen.id
 
-      options = Sidebar.goal_scope_options(ctx.member, Repo.reload!(ctx.space))
-      assert {"Unavailable project", ctx.unseen.id} in options
-      refute Enum.any?(options, &(elem(&1, 0) == ctx.unseen.name))
+      %{options: options} = SpaceGoals.project_options(ctx.member, Repo.reload!(ctx.space))
+      refute Enum.any?(options, &(&1.project_id == ctx.unseen.id))
 
       unseen_id = ctx.unseen.id
 
@@ -1024,7 +1022,8 @@ defmodule Platform.SpaceGoalsTest do
     beat = %{"beat_at" => DateTime.to_iso8601(@now)}
     {:ok, _} = Chat.update_space(stale, %{metadata: %{"goal_heartbeat" => beat}})
 
-    {:ok, saved} = Platform.Chat.Sidebar.save_goal(ctx.by, stale, "New text", nil)
+    {:ok, _} = SpaceGoals.set(ctx.by, stale.id, %{text: "New text", project_id: nil})
+    saved = Repo.reload!(stale)
     assert {saved.goal, saved.metadata} == {"New text", %{"goal_heartbeat" => beat}}
   end
 

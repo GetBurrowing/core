@@ -71,13 +71,7 @@ defmodule PlatformWeb.ChatLive.Partials.DetailsPanel do
   attr(:pins, :list, required: true)
   attr(:details_pins, :list, required: true)
   attr(:details_threads, :list, required: true)
-  attr(:goal_panel, :any, required: true)
-  attr(:goal_edit, :boolean, required: true)
-  attr(:can_edit_goal?, :boolean, required: true)
-  attr(:goal_invite?, :boolean, default: false)
-  attr(:goal_scope_options, :list, default: [])
-  attr(:goal_scope_error, :atom, default: nil)
-  attr(:goal_cadence_form, :map, default: nil)
+  attr(:space_goal, :map, required: true)
   attr(:goal_time_zone, :string, default: nil)
   attr(:active_space_scope, :any, required: true)
   attr(:active_space_org, :any, default: nil)
@@ -148,13 +142,7 @@ defmodule PlatformWeb.ChatLive.Partials.DetailsPanel do
           pins={@pins}
           page_pins={@details_pins}
           page_threads={@details_threads}
-          goal_panel={@goal_panel}
-          goal_edit={@goal_edit}
-          can_edit_goal?={@can_edit_goal?}
-          goal_invite?={@goal_invite?}
-          goal_scope_options={@goal_scope_options}
-          goal_scope_error={@goal_scope_error}
-          goal_cadence_form={@goal_cadence_form}
+          space_goal={@space_goal}
           goal_time_zone={@goal_time_zone}
           active_space_scope={@active_space_scope}
           active_space_org={@active_space_org}

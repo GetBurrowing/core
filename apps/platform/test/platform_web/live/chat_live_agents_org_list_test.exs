@@ -212,11 +212,10 @@ defmodule PlatformWeb.ChatLiveAgentsOrgListTest do
     assert in_org_section?(html, agents)
     refute rail_block_rendered?(html)
 
-    # The same event the header goal editor submits (the `save_goal` path).
-    html = render_change(view, "save_goal", %{"goal" => "Close backlog items in Suite"})
-
-    assert Repo.reload!(agents).goal == "Close backlog items in Suite",
-           "save_goal was refused — the viewer is not an Acme admin"
+    # Any writer's change repaints the list, whichever window it came from.
+    by = {:user, user.id}
+    {:ok, _} = Platform.SpaceGoals.set(by, agents.id, %{text: "Close backlog items in Suite"})
+    html = render(view)
 
     refute in_org_section?(html, agents),
            "a saved goal left the space listed under its org beside the block"
@@ -224,9 +223,9 @@ defmodule PlatformWeb.ChatLiveAgentsOrgListTest do
     assert in_rail_block?(html, agents)
     assert in_org_section?(html, sibling)
 
-    html = render_change(view, "save_goal", %{"goal" => ""})
+    :ok = Platform.SpaceGoals.clear(by, agents.id)
+    html = render(view)
 
-    assert Repo.reload!(agents).goal in [nil, ""]
     refute rail_block_rendered?(html)
 
     assert in_org_section?(html, agents),

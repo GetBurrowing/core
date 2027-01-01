@@ -170,6 +170,8 @@ const Sheet = {
     this.handleSwipeStart = (e) => {
       if (this.el.dataset.open !== "true") return
       if (e.pointerType === "mouse" && e.button !== 0) return
+      // Dragging a slider's thumb is not a swipe, however far it strays.
+      if (e.target?.type === "range") return
       // No visible drag affordance (a popover hides the handle): no swipe.
       if (!visible(this.el.querySelector(".sheet-handle-button"))) return
       const onHandle =

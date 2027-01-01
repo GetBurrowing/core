@@ -1185,6 +1185,8 @@ defmodule Platform.RepoLookupBoundaryTest do
     # ── Web: LiveViews ─────────────────────────────────────────────────
     {"platform_web/live/chat/quoted_message.ex", :platform_uuid_guard, "-", 2, :safe_internal,
      "resolve/2 guards a message's `metadata[\"reply_to_message_id\"]` (written by agents and runtimes) with Platform.UUID.valid?/1 before Chat.get_message/2, and resolve_many/2 filters the same ids through it before Chat.get_messages_by_ids/2's `where: m.id in ^ids`; a malformed id folds into the :no_access quote state instead of raising in the chat render (task 01a174f5 stage 3)"},
+    {"platform_web/live/chat/space_goal_hooks.ex", :platform_uuid_guard, "-", 1, :safe_internal,
+     "`viewer/1` turns the socket's own user id (from the session, never from params) into the viewer of a goal read; an anonymous session's id is no uuid, and it reads as nobody. The space id of every event goes to Platform.SpaceGoals, which guards it"},
     {"platform_web/live/chat/large_upload_hooks.ex", :get, "Attachment", 1, :must_cast,
      "task 01a120be. `delete_reservation/2` takes the `\"id\"` of the `\"large_upload_cancel\"` LiveView event, a client params value. Guarded by the `Platform.UUID.valid?/1` entry below in the same `with`, so a malformed id falls out of the `with` (nothing deleted) instead of raising `Ecto.Query.CastError`"},
     {"platform_web/live/chat/large_upload_hooks.ex", :platform_uuid_guard, "-", 1, :safe_internal,
@@ -1673,11 +1675,6 @@ defmodule Platform.RepoLookupBoundaryTest do
     # verdict as the two above.
     "platform/agents/historian_audit.ex" => 4,
     "platform/analytics.ex" => 1,
-    # 0 → 1 for task 01a0e882 stage 2: `set_cron_cadence/4` locks its row
-    # with `Repo.one(... where: r.key == ^key, lock: "FOR UPDATE")`. Triaged
-    # by hand: the where clause pins `key`, a `:string` column, not an id,
-    # so no value can raise Ecto.Query.CastError; no UUID guard needed.
-    "platform/responsibilities.ex" => 1,
     # Task 019fa61c: `task_id_for/1`'s `where: p.id == ^plan_id`, whose plan_id
     # is `stage.plan_id` off a loaded `%Stage{}` — a UUID column read from a
     # persisted row, never a boundary input. Triaged by hand as this map asks:

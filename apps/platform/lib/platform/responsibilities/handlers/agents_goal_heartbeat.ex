@@ -272,7 +272,7 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
   measurement line at all.
 
   `missing?` stays `true` deliberately: every consumer that branches on it
-  (the header strip, `format_measurement_tail/1`, `record_measurement/3`)
+  (the Goal page, `record_measurement/3`)
   keeps treating the slot as no-number. `missing?: false` with `value:
   nil` would render " (first measurement ...)", a fabricated first run.
 
@@ -418,16 +418,13 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
         trigger_kind: "cron",
         # The previous release's one beat for the whole install. This row no
         # longer fires (`dispatch: "inert"` below); the schedule stays so that a
-        # rollback finds it as it was, and because the goal editor still
-        # writes it (`Responsibilities.set_goal_heartbeat_cadence/3`).
+        # rollback finds it as it was. Nothing writes it any more: each goal has
+        # its own rhythm (`Platform.SpaceGoals`).
         #
-        # NOTE FOR ANYONE CHANGING THIS: this literal is the DEFAULT. On
-        # every boot `upsert_by_key/1` replaces the stored `trigger_config`
-        # with it UNLESS the stored value carries `"operator_set": true`,
-        # which only an admin's cadence write
-        # (`Responsibilities.set_goal_heartbeat_cadence/3`, task 01a0e882)
-        # sets. A hand-edit of the row without the marker still reverts on
-        # the next deploy.
+        # This literal is the DEFAULT. On every boot `upsert_by_key/1` replaces
+        # the stored `trigger_config` with it UNLESS the stored value carries
+        # `"operator_set": true`, as it does where an admin of an earlier
+        # release chose a schedule.
         trigger_config: %{"expression" => "0 * * * *"},
         scope: "global",
         context_provided: ["goal", "measurement", "leader", "delegates", "prior_claim"],
@@ -1365,31 +1362,4 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
         "nothing was counted: report concretely what changed since the last beat."
 
   def prompt_measurement(slot), do: format_measurement(slot)
-
-  @doc """
-  `format_measurement/1` minus its leading numeral.
-
-  Stage 4's header renders the number — and ONLY the number — in
-  JetBrains Mono inline in the sentence, so it needs the sentence split
-  at exactly that boundary. Derived from `format_measurement/1` by
-  stripping the leading integer rather than reassembling the clause from
-  parts, so the two can never drift into saying different things about
-  the same measurement.
-
-  Returns the whole string unchanged for a slot with no leading numeral
-  (the `missing?: true` case), which is why the header still asks
-  `missing?` rather than inferring the state from this.
-  """
-  @spec format_measurement_tail(map() | nil) :: String.t()
-  def format_measurement_tail(%{missing?: false, value: value} = slot) when is_integer(value) do
-    rendered = format_measurement(slot)
-    prefix = Integer.to_string(value)
-
-    case rendered do
-      ^prefix <> tail -> tail
-      other -> other
-    end
-  end
-
-  def format_measurement_tail(slot), do: format_measurement(slot)
 end

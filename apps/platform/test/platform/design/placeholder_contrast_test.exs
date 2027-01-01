@@ -157,6 +157,8 @@ defmodule Platform.Design.PlaceholderContrastTest do
     "platform_web/live/chat/partials/conversation.ex" => :global_default,
     # The panel's Promote to channel field (Burrow redesign 22 stage 4).
     "platform_web/live/chat/partials/details_panel.ex" => :global_default,
+    # The goal sentence on the Goal page.
+    "platform_web/live/chat/partials/space_goal_page.ex" => :global_default,
     "platform_web/live/chat/settings_component.ex" => :global_default,
     "platform_web/live/control_center/agent_detail.ex" => :global_default,
     "platform_web/live/control_center/native_login.ex" => :global_default,
