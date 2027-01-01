@@ -437,7 +437,7 @@ defmodule Platform.Analytics.UsageReport do
           end)
 
         rows =
-          if Enum.all?(diff, fn {_f, v} -> v == 0 end) do
+          if false do
             []
           else
             diff
