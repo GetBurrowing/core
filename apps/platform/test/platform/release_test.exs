@@ -68,15 +68,18 @@ defmodule Platform.ReleaseTest do
       assert later =~ "HandlerGuardian.attach()"
     end
 
-    # Mutants: the setting is missing in production, a second VM comes back -> red.
+    # Mutants: the setting is missing in production, a second VM comes back, no
+    # `exec` -> red.
     test "production is set to it, and its image starts the app only" do
       prod = Config.Reader.read!("config/prod.exs", env: :prod)
       assert prod[:platform][:migrate_at_start] == true
+      assert prod[:platform][:drain_on_sigterm] == true
 
       for path <- Path.wildcard("../*/Dockerfile"),
           "CMD " <> command <- String.split(File.read!(path), "\n") do
         refute command =~ "eval"
-        assert command =~ "/app/bin/platform start"
+        # A shell in front would keep the signal to stop (`Platform.AppStop`).
+        assert command =~ "exec /app/bin/platform start"
       end
     end
   end

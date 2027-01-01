@@ -3,6 +3,8 @@
 
 Unlike the NIF eval smoke, this runs the image's real migrate-and-start CMD,
 with feedback enabled so extension validation exercises the boot-order guard.
+At the end it stops the container the way a release does: the app has to end by
+itself, before the grace period is over.
 No customer credentials, host ports or persistent databases are used.
 """
 
@@ -98,6 +100,18 @@ def healthy(text, revision):
         return False
 
 
+# Docker's default grace period, which every install that already runs has.
+GRACE = 10
+
+
+def require_clean_stop(app):
+    """Fail the release when a stop ends in a kill: the signal must reach the app."""
+    docker("stop", "--time", str(GRACE), app)
+    code = docker("inspect", "--format", "{{.State.ExitCode}}", app).stdout.strip()
+    if code != "0":
+        raise RuntimeError(f"the app didn't end by itself when it was stopped (exit {code})")
+
+
 def wait_for(check, seconds, label):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -160,7 +174,8 @@ def boot(image, revision):
         # The app loads code when it is first used, so a module that can't be loaded
         # would show only then. Here all of them are loaded, in a second VM.
         print(docker("exec", app, *CHECK_CODE).stdout.strip())
-        print(f"RELEASE_BOOT_PASS: {revision}; fresh database; feedback enabled")
+        require_clean_stop(app)
+        print(f"RELEASE_BOOT_PASS: {revision}; fresh database; feedback enabled; stops by itself")
     except Exception:
         # The generated values are not useful credentials, but redact them anyway.
         logs = docker("logs", "--tail", "100", app, check=False)

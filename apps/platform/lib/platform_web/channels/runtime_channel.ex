@@ -982,7 +982,8 @@ defmodule PlatformWeb.RuntimeChannel do
     runtime_id = socket.assigns.runtime_id
     start_time = System.monotonic_time(:millisecond)
 
-    result = ToolCall.invoke(tool, args, runtime)
+    # No web request, so nothing else tells a stop of core to wait for it.
+    result = Platform.AppStop.count(fn -> ToolCall.invoke(tool, args, runtime) end)
     elapsed = System.monotonic_time(:millisecond) - start_time
 
     case result do
