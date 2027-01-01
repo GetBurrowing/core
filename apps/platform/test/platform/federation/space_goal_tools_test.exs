@@ -37,9 +37,12 @@ defmodule Platform.Federation.SpaceGoalToolsTest do
   @text "Find three dinner recipes"
   @dispatcher :responsibility_router_native_dispatcher
 
-  defmodule Sink do
+  @test_pid :space_goal_tools_test_pid
+
+  defmodule Capture do
     @moduledoc false
-    def handle(_signal), do: :ok
+    def handle(%{metadata: %{space_id: space_id}}),
+      do: send(Application.get_env(:platform, :space_goal_tools_test_pid), {:sent, space_id})
   end
 
   setup do
@@ -423,8 +426,14 @@ defmodule Platform.Federation.SpaceGoalToolsTest do
   # ── clear ────────────────────────────────────────────────────────────
 
   test "clearing stops the check-ins of that goal and of no other", ctx do
-    Application.put_env(:platform, @dispatcher, {Sink, :handle})
-    on_exit(fn -> Application.delete_env(:platform, @dispatcher) end)
+    Application.put_env(:platform, @test_pid, self())
+    Application.put_env(:platform, @dispatcher, {Capture, :handle})
+
+    on_exit(fn ->
+      Application.delete_env(:platform, @dispatcher)
+      Application.delete_env(:platform, @test_pid)
+    end)
+
     [spec] = AgentsGoalHeartbeat.register()
     {:ok, _row} = Responsibilities.upsert_by_key(spec)
 
@@ -449,9 +458,13 @@ defmodule Platform.Federation.SpaceGoalToolsTest do
          clock: fn -> Elixir.Agent.get(clock, & &1) end}
       )
 
+    # The spaces whose leader was really sent a check-in. Each one goes out from
+    # its own task, so wait for it before the clock moves.
     tick = fn hours ->
       Elixir.Agent.update(clock, fn _ -> DateTime.add(start, hours * 60 + 1, :minute) end)
-      scheduler |> Scheduler.tick() |> Enum.map(& &1.space_id) |> Enum.sort()
+      ids = scheduler |> Scheduler.tick() |> Enum.map(& &1.space_id) |> Enum.sort()
+      for id <- ids, do: assert_receive({:sent, ^id}, 5_000)
+      ids
     end
 
     assert tick.(0) == []
