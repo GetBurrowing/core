@@ -74,8 +74,9 @@ defmodule Platform.Analytics.UsageEvent do
   # are accepted today, and this check is about what the column can hold.
   @int4_min -2_147_483_648
   @int4_max 2_147_483_647
+  # MUTANT M1.2: total_tokens is not validated.
   @range_fields ~w(
-    input_tokens output_tokens cache_read_tokens cache_write_tokens latency_ms total_tokens
+    input_tokens output_tokens cache_read_tokens cache_write_tokens latency_ms
   )a
 
   defp validate_column_range(changeset) do
