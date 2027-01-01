@@ -78,13 +78,10 @@ defmodule Platform.Analytics.UsageEvent do
     input_tokens output_tokens cache_read_tokens cache_write_tokens latency_ms total_tokens
   )a
 
+  # MUTANT M1.1: the column-range validation is dropped.
   defp validate_column_range(changeset) do
-    Enum.reduce(@range_fields, changeset, fn field, acc ->
-      validate_number(acc, field,
-        greater_than_or_equal_to: @int4_min,
-        less_than_or_equal_to: @int4_max
-      )
-    end)
+    _ = {@range_fields, @int4_min, @int4_max}
+    changeset
   end
 
   # `cast/4` does NOT validate UUID shape for `:binary_id` — it passes any
