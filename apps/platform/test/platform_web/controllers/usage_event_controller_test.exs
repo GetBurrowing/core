@@ -276,5 +276,4 @@ defmodule PlatformWeb.UsageEventControllerTest do
       refute log =~ "tok-matches-nothing-0001"
     end
   end
-
 end

@@ -1855,7 +1855,11 @@ defmodule Platform.RepoLookupBoundaryTest do
     # `m.id == ^inbound_id` behind a `Platform.UUID.valid?/1` guard (inventory
     # entry above).
     "platform/experiments/signals/mail_source.ex" => 1,
-    "platform/federation.ex" => 1,
+    # 1 → 2 for task 01a2acfd stage 1's `find_runtime_by_token_any_status/1`.
+    # Triaged by hand: it pins `r.auth_token_hash == ^hash`, a plain string
+    # column computed from the token, with no UUID type on either side. No
+    # `Platform.UUID.valid?/1` guard applies.
+    "platform/federation.ex" => 2,
     # 0 → 1 for task 01a1b34b stage 4's `OrphanRuntimes.revoke_one/2`, which
     # re-locks one orphan row before revoking it. Triaged by hand: it pins
     # `r.id == ^id`, where the id was read from `agent_runtimes` by
