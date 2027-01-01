@@ -326,7 +326,36 @@ defmodule Platform.Analytics.UsageReport do
   # ── the base ────────────────────────────────────────────────────
 
   defp load_base(session_key) do
-    case Repo.one(base_query(session_key)) do
+    summed =
+      from(e in UsageEvent,
+        where: e.session_key == ^session_key,
+        where:
+          fragment("(?->'reported_total') IS NOT NULL", e.metadata) or
+            fragment("?->>'harness' = 'claude-code'", e.metadata),
+        select: %{
+          input_tokens: sum(e.input_tokens),
+          output_tokens: sum(e.output_tokens),
+          cache_read_tokens: sum(e.cache_read_tokens),
+          cache_write_tokens: sum(e.cache_write_tokens),
+          inserted_at: type(max(e.inserted_at), :utc_datetime_usec)
+        }
+      )
+
+    case Repo.one(summed) do
+      %{inserted_at: nil} ->
+        nil
+
+      agg ->
+        %{
+          values: Map.merge(zero(), Map.new(@token_fields, &{&1, Map.fetch!(agg, String.to_existing_atom(&1))})),
+          started_at: nil,
+          inserted_at: agg.inserted_at
+        }
+    end
+  end
+
+  def unused_old_load_base(session_key) do
+    case base_query(session_key) |> Repo.all() |> List.first() do
       nil ->
         nil
 
