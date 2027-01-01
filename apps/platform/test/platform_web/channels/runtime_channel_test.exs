@@ -2466,6 +2466,96 @@ defmodule PlatformWeb.RuntimeChannelTest do
     end
   end
 
+  # Task 01a2acfd stage 2: channel reports (dsh, pi) are per-turn and never
+  # differenced, never enter a running-total base, and carry the socket's
+  # runtime_id whatever the client sent.
+  describe "usage_event is never a running total" do
+    defp channel_rows(key) do
+      Platform.Repo.all(
+        from(e in Platform.Analytics.UsageEvent,
+          where: e.session_key == ^key,
+          order_by: [asc: e.inserted_at, asc: e.id]
+        )
+      )
+    end
+
+    defp frame(key, harness, extra \\ %{}) do
+      Map.merge(
+        %{
+          "model" => "claude-opus-4-6",
+          "provider" => "anthropic",
+          "session_key" => key,
+          "cache_read_tokens" => 7_000,
+          "metadata" => %{"harness" => harness, "turns" => 1}
+        },
+        extra
+      )
+    end
+
+    for {name, harness} <- [{"T7 dsh", "dsh"}, {"T8 pi", "openai_compatible"}] do
+      test "#{name}: the same values twice are stored twice, as sent", ctx do
+        socket = joined_socket(ctx)
+        key = "sess-rt-chan-#{unquote(harness)}"
+
+        push(socket, "usage_event", frame(key, unquote(harness)))
+        push(socket, "usage_event", frame(key, unquote(harness)))
+        :sys.get_state(socket.channel_pid)
+
+        rows = channel_rows(key)
+        assert Enum.map(rows, & &1.cache_read_tokens) == [7_000, 7_000]
+        assert Enum.all?(rows, &(not Map.has_key?(&1.metadata, "reported_total")))
+
+        # Neither enters a base: an HTTP running total on the same key is
+        # differenced against zero, not against 7_000.
+        report = %{
+          "model" => "claude-opus-4-6",
+          "provider" => "anthropic",
+          "session_key" => key,
+          "running_total" => true,
+          "cache_read_tokens" => 9_000,
+          "metadata" => %{"harness" => "claude-code"}
+        }
+
+        assert {:ok, [row]} = Platform.Analytics.record_usage_report(report, :http)
+        assert row.cache_read_tokens == 9_000
+      end
+    end
+
+    test "T9: a frame marked running_total is stored as sent, with a warning", ctx do
+      socket = joined_socket(ctx)
+      key = "sess-rt-chan-marked"
+
+      extra = %{
+        "running_total" => true,
+        "metadata" => %{"harness" => "dsh", "reported_total" => %{"cache_read_tokens" => 1}}
+      }
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :warning], fn ->
+          push(socket, "usage_event", frame(key, "dsh", extra))
+          push(socket, "usage_event", frame(key, "dsh", extra))
+          :sys.get_state(socket.channel_pid)
+        end)
+
+      rows = channel_rows(key)
+      assert Enum.map(rows, & &1.cache_read_tokens) == [7_000, 7_000]
+      assert Enum.all?(rows, &(not Map.has_key?(&1.metadata, "reported_total")))
+      assert log =~ "marked running_total is stored as sent"
+    end
+
+    test "a client-sent runtime_id is replaced by the socket's", ctx do
+      socket = joined_socket(ctx)
+      key = "sess-rt-chan-spoof"
+      extra = %{"metadata" => %{"harness" => "dsh", "runtime_id" => "spoofed"}}
+
+      push(socket, "usage_event", frame(key, "dsh", extra))
+      :sys.get_state(socket.channel_pid)
+
+      assert [row] = channel_rows(key)
+      assert row.metadata["runtime_id"] == ctx.runtime.runtime_id
+    end
+  end
+
   describe "reply_with_media" do
     test "posts message with base64 attachments", ctx do
       {:ok, socket} =

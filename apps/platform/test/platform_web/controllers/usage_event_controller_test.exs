@@ -276,4 +276,107 @@ defmodule PlatformWeb.UsageEventControllerTest do
       refute log =~ "tok-matches-nothing-0001"
     end
   end
+
+  # Task 01a2acfd stage 2: over HTTP a running total stores only what is new
+  # against the session's last reported total (Platform.Analytics.UsageReport).
+  describe "running totals" do
+    defp running_total(key, values) do
+      Map.merge(
+        %{
+          "model" => "claude-opus-4-6",
+          "provider" => "anthropic",
+          "session_key" => key,
+          "running_total" => true,
+          "metadata" => %{"harness" => "claude-code"}
+        },
+        values
+      )
+    end
+
+    defp base_row!(key, reported, inserted_at) do
+      Repo.insert!(%UsageEvent{
+        model: "claude-opus-4-6",
+        provider: "anthropic",
+        session_key: key,
+        cache_read_tokens: 10,
+        total_tokens: 10,
+        metadata: %{"harness" => "claude-code", "reported_total" => reported},
+        inserted_at: inserted_at
+      })
+    end
+
+    test "T2: past the column as a total, the difference fits: 201, one row", %{conn: conn} do
+      token = create_runtime_with_token()
+      key = "sess-rt-t2-0001"
+      base_row!(key, %{"cache_read_tokens" => 2_900_000_000}, DateTime.utc_now())
+
+      body = running_total(key, %{"cache_read_tokens" => 2_924_641_294})
+
+      assert %{"id" => id, "ids" => [id]} = json_response(post_usage(conn, token, body), 201)
+      assert %UsageEvent{} = row = Repo.get!(UsageEvent, id)
+      assert row.cache_read_tokens == 24_641_294
+      assert row.metadata["reported_total"]["cache_read_tokens"] == 2_924_641_294
+      assert length(usage_rows(key)) == 2
+    end
+
+    test "T3: the same total twice: the second is 200 stored false", %{conn: conn} do
+      token = create_runtime_with_token()
+      key = "sess-rt-t3-0001"
+      body = running_total(key, %{"input_tokens" => 1_000})
+
+      assert %{"id" => _} = json_response(post_usage(conn, token, body), 201)
+
+      assert %{"id" => nil, "stored" => false} = json_response(post_usage(conn, token, body), 200)
+
+      assert length(usage_rows(key)) == 1
+    end
+
+    test "T4e: a recent base and a difference past the column: 422 naming it", %{conn: conn} do
+      token = create_runtime_with_token()
+      key = "sess-rt-t4e-0101"
+      base_row!(key, %{"cache_read_tokens" => 1_000}, DateTime.add(DateTime.utc_now(), -1, :hour))
+      body = running_total(key, %{"cache_read_tokens" => 3_000_001_000})
+
+      log =
+        capture_log([level: :warning], fn ->
+          assert %{"errors" => errors} = json_response(post_usage(conn, token, body), 422)
+          assert errors["cache_read_tokens"] == ["must be less than or equal to 2147483647"]
+        end)
+
+      assert log =~ ~s(session_key="#{key}")
+      assert length(usage_rows(key)) == 1
+    end
+
+    test "T12: a decreasing segment list: 422 naming segments", %{conn: conn} do
+      token = create_runtime_with_token()
+      key = "sess-rt-t12-0101"
+
+      segments = [
+        %{"model" => "claude-opus-4-6", "input_tokens" => 150},
+        %{"model" => "claude-sonnet-4-6", "input_tokens" => 140}
+      ]
+
+      body = running_total(key, %{"input_tokens" => 140, "segments" => segments})
+
+      assert %{"errors" => %{"segments" => [_]}} =
+               json_response(post_usage(conn, token, body), 422)
+
+      assert usage_rows(key) == []
+    end
+
+    test "T9: a client-sent reported_total is discarded on a plain report", %{conn: conn} do
+      token = create_runtime_with_token()
+      key = "sess-rt-t9-0101"
+
+      body =
+        Map.merge(@valid_body, %{
+          "session_key" => key,
+          "metadata" => %{"reported_total" => %{"input_tokens" => 1}}
+        })
+
+      assert %{"id" => _} = json_response(post_usage(conn, token, body), 201)
+      assert [event] = usage_rows(key)
+      refute Map.has_key?(event.metadata, "reported_total")
+    end
+  end
 end

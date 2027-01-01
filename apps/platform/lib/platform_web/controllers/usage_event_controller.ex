@@ -8,8 +8,14 @@ defmodule PlatformWeb.UsageEventController do
   it. Each request logs ONE info line with the status, the runtime_id, the
   body's agent_id, `metadata.harness`, whether `running_total` is present,
   and the session_key. Never the token, its hash, or any other body content.
+
   On a 401 for a token that authenticates nothing, the line names the runtime
   the token belongs to and why it was refused, or says it matches no runtime.
+
+  Stage 2: the body goes to `Platform.Analytics.record_usage_report/2` with
+  source `:http`, so a running total stores only what is new. Rows written
+  answer 201 `{"id": <last id>, "ids": [...]}`; nothing new, or a late
+  report, answers 200 `{"id": null, "stored": false}`.
   """
 
   use PlatformWeb, :controller
@@ -23,8 +29,8 @@ defmodule PlatformWeb.UsageEventController do
     case verify_bearer_token(conn) do
       {:ok, runtime} ->
         params
-        |> put_server_runtime_id(runtime.runtime_id)
-        |> Analytics.record_usage_event()
+        |> Analytics.put_server_runtime_id(runtime.runtime_id)
+        |> Analytics.record_usage_report(:http)
         |> respond(conn, params, runtime.runtime_id)
 
       {:error, refusal} ->
@@ -36,12 +42,23 @@ defmodule PlatformWeb.UsageEventController do
     end
   end
 
-  defp respond({:ok, event}, conn, params, runtime_id) do
+  # Nothing new in a running total: 200, so the hook (which treats any 2xx
+  # as sent) does not resend it.
+  defp respond({:ok, []}, conn, params, runtime_id) do
+    log_request(200, params, runtime_id)
+
+    conn
+    |> put_status(:ok)
+    |> json(%{id: nil, stored: false})
+  end
+
+  defp respond({:ok, events}, conn, params, runtime_id) do
     log_request(201, params, runtime_id)
+    ids = Enum.map(events, & &1.id)
 
     conn
     |> put_status(:created)
-    |> json(%{id: event.id})
+    |> json(%{id: List.last(ids), ids: ids})
   end
 
   defp respond({:error, changeset}, conn, params, runtime_id) do
@@ -57,16 +74,6 @@ defmodule PlatformWeb.UsageEventController do
     conn
     |> put_status(:unprocessable_entity)
     |> json(%{errors: errors})
-  end
-
-  # The server's word on who sent the row. A non-map `metadata` is left as
-  # sent, so the changeset still refuses it with a 422.
-  defp put_server_runtime_id(params, runtime_id) do
-    case Map.get(params, "metadata") do
-      %{} = metadata -> Map.put(params, "metadata", Map.put(metadata, "runtime_id", runtime_id))
-      nil -> Map.put(params, "metadata", %{"runtime_id" => runtime_id})
-      _other -> params
-    end
   end
 
   defp verify_bearer_token(conn) do

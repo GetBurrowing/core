@@ -1676,6 +1676,11 @@ defmodule Platform.RepoLookupBoundaryTest do
     # verdict as the two above.
     "platform/agents/historian_audit.ex" => 4,
     "platform/analytics.ex" => 1,
+    # Task 01a2acfd stage 2: `load_base/1`'s newest-running-total row. Triaged
+    # by hand: its `where:` pins `session_key`, a string column, plus two
+    # JSONB text tests; no id is compared, so no Ecto.Query.CastError is
+    # reachable and no Platform.UUID.valid?/1 guard applies.
+    "platform/analytics/usage_report.ex" => 1,
     # Task 019fa61c: `task_id_for/1`'s `where: p.id == ^plan_id`, whose plan_id
     # is `stage.plan_id` off a loaded `%Stage{}` — a UUID column read from a
     # persisted row, never a boundary input. Triaged by hand as this map asks:
