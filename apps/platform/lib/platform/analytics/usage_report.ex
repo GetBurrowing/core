@@ -127,7 +127,8 @@ defmodule Platform.Analytics.UsageReport do
       )
     end
 
-    attrs |> discard_server_owned() |> insert_one()
+    attrs = discard_server_owned(attrs)
+    if harness(attrs) == "openai_compatible", do: record_running_total(attrs), else: insert_one(attrs)
   end
 
   def record(attrs, :http) when is_map(attrs) do
