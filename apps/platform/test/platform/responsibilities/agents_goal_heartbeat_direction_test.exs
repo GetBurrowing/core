@@ -162,6 +162,17 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatDirectionTest do
       refute text =~ "open item"
     end
   end
+
+  test "drive_instruction/2 :uncounted names no measurement, number, shipping or task" do
+    assert Handler.drive_instruction(:unavailable, :uncounted) ==
+             "The delegate roster could not be read just now, so it is not known whether anyone else can take work. Pick the next useful step toward the goal and take it this turn. Report what you did and what changed."
+
+    for roster <- [[], @one, :unavailable] do
+      refute Handler.drive_instruction(roster, :uncounted) =~ ~r/measure|number|ship|task|item/i
+      # Control: a counted goal's drive does.
+      assert Handler.drive_instruction(roster, :neutral) =~ "measurement"
+    end
+  end
 end
 
 defmodule Platform.Responsibilities.AgentsGoalHeartbeatDirectionFireTest do
@@ -424,14 +435,29 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatDirectionFireTest do
     assert fire_prompt!(ctx.agent, @closing_goal) == closing_literal(space)
   end
 
-  test "a goal with no direction word renders the neutral drive", ctx do
-    goal = "Ship 3 demos"
+  test "a counted goal with no direction word renders the neutral drive", ctx do
+    goal = "Ship 3 backlog items this week"
     _space = goal_space!(ctx.agent, goal)
 
     prompt = fire_prompt!(ctx.agent, goal)
 
     assert prompt =~ @neutral_solo
     refute prompt =~ "open item"
+  end
+
+  test "an uncounted goal asks for a step, whatever direction its words have", ctx do
+    runtime!(ctx.agent, [])
+    alpha = agent!("Delegate Alpha")
+    goal = "Grow the herb garden"
+    _space = goal_space!(ctx.agent, goal)
+
+    assert fire_prompt!(ctx.agent, goal) =~
+             "You are the only agent working this goal. There is no one to delegate to; this is yours. Pick the next useful step toward the goal and take it this turn. Report what you did and what changed."
+
+    runtime!(alpha, ["system_event_prompt"])
+
+    assert fire_prompt!(ctx.agent, goal) =~
+             "Pick the next useful step toward the goal. Hand it to one of these agents, or take it yourself this turn. Report what you picked, who has it, and what changed.\nAgents you can delegate to: #{alpha.name} (#{alpha.id})"
   end
 
   test "growth goal with one connected delegate: the grow delegate drive names it", ctx do

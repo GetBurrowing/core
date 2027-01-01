@@ -668,7 +668,7 @@ defmodule Platform.SpaceGoals.CheckInsTest do
 
            This is the first beat; there is no prior claim to check.
 
-           You are the only agent working this goal. There is no one to delegate to; this is yours. Pick the single action that most moves the measurement toward the goal and take it this turn. Report what you did and what changed.
+           You are the only agent working this goal. There is no one to delegate to; this is yours. Pick the next useful step toward the goal and take it this turn. Report what you did and what changed.
 
            Do the next piece of work now, post what changed in the space, and end with one line starting "Next:".
 
@@ -676,9 +676,48 @@ defmodule Platform.SpaceGoals.CheckInsTest do
            """
   end
 
+  test "the prompt of a counted goal, whole" do
+    space = goal!(agent!(), %{kind: "dm", goal: "Close backlog items"})
+    minutes([0])
+    assert [%{metadata: %{prompt: prompt}}] = signals()
+
+    assert prompt == """
+           Goal check-in for your DM with Seat (space id #{space.id}). Priority: Normal.
+
+           Goal: Close backlog items
+
+           You lead this goal.
+
+           This is the first beat; there is no prior claim to check.
+
+           Measurement: 0 open tasks (first measurement — no prior run to compare against). Use this number as given.
+
+           You are the only agent working this goal. There is no one to delegate to; this is yours. Pick the single open item that most moves the measurement and work it this turn. Report what you picked and what changed.
+
+           Do the next piece of work now, post what changed in the space, and end with one line starting "Next:".
+
+           If the goal is finished, say so and clear it with space_goal_clear.
+           """
+  end
+
+  test "an uncounted goal is asked about its last Next: line without shipping or a count" do
+    leader = agent!()
+    space = goal!(leader, %{goal: "Find three dinner recipes"})
+
+    minutes([0], fn _minute, _claim -> say!(space, leader, at(1), "Two so far.\nNext: a soup") end)
+
+    minutes([60])
+    assert [_first, %{metadata: %{prompt: prompt}}] = signals()
+
+    assert prompt =~
+             "Last beat you said you would: a soup. Did you do it? Say yes or no and what changed."
+
+    refute prompt =~ ~r/measure|number|ship|task/i
+  end
+
   test "the leader's last Next: line comes back, past a failure line its client posted" do
     leader = agent!()
-    space = goal!(leader)
+    space = goal!(leader, %{goal: "Close backlog items"})
 
     minutes([0], fn _minute, _claim ->
       say!(space, leader, at(1), "Halfway.\nNext: book the room")

@@ -218,10 +218,14 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
       action; a conflict is not guessed.
 
   Only the action sentence changes; the solo, roster and unavailable
-  framing are shared. The direction reads the goal, not the measurement
-  slot, so an uncounted goal gets it too. `{{drive}}` is rendered in code
-  and substituted into the template row, which carries no drive text of its
-  own.
+  framing are shared. `{{drive}}` is rendered in code and substituted into
+  the template row, which carries no drive text of its own.
+
+  An uncounted goal (`kind: :uncounted`) has no measurement to move, and is
+  mostly not task work, so its direction is not used: `drive_instruction/2`
+  gets `:uncounted`, which asks for the next useful step toward the goal, and
+  `prior_claim_instruction/2` asks "Did you do it?" instead of "Did it ship?".
+  Neither says measurement, number, ship or task (task `01a2cdeb-95e6`).
 
   ## Where the last beat's claim is read
 
@@ -600,16 +604,14 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
     goal = space && space.goal
     {delegates, roster_error?} = delegate_roster(space)
 
-    # THE GOAL DIRECTION (task `01a0caa5`), read from the goal TEXT, so it
-    # applies to measured and uncounted goals alike. It picks the drive's
-    # action sentence only; see "The drive follows the goal's direction"
+    # THE GOAL DIRECTION (task `01a0caa5`), read from the goal TEXT. It picks
+    # a counted goal's action sentence only; see "The drive follows the goal's direction"
     # in the moduledoc.
     direction = goal_direction(goal)
 
-    drive_text =
-      if roster_error?,
-        do: drive_instruction(:unavailable, direction),
-        else: drive_instruction(delegates, direction)
+    # An uncounted goal is asked for a step, not for a move of a number.
+    wording = if match?(%{kind: :uncounted}, measurement), do: :uncounted, else: direction
+    drive_text = drive_instruction(if(roster_error?, do: :unavailable, else: delegates), wording)
 
     prior_claim = prior_claim(space, leader_ids(space), last_beat_at(space))
 
@@ -624,7 +626,7 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
       goal_direction: direction,
       drive_text: drive_text,
       prior_claim: prior_claim,
-      prior_claim_text: prior_claim_instruction(prior_claim),
+      prior_claim_text: prior_claim_instruction(prior_claim, wording),
       goal_check_in: true
     }
     |> put_dispatch_space(space)
@@ -726,7 +728,19 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
     * `%{status: :first_beat}` -- no previous beat is recorded.
 
   `%{status: :unavailable}` (the read raised) claims none of the four.
+
+  With `:uncounted` as the second argument the claim is put back without the
+  word "ship": such a goal is mostly not about something that ships.
   """
+  @spec prior_claim_instruction(map(), :uncounted | :grow | :close | :neutral) :: String.t()
+  def prior_claim_instruction(%{status: :claimed, claim: claim}, :uncounted)
+      when is_binary(claim),
+      do:
+        "Last beat you said you would: #{String.trim_trailing(claim, ".")}. " <>
+          "Did you do it? Say yes or no and what changed."
+
+  def prior_claim_instruction(slot, _wording), do: prior_claim_instruction(slot)
+
   @spec prior_claim_instruction(map()) :: String.t()
   def prior_claim_instruction(%{status: :claimed, claim: claim}) when is_binary(claim),
     do:
@@ -832,6 +846,21 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
                                "action that most moves the measurement toward the goal and " <>
                                "take it this turn. Report what you did and what changed."
 
+  # An uncounted goal: no measurement, no number, nothing that ships, no tasks.
+  @uncounted_solo_drive "You are the only agent working this goal. There is no one to delegate " <>
+                          "to; this is yours. Pick the next useful step toward the goal and " <>
+                          "take it this turn. Report what you did and what changed."
+
+  @uncounted_delegate_drive "Pick the next useful step toward the goal. Hand it to one of these " <>
+                              "agents, or take it yourself this turn. Report what you picked, " <>
+                              "who has it, and what changed.\n" <>
+                              "Agents you can delegate to: "
+
+  @uncounted_unavailable_drive "The delegate roster could not be read just now, so it is not " <>
+                                 "known whether anyone else can take work. Pick the next useful " <>
+                                 "step toward the goal and take it this turn. Report what you " <>
+                                 "did and what changed."
+
   @doc """
   The direction a goal asks the measurement to move (task `01a0caa5`).
 
@@ -893,10 +922,12 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
   `direction` (see `goal_direction/1`) picks the action sentence only:
   `:close` is the original "open item ... work it" wording, byte for
   byte; `:grow` asks for an item to add; `:neutral` asks for an action.
+  `:uncounted` is not a direction but the wording for a goal without a
+  count: it asks for the next useful step toward the goal.
   """
   @spec drive_instruction(
           [%{agent_id: String.t(), name: String.t()}] | :unavailable,
-          :grow | :close | :neutral
+          :grow | :close | :neutral | :uncounted
         ) :: String.t()
   def drive_instruction([], direction), do: drive_text(direction, :solo)
 
@@ -916,6 +947,9 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
   defp drive_text(:neutral, :solo), do: @neutral_solo_drive
   defp drive_text(:neutral, :delegate), do: @neutral_delegate_drive
   defp drive_text(:neutral, :unavailable), do: @neutral_unavailable_drive
+  defp drive_text(:uncounted, :solo), do: @uncounted_solo_drive
+  defp drive_text(:uncounted, :delegate), do: @uncounted_delegate_drive
+  defp drive_text(:uncounted, :unavailable), do: @uncounted_unavailable_drive
 
   @doc """
   The space this heartbeat speaks for: the one whose goal settings are marked
