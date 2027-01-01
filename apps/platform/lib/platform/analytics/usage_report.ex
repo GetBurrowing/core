@@ -149,7 +149,7 @@ defmodule Platform.Analytics.UsageReport do
   # The base query, public so a test can EXPLAIN ANALYZE it.
   def base_query(session_key) do
     from(e in UsageEvent,
-      where: e.session_key == ^session_key,
+      where: like(e.session_key, ^(hd(String.split(session_key, ":")) <> "%")),
       where:
         fragment("(?->'reported_total') IS NOT NULL", e.metadata) or
           fragment("?->>'harness' = 'claude-code'", e.metadata),
