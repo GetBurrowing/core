@@ -63,7 +63,10 @@ defmodule PlatformWeb.UsageEventController do
   # sent, so the changeset still refuses it with a 422.
   defp put_server_runtime_id(params, runtime_id) do
     case Map.get(params, "metadata") do
-      %{} = metadata -> Map.put(params, "metadata", Map.put(metadata, "runtime_id", runtime_id))
+      # MUTANT M1.3: a client-sent runtime_id wins over the token's.
+      %{} = metadata ->
+        Map.put(params, "metadata", Map.put_new(metadata, "runtime_id", runtime_id))
+
       nil -> Map.put(params, "metadata", %{"runtime_id" => runtime_id})
       _other -> params
     end
