@@ -285,6 +285,7 @@ defmodule PlatformWeb.GoalsOpenUpTest do
 
     space = space!(c.org_id)
     {:ok, space} = Platform.Chat.update_space(space, %{goal: "Help the team ship"})
+    Platform.SpaceGoalFixtures.rail!(space)
     join_space!(space.id, :user, c.owner.id)
     owner = page(c.owner, c.goal)
     event(owner, "open_share")

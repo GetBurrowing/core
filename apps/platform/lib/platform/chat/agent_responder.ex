@@ -829,54 +829,73 @@ defmodule Platform.Chat.AgentResponder do
           {:error, reason}
       end
     else
-      Logger.error(
-        "[AgentResponder] DEAD LETTER: runtime #{runtime.runtime_id} not in presence — " <>
-          "system_event for agent #{agent.slug} responsibility=#{inspect(responsibility_key)} unreachable (topic=#{topic})"
-      )
-
-      metadata = context[:metadata] || %{}
-      subject = DeadLetters.derive_subject(metadata)
-
-      # The envelope is the point. Before this, the recorded map named the
-      # failure (`runtime_id`, `reason`, `timestamp`) but not the work, so a
-      # dead letter could be counted and never replayed.
-      _ =
-        DeadLetters.record(%{
-          runtime_id: runtime.runtime_id,
-          runtime_pk: runtime.id,
-          agent_id: agent.id,
-          agent_slug: agent.slug,
-          # The same space the live fire would have invited into. A row
-          # that recorded `nil` here while the fire named a space would
-          # replay through `DeadLetterReplay.broadcast/4` — which passes
-          # `row.space_id` to the funnel — as a delivery WITHOUT the
-          # invite, i.e. the exact dead-on-arrival dispatch this closes,
-          # reintroduced at replay time and only there.
-          space_id: space_id,
-          source: "system_event",
-          responsibility_key: responsibility_key,
-          feature: Map.get(metadata, :feature),
-          trigger_kind: Map.get(metadata, :trigger_kind),
-          subject_type: subject.subject_type,
-          subject_id: subject.subject_id,
-          payload: payload,
-          reason: :runtime_offline,
-          disposition: "pending",
-          occurred_at: DateTime.utc_now()
-        })
-
-      :telemetry.execute(
-        [:platform, :federation, :delivery_failed],
-        %{system_time: System.system_time()},
-        %{
-          runtime_id: runtime.runtime_id,
-          agent_id: agent.id,
-          reason: :runtime_offline
-        }
-      )
-
-      {:error, :runtime_offline}
+      dead_letter_system_event(runtime, agent, context, payload)
     end
+  end
+
+  # A goal check-in is not kept (task 01a2cdeb-95e6): the goal stays due and is
+  # checked in again when the runtime is back, and a stored payload would hold
+  # the text of a goal that may be private.
+  defp dead_letter_system_event(runtime, agent, %{metadata: %{goal_check_in: true}}, _payload) do
+    Logger.info(
+      "[AgentResponder] runtime #{runtime.runtime_id} not in presence — " <>
+        "goal check-in for agent #{agent.slug} not sent"
+    )
+
+    {:error, :runtime_offline}
+  end
+
+  defp dead_letter_system_event(runtime, agent, context, payload) do
+    topic = AttentionDispatch.topic(runtime.runtime_id)
+    responsibility_key = context[:responsibility_key]
+
+    Logger.error(
+      "[AgentResponder] DEAD LETTER: runtime #{runtime.runtime_id} not in presence — " <>
+        "system_event for agent #{agent.slug} responsibility=#{inspect(responsibility_key)} unreachable (topic=#{topic})"
+    )
+
+    metadata = context[:metadata] || %{}
+    subject = DeadLetters.derive_subject(metadata)
+
+    # The envelope is the point. Before this, the recorded map named the
+    # failure (`runtime_id`, `reason`, `timestamp`) but not the work, so a
+    # dead letter could be counted and never replayed.
+    _ =
+      DeadLetters.record(%{
+        runtime_id: runtime.runtime_id,
+        runtime_pk: runtime.id,
+        agent_id: agent.id,
+        agent_slug: agent.slug,
+        # The same space the live fire would have invited into. A row
+        # that recorded `nil` here while the fire named a space would
+        # replay through `DeadLetterReplay.broadcast/4` — which passes
+        # `row.space_id` to the funnel — as a delivery WITHOUT the
+        # invite, i.e. the exact dead-on-arrival dispatch this closes,
+        # reintroduced at replay time and only there.
+        space_id: dispatch_space_id(context),
+        source: "system_event",
+        responsibility_key: responsibility_key,
+        feature: Map.get(metadata, :feature),
+        trigger_kind: Map.get(metadata, :trigger_kind),
+        subject_type: subject.subject_type,
+        subject_id: subject.subject_id,
+        payload: payload,
+        reason: :runtime_offline,
+        disposition: "pending",
+        occurred_at: DateTime.utc_now()
+      })
+
+    :telemetry.execute(
+      [:platform, :federation, :delivery_failed],
+      %{system_time: System.system_time()},
+      %{
+        runtime_id: runtime.runtime_id,
+        agent_id: agent.id,
+        reason: :runtime_offline
+      }
+    )
+
+    {:error, :runtime_offline}
   end
 
   # The space a system_event dispatch NAMES, for the invite only.
@@ -901,6 +920,13 @@ defmodule Platform.Chat.AgentResponder do
   # would report `:invalid_space_id` for `""` — a resolution failure
   # reported as a malformed input, which is the reason collapse
   # `DispatchMembership`'s eight distinct refusal atoms exist to prevent.
+  #
+  # Nil for a goal check-in (task 01a2cdeb-95e6) although its metadata names a
+  # space: there `metadata.space_id` is the reply target only. A check-in
+  # never adds a participant, so a leader removed from the space a moment ago
+  # must not be invited back by it.
+  defp dispatch_space_id(%{metadata: %{goal_check_in: true}}), do: nil
+
   defp dispatch_space_id(%{metadata: metadata}) when is_map(metadata) do
     case Map.get(metadata, :space_id) do
       space_id when is_binary(space_id) and space_id != "" -> space_id

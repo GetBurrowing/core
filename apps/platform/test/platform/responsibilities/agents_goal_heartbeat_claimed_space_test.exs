@@ -141,7 +141,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatClaimedSpaceTest do
         Map.merge(%{name: "Claimed test #{n}", slug: "claimed-test-#{n}", kind: "channel"}, attrs)
       )
 
-    space
+    Platform.SpaceGoalFixtures.rail!(space)
   end
 
   # Same wiring as `GoalHeartbeatNativeSkipTest.wire_leader!/0`: the real
@@ -185,7 +185,10 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatClaimedSpaceTest do
   end
 
   defp fire_heartbeat!(fired_at) do
-    Router.fire(@heartbeat_key, %{kind: :cron, fired_at: fired_at})
+    Router.fire_for(@heartbeat_key, Roles.assignee_for(@heartbeat_key), %{
+      kind: :cron,
+      fired_at: fired_at
+    })
   end
 
   defp fired_at, do: ~U[2026-11-16 12:00:00.000000Z]

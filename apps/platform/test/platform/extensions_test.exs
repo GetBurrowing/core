@@ -1344,6 +1344,18 @@ defmodule Platform.ExtensionsTest do
 
       defs = without_vote_kind(defs)
 
+      # Task 01a2cdeb-95e6 stage 3 adds the three space goal tools. Pinned here
+      # by name and bundle, and kept out of the frozen oracle below; what they
+      # say and do is in space_goal_tools_test.exs.
+      {space_goals, defs} =
+        Enum.split_with(defs, &String.starts_with?(&1.name, "space_goal_"))
+
+      assert Enum.map(space_goals, &{&1.name, &1.bundle}) == [
+               {"space_goal_get", "space"},
+               {"space_goal_set", "space"},
+               {"space_goal_clear", "space"}
+             ]
+
       # Task 01a18305 stage 2 adds owning-runtime dependency verification.
       # Pin the additions while retaining the frozen oracle for all old fields.
       {dependency, defs} =

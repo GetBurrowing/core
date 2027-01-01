@@ -89,6 +89,7 @@ import DetailsPanelState from "./details_panel_state"
 import ChatListSettle from "./chat_list_settle"
 import ScrollToBottom from "./scroll_to_bottom"
 import Sheet from "./sheet"
+import SpaceGoal from "./space_goal"
 import ModeToggle from "./mode_toggle"
 import SidebarCollapse from "./sidebar_collapse"
 import TabPill from "./tab_pill"
@@ -209,6 +210,7 @@ export default {
   ScrollToBottom,
   Sheet,
   SheetHandleClock,
+  SpaceGoal,
   ModeToggle,
   SidebarCollapse,
   TabPill,

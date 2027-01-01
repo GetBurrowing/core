@@ -11,7 +11,8 @@ defmodule PlatformWeb.ChatLive.SpaceSheetHooks do
   `@pages` lists only the built ones. Stage 1 built `:space`; stage 2 added
   `:search`, `:pinned` and `:threads`, and stage 3 `:goal` and `:scope`:
   pushed pages inside the same sheet with a back arrow, never a second
-  sheet. Stage 4 adds the Links & files segments, `{:links, seg}` with `seg`
+  sheet. `:goal` is a segment now (task 01a2cdeb-95e6), in spaces that can
+  have a goal; `SpaceGoalHooks` reads what it and the Goal row show. Stage 4 adds the Links & files segments, `{:links, seg}` with `seg`
   in `@segments`, which sit beside the Space segment under one segment
   strip; the title tap now lands on `{:links, :all}`.
 
@@ -83,13 +84,13 @@ defmodule PlatformWeb.ChatLive.SpaceSheetHooks do
   alias Platform.Chat
   alias PlatformWeb.ChatLive.DetailsPanelHooks
   alias PlatformWeb.ChatLive.MessagesHooks
+  alias PlatformWeb.ChatLive.SpaceGoalHooks
 
   @pages %{
     "space" => :space,
     "search" => :search,
     "pinned" => :pinned,
     "threads" => :threads,
-    "goal" => :goal,
     "scope" => :scope,
     "notifications" => :notifications
   }
@@ -187,7 +188,7 @@ defmodule PlatformWeb.ChatLive.SpaceSheetHooks do
   end
 
   defp handle_event("space_sheet_page", %{"page" => key}, socket) do
-    case {socket.assigns[:space_sheet], Map.fetch(@pages, key)} do
+    case {socket.assigns[:space_sheet], page(key, socket.assigns[:active_space])} do
       {nil, _} -> {:halt, socket}
       {_open, {:ok, page}} -> {:halt, socket |> assign(:space_sheet, page) |> load_page(page)}
       {_open, :error} -> {:halt, socket}
@@ -199,7 +200,7 @@ defmodule PlatformWeb.ChatLive.SpaceSheetHooks do
   defp handle_event("space_sheet_back", _params, socket) do
     case socket.assigns[:space_sheet] do
       nil -> {:halt, socket}
-      _page -> {:halt, assign(socket, :space_sheet, :space)}
+      _page -> {:halt, socket |> assign(:space_sheet, :space) |> load_page(:space)}
     end
   end
 
@@ -296,8 +297,15 @@ defmodule PlatformWeb.ChatLive.SpaceSheetHooks do
     )
   end
 
+  @doc "The page a client's `page` key names, or `:error`: Goal only where a goal can be."
+  def page("goal", space),
+    do: if(SpaceGoalHooks.goal_space?(space), do: {:ok, :goal}, else: :error)
+
+  def page(key, _space), do: Map.fetch(@pages, key)
+
   defp load_page(socket, :pinned), do: load_pins(socket)
   defp load_page(socket, :threads), do: load_threads(socket)
+  defp load_page(socket, page) when page in [:space, :goal], do: SpaceGoalHooks.load(socket)
   defp load_page(socket, _page), do: socket
 
   @doc """

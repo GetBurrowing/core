@@ -203,6 +203,7 @@ defmodule Platform.RoleTest do
                Platform.Plugins.Loader,
                Platform.Responsibilities.Registry,
                Platform.Responsibilities.Router,
+               Platform.SpaceGoals.Scheduler,
                Platform.Responsibilities.CutoverMonitor,
                Platform.Agents.SystemEventScheduler,
                Platform.Agents.MeetingHistorianHandler,

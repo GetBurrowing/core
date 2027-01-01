@@ -1273,6 +1273,9 @@ defmodule PlatformWeb.Router do
       # Task 01a23366 stage 4: the read-only cross-organisation agent report.
       # The view re-checks root admin on mount; org admins are redirected.
       live("/admin/agents-across-orgs", AdminAgentsAcrossOrgsLive, :index)
+      # Task 01a2cdeb-95e6 stage 5: every goal on the install. The view
+      # re-checks root admin on mount and on every event.
+      live("/admin/goals", AdminGoalsLive, :index)
       # Task 01a131c5 stage 2: shared secrets an admin grants to agents.
       # `Platform.Vault.Shared` re-checks the actor on every call, so this
       # live_session's gate is not load-bearing alone.

@@ -239,10 +239,10 @@ defmodule Platform.Goals.DescribeTest do
         end
       end)
 
-      {:ok, _} =
-        ctx.joined
-        |> Ecto.Changeset.change(goal: "Ship the redesign")
-        |> Platform.Repo.update()
+      ctx.joined
+      |> Ecto.Changeset.change(goal: "Ship the redesign")
+      |> Platform.Repo.update!()
+      |> Platform.SpaceGoalFixtures.rail!()
 
       # Flag off: core shows no agents block, so nothing is marked.
       Application.put_env(:platform, :agents_goal_surface, false)

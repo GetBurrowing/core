@@ -122,6 +122,9 @@ defmodule Platform.Security.RuntimeChannelCapabilityTest do
       refute "task_create" in names
       refute "canvas_create" in names
       refute "space_leave" in names
+      refute "space_goal_get" in names
+      refute "space_goal_set" in names
+      refute "space_goal_clear" in names
       refute "principal_search" in names
     end
 

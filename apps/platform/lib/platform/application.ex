@@ -433,6 +433,7 @@ defmodule Platform.Application do
     |> maybe_add_node_client(flag)
     |> maybe_add_responsibilities_registry(flag)
     |> maybe_add_responsibility_router(flag)
+    |> maybe_add_space_goal_scheduler(flag)
     |> maybe_add_cutover_monitor(flag)
     |> maybe_add_system_event_scheduler(flag)
     |> maybe_add_wiki_indexer(flag)
@@ -1038,6 +1039,20 @@ defmodule Platform.Application do
           length(children)
 
       List.insert_at(children, idx, Platform.Responsibilities.Router)
+    else
+      children
+    end
+  end
+
+  # Goal check-ins (task 01a2cdeb-95e6), directly after the Router whose
+  # `fire_for/3` they go out through. Tests disable this via
+  # `:start_space_goal_scheduler false` and start their own.
+  defp maybe_add_space_goal_scheduler(children, flag) do
+    if flag.(:platform, :start_space_goal_scheduler, true) do
+      router = Enum.find_index(children, &(&1 == Platform.Responsibilities.Router))
+      endpoint = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint))
+      idx = if router, do: router + 1, else: endpoint || length(children)
+      List.insert_at(children, idx, Platform.SpaceGoals.Scheduler)
     else
       children
     end

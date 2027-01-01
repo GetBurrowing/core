@@ -481,6 +481,17 @@ config :esbuild,
     cd: Path.expand("../assets", __DIR__)
   ]
 
+# The slider controller of a space's Goal page (task 01a2cdeb-95e6), fetched by
+# js/hooks/space_goal.js (through js/lib/load_island.js) when a Goal page opens.
+# Separate so app.js stays under its byte ceiling
+# (test/no_excalidraw_in_app_bundle_test.mjs); same reasoning as the islands
+# above. test/no_goal_slider_in_app_bundle_test.mjs asserts on the built bytes.
+config :esbuild,
+  goal_slider: [
+    args: ~w(js/goal_slider_island.js --bundle --target=es2022 --outdir=../priv/static/assets/js),
+    cd: Path.expand("../assets", __DIR__)
+  ]
+
 # The expanded embed view (task 01a2ba1f), fetched by
 # js/hooks/embed_canvas_scale.js (through js/lib/load_island.js) on the first
 # tap of an embed's expand control. Separate so app.js stays under its byte

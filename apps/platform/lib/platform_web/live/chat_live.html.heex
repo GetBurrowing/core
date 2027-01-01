@@ -187,7 +187,6 @@
           meetings_enabled={@meetings_enabled}
           call_off?={@space_call_off?}
           in_meeting={@in_meeting}
-          goal_panel={@goal_panel}
           details_panel={@details_panel}
           listening_eye={@listening_eye}
           agent_start={@agent_start}
@@ -260,13 +259,7 @@
           pins={@pins}
           space_sheet_pins={@space_sheet_pins}
           space_sheet_threads={@space_sheet_threads}
-          goal_panel={@goal_panel}
-          goal_edit={@goal_edit}
-          can_edit_goal?={@can_edit_goal?}
-          goal_invite?={@goal_invite?}
-          goal_scope_options={@goal_scope_options}
-          goal_scope_error={@goal_scope_error}
-          goal_cadence_form={@goal_cadence_form}
+          space_goal={@space_goal}
           goal_time_zone={@goal_time_zone}
           active_space_scope={@active_space_scope}
           active_space_org={@active_space_org}
@@ -627,13 +620,7 @@
       pins={@pins}
       details_pins={@details_pins}
       details_threads={@details_threads}
-      goal_panel={@goal_panel}
-      goal_edit={@goal_edit}
-      can_edit_goal?={@can_edit_goal?}
-      goal_invite?={@goal_invite?}
-      goal_scope_options={@goal_scope_options}
-      goal_scope_error={@goal_scope_error}
-      goal_cadence_form={@goal_cadence_form}
+      space_goal={@space_goal}
       goal_time_zone={@goal_time_zone}
       active_space_scope={@active_space_scope}
       active_space_org={@active_space_org}
@@ -744,6 +731,13 @@
 <PlatformWeb.ChatLive.Partials.SpaceSheet.notification_undo_toast
   :if={!@embedded and @notification_undo}
   undo={@notification_undo}
+/>
+<%!-- "Clear this goal?" (task 01a2cdeb-95e6), after the space sheet so that it
+     lies on top of it; `SpaceGoalHooks` owns `@space_goal`. --%>
+<PlatformWeb.ChatLive.Partials.SpaceGoalPage.clear_dialog
+  :if={@space_goal.clearing? && !@embedded}
+  state={@space_goal}
+  name={PlatformWeb.ChatLive.Partials.SpaceSheet.display_name(assigns)}
 />
 <.row_actions_sheet
   :if={!@embedded and !@external?}

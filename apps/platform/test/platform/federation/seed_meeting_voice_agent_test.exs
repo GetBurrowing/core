@@ -225,6 +225,7 @@ defmodule Mix.Tasks.Platform.SeedMeetingVoiceAgentTest do
         memory_create memory_delete memory_rename memory_str_replace memory_insert
         memory_view memory_search
         space_create space_leave space_list space_list_agents dm_create
+        space_goal_get space_goal_set space_goal_clear
       )
 
       tool_names = ToolAuthorization.tool_names(runtime)
