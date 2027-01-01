@@ -1,16 +1,32 @@
 defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
   @moduledoc """
-  `agents.goal_heartbeat` responsibility provider (task `01a0b491`, stage 3).
+  The check-in of a goal: what its leader is sent, and the measurement behind it
+  (tasks `01a0b491` and `01a2cdeb-95e6`).
 
-  An hourly ping from the `agents_leader` to the humans who set
-  the agents space's goal. Structure, moduledoc discipline and
-  `register/0` shape mirror
-  `Platform.Responsibilities.Handlers.ArchitectureCronSweep`, which is the
-  verified-live cron exemplar. It deliberately does NOT mirror
-  `Handlers.TaskTriage`: that module's `gather_context/2` returns
-  `"runtime not yet implemented"` and its `handle_output/3` discards its
-  output argument, so it is a registration stub and copying it would ship
-  another one.
+  ## One check-in per space (task `01a2cdeb-95e6`)
+
+  Any channel, group or DM can carry a goal, and each has its own leader and
+  cadence. `Platform.SpaceGoals.CheckIns` decides when a check-in is due and
+  sends it through `Router.fire_for/3` with `goal_space_id` and `fired_at` in
+  the trigger; `gather_context/2` reads that space, and stamps the beat with
+  that time. Without a `goal_space_id` it reads `agents_space/0`.
+
+  The `agents.goal_heartbeat` row stays, because its key, its provider and its
+  telemetry are what a check-in runs through, but it is declared
+  `dispatch: "inert"`: its own cron, one beat for the whole install, no longer
+  fires. `enabled` and `trigger_config` are untouched, so the previous release
+  takes its beat up again after a rollback.
+
+  The prompt is `agents.goal_check_in.v1`. The older `agents.goal_heartbeat.v1`
+  row is left alone: an operator may have edited it, and the previous release
+  reads it. Nothing here does.
+
+  A check-in adds nobody to a space and is never kept as a dead letter: the
+  context says `goal_check_in: true`, which `AgentResponder` honours.
+
+  The history below calls a check-in a beat or a heartbeat, and its leader the
+  agents leader. Where it says the Router resolves the assignee from the role,
+  read: the space's `leader_agent_id`.
 
   ## Why the heartbeat carries a number
 
@@ -110,7 +126,7 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
   ## Where the baseline is written (task `01a0c332`)
 
   In `do_gather_context/1`, immediately after `measure/2` returns the
-  slot, via `record_measurement/2`.
+  slot, via `record_measurement/3`.
 
   The original build wrote the baseline from `handle_output/3` instead,
   on the stated belief that persisting there "keeps a dry-run context
@@ -138,10 +154,10 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
   write MUST NOT move into `measure/2`: it is public and it runs on
   every save, so persisting there would advance the baseline on every
   render and the heartbeat would read "unchanged" forever.
-  `measure/2` stays non-persisting by design; `record_measurement/2`
+  `measure/2` stays non-persisting by design; `record_measurement/3`
   takes the already-computed slot instead of re-deriving it, so the
   gather writes exactly what it reports. `handle_output/3` still
-  delegates to the same `record_measurement/2` (re-deriving via
+  delegates to the same `record_measurement/3` (re-deriving via
   `measure/2`) for a hypothetical external assignee, where the seam is
   live; for this key it stays unreachable in production and that is
   fine.
@@ -166,10 +182,10 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
       name order.
 
   The roster is `Platform.Agents.Delegation.eligible_agents/0` minus the
-  leader ids: the space's `leader_agent_id` AND whoever
-  `Roles.assignee_for/1` resolves for this key (the agent the Router
-  actually dispatches the prompt to). Those are separate fields, and
-  neither is ever offered to itself as a delegate. `eligible_agents/0`
+  space's `leader_agent_id`. In the rail space the holder of the
+  `agents_leader` role is left out too. In every other space only agents that
+  are IN the space are offered, so a goal in a private DM is not handed to
+  outsiders. `eligible_agents/0`
   counts only agents with a CONNECTED (`RuntimePresence.online?/1`),
   active, non-voice-only runtime and no `DelegationExclusion` row, so the
   roster is THIS HOUR's roster, not the org chart: an agent whose socket
@@ -202,8 +218,8 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
   Only the action sentence changes; the solo, roster and unavailable
   framing are shared. The direction reads the goal, not the measurement
   slot, so an uncounted goal gets it too. `{{drive}}` is rendered in code
-  and substituted into the `agents.goal_heartbeat.v1` row, which carries
-  no drive text of its own, so no prompt-template migration is needed.
+  and substituted into the template row, which carries no drive text of its
+  own.
 
   ## Where the last beat's claim is read
 
@@ -229,9 +245,9 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
   directly would pass anyway.
 
   The read (`Chat.latest_agent_message_since/3`): messages in the goal
-  space, authored by a leader id (the same ids the roster excludes),
-  not deleted, not log-only, inserted strictly after the previous beat's
-  `measured_at`. That timestamp is taken BEFORE `record_measurement/2`
+  space, authored by its leader, not deleted, not log-only, not a line the
+  agent's own client posted about a failed turn, inserted strictly after the previous beat's
+  `measured_at`. That timestamp is taken BEFORE `record_measurement/3`
   overwrites it. The LAST "Next:" line of the newest such message is the
   claim, trimmed and capped at 280 characters. The four outcomes (claim /
   reply with no Next: line / no reply / first beat) render four distinct
@@ -240,32 +256,27 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
   beat".
 
   The other half of the bridge: the gather sets `dispatch_space_id` to the
-  goal space, so `signal.metadata.space_id` names it and AgentResponder
-  invites the leader there. Without it the leader had no in-band way to
+  goal space, so `signal.metadata.space_id` names it as the place to reply.
+  Nobody is invited there (`goal_check_in`). Without it the leader had no in-band way to
   know where to reply, and the read above would depend on luck.
 
-  ## A goal with no count still fires, and says it has no count
+  ## A goal with no count still fires, without a number
 
   Task `01a0ca9f`. A goal that names nothing this handler can count ("Keep
   the job board populated ...") used to refuse the heartbeat outright, so
   the leader of an uncounted goal was never prodded. Now `measure/2`
   returns `%{missing?: true, kind: :uncounted, reason: "no count for this
-  goal"}` — no `:value`, `:delta` or `:previous` — and `build_prompt/1`
-  dispatches it with its own system message ("This goal has no count:
-  never invent a number for it ..."). The prompt's measurement line comes
-  from `prompt_measurement/1` ("no count for this goal. There is no number
-  the system can count for this goal, so do not supply one: ..."), and
-  neither string interpolates the goal, so a goal like "Ship 3 demos"
-  cannot put a digit on that line.
+  goal"}` — no `:value`, `:delta` or `:previous` — and its prompt has no
+  measurement line at all.
 
   `missing?` stays `true` deliberately: every consumer that branches on it
-  (the header strip, `format_measurement_tail/1`, `record_measurement/2`)
+  (the header strip, `format_measurement_tail/1`, `record_measurement/3`)
   keeps treating the slot as no-number. `missing?: false` with `value:
   nil` would render " (first measurement ...)", a fabricated first run.
 
   An uncounted beat writes `%{"goal", "beat_at"}` under `"goal_heartbeat"`
   and NO `"measurement"` / `"measured_at"`, so no delta can ever be read
-  from it. `previous_beat_at/1` falls back to `"beat_at"`, which is what
+  from it. `last_beat_at/1` falls back to `"beat_at"`, which is what
   lets the next beat read the leader's reply instead of reporting "first
   beat" forever.
 
@@ -310,7 +321,7 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
   no paid turn, `{:ok, :no_measurement}`. Core does not learn which module
   claimed the space, or why.
 
-  That branch calls neither `record_measurement/2` nor
+  That branch calls neither `record_measurement/3` nor
   `put_dispatch_space/2`: the baseline and the beat stamp stay as the last
   unclaimed beat left them, so when the claim ends the next beat reads a
   true delta, not one taken across the claimed stretch. `measure/2`,
@@ -318,23 +329,6 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
   line keeps rendering as it does today. With no module registered, or every
   module answering anything but `true`, or a module that raises, the
   heartbeat behaves exactly as it did before the seam existed.
-
-  ## Assignment IS the enable signal
-
-  `metadata["role"] => "agents_leader"`. The Router resolves the assignee
-  in one funnel (`Router.do_fire_trigger/2`) via
-  `Platform.Roles.assignee_for/1`; a `nil` assignee logs `unfilled`,
-  emits `[:platform, :responsibility, :unfilled]` telemetry and returns
-  `{:ok, :unfilled}` with no dispatch and no LLM call. Verified by
-  reading that funnel, not assumed. There is therefore no in-handler
-  gate, and one must not be added.
-
-  One nuance worth writing down because it is invisible from the role
-  page: `assignee_for/1` checks a `ResponsibilityOverride` row FIRST and
-  only then the role assignment. So "nobody is pinned to `agents_leader`"
-  is sufficient for silence only while no override targets this key. An
-  override is an operator act, and it enabling dispatch is the intended
-  behaviour — but it means the role is not the ONLY switch.
 
   ## Decision: refused turns are out of scope here, with no surface
 
@@ -363,10 +357,10 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
 
     * `key` — `"agents.goal_heartbeat"`
     * `feature` — `"agents"`
-    * `trigger_kind` — `cron`, `expression: "0 * * * *"` (top of every hour)
+    * `trigger_kind` — `cron`, `expression: "0 * * * *"`, inert (see above)
     * `scope` — `global`
     * `context_provided` — `["goal", "measurement", "leader", "delegates", "prior_claim"]`
-    * `default_prompt_template` — `"agents.goal_heartbeat.v1"`
+    * `default_prompt_template` — `"agents.goal_check_in.v1"`
     * `cost_profile` — `low_freq_capable`
   """
   @behaviour Platform.Responsibilities.Provider
@@ -391,7 +385,7 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
 
   @key "agents.goal_heartbeat"
   @feature "agents"
-  @template_slug "agents.goal_heartbeat.v1"
+  @template_slug "agents.goal_check_in.v1"
 
   # Where the previous measurement lives on `chat_spaces.metadata`.
   @metadata_key "goal_heartbeat"
@@ -420,11 +414,10 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
         key: @key,
         feature: @feature,
         trigger_kind: "cron",
-        # Top of every hour. Product decision, 2026-09-22: "that heartbeat should fire
-        # every hour at minimum. You need to be regularly reminded of your
-        # goal." Dispatch is gated by the `agents_leader` role assignee via
-        # `Roles.assignee_for/1` in the Router, so with no leader pinned this
-        # costs nothing, whatever the cadence.
+        # The previous release's one beat for the whole install. This row no
+        # longer fires (`dispatch: "inert"` below); the schedule stays so that a
+        # rollback finds it as it was, and because the goal editor still
+        # writes it (`Responsibilities.set_goal_heartbeat_cadence/3`).
         #
         # NOTE FOR ANYONE CHANGING THIS: this literal is the DEFAULT. On
         # every boot `upsert_by_key/1` replaces the stored `trigger_config`
@@ -445,7 +438,10 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
           "owner" => "platform.agents",
           "status" => "active",
           "role" => "agents_leader",
-          "task" => "01a0b491"
+          "task" => "01a0b491",
+          # Read by `Router.dispatch_inert?/1`. Check-ins are per space and go
+          # out through `Router.fire_for/3`, which this does not stop.
+          "dispatch" => "inert"
         }
       }
     ]
@@ -467,26 +463,13 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
   @spec gather_context(map()) :: map()
   def gather_context(ctx \\ %{}) when is_map(ctx), do: do_gather_context(ctx)
 
-  # The system message for a goal with no count (task `01a0ca9f`). The
-  # measured string is NOT reused: its "if the delta is absent, say this
-  # is the first measurement" would have the leader call every uncounted
-  # beat a first measurement.
-  @uncounted_system "You are the agents leader. This hourly heartbeat is a prod to drive " <>
-                      "the goal, not a status report. This goal has no count: never invent " <>
-                      "a number for it, and report concretely what changed since the last " <>
-                      "beat instead."
-
-  # Slots that carry no number and still dispatch: an uncounted goal, a
-  # project scope that names no project, and a count that raised.
-  @no_count_kinds [:uncounted, :unknown_scope, :count_failed]
-
   @impl true
   @doc """
-  Build the (system + user) messages for the heartbeat.
+  Build the check-in's message. There is no system message: the rendered
+  template is exactly what the leader gets.
 
   A slot with no number (`kind: :uncounted`, `:unknown_scope` or
-  `:count_failed`) dispatches with its own system message and a
-  measurement line that says there is no count.
+  `:count_failed`) dispatches.
   Refuses with `{:error, {:no_measurement, reason}}` for every other
   missing slot: no space carries a goal, or the goal is blank.
   """
@@ -494,36 +477,28 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
           {:ok, %{system: String.t(), user: String.t()}} | {:error, {:no_measurement, String.t()}}
   def build_prompt(context) when is_map(context) do
     case Map.get(context, :measurement) do
-      %{missing?: true, kind: kind} when kind in @no_count_kinds ->
-        {:ok, %{system: @uncounted_system, user: render_instruction(context)}}
-
-      %{missing?: true} = slot ->
+      %{missing?: true} = slot when not is_map_key(slot, :kind) ->
         {:error, {:no_measurement, Map.get(slot, :reason, "no measurement derivable")}}
 
       _ ->
-        system =
-          "You are the agents leader. This hourly heartbeat is a prod to drive " <>
-            "the goal, not a status report. Never invent a number: use only the " <>
-            "figures given. If the delta is absent, say this is the first " <>
-            "measurement rather than reporting no change."
-
-        {:ok, %{system: system, user: render_instruction(context)}}
+        {:ok, %{system: "", user: render_instruction(context)}}
     end
   end
 
   @doc """
-  Render the heartbeat instruction from the DB template, falling back to
-  the source descriptor when no row is seeded.
+  The context of the next check-in of `space`, as `gather_context/2` returns
+  it, recording nothing.
+  """
+  @spec preview_context(Space.t()) :: map()
+  def preview_context(%Space{} = space), do: assemble_context(space, measure(space, space.goal))
 
-  `PromptTemplates.render_template/2` reads the `prompt_templates` ROW,
-  never `do_default_templates/0`, and `seed_defaults/0` is INSERT-only —
-  so an edit to a code default is a runtime no-op wherever a row already
-  exists. This slug is therefore owned by a seed migration
-  (`..._seed_agents_goal_heartbeat_prompt.exs`), which is what actually
-  puts it on a migrated database, and the hourly drive body that
-  replaced it (task `01a0ca24`) arrived by an UPDATE migration
-  (`..._update_agents_goal_heartbeat_prompt_drive.exs`) for the same
-  reason.
+  @doc """
+  Render the check-in from the DB template, falling back to the code default
+  (`PromptTemplates.default_templates/0`) when no row is seeded.
+
+  `PromptTemplates.render_template/2` reads the `prompt_templates` ROW, and
+  `seed_defaults/0` is INSERT-only, so an edit to the code default changes
+  nothing where a row exists: it needs an update migration too.
   """
   @spec render_instruction(map()) :: String.t()
   def render_instruction(context) when is_map(context) do
@@ -534,10 +509,8 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
         rendered
 
       _ ->
-        case PromptTemplates.render_default(@template_slug, assigns) do
-          {:ok, body} -> body
-          _ -> fallback_body(assigns)
-        end
+        {:ok, body} = PromptTemplates.render_default(@template_slug, assigns)
+        body
     end
   end
 
@@ -551,7 +524,7 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
     # `dispatch_native/5` (~1657) — the arm every cron→agent-turn fire
     # takes — so for this key this callback does not run in production.
     # The write that runs on every real fire lives in
-    # `do_gather_context/1` → `record_measurement/2` (task `01a0c332`).
+    # `do_gather_context/1` → `record_measurement/3` (task `01a0c332`).
     # Kept as parity for a hypothetical external assignee, re-deriving
     # through the public (and deliberately non-persisting) `measure/2`.
     space =
@@ -560,7 +533,7 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
         _ -> agents_space()
       end
 
-    record_measurement(space, measure(space, space && space.goal))
+    record_measurement(space, measure(space, space && space.goal), DateTime.utc_now())
 
     :ok
   end
@@ -573,8 +546,8 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
 
   # ── Internals ──────────────────────────────────────────────────────────────
 
-  defp do_gather_context(_ctx) do
-    space = agents_space()
+  defp do_gather_context(ctx) do
+    space = goal_space(ctx)
 
     # A CLAIMED SPACE (task `01a1dfc1-dffb`): a module drives this space's
     # goal, so the beat stands down. No `kind` on the slot, no baseline
@@ -582,8 +555,17 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
     # moduledoc.
     if claimed_space?(space),
       do: claimed_space_context(space),
-      else: gather_unclaimed_context(space)
+      else: gather_unclaimed_context(space, beat_time(ctx))
   end
+
+  defp goal_space(%{goal_space_id: id}) when is_binary(id), do: Chat.get_space(id)
+  defp goal_space(_ctx), do: agents_space()
+
+  # The stamp of this beat is the time it was fired, which for a check-in is
+  # the goal's `last_check_at`. A stamp NEWER than that is therefore never
+  # this release's own; `CheckIns` reads it as a beat of the previous one.
+  defp beat_time(%{fired_at: %DateTime{} = at}), do: at
+  defp beat_time(_ctx), do: DateTime.utc_now()
 
   defp claimed_space?(%Space{id: id}), do: Platform.Extensions.space_goal_claimed?(id)
   defp claimed_space?(_space), do: false
@@ -595,17 +577,9 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
     }
   end
 
-  defp gather_unclaimed_context(space) do
-    # THE PREVIOUS BEAT'S TIMESTAMP, taken from the snapshot loaded above
-    # and therefore BEFORE `record_measurement/2` below overwrites it. It
-    # is the lower bound of the window the leader's reply is read from;
-    # read after the write, the window would start at "now" and every
-    # reply would fall outside it. See "Where the last beat's claim is
-    # read" in the moduledoc.
-    since = previous_beat_at(space)
-
-    goal = space && space.goal
-    measurement = measure(space, goal)
+  defp gather_unclaimed_context(space, at) do
+    measurement = measure(space, space && space.goal)
+    context = assemble_context(space, measurement)
 
     # THE BASELINE WRITE (task `01a0c332`). The only handler-owned point
     # that runs on every real fire: the Router's native arm
@@ -614,10 +588,16 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
     # first measurement. `measure/2` must stay non-persisting — it is
     # also the stage-4 header re-derivation, called on every goal save,
     # and persisting there would advance the baseline on every render.
-    record_measurement(space, measurement)
+    record_measurement(space, measurement, at)
+    context
+  end
 
-    leader_ids = leader_ids(space)
-    {delegates, roster_error?} = delegate_roster(leader_ids)
+  # Reads only, from the space as it was loaded BEFORE the baseline write: the
+  # previous beat's stamp in it is the lower bound of the window the leader's
+  # reply is read from. See "Where the last beat's claim is read".
+  defp assemble_context(space, measurement) do
+    goal = space && space.goal
+    {delegates, roster_error?} = delegate_roster(space)
 
     # THE GOAL DIRECTION (task `01a0caa5`), read from the goal TEXT, so it
     # applies to measured and uncounted goals alike. It picks the drive's
@@ -630,10 +610,12 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
         do: drive_instruction(:unavailable, direction),
         else: drive_instruction(delegates, direction)
 
-    prior_claim = prior_claim(space, leader_ids, since)
+    prior_claim = prior_claim(space, leader_ids(space), last_beat_at(space))
 
     %{
       goal: goal || %{missing?: true, reason: "no chat space carries a goal"},
+      space: space,
+      settings: space && Platform.SpaceGoals.get(space),
       measurement: measurement,
       leader: leader_slot(space),
       delegates: delegates,
@@ -641,25 +623,28 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
       goal_direction: direction,
       drive_text: drive_text,
       prior_claim: prior_claim,
-      prior_claim_text: prior_claim_instruction(prior_claim)
+      prior_claim_text: prior_claim_instruction(prior_claim),
+      goal_check_in: true
     }
     |> put_dispatch_space(space)
   end
 
   # Names the goal space as the space this dispatch writes into, so the
-  # Router copies it to `signal.metadata.space_id` (`put_dispatch_space/2`)
-  # and AgentResponder invites the leader there. That is where the reply
-  # the next beat reads back has to land.
+  # Router copies it to `signal.metadata.space_id` (`put_dispatch_space/2`).
+  # That is where the reply the next beat reads back has to land.
   defp put_dispatch_space(context, %Space{id: id}) when is_binary(id),
     do: Map.put(context, :dispatch_space_id, id)
 
   defp put_dispatch_space(context, _space), do: context
 
-  # The previous beat's `measured_at` (a counted beat) or, failing that,
-  # its `beat_at` (an uncounted beat, task `01a0ca9f`), whatever goal it
-  # was taken for; `nil` when no beat has been recorded (or the stamp
-  # does not parse).
-  defp previous_beat_at(%Space{metadata: %{} = metadata}) do
+  @doc """
+  When the last beat of `space` was recorded: its `measured_at` (a counted
+  beat) or, failing that, its `beat_at` (an uncounted beat, task
+  `01a0ca9f`), whatever goal it was taken for; `nil` when no beat has been
+  recorded (or the stamp does not parse).
+  """
+  @spec last_beat_at(Space.t() | nil) :: DateTime.t() | nil
+  def last_beat_at(%Space{metadata: %{} = metadata}) do
     row = Map.get(metadata, @metadata_key)
     stamp = is_map(row) && (Map.get(row, "measured_at") || Map.get(row, "beat_at"))
 
@@ -671,7 +656,7 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
     end
   end
 
-  defp previous_beat_at(_space), do: nil
+  def last_beat_at(_space), do: nil
 
   # Longest claim carried into the next prompt, in characters.
   @claim_cap 280
@@ -694,7 +679,7 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
         %{status: :no_reply}
 
       message ->
-        case next_claim(message.content) do
+        case next_line(message.content) do
           nil -> %{status: :no_next_line, message_id: message.id}
           claim -> %{status: :claimed, claim: claim, message_id: message.id}
         end
@@ -705,7 +690,12 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
       %{status: :unavailable}
   end
 
-  defp next_claim(content) when is_binary(content) do
+  @doc """
+  The last line of a message that starts "Next:", without that word, trimmed
+  and capped at #{@claim_cap} characters; nil without one.
+  """
+  @spec next_line(String.t() | nil) :: String.t() | nil
+  def next_line(content) when is_binary(content) do
     case @next_line |> Regex.scan(content) |> List.last() do
       [_, claim] ->
         case claim |> String.trim() |> String.slice(0, @claim_cap) |> String.trim() do
@@ -718,7 +708,7 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
     end
   end
 
-  defp next_claim(_content), do: nil
+  def next_line(_content), do: nil
 
   @doc """
   The prior-claim line for a prior-claim slot (task `01a0ca24` stage 3).
@@ -753,30 +743,20 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
 
   def prior_claim_instruction(%{status: :unavailable}),
     do:
-      "Last beat's reply could not be read this hour, so whether its claim was kept is not known."
+      "Last beat's reply could not be read just now, so whether its claim was kept is not known."
 
-  # The agents never offered to themselves as a delegate: the space's
-  # `leader_agent_id` and the agent the Router dispatches this key to
-  # (`Roles.assignee_for/1` returns `%Agent{} | nil`, override first).
-  defp leader_ids(space) do
-    space_leader = if match?(%Space{}, space), do: space.leader_agent_id
-
-    assignee =
-      case Roles.assignee_for(@key) do
-        %Agent{id: id} -> id
-        _ -> nil
-      end
-
-    [space_leader, assignee] |> Enum.reject(&is_nil/1) |> Enum.uniq()
-  end
+  defp leader_ids(%Space{leader_agent_id: id}) when is_binary(id), do: [id]
+  defp leader_ids(_space), do: []
 
   # `{roster, roster_error?}`. A raise must not lose the dispatch, and must
   # not be rendered as "no one to delegate to" either -- see the moduledoc.
-  defp delegate_roster(leader_ids) do
+  defp delegate_roster(space) do
+    offered? = offered?(space)
+
     roster =
-      Delegation.eligible_agents()
-      |> Enum.reject(fn {agent, _features} -> agent.id in leader_ids end)
-      |> Enum.map(fn {agent, _features} -> %{agent_id: agent.id, name: agent.name} end)
+      for {agent, _features} <- Delegation.eligible_agents(), offered?.(agent.id) do
+        %{agent_id: agent.id, name: agent.name}
+      end
 
     {roster, false}
   rescue
@@ -784,6 +764,21 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
       Logger.warning("[agents.goal_heartbeat] delegate roster raised: #{inspect(error)}")
       {[], true}
   end
+
+  # The rail space offers the whole install, minus the leader and the holder of
+  # the `agents_leader` role, as before every space could have a goal. Any other
+  # space offers only the agents in it.
+  defp offered?(%Space{id: id} = space) do
+    if Platform.SpaceGoals.rail?(id) do
+      role_holder = with %Agent{id: id} <- Roles.assignee_for(@key), do: id
+      &(&1 not in [space.leader_agent_id, role_holder])
+    else
+      here = for agent <- Chat.agent_attention_state(id).agents, do: agent.agent_id
+      &(&1 in here and &1 != space.leader_agent_id)
+    end
+  end
+
+  defp offered?(_space), do: fn _agent_id -> true end
 
   @solo_drive "You are the only agent working this goal. There is no one to delegate to; " <>
                 "this is yours. Pick the single open item that most moves the measurement " <>
@@ -794,7 +789,7 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
                     "this turn. Report what you picked, who has it, and what changed.\n" <>
                     "Agents you can delegate to: "
 
-  @unavailable_drive "The delegate roster could not be read this hour, so it is not known " <>
+  @unavailable_drive "The delegate roster could not be read just now, so it is not known " <>
                        "whether anyone else can take work. Pick the single open item that most " <>
                        "moves the measurement and work it this turn. Report what you picked " <>
                        "and what changed."
@@ -815,7 +810,7 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
                          "has it, and what changed.\n" <>
                          "Agents you can delegate to: "
 
-  @grow_unavailable_drive "The delegate roster could not be read this hour, so it is not " <>
+  @grow_unavailable_drive "The delegate roster could not be read just now, so it is not " <>
                             "known whether anyone else can take work. Pick the single item to " <>
                             "add that most moves the measurement toward the goal and add it " <>
                             "this turn. Report what you added and what changed."
@@ -831,7 +826,7 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
                             "picked, who has it, and what changed.\n" <>
                             "Agents you can delegate to: "
 
-  @neutral_unavailable_drive "The delegate roster could not be read this hour, so it is not " <>
+  @neutral_unavailable_drive "The delegate roster could not be read just now, so it is not " <>
                                "known whether anyone else can take work. Pick the single " <>
                                "action that most moves the measurement toward the goal and " <>
                                "take it this turn. Report what you did and what changed."
@@ -1171,11 +1166,11 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
   # cannot name a number has no baseline to advance. A persist failure
   # logs a warning and proceeds: losing the delta must never lose the
   # dispatch.
-  defp record_measurement(%Space{} = space, %{missing?: false, value: value} = slot)
+  defp record_measurement(%Space{} = space, %{missing?: false, value: value} = slot, at)
        when is_integer(value) do
     row = %{
       "measurement" => value,
-      "measured_at" => DateTime.to_iso8601(DateTime.utc_now()),
+      "measured_at" => DateTime.to_iso8601(at),
       "goal" => space.goal
     }
 
@@ -1187,19 +1182,7 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
         project_id -> Map.put(row, "project_id", project_id)
       end
 
-    metadata = Map.put(space.metadata || %{}, @metadata_key, row)
-
-    case Chat.update_space(space, %{metadata: metadata}) do
-      {:ok, _} ->
-        :ok
-
-      {:error, reason} ->
-        Logger.warning(
-          "[agents.goal_heartbeat] could not persist measurement: #{inspect(reason)}"
-        )
-
-        :ok
-    end
+    update_beat(space.id, "measurement", fn _stored -> row end)
   end
 
   # An uncounted goal stamps the beat and writes NO baseline: no
@@ -1207,58 +1190,119 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
   # can never compute a delta from it. The stamp is what lets the next
   # beat read the leader's reply instead of saying "first beat" forever.
   # A scope that names no project is stamped the same way.
-  defp record_measurement(%Space{} = space, %{missing?: true, kind: kind})
-       when kind in [:uncounted, :unknown_scope] do
-    persist_beat(space, %{
-      "goal" => space.goal,
-      "beat_at" => DateTime.to_iso8601(DateTime.utc_now())
-    })
-  end
+  defp record_measurement(%Space{} = space, %{missing?: true, kind: kind}, at)
+       when kind in [:uncounted, :unknown_scope],
+       do: update_beat(space.id, "beat stamp", fn _stored -> beat_row(space, at) end)
 
   # A count that raised leaves an existing row untouched, so the next
   # readable count still has its baseline; with no row at all it stamps
   # the beat so the next one is not read as the first.
-  defp record_measurement(%Space{} = space, %{missing?: true, kind: :count_failed}) do
-    if is_map(Map.get(space.metadata || %{}, @metadata_key)) do
-      :ok
-    else
-      persist_beat(space, %{
-        "goal" => space.goal,
-        "beat_at" => DateTime.to_iso8601(DateTime.utc_now())
-      })
-    end
+  defp record_measurement(%Space{} = space, %{missing?: true, kind: :count_failed}, at) do
+    update_beat(space.id, "beat stamp", fn stored ->
+      if is_map(stored), do: stored, else: beat_row(space, at)
+    end)
   end
 
-  defp record_measurement(_space, _slot), do: :ok
+  defp record_measurement(_space, _slot, _at), do: :ok
 
-  defp persist_beat(%Space{} = space, row) do
-    metadata = Map.put(space.metadata || %{}, @metadata_key, row)
+  defp beat_row(space, at), do: %{"goal" => space.goal, "beat_at" => DateTime.to_iso8601(at)}
 
-    case Chat.update_space(space, %{metadata: metadata}) do
-      {:ok, _} ->
-        :ok
+  @doc """
+  Take back the beat recorded at `at`, for a check-in that was not sent after
+  all: `previous` (the stored row before it, or nil) is put back. Does nothing
+  when another beat was recorded since.
+  """
+  @spec undo_beat(binary(), DateTime.t(), map() | nil) :: :ok
+  def undo_beat(space_id, %DateTime{} = at, previous) do
+    stamp = DateTime.to_iso8601(at)
 
-      {:error, reason} ->
-        Logger.warning("[agents.goal_heartbeat] could not persist beat stamp: #{inspect(reason)}")
+    update_beat(space_id, "beat stamp", fn stored ->
+      if is_map(stored) and stamp in [stored["measured_at"], stored["beat_at"]],
+        do: previous,
+        else: stored
+    end)
+  end
 
-        :ok
-    end
+  # Changes ONE metadata key, on the row as it is now: the space is locked and
+  # read again, so a goal write or a new project scope made since the gather
+  # loaded it is kept. FOR NO KEY UPDATE, so posting is never blocked. Only
+  # the names of the invalid fields are logged: the changeset holds the goal.
+  defp update_beat(space_id, what, fun) do
+    Repo.transaction(fn ->
+      with %Space{} = space <-
+             Repo.one(from(s in Space, where: s.id == ^space_id, lock: "FOR NO KEY UPDATE")) do
+        metadata = space.metadata || %{}
+
+        metadata =
+          case fun.(metadata[@metadata_key]) do
+            nil -> Map.delete(metadata, @metadata_key)
+            row -> Map.put(metadata, @metadata_key, row)
+          end
+
+        with {:error, changeset} <- Chat.update_space(space, %{metadata: metadata}) do
+          Logger.warning(
+            "[agents.goal_heartbeat] could not persist #{what}: " <>
+              "invalid #{inspect(Keyword.keys(changeset.errors))}"
+          )
+        end
+      end
+    end)
+
+    :ok
   end
 
   defp leader_slot(%Space{leader_agent_id: id}) when is_binary(id), do: %{agent_id: id}
   defp leader_slot(_), do: %{missing?: true, reason: "no leader pinned to this space"}
 
-  # `:prior_claim_text` / `:drive_text` are populated by the gather (task
-  # `01a0ca24` stages 2-3); a context without them renders the
-  # placeholder as blank.
+  # `setter` and `measurement` bring their own spacing, so that a line that does
+  # not apply leaves no gap. The goal is data: `PromptTemplates` substitutes in
+  # one pass, so a placeholder typed into a goal stays text.
   defp context_to_assigns(context) do
+    space = Map.get(context, :space)
+    settings = Map.get(context, :settings) || %{}
+
     %{
+      space: space_label(space),
+      space_id: space && space.id,
+      priority: settings[:priority_label],
       goal: format_goal(Map.get(context, :goal)),
-      measurement: prompt_measurement(Map.get(context, :measurement)),
+      setter: setter_sentence(settings),
+      measurement: measurement_paragraph(Map.get(context, :measurement)),
       prior_claim: text_or_empty(Map.get(context, :prior_claim_text)),
       drive: text_or_empty(Map.get(context, :drive_text))
     }
   end
+
+  defp space_label(%Space{kind: "channel", name: name}), do: "##{name}"
+
+  defp space_label(%Space{kind: "group", name: name}) when is_binary(name) and name != "",
+    do: name
+
+  defp space_label(%Space{kind: kind} = space) do
+    others =
+      Chat.display_name_for_space(
+        space,
+        Chat.list_participants(space.id),
+        space.leader_agent_id
+      )
+
+    if kind == "dm", do: "your DM with #{others}", else: "your group with #{others}"
+  end
+
+  defp space_label(_space), do: "this space"
+
+  defp setter_sentence(%{set_by: %{name: name}, set_at: %DateTime{} = at}) when is_binary(name),
+    do: "Set by #{name} on #{Calendar.strftime(at, "%-d %B %Y")}. "
+
+  defp setter_sentence(_settings), do: ""
+
+  # An uncounted goal is prodded without a number.
+  defp measurement_paragraph(%{missing?: true, kind: :uncounted}), do: ""
+
+  defp measurement_paragraph(%{missing?: false} = slot),
+    do: "Measurement: #{format_measurement(slot)}. Use this number as given.\n\n"
+
+  defp measurement_paragraph(slot), do: "Measurement: #{prompt_measurement(slot)}\n\n"
 
   defp text_or_empty(text) when is_binary(text), do: text
   defp text_or_empty(_), do: ""
@@ -1300,19 +1344,11 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
   def format_measurement(_), do: "no measurement available"
 
   @doc """
-  The measurement clause as the PROMPT carries it (task `01a0ca9f`).
-
-  For an uncounted goal it adds the instruction not to supply a number;
-  for every other slot it is `format_measurement/1` verbatim, so a
-  measured prompt is unchanged. Neither string interpolates the goal.
+  The measurement clause as the PROMPT carries it (task `01a0ca9f`): for a
+  counted goal whose count could not be taken, why there is none; for every
+  other slot `format_measurement/1` verbatim.
   """
   @spec prompt_measurement(map() | nil) :: String.t()
-  def prompt_measurement(%{missing?: true, kind: :uncounted} = slot),
-    do:
-      format_measurement(slot) <>
-        ". There is no number the system can count for this goal, so do not " <>
-        "supply one: report concretely what changed since the last beat."
-
   def prompt_measurement(%{missing?: true, kind: :unknown_scope}),
     do:
       "no count for this goal. Its project scope names no project that exists, so " <>
@@ -1320,7 +1356,7 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
 
   def prompt_measurement(%{missing?: true, kind: :count_failed}),
     do:
-      "no count for this goal. The open-task count could not be read this hour, so " <>
+      "no count for this goal. The open-task count could not be read just now, so " <>
         "nothing was counted: report concretely what changed since the last beat."
 
   def prompt_measurement(slot), do: format_measurement(slot)
@@ -1351,18 +1387,4 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
   end
 
   def format_measurement_tail(slot), do: format_measurement(slot)
-
-  # Same layout as the `agents.goal_heartbeat.v1` row written by
-  # `20260922180000_update_agents_goal_heartbeat_prompt_drive.exs`
-  # (task `01a0ca24`), for a database that carries no row at all.
-  defp fallback_body(assigns) do
-    "Goal: #{assigns.goal}\nMeasurement: #{assigns.measurement}\n\n" <>
-      "#{assigns.prior_claim}\n\n" <>
-      "#{assigns.drive}\n\n" <>
-      "Lead with the measurement and its movement exactly as given above. " <>
-      "Do not recompute it, do not round it, and do not invent a number that is not there. " <>
-      "If the measurement says this is the first run, say so rather than reporting no change.\n\n" <>
-      "Post your reply in this space. End it with one line that starts \"Next:\" " <>
-      "naming the single action you will have done before the next beat."
-  end
 end

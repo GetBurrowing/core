@@ -200,7 +200,10 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatDriveTest do
   defp fire_prompt!(leader) do
     {result, _log} =
       with_log([level: :info], fn ->
-        Router.fire(@key, %{kind: :cron, fired_at: DateTime.utc_now()})
+        Router.fire_for(@key, Roles.assignee_for(@key), %{
+          kind: :cron,
+          fired_at: DateTime.utc_now()
+        })
       end)
 
     assert {:ok, :dispatched} = result
@@ -331,7 +334,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatDriveTest do
     test ":unavailable claims neither solitude nor a roster" do
       text = Handler.drive_instruction(:unavailable)
 
-      assert text =~ "The delegate roster could not be read this hour"
+      assert text =~ "The delegate roster could not be read just now"
       refute text =~ "There is no one to delegate to"
       refute text =~ @roster_label
     end

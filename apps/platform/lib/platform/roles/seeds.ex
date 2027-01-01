@@ -14,9 +14,10 @@ defmodule Platform.Roles.Seeds do
   Per Decision 2 from the M4 stack — the role roster is fixed by the
   platform, not user-extensible. The closed list:
 
-    * `agents_leader` — accountable for the agents space's declared
-      goal and the daily heartbeat that measures it (added in task
-      `01a0b491` stage 1). No assignment is seeded: pinning an agent is
+    * `agents_leader` — the face of the agents space's goal while no
+      leader is chosen in that space (added in task `01a0b491` stage 1).
+      Since task `01a2cdeb-95e6` a goal's leader is chosen in its space and
+      this role is sent no check-ins. No assignment is seeded: pinning an agent is
       a runtime `role_assignments` operation, so naming the first leader
       and reassigning later are the same operation.
     * `scientist` — runs experiments and reads their signals (added in
@@ -207,7 +208,9 @@ defmodule Platform.Roles.Seeds do
     %{
       key: "agents_leader",
       name: "Agents Leader",
-      description: "Accountable for the agents space's declared goal and its daily measurement",
+      description:
+        "Stands in as the agents space's leader until one is chosen there. " <>
+          "A goal's leader is chosen in its space",
       icon: "hero-flag",
       bundle: [
         "agents.goal_heartbeat"

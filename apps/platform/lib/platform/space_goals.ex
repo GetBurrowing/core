@@ -87,6 +87,7 @@ defmodule Platform.SpaceGoals do
   alias Platform.Repo
   alias Platform.Responsibilities.Handlers.AgentsGoalHeartbeat
   alias Platform.SpaceGoals.Cadence
+  alias Platform.SpaceGoals.CheckIns
   alias Platform.SpaceGoals.Policy
   alias Platform.SpaceGoals.Setting
   alias Platform.Tasks
@@ -398,17 +399,57 @@ defmodule Platform.SpaceGoals do
   def can_edit?(actor, space, opts \\ [])
 
   def can_edit?(actor, %Space{} = space, opts) do
-    with :ok <- authorize(actor, space, opts),
-         :ok <- check_space(space),
-         :ok <- check_agent_leads(actor, space),
-         :ok <- check_admin_sees(actor, space, opts) do
-      true
-    else
-      _ -> false
-    end
+    check_edit(actor, space, opts) == :ok
   end
 
   def can_edit?(_actor, _space, _opts), do: false
+
+  @doc """
+  The last "Next:" line the goal's leader posted in its space since the goal was
+  set (ever, when nobody recorded when), at most 280 characters, for `viewer`
+  (an actor). Read from the messages each time and never stored, so a deleted
+  message takes its line along. Nil without one, without a leader, and when the
+  goal is hidden from the viewer.
+  """
+  @spec last_next_line(Space.t() | binary(), actor()) :: String.t() | nil
+  def last_next_line(space, viewer) do
+    with %{hidden: false, leader: %{agent_id: leader_id}} = goal <- get(space, viewer: viewer),
+         %{content: content} <-
+           Chat.latest_agent_message_since(goal.space_id, [leader_id], goal.set_at,
+             matching: "(^|\n)[ \t]*next:[ \t]*[^[:space:]]"
+           ) do
+      AgentsGoalHeartbeat.next_line(content)
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
+  The text the leader would get if it were checked in now, for `viewer` (an
+  actor), recording nothing. Nil without a goal and when it is hidden from the
+  viewer. For someone who may not see the project it counts, the measurement is
+  left out.
+  """
+  @spec preview_prompt(Space.t() | binary(), actor()) :: String.t() | nil
+  def preview_prompt(space_id, viewer) when is_binary(space_id) do
+    with %Space{} = space <- Chat.get_space(space_id), do: preview_prompt(space, viewer)
+  end
+
+  def preview_prompt(%Space{} = space, viewer) do
+    with %{hidden: false} = goal <- get(space, viewer: viewer) do
+      context = AgentsGoalHeartbeat.preview_context(space)
+
+      context =
+        if goal.project_hidden,
+          do: %{context | measurement: %{missing?: true, kind: :uncounted}},
+          else: context
+
+      {:ok, %{user: text}} = AgentsGoalHeartbeat.build_prompt(context)
+      text
+    else
+      _ -> nil
+    end
+  end
 
   # ── Writes ──────────────────────────────────────────────────────────────
 
@@ -474,6 +515,33 @@ defmodule Platform.SpaceGoals do
   @spec clear(actor(), binary(), keyword()) :: :ok | {:error, atom() | Ecto.Changeset.t()}
   def clear(actor, space_id, opts \\ []) do
     with {:ok, _action} <- write(actor, space_id, opts, &do_clear/1), do: :ok
+  end
+
+  @doc """
+  Check in with the leader now, off the schedule: also when check-ins are off,
+  and while the leader has a check-in of another goal open. The next one is
+  counted from this one. Returns the goal as `get/2` does.
+
+  Whoever may change the goal may do this (`set/4`'s refusals, `opts` too).
+  Further:
+
+    * `:no_goal`;
+    * `:paused` - see `state/2` for the reasons;
+    * `:claimed` - a module drives this space's goal;
+    * `:still_waiting` - the last check-in of this goal is not answered yet, and
+      is less than an hour old;
+    * `:leader_offline` - the leader's runtime is not connected;
+    * `:not_sent` - the hand-off failed, and nothing changed.
+  """
+  @spec check_in_now(actor(), binary(), keyword()) :: {:ok, t()} | {:error, atom()}
+  def check_in_now(actor, space_id, opts \\ []) do
+    space = if Platform.UUID.valid?(space_id), do: Chat.get_space(space_id)
+
+    with :ok <- check_edit(actor, space, opts),
+         {:ok, check_in} <- CheckIns.claim_now(space_id, now(opts)),
+         :ok <- CheckIns.deliver(check_in) do
+      {:ok, get(space_id, Keyword.put_new(opts, :viewer, actor))}
+    end
   end
 
   # One transaction per write. The space row is locked and read again inside
@@ -601,6 +669,14 @@ defmodule Platform.SpaceGoals do
       %User{archived_at: nil, deleted_at: nil} = user -> user
       _ -> nil
     end
+  end
+
+  # Everything about who and where, nothing about the values.
+  defp check_edit(actor, space, opts) do
+    with :ok <- authorize(actor, space, opts),
+         :ok <- check_space(space),
+         :ok <- check_agent_leads(actor, space),
+         do: check_admin_sees(actor, space, opts)
   end
 
   defp authorize({:user, user_id}, space, opts) do
@@ -757,7 +833,8 @@ defmodule Platform.SpaceGoals do
   end
 
   # Goal text with no row: off, setter unknown.
-  defp unset(space), do: %{fresh(space) | mode: :off}
+  @doc false
+  def unset(space), do: %{fresh(space) | mode: :off}
 
   defp setting(space_id), do: Repo.one(from(g in Setting, where: g.space_id == ^space_id))
 

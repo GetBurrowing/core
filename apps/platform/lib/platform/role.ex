@@ -315,6 +315,8 @@ defmodule Platform.Role do
     Platform.SupportAccess.Sweeper,
     Platform.Responsibilities.Registry,
     Platform.Responsibilities.Router,
+    # Claims and sends goal check-ins every 60 s (task 01a2cdeb-95e6).
+    Platform.SpaceGoals.Scheduler,
     Platform.Responsibilities.CutoverMonitor,
     Platform.Agents.SystemEventScheduler,
     Platform.Agents.MeetingHistorianHandler,
@@ -392,6 +394,7 @@ defmodule Platform.Role do
     Platform.Chat.AttentionRouter,
     Platform.Agents.SystemEventScheduler,
     Platform.Responsibilities.Router,
+    Platform.SpaceGoals.Scheduler,
     Platform.Mail.Outbox,
     # Each node would tick its own claimer over the same queue.
     Platform.Plugins.Directory.Publisher,

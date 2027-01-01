@@ -43,35 +43,35 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatUncountedTest do
   @uncounted_goal "Keep the job board populated with new opportunities that match " <>
                     "the expected criteria defined in the project org memory."
 
-  @uncounted_line "Measurement: no count for this goal. There is no number the system " <>
-                    "can count for this goal, so do not supply one: report concretely " <>
-                    "what changed since the last beat."
-
   @solo_sentence "You are the only agent working this goal. There is no one to delegate to; " <>
                    "this is yours."
 
   @first_clause "first measurement — no prior run to compare against"
 
   # The whole prompt for: goal "Close backlog items in Suite", exactly 3
-  # open tasks in the install, first beat, solo roster. System message and
-  # the rendered `agents.goal_heartbeat.v1` row joined by "\n\n"
-  # (`Router.classify_prompt_outcome/1`). Hand-written; see the moduledoc.
-  @measured_literal """
-  You are the agents leader. This hourly heartbeat is a prod to drive the goal, not a status report. Never invent a number: use only the figures given. If the delta is absent, say this is the first measurement rather than reporting no change.
+  # open tasks in the install, first beat, solo roster, no recorded setter:
+  # the `agents.goal_check_in.v1` row, and nothing before or after it.
+  defp measured_literal(space) do
+    """
+    Goal check-in for #%{name} (space id %{id}). Priority: Normal.
 
-  You are the agents leader. This is the hourly goal heartbeat for the agents space: a prod to move the goal, not a status report.
+    Goal: Close backlog items in Suite
 
-  Goal: Close backlog items in Suite
-  Measurement: 3 open tasks (first measurement — no prior run to compare against)
+    You lead this goal.
 
-  This is the first beat; there is no prior claim to check.
+    This is the first beat; there is no prior claim to check.
 
-  You are the only agent working this goal. There is no one to delegate to; this is yours. Pick the single open item that most moves the measurement and work it this turn. Report what you picked and what changed.
+    Measurement: 3 open tasks (first measurement — no prior run to compare against). Use this number as given.
 
-  Lead with the measurement and its movement exactly as given above. Do not recompute it, do not round it, and do not invent a number that is not there. If the measurement says this is the first run, say so rather than reporting no change.
+    You are the only agent working this goal. There is no one to delegate to; this is yours. Pick the single open item that most moves the measurement and work it this turn. Report what you picked and what changed.
 
-  Post your reply in this space. End it with one line that starts "Next:" naming the single action you will have done before the next beat.
-  """
+    Do the next piece of work now, post what changed in the space, and end with one line starting "Next:".
+
+    If the goal is finished, say so and clear it with space_goal_clear.
+    """
+    |> String.replace("%{name}", space.name)
+    |> String.replace("%{id}", space.id)
+  end
 
   defmodule CaptureDispatcher do
     @moduledoc false
@@ -165,7 +165,10 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatUncountedTest do
   defp fire! do
     {result, _log} =
       with_log([level: :info], fn ->
-        Router.fire(@key, %{kind: :cron, fired_at: DateTime.utc_now()})
+        Router.fire_for(@key, Roles.assignee_for(@key), %{
+          kind: :cron,
+          fired_at: DateTime.utc_now()
+        })
       end)
 
     result
@@ -189,39 +192,33 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatUncountedTest do
   # ── the measured control ─────────────────────────────────────────────
 
   test "measured goal prompt is byte-identical to the literal", ctx do
-    _space = goal_space!(ctx.agent, "Close backlog items in Suite")
+    space = goal_space!(ctx.agent, "Close backlog items in Suite")
     add_open_tasks!(ctx.project, 3)
 
-    assert fire_prompt!(ctx.agent) == @measured_literal
+    assert fire_prompt!(ctx.agent) == measured_literal(space)
   end
 
   # ── the uncounted goal ───────────────────────────────────────────────
 
-  test "(a) an uncounted goal dispatches with a no-count measurement line and no digit", ctx do
+  test "(a) an uncounted goal dispatches without a measurement line", ctx do
     _space = goal_space!(ctx.agent, @uncounted_goal)
     add_open_tasks!(ctx.project, 3)
 
     prompt = fire_prompt!(ctx.agent)
-    line = measurement_line(prompt)
 
-    assert line == @uncounted_line
-    refute line =~ ~r/\d/
+    assert measurement_line(prompt) == nil
     assert prompt =~ @uncounted_goal
     assert prompt =~ @solo_sentence
     refute prompt =~ "first measurement"
   end
 
-  test "(b) a goal carrying a digit leaks no digit into the measurement line", ctx do
+  test "(b) a goal carrying a digit gets no measurement line from it", ctx do
     _space = goal_space!(ctx.agent, "Ship 3 demos")
 
     prompt = fire_prompt!(ctx.agent)
-    line = measurement_line(prompt)
 
-    # Attribution control: the digit IS in the prompt (the Goal line), so
-    # its absence below is about the measurement line alone.
     assert prompt =~ "Goal: Ship 3 demos"
-    assert line == @uncounted_line
-    refute line =~ ~r/\d/
+    assert measurement_line(prompt) == nil
   end
 
   test "(c) the second uncounted beat is not a first beat, and no baseline is written", ctx do
@@ -255,7 +252,6 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatUncountedTest do
 
     prompt = fire_prompt!(ctx.agent)
     assert measurement_line(prompt) =~ @first_clause
-    refute prompt =~ "no count for this goal"
   end
 
   # Task `01a0e881`: no signal is captured at all any more. Before this

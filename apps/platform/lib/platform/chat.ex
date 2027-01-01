@@ -4007,7 +4007,12 @@ defmodule Platform.Chat do
 
   @doc """
   The newest non-deleted, non-log-only message in `space_id` authored by
-  one of `agent_ids` and inserted STRICTLY after `since`, or `nil`.
+  one of `agent_ids` and inserted STRICTLY after `since` (any time when that
+  is nil), or `nil`. What an agent's own client posted in its name about a
+  turn that failed (`ReplyFailure.ClientNotice`) is not the agent's message.
+
+  `:matching` is a PostgreSQL regular expression, matched without case, that
+  the content must match.
 
   Built for `Platform.Responsibilities.Handlers.AgentsGoalHeartbeat`
   (task `01a0ca24` stage 3), which reads the leader's last reply back as
@@ -4022,20 +4027,30 @@ defmodule Platform.Chat do
   the beat that wrote `since`, not to the one after it. `m.id`
   (UUIDv7, time-ordered) breaks `inserted_at` ties.
   """
-  @spec latest_agent_message_since(binary(), [binary()], DateTime.t()) :: Message.t() | nil
-  def latest_agent_message_since(space_id, agent_ids, %DateTime{} = since)
+  @spec latest_agent_message_since(binary(), [binary()], DateTime.t() | nil, keyword()) ::
+          Message.t() | nil
+  def latest_agent_message_since(space_id, agent_ids, since, opts \\ [])
       when is_binary(space_id) and is_list(agent_ids) do
-    from(m in Message,
-      where:
-        m.space_id == ^space_id and
-          m.author_agent_id in ^agent_ids and
-          is_nil(m.deleted_at) and
-          m.log_only == false and
-          m.inserted_at > ^since,
-      order_by: [desc: m.inserted_at, desc: m.id],
-      limit: 1
-    )
-    |> Repo.one()
+    query =
+      from(m in Message,
+        where:
+          m.space_id == ^space_id and
+            m.author_agent_id in ^agent_ids and
+            is_nil(m.deleted_at) and
+            m.log_only == false,
+        order_by: [desc: m.inserted_at, desc: m.id],
+        limit: 1
+      )
+
+    query = if since, do: where(query, [m], m.inserted_at > ^since), else: query
+
+    query =
+      case opts[:matching] do
+        nil -> query
+        pattern -> where(query, [m], fragment("? ~* ?", m.content, ^pattern))
+      end
+
+    query |> Platform.Chat.ReplyFailure.ClientNotice.exclude() |> Repo.one()
   end
 
   @doc """

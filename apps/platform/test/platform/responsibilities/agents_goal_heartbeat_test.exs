@@ -35,7 +35,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatTest do
 
       assert spec.key == "agents.goal_heartbeat"
       assert spec.trigger_kind == "cron"
-      assert spec.default_prompt_template == "agents.goal_heartbeat.v1"
+      assert spec.default_prompt_template == "agents.goal_check_in.v1"
       assert spec.metadata["role"] == "agents_leader"
 
       assert spec.trigger_config["expression"] == "0 * * * *"
@@ -79,31 +79,23 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatTest do
       assert Handler.format_measurement(context.measurement) == "no count for this goal"
 
       # An uncounted goal dispatches; it does not refuse.
-      assert {:ok, %{system: system}} = Handler.build_prompt(context)
-      assert system =~ "This goal has no count"
-      refute system =~ "first measurement"
+      assert {:ok, %{system: "", user: user}} = Handler.build_prompt(context)
+      refute user =~ "Measurement:"
+      refute user =~ "first measurement"
     end
 
     test "build_prompt/1 succeeds on the measurable goal (control for the refusal above)" do
       _space = space_with_goal("Close backlog items in Suite")
 
       {:ok, context} = Handler.gather_context(nil, %{})
-      assert {:ok, %{system: system, user: user}} = Handler.build_prompt(context)
-      # Literal, task `01a0ca24`: the hourly drive wording.
-      assert system ==
-               "You are the agents leader. This hourly heartbeat is a prod to drive " <>
-                 "the goal, not a status report. Never invent a number: use only the " <>
-                 "figures given. If the delta is absent, say this is the first " <>
-                 "measurement rather than reporting no change."
-
-      refute system =~ "daily"
-      refute system =~ "three sentences"
+      # The template is the whole message: nothing stands before its first line.
+      assert {:ok, %{system: "", user: user}} = Handler.build_prompt(context)
+      assert user =~ ~r/\AGoal check-in for #/
 
       assert user =~ "Close backlog items in Suite"
-      # The user body is the migrated ROW, not `fallback_body/1`.
-      assert user =~ ~s(End it with one line that starts "Next:")
+      assert user =~ ~s(end with one line starting "Next:")
+      refute user =~ "hour"
       refute user =~ "daily"
-      refute user =~ "three sentences"
       refute user =~ "{{prior_claim}}"
       refute user =~ "{{drive}}"
     end
@@ -337,6 +329,8 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatTest do
         end)
 
       assert log =~ "could not persist measurement"
+      # A goal may be private, and the changeset holds its text.
+      refute log =~ "Close backlog items"
 
       assert_received {:gathered, context}
       assert context.measurement.missing? == false

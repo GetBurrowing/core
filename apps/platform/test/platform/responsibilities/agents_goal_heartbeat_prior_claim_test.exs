@@ -168,7 +168,10 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatPriorClaimTest do
   defp fire!(leader) do
     {result, _log} =
       with_log([level: :info], fn ->
-        Router.fire(@key, %{kind: :cron, fired_at: DateTime.utc_now()})
+        Router.fire_for(@key, Roles.assignee_for(@key), %{
+          kind: :cron,
+          fired_at: DateTime.utc_now()
+        })
       end)
 
     assert {:ok, :dispatched} = result

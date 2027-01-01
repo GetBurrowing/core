@@ -1570,7 +1570,12 @@ defmodule Platform.Responsibilities.RouterTest do
       # `tasks.triage` is that third key, added deliberately by task
       # 01a0b4d1 (RETIRE path): its weekday cron dispatched a model whose
       # answer `handle_output/3` discarded. A FOURTH should be as hard.
+      #
+      # `agents.goal_heartbeat` is the fourth (task 01a2cdeb-95e6): check-ins
+      # are per space now and go out through `fire_for/3`, which the marker
+      # does not stop. Firing the row's own cron would send a second one.
       assert inert_keys == [
+               "agents.goal_heartbeat",
                "meetings.attendance_followup",
                "meetings.intent_classify",
                "tasks.triage"

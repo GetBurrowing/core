@@ -181,7 +181,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatDirectionFireTest do
 
   Every expected drive paragraph and the closing goal's whole prompt are
   typed out here. The closing-goal prompt is a hand copy of
-  `@measured_literal` in `agents_goal_heartbeat_uncounted_test.exs`,
+  `measured_literal/1` in `agents_goal_heartbeat_uncounted_test.exs`,
   not a reference to it: a control imported from, or rebuilt by, the
   code it guards moves with it.
   """
@@ -223,24 +223,30 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatDirectionFireTest do
 
   @close_solo "You are the only agent working this goal. There is no one to delegate to; this is yours. Pick the single open item that most moves the measurement and work it this turn. Report what you picked and what changed."
 
-  # Hand copy of `@measured_literal` (agents_goal_heartbeat_uncounted_test.exs):
-  # goal "Close backlog items in Suite", 3 open tasks, first beat, solo.
-  @closing_literal """
-  You are the agents leader. This hourly heartbeat is a prod to drive the goal, not a status report. Never invent a number: use only the figures given. If the delta is absent, say this is the first measurement rather than reporting no change.
+  # The whole prompt for: goal "Close backlog items in Suite", exactly 3
+  # open tasks in the install, first beat, solo roster, no recorded setter:
+  # the `agents.goal_check_in.v1` row, and nothing before or after it.
+  defp closing_literal(space) do
+    """
+    Goal check-in for #%{name} (space id %{id}). Priority: Normal.
 
-  You are the agents leader. This is the hourly goal heartbeat for the agents space: a prod to move the goal, not a status report.
+    Goal: Close backlog items in Suite
 
-  Goal: Close backlog items in Suite
-  Measurement: 3 open tasks (first measurement — no prior run to compare against)
+    You lead this goal.
 
-  This is the first beat; there is no prior claim to check.
+    This is the first beat; there is no prior claim to check.
 
-  You are the only agent working this goal. There is no one to delegate to; this is yours. Pick the single open item that most moves the measurement and work it this turn. Report what you picked and what changed.
+    Measurement: 3 open tasks (first measurement — no prior run to compare against). Use this number as given.
 
-  Lead with the measurement and its movement exactly as given above. Do not recompute it, do not round it, and do not invent a number that is not there. If the measurement says this is the first run, say so rather than reporting no change.
+    You are the only agent working this goal. There is no one to delegate to; this is yours. Pick the single open item that most moves the measurement and work it this turn. Report what you picked and what changed.
 
-  Post your reply in this space. End it with one line that starts "Next:" naming the single action you will have done before the next beat.
-  """
+    Do the next piece of work now, post what changed in the space, and end with one line starting "Next:".
+
+    If the goal is finished, say so and clear it with space_goal_clear.
+    """
+    |> String.replace("%{name}", space.name)
+    |> String.replace("%{id}", space.id)
+  end
 
   defmodule CaptureDispatcher do
     @moduledoc false
@@ -379,7 +385,10 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatDirectionFireTest do
   defp fire_prompt!(agent, goal) do
     {result, _log} =
       with_log([level: :info], fn ->
-        Router.fire(@key, %{kind: :cron, fired_at: DateTime.utc_now()})
+        Router.fire_for(@key, Roles.assignee_for(@key), %{
+          kind: :cron,
+          fired_at: DateTime.utc_now()
+        })
       end)
 
     assert {:ok, :dispatched} = result
@@ -409,10 +418,10 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatDirectionFireTest do
   end
 
   test "closing goal: the whole prompt is the hand-copied measured literal", ctx do
-    _space = goal_space!(ctx.agent, @closing_goal)
+    space = goal_space!(ctx.agent, @closing_goal)
     add_open_tasks!(ctx.project, 3)
 
-    assert fire_prompt!(ctx.agent, @closing_goal) == @closing_literal
+    assert fire_prompt!(ctx.agent, @closing_goal) == closing_literal(space)
   end
 
   test "a goal with no direction word renders the neutral drive", ctx do

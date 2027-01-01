@@ -183,7 +183,10 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatFireTest do
   defp fire! do
     {result, _log} =
       with_log([level: :info], fn ->
-        Router.fire(@key, %{kind: :cron, fired_at: DateTime.utc_now()})
+        Router.fire_for(@key, Roles.assignee_for(@key), %{
+          kind: :cron,
+          fired_at: DateTime.utc_now()
+        })
       end)
 
     result

@@ -3,7 +3,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeTest do
   Task `01a0ca9f` stage 2: the open-task count is scoped to one project
   via the goal space's `metadata["goal_project_id"]`.
 
-  Every fire goes through the production entry point, `Router.fire/2`,
+  Every fire goes through the production entry point, `Router.fire_for/3`,
   with the native dispatcher stubbed by a capture module (the shape of
   `agents_goal_heartbeat_fire_test.exs`); none calls `handle_output/3`,
   which the Router's native arm never reaches.
@@ -45,7 +45,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeTest do
                   "since the last beat."
 
   @count_failed_line "Measurement: no count for this goal. The open-task count could not " <>
-                       "be read this hour, so nothing was counted: report concretely what " <>
+                       "be read just now, so nothing was counted: report concretely what " <>
                        "changed since the last beat."
 
   defmodule CaptureDispatcher do
@@ -179,7 +179,10 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeTest do
   defp fire! do
     {result, _log} =
       with_log([level: :info], fn ->
-        Router.fire(@key, %{kind: :cron, fired_at: DateTime.utc_now()})
+        Router.fire_for(@key, Roles.assignee_for(@key), %{
+          kind: :cron,
+          fired_at: DateTime.utc_now()
+        })
       end)
 
     result
@@ -388,7 +391,10 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeTest do
 
     {result, log} =
       with_log([level: :warning], fn ->
-        Router.fire(@key, %{kind: :cron, fired_at: DateTime.utc_now()})
+        Router.fire_for(@key, Roles.assignee_for(@key), %{
+          kind: :cron,
+          fired_at: DateTime.utc_now()
+        })
       end)
 
     assert {:ok, :dispatched} = result
