@@ -108,6 +108,7 @@ defmodule Platform.Responsibilities.RouterNativeOutputGuardTest do
 
       # Non-trivial, and the identifying call each body is known to make.
       assert length(native) > 5
+
       assert Enum.any?(
                native,
                &String.contains?(&1, "call_agent_responder(signal, trigger_meta)")

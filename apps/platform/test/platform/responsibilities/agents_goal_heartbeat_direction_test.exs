@@ -90,7 +90,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatDirectionTest do
 
     test ":unavailable is today's unavailable sentence, exactly" do
       assert Handler.drive_instruction(:unavailable, :close) ==
-               "The delegate roster could not be read this hour, so it is not known whether anyone else can take work. Pick the single open item that most moves the measurement and work it this turn. Report what you picked and what changed."
+               "The delegate roster could not be read just now, so it is not known whether anyone else can take work. Pick the single open item that most moves the measurement and work it this turn. Report what you picked and what changed."
     end
 
     test "drive_instruction/1 is the :close direction" do
@@ -101,7 +101,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatDirectionTest do
                "Pick the single open item that most moves the measurement. Assign it to one of these agents by creating or assigning a task, or work it yourself this turn. Report what you picked, who has it, and what changed.\nAgents you can delegate to: A (id-a)"
 
       assert Handler.drive_instruction(:unavailable) ==
-               "The delegate roster could not be read this hour, so it is not known whether anyone else can take work. Pick the single open item that most moves the measurement and work it this turn. Report what you picked and what changed."
+               "The delegate roster could not be read just now, so it is not known whether anyone else can take work. Pick the single open item that most moves the measurement and work it this turn. Report what you picked and what changed."
     end
   end
 
@@ -128,7 +128,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatDirectionTest do
       text = Handler.drive_instruction(:unavailable, :grow)
 
       assert text ==
-               "The delegate roster could not be read this hour, so it is not known whether anyone else can take work. Pick the single item to add that most moves the measurement toward the goal and add it this turn. Report what you added and what changed."
+               "The delegate roster could not be read just now, so it is not known whether anyone else can take work. Pick the single item to add that most moves the measurement toward the goal and add it this turn. Report what you added and what changed."
 
       refute text =~ "open item"
     end
@@ -157,7 +157,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatDirectionTest do
       text = Handler.drive_instruction(:unavailable, :neutral)
 
       assert text ==
-               "The delegate roster could not be read this hour, so it is not known whether anyone else can take work. Pick the single action that most moves the measurement toward the goal and take it this turn. Report what you did and what changed."
+               "The delegate roster could not be read just now, so it is not known whether anyone else can take work. Pick the single action that most moves the measurement toward the goal and take it this turn. Report what you did and what changed."
 
       refute text =~ "open item"
     end

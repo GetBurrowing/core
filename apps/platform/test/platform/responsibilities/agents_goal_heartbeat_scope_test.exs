@@ -38,7 +38,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeTest do
 
   @goal "Grow the job-board backlog: keep it populated with new opportunities"
 
-  @first_clause "(first measurement — no prior run to compare against)"
+  @first_clause "(first measurement — no prior run to compare against). Use this number as given."
 
   @unknown_line "Measurement: no count for this goal. Its project scope names no project " <>
                   "that exists, so nothing was counted: report concretely what changed " <>
@@ -273,7 +273,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatScopeTest do
       })
 
     line = fire_prompt!(ctx.agent) |> measurement_line()
-    assert line == "Measurement: 5 open tasks (up 4 since the previous run)"
+    assert line == "Measurement: 5 open tasks (up 4 since the previous run). Use this number as given."
 
     row = reload!(space).metadata["goal_heartbeat"]
     refute Map.has_key?(row, "project_id")
