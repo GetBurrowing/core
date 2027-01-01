@@ -885,31 +885,36 @@ defmodule Platform.Chat.Sidebar do
 
   @doc """
   The goal editor's project options for `space` (task `01a0cef1`), as
-  `{label, value}` pairs: `AgentsGoalHeartbeat.goal_scope_projects/1` by
-  name. "All projects" is NOT in the list; the form renders it first.
+  `{label, value}` pairs: `Platform.SpaceGoals.project_options/2` for `actor`,
+  by name. "All projects" is NOT in the list; the form renders it first.
 
   When the stored `goal_project_id` is not an offered project (a legacy
   server-set value, or a project archived or deleted since), it is
   appended as an extra option under its project name, or "Unavailable
-  project" when it no longer resolves. The select then shows the stored
+  project" when it no longer resolves or `actor` may not see it. The select then shows the stored
   value rather than silently reading "All projects", and an untouched
-  Save round-trips it, which `put_goal_scope/2` accepts as unchanged.
+  Save round-trips it, which `put_goal_scope/3` accepts as unchanged.
   """
-  @spec goal_scope_options(Chat.Space.t() | nil) :: [{String.t(), String.t()}]
-  def goal_scope_options(%Chat.Space{} = space) do
-    options = Enum.map(AgentsGoalHeartbeat.goal_scope_projects(space), &{&1.name, &1.id})
+  @spec goal_scope_options(SpaceGoals.actor(), Chat.Space.t() | nil) ::
+          [{String.t(), String.t()}]
+  def goal_scope_options(actor, %Chat.Space{} = space) do
+    options =
+      Enum.map(SpaceGoals.project_options(actor, space).options, &{&1.name, &1.project_id})
+
     current = (space.metadata || %{})["goal_project_id"]
 
     if current in [nil, ""] or Enum.any?(options, &(elem(&1, 1) == current)),
       do: options,
-      else: options ++ [{legacy_scope_label(space), current}]
+      else: options ++ [{legacy_scope_label(actor, space), current}]
   end
 
-  def goal_scope_options(_space), do: []
+  def goal_scope_options(_actor, _space), do: []
 
-  defp legacy_scope_label(space) do
-    case AgentsGoalHeartbeat.goal_scope(space) do
-      {:project, project} -> project.name
+  defp legacy_scope_label(actor, space) do
+    with %{project_hidden: false} <- SpaceGoals.get(space, viewer: actor),
+         {:project, project} <- AgentsGoalHeartbeat.goal_scope(space) do
+      project.name
+    else
       _ -> "Unavailable project"
     end
   end

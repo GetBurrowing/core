@@ -15,12 +15,14 @@ defmodule Platform.SpaceGoalsTest do
   alias Platform.Audit.Event
   alias Platform.Chat
   alias Platform.Chat.Participant
+  alias Platform.Chat.Sidebar
   alias Platform.Chat.Space
   alias Platform.Repo
   alias Platform.Responsibilities.Handlers.AgentsGoalHeartbeat
   alias Platform.SpaceGoals
   alias Platform.SpaceGoals.Policy
   alias Platform.SpaceGoals.Setting
+  alias Platform.Tenancy.OrgMembership
   alias Platform.TenancyFixtures
 
   @now ~U[2026-06-15 10:30:00.000000Z]
@@ -246,6 +248,126 @@ defmodule Platform.SpaceGoalsTest do
              }) == {:error, :unknown_project}
 
       assert snapshot(ctx.space) == before
+    end
+  end
+
+  describe "the project a goal counts" do
+    setup ctx do
+      org_id = TenancyFixtures.acme_org_id()
+      other_org_id = TenancyFixtures.tenant_org_id("initech")
+      {:ok, _} = Policy.update(ctx.admin, %{who_can_set: "everyone"})
+      space = Repo.update!(Ecto.Changeset.change(ctx.space, org_id: org_id))
+
+      # A member of a sub-org who is in a space of the root org.
+      member = user!()
+
+      Repo.insert!(
+        OrgMembership.changeset(%OrgMembership{}, %{
+          user_id: member.id,
+          org_id: other_org_id,
+          role: "member"
+        })
+      )
+
+      seat!(space, "user", member.id)
+
+      %{
+        space: space,
+        member: {:user, member.id},
+        seen: project!("Seen", other_org_id),
+        unseen: project!("Unseen", org_id)
+      }
+    end
+
+    defp project!(name, org_id, attrs \\ %{}) do
+      {:ok, project} =
+        Platform.Tasks.create_project(Map.merge(%{name: "#{name} #{n()}", org_id: org_id}, attrs))
+
+      project
+    end
+
+    defp project_id(space), do: (Repo.reload!(space).metadata || %{})["goal_project_id"]
+
+    test "a sub-org member may choose a project they can see", ctx do
+      assert SpaceGoals.project_options(ctx.member, ctx.space) == %{
+               locked?: false,
+               options: [%{project_id: ctx.seen.id, name: ctx.seen.name}]
+             }
+
+      attrs = %{text: @text, leader_agent_id: ctx.leader.id, project_id: ctx.seen.id}
+      assert {:ok, goal} = SpaceGoals.set(ctx.member, ctx.space.id, attrs)
+      assert {goal.project_id, goal.project_hidden} == {ctx.seen.id, false}
+      assert project_id(ctx.space) == ctx.seen.id
+    end
+
+    test "a sub-org member may not choose a project they cannot see", ctx do
+      before = snapshot(ctx.space)
+      attrs = %{text: @text, leader_agent_id: ctx.leader.id, project_id: ctx.unseen.id}
+
+      assert SpaceGoals.set(ctx.member, ctx.space.id, attrs) == {:error, :unknown_project}
+      assert snapshot(ctx.space) == before
+
+      # The same project is an admin's to choose.
+      assert {:ok, %{project_id: id}} = SpaceGoals.set(ctx.by, ctx.space.id, attrs)
+      assert id == ctx.unseen.id
+    end
+
+    test "a change by someone who cannot see the project keeps it and does not tell it", ctx do
+      set!(ctx, %{project_id: ctx.unseen.id})
+
+      assert %{project_id: nil, project_hidden: true} =
+               SpaceGoals.get(ctx.space.id, viewer: ctx.member)
+
+      assert {:ok, goal} = SpaceGoals.set(ctx.member, ctx.space.id, %{priority: 80})
+      assert %{priority: 80, project_id: nil, project_hidden: true} = goal
+      assert project_id(ctx.space) == ctx.unseen.id
+
+      options = Sidebar.goal_scope_options(ctx.member, Repo.reload!(ctx.space))
+      assert {"Unavailable project", ctx.unseen.id} in options
+      refute Enum.any?(options, &(elem(&1, 0) == ctx.unseen.name))
+
+      unseen_id = ctx.unseen.id
+
+      assert %{project_id: ^unseen_id, project_hidden: false} =
+               SpaceGoals.get(ctx.space.id, viewer: ctx.by)
+    end
+
+    test "an agent may not pass a project, not even none", ctx do
+      as = {:agent, ctx.leader.id}
+      assert SpaceGoals.project_options(as, ctx.space).options == []
+
+      for project_id <- [ctx.unseen.id, nil] do
+        assert SpaceGoals.set(as, ctx.space.id, %{text: @text, project_id: project_id}) ==
+                 {:error, :project_is_for_people}
+      end
+
+      assert SpaceGoals.get(ctx.space.id) == nil
+      assert {:ok, _} = SpaceGoals.set(as, ctx.space.id, %{text: @text})
+    end
+
+    test "a game's development channel keeps its project, whatever is set", ctx do
+      game =
+        project!("Game", ctx.space.org_id, %{config: %{"development_space_id" => ctx.space.id}})
+
+      Repo.update!(
+        Ecto.Changeset.change(Repo.reload!(ctx.space),
+          metadata: %{"goal_project_id" => game.id}
+        )
+      )
+
+      set!(ctx)
+      assert SpaceGoals.project_options(ctx.by, Repo.reload!(ctx.space)).locked?
+      before = snapshot(ctx.space)
+
+      for project_id <- ["", nil, ctx.unseen.id] do
+        assert {project_id, SpaceGoals.set(ctx.by, ctx.space.id, %{project_id: project_id})} ==
+                 {project_id, {:error, :project_locked}}
+
+        assert snapshot(ctx.space) == before
+      end
+
+      assert {:ok, _} = SpaceGoals.set(ctx.by, ctx.space.id, %{priority: 9, project_id: game.id})
+      assert project_id(ctx.space) == game.id
     end
   end
 

@@ -1405,8 +1405,8 @@ defmodule PlatformWeb.ChatLive do
   # below is an install-level SCOPE gate (task 01a0ca99), not a second write
   # path: a first goal is refused unless `Sidebar.first_goal_offered?/1` holds.
   def handle_event("edit_goal", _params, socket) do
-    %{can_edit_goal?: editable?, active_space: space} = socket.assigns
-    options = if editable?, do: Sidebar.goal_scope_options(space), else: []
+    %{can_edit_goal?: editable?, active_space: space, user_id: user_id} = socket.assigns
+    options = if editable?, do: Sidebar.goal_scope_options({:user, user_id}, space), else: []
 
     cadence_form =
       if editable?,
@@ -1456,7 +1456,7 @@ defmodule PlatformWeb.ChatLive do
 
       true ->
         # No `goal_project_id` key (an old client) keeps the CURRENT scope:
-        # the stored value passes through `put_goal_scope/2` as unchanged.
+        # the stored value passes through `put_goal_scope/3` as unchanged.
         scope = Map.get(params, "goal_project_id", (space.metadata || %{})["goal_project_id"])
 
         case Sidebar.save_goal({:user, socket.assigns.user_id}, space, goal, scope) do

@@ -33,9 +33,9 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
   The scope is `chat_spaces.metadata["goal_project_id"]` on the goal
   space: a project UUID string. It is NOT a column (no migration). The
   goal editor writes it through `Platform.SpaceGoals.set/4`, which re-reads
-  the space and writes goal text and scope in ONE update; the value it may write is computed by `put_goal_scope/2`
-  against `goal_scope_projects/1`, the live projects the channel's org can
-  see (`Platform.Tenancy.scope/2`, `:root_all` for a root-org channel,
+  the space and writes goal text and scope in ONE update; the value it may write is computed by `put_goal_scope/3`
+  against `Platform.SpaceGoals.project_options/2`: what the person may see among
+  `goal_scope_projects/1`, the live projects the channel's org can see (`Platform.Tenancy.scope/2`, `:root_all` for a root-org channel,
   `{:orgs, [org_id]}` for a tenant-org channel, nothing for a space with
   no org). A project outside that list is refused as
   `{:error, :unknown_project}` and nothing is written; an UNCHANGED value
@@ -1059,22 +1059,22 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
 
   @doc """
   The metadata map to write for a goal-editor scope submission `raw`
-  (task `01a0cef1`), or `{:error, :unknown_project}`.
+  (task `01a0cef1`), or `{:error, :unknown_project}`. `allowed` are the ids
+  the writer may choose (`Platform.SpaceGoals.project_options/2`).
 
     * `nil` or `""` -- the key is removed (install-wide).
     * `raw` equal to the stored value -- metadata unchanged, NOT
       re-validated, so a legacy server-set scope the admin never touched
       survives a goal-text edit even when it is not an offered option.
     * otherwise -- cast with `Platform.UUID.cast/1` FIRST, then accepted
-      only when it names one of `goal_scope_projects/1`. Anything else
-      (non-UUID, unknown, foreign-org, archived, deletion-scheduled) is
-      refused. Never a silent save, never a fallback to install-wide.
+      only when it is one of `allowed`. Anything else is refused. Never a silent save, never a fallback to install-wide.
 
   It never touches `metadata["goal_heartbeat"]`: the baseline reset on a
   scope change is `previous_measurement/3`'s project comparison.
   """
-  @spec put_goal_scope(Space.t(), term()) :: {:ok, map()} | {:error, :unknown_project}
-  def put_goal_scope(%Space{} = space, raw) do
+  @spec put_goal_scope(Space.t(), term(), [binary()]) ::
+          {:ok, map()} | {:error, :unknown_project}
+  def put_goal_scope(%Space{} = space, raw, allowed) when is_list(allowed) do
     metadata = space.metadata || %{}
 
     cond do
@@ -1086,7 +1086,7 @@ defmodule Platform.Responsibilities.Handlers.AgentsGoalHeartbeat do
 
       true ->
         with {:ok, id} <- Platform.UUID.cast(raw),
-             true <- Enum.any?(goal_scope_projects(space), &(&1.id == id)) do
+             true <- id in allowed do
           {:ok, Map.put(metadata, @scope_key, id)}
         else
           _ -> {:error, :unknown_project}

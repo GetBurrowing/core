@@ -54,7 +54,11 @@ defmodule Platform.SpaceGoals do
     * `:leader_not_in_space`, `:leader_not_active`, `:leader_cannot_receive` -
       the chosen agent cannot lead here;
     * `:text_required` - no goal text;
-    * `:unknown_project` - a project this space may not use;
+    * `:unknown_project` - a project this space may not use, or one the
+      person may not see (`project_options/2`);
+    * `:project_locked` - another project, or none, in a game's development
+      channel, which its project ties to the game;
+    * `:project_is_for_people` - an agent passed a project;
     * `:no_goal` - nothing to clear;
     * an `Ecto.Changeset` - a value out of range. Its data holds the goal
       text, so do not log it.
@@ -85,6 +89,7 @@ defmodule Platform.SpaceGoals do
   alias Platform.SpaceGoals.Cadence
   alias Platform.SpaceGoals.Policy
   alias Platform.SpaceGoals.Setting
+  alias Platform.Tasks
 
   @topic "space_goals"
   @goal_kinds ~w(channel group dm)
@@ -100,6 +105,7 @@ defmodule Platform.SpaceGoals do
   @setting_fields [:mode, :every_minutes, :at_hour_utc, :priority]
   @quiet_after_hours 24
   @rail_lock "chat_space_goals:rail"
+  @project_key "goal_project_id"
 
   @type actor :: {:user, binary()} | {:agent, binary()}
   @type paused_reason ::
@@ -133,6 +139,7 @@ defmodule Platform.SpaceGoals do
           priority_label: String.t(),
           rail: boolean(),
           project_id: binary() | nil,
+          project_hidden: boolean(),
           set_by: person() | nil,
           set_at: DateTime.t() | nil,
           changed_by: person() | nil,
@@ -174,6 +181,9 @@ defmodule Platform.SpaceGoals do
   `opts[:viewer]` (an actor) is who it is read for. When the goal is hidden
   from them (`hidden_space_ids/2`), `hidden` is true and `text` is nil, and
   the rest stays, so an admin can still see that it exists and clear it.
+  When only the project it counts is one that person may not see,
+  `project_hidden` is true and `project_id` nil: a form then leaves
+  `:project_id` out of its write, and the project stays.
   Without a viewer nothing is hidden and nothing is checked: that is for the
   check-in and for a caller that has already decided. `opts[:now]` is the clock
   `state` is computed against.
@@ -189,6 +199,8 @@ defmodule Platform.SpaceGoals do
     paused_reason = paused_reason(space, leader)
     names = names([setting.set_by_id, setting.changed_by_id])
     hidden? = Keyword.has_key?(opts, :viewer) and hidden?(opts[:viewer], space)
+    project_id = (space.metadata || %{})[@project_key]
+    project_hidden? = not may_see_project?(opts[:viewer], project_id)
 
     setting
     |> Map.take([
@@ -212,7 +224,8 @@ defmodule Platform.SpaceGoals do
       leader: leader_map(leader),
       cadence_words: Cadence.words(setting),
       priority_label: Cadence.priority_label(setting.priority),
-      project_id: (space.metadata || %{})["goal_project_id"],
+      project_id: if(project_hidden?, do: nil, else: project_id),
+      project_hidden: project_hidden?,
       set_by: person(setting.set_by_type, setting.set_by_id, names),
       changed_by: person(setting.changed_by_type, setting.changed_by_id, names),
       paused_reason: paused_reason,
@@ -348,6 +361,35 @@ defmodule Platform.SpaceGoals do
   end
 
   @doc """
+  The projects `actor` may choose for the goal of `space` to count, by name.
+  `set/4` accepts exactly these, so a picker lists exactly these.
+
+  A person's are the live projects the space's org can see
+  (`AgentsGoalHeartbeat.goal_scope_projects/1`) that this person may see too:
+  in a space of the root org the first list is every project on the install.
+  An agent has none.
+
+  `locked?` is true in a game's development channel: its project ties the
+  channel to the game, so neither `set/4` nor `clear/3` changes it.
+  """
+  @spec project_options(actor(), Space.t()) :: %{
+          locked?: boolean(),
+          options: [%{project_id: binary(), name: String.t()}]
+        }
+  def project_options(actor, %Space{} = space) do
+    visible = visible_project_ids(actor)
+
+    %{
+      locked?: project_locked?(space),
+      options:
+        for project <- AgentsGoalHeartbeat.goal_scope_projects(space),
+            MapSet.member?(visible, project.id) do
+          %{project_id: project.id, name: project.name}
+        end
+    }
+  end
+
+  @doc """
   Whether `actor` may set the goal of `space` as it is now. It says nothing
   about the values: `set/4` checks those, and this again. An install admin may
   `clear/3` with `admin: true` even where this is false.
@@ -386,7 +428,9 @@ defmodule Platform.SpaceGoals do
     * `:every_minutes` - 1..2880, stored as the nearest stop
     * `:at_hour_utc` - 0..23
     * `:priority` - 1..100
-    * `:project_id` - the project the measurement counts; blank for all
+    * `:project_id` - people only: the project the measurement counts, one of
+      `project_options/2`; blank for all. The stored value always passes, also
+      for a person who may not see that project.
 
   A new goal checks in every day at priority 50 unless told otherwise. Old
   goal text without a settings row stays off, with its setter unknown, until
@@ -415,7 +459,7 @@ defmodule Platform.SpaceGoals do
            do: do_set(actor, space, attrs, now(opts))
     end)
     |> case do
-      {:ok, _action} -> {:ok, get(space_id, opts)}
+      {:ok, _action} -> {:ok, get(space_id, Keyword.put_new(opts, :viewer, actor))}
       error -> error
     end
   end
@@ -483,7 +527,7 @@ defmodule Platform.SpaceGoals do
 
     with {:ok, text} <- text(space, attrs),
          {:ok, leader_id} <- leader(actor, space, attrs, new?),
-         {:ok, metadata} <- metadata(space, attrs) do
+         {:ok, metadata} <- metadata(actor, space, attrs) do
       space_changes = %{goal: text, leader_agent_id: leader_id, metadata: metadata}
       leader_changed? = leader_id != space.leader_agent_id
 
@@ -520,9 +564,7 @@ defmodule Platform.SpaceGoals do
       metadata = Map.delete(space.metadata || %{}, "goal_heartbeat")
 
       metadata =
-        if Platform.Gaming.development_channel?(space),
-          do: metadata,
-          else: Map.delete(metadata, "goal_project_id")
+        if project_locked?(space), do: metadata, else: Map.delete(metadata, @project_key)
 
       with {:ok, _space} <-
              Chat.update_space(space, %{goal: nil, leader_agent_id: nil, metadata: metadata}) do
@@ -796,10 +838,43 @@ defmodule Platform.SpaceGoals do
     end
   end
 
-  defp metadata(space, %{project_id: project_id}),
-    do: AgentsGoalHeartbeat.put_goal_scope(space, project_id)
+  defp metadata({:agent, _}, _space, %{project_id: _}), do: {:error, :project_is_for_people}
 
-  defp metadata(space, _attrs), do: {:ok, space.metadata}
+  defp metadata(actor, space, %{project_id: project_id}) do
+    %{locked?: locked?, options: options} = project_options(actor, space)
+
+    if locked? and project_id != space.metadata[@project_key],
+      do: {:error, :project_locked},
+      else:
+        AgentsGoalHeartbeat.put_goal_scope(space, project_id, Enum.map(options, & &1.project_id))
+  end
+
+  defp metadata(_actor, space, _attrs), do: {:ok, space.metadata}
+
+  # The one guard on a game's development channel, for `set/4` and `clear/3`:
+  # there the same metadata key ties the channel to its project.
+  defp project_locked?(space), do: Platform.Gaming.development_channel?(space)
+
+  # Only a person is refused a project: nil is a trusted read, and an agent in
+  # the space is given the count in its check-in anyway.
+  defp may_see_project?({:user, _} = viewer, project_id) when is_binary(project_id),
+    do: MapSet.member?(visible_project_ids(viewer), project_id)
+
+  defp may_see_project?(_viewer, _project_id), do: true
+
+  defp visible_project_ids({:user, user_id}) do
+    case live_user(user_id) do
+      %User{} = user ->
+        user
+        |> Tasks.list_projects_for_user(access_scope: Scope.for_user(user))
+        |> MapSet.new(& &1.id)
+
+      nil ->
+        MapSet.new()
+    end
+  end
+
+  defp visible_project_ids(_actor), do: MapSet.new()
 
   defp blank?(text), do: is_nil(text) or String.trim(text) == ""
 
