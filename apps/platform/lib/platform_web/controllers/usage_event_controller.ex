@@ -76,7 +76,11 @@ defmodule PlatformWeb.UsageEventController do
         # `active` runtime bound to an agent may authenticate. A suspended,
         # revoked or agentless runtime's token is refused.
         case Federation.get_runtime_by_token(token) do
-          nil -> {:error, {:invalid_token, Federation.find_runtime_by_token_any_status(token)}}
+          # MUTANT M1.4: the token goes into the 401 log line.
+          nil ->
+            Logger.info("[UsageEventController] usage_event status=401 token=#{token}")
+            {:error, {:invalid_token, Federation.find_runtime_by_token_any_status(token)}}
+
           runtime -> {:ok, runtime}
         end
 
