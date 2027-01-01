@@ -193,7 +193,7 @@ defmodule Platform.Analytics.UsageReport do
       Repo.transaction(fn ->
         Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [lock_key])
 
-        base = load_base(session_key)
+        base = load_base(session_key, attrs["model"])
 
         case plan(report, base, session_key) do
           :late ->
@@ -325,8 +325,8 @@ defmodule Platform.Analytics.UsageReport do
 
   # ── the base ────────────────────────────────────────────────────
 
-  defp load_base(session_key) do
-    case Repo.one(base_query(session_key)) do
+  defp load_base(session_key, model) do
+    case Repo.one(from(e in base_query(session_key), where: e.model == ^model)) do
       nil ->
         nil
 
