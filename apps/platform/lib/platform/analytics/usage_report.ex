@@ -99,7 +99,7 @@ defmodule Platform.Analytics.UsageReport do
   @counter_fields ~w(turns client_tool_calls wall_ms)
   @value_fields @token_fields ++ @counter_fields
   @server_owned_metadata ~w(
-    reported_total catch_up covers_from covers_from_unknown running_total_restart
+    catch_up covers_from covers_from_unknown running_total_restart
   )
   @max_segments 100
   @int4_max 2_147_483_647
