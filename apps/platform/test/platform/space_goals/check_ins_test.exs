@@ -570,6 +570,14 @@ defmodule Platform.SpaceGoals.CheckInsTest do
     leader = agent!()
     goal!(leader, %{rail: true})
     {:ok, _} = Platform.Roles.set_override(AgentsGoalHeartbeat.key(), leader.id)
+
+    # Nor is it reported as broken when its assignee cannot be reached.
+    RuntimePresence.untrack(leader.socket)
+    report = Platform.Responsibilities.Reachability.report()
+    reported = Enum.find(report, &(&1.key == AgentsGoalHeartbeat.key()))
+    assert %{class: :runtime_offline, declared_inert?: true} = reported
+    online(leader.socket)
+
     row = Responsibilities.get_by_key(AgentsGoalHeartbeat.key())
     Repo.update!(Ecto.Changeset.change(row, enabled: false))
 

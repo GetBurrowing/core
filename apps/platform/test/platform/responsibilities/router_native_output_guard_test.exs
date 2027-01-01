@@ -108,7 +108,10 @@ defmodule Platform.Responsibilities.RouterNativeOutputGuardTest do
 
       # Non-trivial, and the identifying call each body is known to make.
       assert length(native) > 5
-      assert Enum.any?(native, &String.contains?(&1, "call_agent_responder(signal, trigger_meta)"))
+      assert Enum.any?(
+               native,
+               &String.contains?(&1, "call_agent_responder(signal, trigger_meta)")
+             )
 
       assert length(external) > 5
       assert Enum.any?(external, &String.contains?(&1, "safe_dispatch(responsibility"))
@@ -116,7 +119,10 @@ defmodule Platform.Responsibilities.RouterNativeOutputGuardTest do
       # Bounded: neither slice swallowed the other, which is what would
       # happen if the terminator search ran past the function's own `end`.
       refute Enum.any?(native, &String.contains?(&1, "safe_dispatch(responsibility"))
-      refute Enum.any?(external, &String.contains?(&1, "call_agent_responder(signal, trigger_meta)"))
+      refute Enum.any?(
+               external,
+               &String.contains?(&1, "call_agent_responder(signal, trigger_meta)")
+             )
     end
 
     # CONTROL 3: the detector reports a violation when one is present.
