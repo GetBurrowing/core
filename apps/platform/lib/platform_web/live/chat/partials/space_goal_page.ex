@@ -441,6 +441,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceGoalPage do
           Check progress
         </legend>
         <div class="flex flex-wrap gap-1.5">
+          <%!-- The tint is opaque: a see-through one over the sheet's base-200 box fails AA. --%>
           <label
             :for={
               {value, label} <- [
@@ -452,6 +453,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceGoalPage do
             class={[
               "relative inline-flex cursor-pointer items-center rounded-full border border-edge bg-base-100 px-3 text-sm text-base-content",
               "has-checked:border-primary has-checked:font-semibold has-checked:text-primary",
+              "has-checked:bg-[color-mix(in_srgb,var(--color-primary)_10%,var(--color-base-100))]",
               "has-focus-visible:ring-2 has-focus-visible:ring-focus-ring has-disabled:cursor-not-allowed has-disabled:opacity-60",
               if(@surface == :sheet, do: "min-h-11", else: "min-h-8")
             ]}
@@ -809,7 +811,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceGoalPage do
       class="space-goal-clear"
     >
       <:title>Clear this goal?</:title>
-      <p class="text-sm text-base-content wrap-anywhere" data-role="space-goal-clear-text">
+      <p class="text-sm text-subtle wrap-anywhere" data-role="space-goal-clear-text">
         {clear_subject(@state.goal)} in {@name}. {clear_effect(@state.goal)} Messages in the space stay.
       </p>
       <:actions>
@@ -823,7 +825,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceGoalPage do
         <button
           type="button"
           phx-click={clear(@state.space_id, @then_focus)}
-          class="btn btn-error min-h-11 lg:min-h-9"
+          class="btn btn-outline btn-error min-h-11 lg:min-h-9"
           data-role="space-goal-clear-confirm"
         >
           Clear goal

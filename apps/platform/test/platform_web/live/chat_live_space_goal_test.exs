@@ -148,6 +148,7 @@ defmodule PlatformWeb.ChatLiveSpaceGoalTest do
     do: nodes |> Floki.text(sep: " ") |> String.replace(~r/\s+/, " ") |> String.trim()
 
   defp says(view, role), do: view |> role(role) |> words()
+  defp classes([node]), do: [node] |> Floki.attribute("class") |> hd() |> String.split()
   defp page(view), do: view |> nodes("") |> words()
 
   defp press(view, role),
@@ -924,6 +925,9 @@ defmodule PlatformWeb.ChatLiveSpaceGoalTest do
       end
 
       assert view |> nodes("h2", "#space-goal-clear") |> words() == "Clear this goal?"
+      # As designed: an outlined button, not a filled one, and quiet text.
+      assert ~w(btn-outline btn-error) -- classes(dialog.("clear-confirm")) == []
+      assert "text-subtle" in classes(dialog.("clear-text"))
 
       assert words(dialog.("clear-text")) ==
                "“#{@text}” in ##{ctx.space.name}. Lead stops getting check-ins for it at once. Messages in the space stay."

@@ -530,7 +530,7 @@ defmodule PlatformWeb.AdminGoalsLive do
             <td class="min-w-16" data-cell="cadence">
               {SpaceGoalForm.cadence_words(entry.goal, @zone, @now)}
             </td>
-            <td data-cell="priority"><.priority goal={entry.goal} /></td>
+            <td class="xl:whitespace-nowrap" data-cell="priority"><.priority goal={entry.goal} /></td>
             <td class="min-w-16 max-w-40 break-words" data-cell="set-by">
               <.person
                 person={entry.goal.set_by}
