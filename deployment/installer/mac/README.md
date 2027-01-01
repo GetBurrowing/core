@@ -133,11 +133,66 @@ is the owner's security trade-off. The CLI reports it and never makes it.
 
 ### Restoring a backup
 
-```sh
-cd ~/burrow/<name>
-docker compose exec -T core-postgres pg_restore -U core_platform -d <db> --clean --if-exists \
-  < ~/BurrowBackups/<name>/<db>-<utc>.dump
-```
+These commands restore core's database, `core_platform`. Fill in `<name>` and
+`<utc>`, and run them one at a time. Steps 2 to 5 each print a line that starts
+with `ok:` when they worked. If one does not, stop there.
+
+1. Stop core:
+
+   ```sh
+   cd ~/burrow/<name> && docker compose stop core-platform
+   ```
+
+2. Read the whole backup once. This changes nothing:
+
+   ```sh
+   docker compose exec -T core-postgres pg_restore -f /dev/null < ~/BurrowBackups/<name>/core_platform-<utc>.dump && echo "ok: the backup can be read"
+   ```
+
+3. Save the database as it is now, as a way back. It never overwrites an
+   earlier `before-restore-core_platform.dump`. If you are trying again after a
+   failed restore, keep that file and skip this command. If it is left from an
+   older restore, move it away first.
+
+   ```sh
+   test ! -e ~/BurrowBackups/<name>/before-restore-core_platform.dump && (umask 077 && docker compose exec -T core-postgres pg_dump -U core_platform -d core_platform -Fc < /dev/null > ~/BurrowBackups/<name>/before-restore-core_platform.partial) && docker compose exec -T core-postgres pg_restore -f /dev/null < ~/BurrowBackups/<name>/before-restore-core_platform.partial && mv ~/BurrowBackups/<name>/before-restore-core_platform.partial ~/BurrowBackups/<name>/before-restore-core_platform.dump && echo "ok: the current database is saved"
+   ```
+
+4. Empty the database by dropping and recreating it. Restoring over the
+   existing one does not work after an update: tables that newer ones refer to,
+   such as the users, are not restored, the newer tables stay behind, and the
+   next update fails on them. The other databases are not touched. If this says
+   the database is being accessed by other users, core is still running.
+
+   ```sh
+   test -s ~/BurrowBackups/<name>/before-restore-core_platform.dump && docker compose exec -T core-postgres dropdb -U core_platform --if-exists core_platform < /dev/null && docker compose exec -T core-postgres createdb -U core_platform -O core_platform -T template0 core_platform < /dev/null && echo "ok: the database is empty"
+   ```
+
+5. Restore the backup into it:
+
+   ```sh
+   docker compose exec -T core-postgres pg_restore -U core_platform -d core_platform --exit-on-error < ~/BurrowBackups/<name>/core_platform-<utc>.dump && echo "ok: the backup is restored"
+   ```
+
+   If this fails, go back to where you were: run step 4 again, then this
+   command with `before-restore-core_platform.dump` as the file.
+
+6. Start core again. Once it runs well, delete
+   `before-restore-core_platform.dump`.
+
+   ```sh
+   docker compose start core-platform
+   ```
+
+The other two databases go the same way. In every command, put the database's
+name in place of `core_platform`, except after `-U`, which stays
+`core_platform`. `-O` takes the owner, and the service to stop and start is the
+one that uses the database:
+
+| Database | `-O` | Service |
+|---|---|---|
+| `memory` | `memory` | `memory-service` |
+| `pocketid` (sign-in) | `pocketid` | `pocket-id` |
 
 Time Machine picks up `~/BurrowBackups`. Those are consistent dump files, not a
 live database inside the runtime's VM disk image.
