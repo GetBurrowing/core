@@ -11,11 +11,13 @@ defmodule PlatformWeb.UsageReportE2ETest do
 
   import Ecto.Query
   import ExUnit.CaptureLog
-  # Phoenix.ConnTest (from ConnCase) exports connect/2 as well.
-  import Phoenix.ChannelTest, except: [connect: 2, connect: 3]
   import Platform.TenancyFixtures
 
+  # Not imported: ConnCase's Phoenix.ConnTest and Plug.Conn export connect/2
+  # and push/3 too, so the channel helpers are called by their full name.
   require Phoenix.ChannelTest
+
+  alias Phoenix.ChannelTest, as: Channel
 
   alias Platform.Agents.Agent
   alias Platform.Analytics
@@ -52,12 +54,13 @@ defmodule PlatformWeb.UsageReportE2ETest do
 
   defp joined_socket(ctx) do
     {:ok, socket} =
-      Phoenix.ChannelTest.connect(PlatformWeb.RuntimeSocket, %{
+      Channel.connect(PlatformWeb.RuntimeSocket, %{
         "runtime_id" => ctx.runtime.runtime_id,
         "token" => ctx.token
       })
 
-    {:ok, _reply, socket} = subscribe_and_join(socket, "runtime:#{ctx.runtime.runtime_id}", %{})
+    topic = "runtime:#{ctx.runtime.runtime_id}"
+    {:ok, _reply, socket} = Channel.subscribe_and_join(socket, topic, %{})
     socket
   end
 
@@ -111,7 +114,7 @@ defmodule PlatformWeb.UsageReportE2ETest do
     socket = joined_socket(ctx)
 
     frame = fn harness, cache_read ->
-      push(socket, "usage_event", %{
+      Channel.push(socket, "usage_event", %{
         "model" => @model,
         "provider" => "anthropic",
         "session_key" => main,
@@ -199,7 +202,7 @@ defmodule PlatformWeb.UsageReportE2ETest do
 
     log =
       capture_log([level: :warning], fn ->
-        push(socket, "usage_event", %{
+        Channel.push(socket, "usage_event", %{
           "model" => @model,
           "provider" => "anthropic",
           "session_key" => "sess-e2e-big-channel",
