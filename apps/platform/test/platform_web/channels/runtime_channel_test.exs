@@ -2886,6 +2886,36 @@ defmodule PlatformWeb.RuntimeChannelTest do
       assert result.title == "Runtime Canvas"
     end
 
+    # Task 01a2abf5. Mutant: core stops in the middle of it, and no answer comes -> red.
+    test "a stop of core waits for it", ctx do
+      {:ok, _granted} = set_runtime_profile(ctx.runtime, ["task"])
+      project = create_project()
+      socket = joined_socket(ctx)
+      test = self()
+      handler = "counted-#{System.unique_integer([:positive])}"
+
+      :telemetry.attach(
+        handler,
+        [:platform, :repo, :query],
+        fn _, _, _, _ ->
+          if self() == socket.channel_pid,
+            do: send(test, {:counted, :ets.lookup(:app_stop, {:request, self()}) != []})
+        end,
+        nil
+      )
+
+      push(socket, "tool_call", %{
+        "call_id" => "call-stop",
+        "tool" => "task_create",
+        "args" => %{"project_id" => project.id, "title" => "Counted"}
+      })
+
+      assert_push "tool_result", %{call_id: "call-stop", status: "ok"}
+      :telemetry.detach(handler)
+      assert_received {:counted, true}
+      assert :ets.lookup(:app_stop, {:request, socket.channel_pid}) == []
+    end
+
     test "task kind round-trips through the RuntimeChannel transport", ctx do
       {:ok, _granted} = set_runtime_profile(ctx.runtime, ["task"])
       project = create_project()

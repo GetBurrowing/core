@@ -128,6 +128,30 @@ defmodule PlatformWeb.MeetingLiveGuestMountTest do
       assert html =~ ~s(id="meeting-client")
     end
 
+    # Task 01a2abf5. Every release recorded each guest as gone and come again. Mutants: a
+    # stop of core counts as leaving, closing the page doesn't -> red.
+    test "leaves the call with the page, but not when core stops", %{conn: conn} do
+      on_exit(&Platform.AppStop.reset/0)
+
+      left? = fn stop? ->
+        meeting = create_meeting()
+        token = GuestInvite.sign(meeting.slug, System.os_time(:second) + 3600, "Jane Doe")
+        {:ok, view, _html} = conn |> with_meet_host() |> live("/#{meeting.slug}/#{token}")
+        room = Meetings.get_active_room(meeting.chat_space_id)
+        row = Repo.get_by!(Meetings.Participant, room_id: room.id)
+        assert row.left_at == nil
+
+        if stop?,
+          do: ExUnit.CaptureLog.capture_log(fn -> Platform.AppStop.stopping() end)
+
+        GenServer.stop(view.pid)
+        Repo.reload!(row).left_at != nil
+      end
+
+      assert left?.(false)
+      refute left?.(true)
+    end
+
     test "pushes `join-meeting` with the shared guest payload shape",
          %{conn: conn} do
       meeting = create_meeting()

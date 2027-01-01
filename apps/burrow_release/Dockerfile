@@ -300,6 +300,7 @@ EXPOSE 4000
 # (Platform.Release.migrate_at_start/3); if that fails, the container ends with status 1.
 # RELEASE_MODE: code is loaded when it is first used, not all of it first
 # (Platform.CodeLoading).
-# `exit` keeps the shell in front of the app, as before, so a stop signal still ends in the
-# kill after the grace period.
-CMD ["/bin/sh", "-c", "RELEASE_MODE=interactive /app/bin/platform start; exit $?"]
+# `exec`: the app takes the shell's place, so that the signal to stop reaches it and it
+# ends by itself (Platform.AppStop). A shell would keep the signal, and every stop would
+# end in the kill after the grace period.
+CMD ["/bin/sh", "-c", "RELEASE_MODE=interactive exec /app/bin/platform start"]

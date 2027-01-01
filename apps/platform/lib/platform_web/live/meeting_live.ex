@@ -6343,7 +6343,10 @@ defmodule PlatformWeb.MeetingLive do
          assigns: %{chrome_mode: :none, state: :in_meeting, identity: identity, meeting: meeting}
        })
        when is_binary(identity) do
-    with %{chat_space_id: space_id} when is_binary(space_id) <- meeting,
+    # When core itself stops, the guest is still in the call: the media doesn't run
+    # through core, and the page comes back in a moment (task 01a2abf5).
+    with false <- Platform.AppStop.stopping?(),
+         %{chat_space_id: space_id} when is_binary(space_id) <- meeting,
          %{} = room <- Meetings.get_active_room(space_id) do
       Meetings.mark_live_participant_left(room, %{identity: identity, name: nil})
     end
