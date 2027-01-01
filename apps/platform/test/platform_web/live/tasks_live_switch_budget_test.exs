@@ -110,12 +110,22 @@ defmodule PlatformWeb.TasksLiveSwitchBudgetTest do
   # a raising handler VM-wide, and the counts here would then read zero
   # while unrelated suites lost their handler too. Only processes that have
   # this test in `$callers` (its LiveViews) are forwarded at all.
-  def forward(event, _measurements, _metadata, %{test_pid: test_pid, tag: tag}) do
+  #
+  # A Repo query is forwarded with its detail (task 01a2a01c): the SQL text,
+  # the Ecto source and the emitting process's own call path, so a budget
+  # that is exceeded names the queries it counted. The failure message is
+  # printed in a public CI log, so ONLY those three are read from the event:
+  # `metadata.params` and `metadata.result` are never read, stored or sent.
+  def forward(event, _measurements, metadata, %{test_pid: test_pid, tag: tag}) do
     try do
       callers = Process.get(:"$callers", [])
 
       if self() == test_pid or test_pid in callers do
-        send(test_pid, {tag, event, self()})
+        if event == @repo_query do
+          send(test_pid, {tag, event, self(), query_detail(metadata)})
+        else
+          send(test_pid, {tag, event, self()})
+        end
       end
     rescue
       _ -> :ok
@@ -125,6 +135,52 @@ defmodule PlatformWeb.TasksLiveSwitchBudgetTest do
 
     :ok
   end
+
+  @sql_limit 400
+  @path_frames 4
+
+  # Called inside `forward/4`'s try, in the emitting process.
+  defp query_detail(metadata) when is_map(metadata) do
+    %{
+      sql: sql_text(Map.get(metadata, :query)),
+      source: Map.get(metadata, :source),
+      path: call_path()
+    }
+  end
+
+  defp query_detail(_metadata), do: %{sql: "(no metadata)", source: nil, path: []}
+
+  defp sql_text(sql) when is_binary(sql) do
+    sql |> String.replace(~r/\s+/, " ") |> String.trim() |> String.slice(0, @sql_limit)
+  end
+
+  defp sql_text(_sql), do: "(no SQL text)"
+
+  # The first application frames of the process that ran the query, nearest
+  # first. `Platform.Repo` and this module are skipped: every query passes
+  # through them, so they name nothing.
+  defp call_path do
+    case Process.info(self(), :current_stacktrace) do
+      {:current_stacktrace, frames} ->
+        frames
+        |> Enum.filter(&app_frame?/1)
+        |> Enum.take(@path_frames)
+        |> Enum.map(&Exception.format_stacktrace_entry/1)
+
+      _ ->
+        []
+    end
+  end
+
+  defp app_frame?({mod, _fun, _arity, _location}) when is_atom(mod) do
+    name = Atom.to_string(mod)
+
+    mod not in [__MODULE__, Platform.Repo] and
+      (String.starts_with?(name, "Elixir.Platform.") or
+         String.starts_with?(name, "Elixir.PlatformWeb."))
+  end
+
+  defp app_frame?(_frame), do: false
 
   defp attach_counters! do
     tag = make_ref()
@@ -139,7 +195,16 @@ defmodule PlatformWeb.TasksLiveSwitchBudgetTest do
         config
       )
 
-    on_exit(fn -> :telemetry.detach(id) end)
+    # The call path of a query sits below Ecto's and telemetry's own frames,
+    # deeper than the VM's default stacktrace depth of 8. The flag is
+    # VM-wide; this module is `async: false` and puts the old value back.
+    old_depth = :erlang.system_flag(:backtrace_depth, 60)
+
+    on_exit(fn ->
+      :telemetry.detach(id)
+      :erlang.system_flag(:backtrace_depth, old_depth)
+    end)
+
     tag
   end
 
@@ -152,24 +217,68 @@ defmodule PlatformWeb.TasksLiveSwitchBudgetTest do
     _ = render(view)
     _ = render(view)
     _ = :sys.get_state(view.pid)
-    drain(tag, view.pid, %{refresh_board: 0, queries: 0, handle_params: 0})
+    zero = %{refresh_board: 0, queries: 0, handle_params: 0, query_log: []}
+    counts = drain(tag, view.pid, zero)
+    %{counts | query_log: Enum.reverse(counts.query_log)}
   end
 
   defp drain(tag, pid, acc) do
     receive do
-      {^tag, @refresh_stop, ^pid} -> drain(tag, pid, Map.update!(acc, :refresh_board, &(&1 + 1)))
-      {^tag, @repo_query, ^pid} -> drain(tag, pid, Map.update!(acc, :queries, &(&1 + 1)))
-      {^tag, @params_stop, ^pid} -> drain(tag, pid, Map.update!(acc, :handle_params, &(&1 + 1)))
-      {^tag, _event, _other_pid} -> drain(tag, pid, acc)
+      {^tag, @refresh_stop, ^pid} ->
+        drain(tag, pid, Map.update!(acc, :refresh_board, &(&1 + 1)))
+
+      {^tag, @repo_query, ^pid, detail} ->
+        acc = %{acc | queries: acc.queries + 1, query_log: [detail | acc.query_log]}
+        drain(tag, pid, acc)
+
+      {^tag, @params_stop, ^pid} ->
+        drain(tag, pid, Map.update!(acc, :handle_params, &(&1 + 1)))
+
+      {^tag, _event, _other_pid} ->
+        drain(tag, pid, acc)
+
+      {^tag, _event, _other_pid, _detail} ->
+        drain(tag, pid, acc)
     after
       0 -> acc
     end
+  end
+
+  # The three counters without the per-query detail, for failure messages.
+  defp brief(counts), do: inspect(Map.delete(counts, :query_log))
+
+  # The failure message of a query budget: the counters, then every counted
+  # query in the order it ran, with its SQL text, source and call path. No
+  # parameters and no rows (see `forward/4`).
+  defp query_report(counts) do
+    lines =
+      counts.query_log
+      |> Enum.with_index(1)
+      |> Enum.map(fn {q, n} ->
+        path =
+          case q.path do
+            [] -> "      (no application frame)"
+            frames -> Enum.map_join(frames, "\n", &("      " <> &1))
+          end
+
+        "  #{n}. [#{q.source || "no source"}] #{q.sql}\n#{path}"
+      end)
+
+    Enum.join(
+      [
+        "Repo queries: #{brief(counts)}",
+        "Counted queries in the order they ran (SQL text and code path only):"
+        | lines
+      ],
+      "\n"
+    )
   end
 
   # Drop everything counted so far (the /chat mount, setup inserts).
   defp flush(tag) do
     receive do
       {^tag, _event, _pid} -> flush(tag)
+      {^tag, _event, _pid, _detail} -> flush(tag)
     after
       0 -> :ok
     end
@@ -236,12 +345,12 @@ defmodule PlatformWeb.TasksLiveSwitchBudgetTest do
 
     # Was 3 at 441b5571: mount's widest load, the selection cond, and
     # select_project/2 from {:sidebar_project_selected, _}.
-    assert counts.refresh_board == 1, "refresh_board passes: #{inspect(counts)}"
-    assert counts.queries <= @main_s1_queries, "Repo queries: #{inspect(counts)}"
+    assert counts.refresh_board == 1, "refresh_board passes: #{brief(counts)}"
+    assert counts.queries <= @main_s1_queries, query_report(counts)
 
     # The pin's replace patch re-entered handle_params (2 calls) and that
     # second pass found nothing changed: still one board load.
-    assert counts.handle_params == 2, "handle_params calls: #{inspect(counts)}"
+    assert counts.handle_params == 2, "handle_params calls: #{brief(counts)}"
 
     # An arrival that resolves to the stored selection writes nothing.
     assert updated_at(user) == pinned
@@ -263,7 +372,7 @@ defmodule PlatformWeb.TasksLiveSwitchBudgetTest do
 
     assert assigns.selected_project_id == p.id
     assert assigns.selected_epic_id == epic.id
-    assert counts.refresh_board == 1, "refresh_board passes: #{inspect(counts)}"
+    assert counts.refresh_board == 1, "refresh_board passes: #{brief(counts)}"
   end
 
   test "S1 through the resumed URL (?project=P): one board load", %{
@@ -276,8 +385,8 @@ defmodule PlatformWeb.TasksLiveSwitchBudgetTest do
     {_tasks, assigns, counts} = chat_to_tasks(user, tag, ~p"/tasks?project=#{p.id}")
 
     assert assigns.selected_project_id == p.id
-    assert counts.refresh_board == 1, "refresh_board passes: #{inspect(counts)}"
-    assert counts.queries <= @main_s1_queries, "Repo queries: #{inspect(counts)}"
+    assert counts.refresh_board == 1, "refresh_board passes: #{brief(counts)}"
+    assert counts.queries <= @main_s1_queries, query_report(counts)
   end
 
   test "an archived stored project falls back to All in the same single load", %{
@@ -291,7 +400,7 @@ defmodule PlatformWeb.TasksLiveSwitchBudgetTest do
     {_tasks, assigns, counts} = chat_to_tasks(user, tag)
 
     assert assigns.selected_project_id == nil
-    assert counts.refresh_board == 1, "refresh_board passes: #{inspect(counts)}"
+    assert counts.refresh_board == 1, "refresh_board passes: #{brief(counts)}"
     # The stored value heals.
     assert Accounts.tasks_project_pref(Repo.get!(User, user.id)) == {nil, nil}
   end
@@ -307,9 +416,9 @@ defmodule PlatformWeb.TasksLiveSwitchBudgetTest do
     assert assigns.selected_project_id == nil
     assert assigns.tasks_pin_url == false
 
-    assert counts.refresh_board == 1, "refresh_board passes: #{inspect(counts)}"
-    assert counts.queries <= @main_s2_queries, "Repo queries: #{inspect(counts)}"
-    assert counts.handle_params == 2, "handle_params calls: #{inspect(counts)}"
+    assert counts.refresh_board == 1, "refresh_board passes: #{brief(counts)}"
+    assert counts.queries <= @main_s2_queries, query_report(counts)
+    assert counts.handle_params == 2, "handle_params calls: #{brief(counts)}"
     assert updated_at(user) == pinned
   end
 
@@ -324,7 +433,7 @@ defmodule PlatformWeb.TasksLiveSwitchBudgetTest do
     :ok = Phoenix.PubSub.broadcast(Platform.PubSub, Tasks.board_topic(), {:task_created, task})
     counts = settle_and_count(tasks, tag)
 
-    assert counts.refresh_board == 1, "refresh_board passes: #{inspect(counts)}"
+    assert counts.refresh_board == 1, "refresh_board passes: #{brief(counts)}"
     assert task.id in task_ids(assigns(tasks).all_tasks)
   end
 
@@ -347,7 +456,7 @@ defmodule PlatformWeb.TasksLiveSwitchBudgetTest do
     assert Process.alive?(tasks.pid)
     assert assigns.selected_project_id == p.id
     assert task_ids(assigns.all_tasks) == task_ids(Tasks.list_all_tasks(project_id: p.id))
-    assert counts.refresh_board == 1, "refresh_board passes: #{inspect(counts)}"
+    assert counts.refresh_board == 1, "refresh_board passes: #{brief(counts)}"
   end
 
   test "a direct /tasks/:task_id arrival still loads the board once", %{
@@ -361,7 +470,7 @@ defmodule PlatformWeb.TasksLiveSwitchBudgetTest do
 
     assert assigns.show_detail == true
     assert is_list(assigns.all_tasks) and assigns.all_tasks != []
-    assert counts.refresh_board == 1, "refresh_board passes: #{inspect(counts)}"
+    assert counts.refresh_board == 1, "refresh_board passes: #{brief(counts)}"
   end
 
   test "the dead render of /tasks still renders a board", %{user: user, p: p} do
@@ -403,8 +512,8 @@ defmodule PlatformWeb.TasksLiveSwitchBudgetTest do
 
     # Same board, same single load and query budget, no phone rows.
     assert length(assigns.filtered_tasks) == board
-    assert counts.refresh_board == 1, "refresh_board passes: #{inspect(counts)}"
-    assert counts.queries <= @main_s2_queries, "Repo queries: #{inspect(counts)}"
+    assert counts.refresh_board == 1, "refresh_board passes: #{brief(counts)}"
+    assert counts.queries <= @main_s2_queries, query_report(counts)
     assert has_element?(desktop, "#tasks-my-list[data-rows=none]")
     assert my_rows(desktop) == 0
     assert byte_size(render(desktop)) < byte_size(render(phone))
@@ -435,8 +544,8 @@ defmodule PlatformWeb.TasksLiveSwitchBudgetTest do
     {phone, assigns, counts} = navigate(chat, ~p"/tasks", tag)
 
     assert length(assigns.filtered_tasks) == board
-    assert counts.refresh_board == 1, "refresh_board passes: #{inspect(counts)}"
-    assert counts.queries <= @main_s2_queries, "Repo queries: #{inspect(counts)}"
+    assert counts.refresh_board == 1, "refresh_board passes: #{brief(counts)}"
+    assert counts.queries <= @main_s2_queries, query_report(counts)
     assert has_element?(phone, "#tasks-my-list[data-rows=some]")
     assert has_element?(phone, "#tasks-my-list-more")
 
@@ -465,7 +574,7 @@ defmodule PlatformWeb.TasksLiveSwitchBudgetTest do
     {:ok, chat, _html} = live_redirect(tasks, to: ~p"/chat")
     counts = settle_and_count(chat, tag)
 
-    assert counts.refresh_board == 0, "refresh_board passes: #{inspect(counts)}"
-    assert counts.queries <= @main_chat_queries, "Repo queries: #{inspect(counts)}"
+    assert counts.refresh_board == 0, "refresh_board passes: #{brief(counts)}"
+    assert counts.queries <= @main_chat_queries, query_report(counts)
   end
 end
