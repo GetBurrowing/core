@@ -22,8 +22,10 @@ defmodule Platform.Repo.Migrations.AddOwnerToChatSpaces do
 
   `CONCURRENTLY` because `chat_spaces` is a hot table on a live install;
   that needs the DDL transaction and the migration lock off, so the index is
-  built in its own `execute/1` with `IF NOT EXISTS` (a re-run after a failed
-  concurrent build is safe). `up/0` only, per the stage plan.
+  built in its own `execute/1`. A concurrent build that fails or is cut off
+  leaves an INVALID index behind, which `IF NOT EXISTS` alone would keep, so
+  an invalid one is dropped first; a valid one is kept. That makes a re-run
+  safe. `up/0` only, per the stage plan.
   """
 
   # old-code-compatible: additive only (execute/1 adds two nullable columns and a partial index); the previous release has no schema field for them, never selects them and keeps inserting NULL, outside the index.
@@ -33,6 +35,24 @@ defmodule Platform.Repo.Migrations.AddOwnerToChatSpaces do
   def up do
     execute("ALTER TABLE chat_spaces ADD COLUMN IF NOT EXISTS owner text")
     execute("ALTER TABLE chat_spaces ADD COLUMN IF NOT EXISTS owner_key text")
+
+    execute("""
+    DO $$
+    BEGIN
+      IF EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class c ON c.oid = i.indexrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relname = 'chat_spaces_owner_key_index'
+          AND n.nspname = current_schema()
+          AND NOT i.indisvalid
+      ) THEN
+        DROP INDEX chat_spaces_owner_key_index;
+      END IF;
+    END
+    $$
+    """)
 
     execute("""
     CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS chat_spaces_owner_key_index
