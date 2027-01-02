@@ -211,7 +211,7 @@ defmodule PlatformWeb.RollupLiveTest do
       d = view |> element(~s([data-role="location-row"][data-state="failing"])) |> render()
 
       assert d =~
-               ~r/data-mark="failing">✕<\/span> updates failing since \w{3} \d+, 2026 \d\d:\d\d UTC/
+               ~r/data-mark="failing">✕<\/span> updates failing since \w{3} \d+, \d{4} \d\d:\d\d UTC/
 
       # The glyph alone is in the error token; its words are base-content.
       assert d =~ ~s(class="text-error font-semibold")
