@@ -361,6 +361,13 @@ def run(stdin_text, env, dry_run=False):
     path, own_sidechain = transcript_path(hook)
     if not path or not os.path.isfile(path):
         return "skipped: no transcript"
+    first = ""
+    for row in read_lines(path):
+        if row.get("type") == "user" and isinstance(row.get("message"), dict) and message_text(row["message"]):
+            first = message_text(row["message"])
+            break
+    if not first_match(TASK_PATTERNS, first):
+        return "skipped: not a Burrow dispatch (no task id in the first user message)"
     summary = summarise(read_lines(path), own_sidechain=own_sidechain)
     if not summary["has_task"]:
         return "skipped: not a Burrow dispatch (no turn names a task id)"
