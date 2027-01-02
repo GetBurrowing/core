@@ -206,8 +206,6 @@ def summarise(rows, own_sidechain=False):
     segments = []
 
     for row in rows:
-        if row.get("isSidechain") is True and not own_sidechain:
-            continue
         ts = parse_ts(row.get("timestamp"))
         if ts is not None:
             if first_ts is None:
