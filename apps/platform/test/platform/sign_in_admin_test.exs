@@ -592,7 +592,8 @@ defmodule Platform.SignInAdminTest do
           {failure, SignInAdmin.list_users(admin)}
         end
 
-      not_refused = for {failure, result} <- results, result != {:error, :unreachable}, do: failure
+      not_refused =
+        for {failure, result} <- results, result != {:error, :unreachable}, do: failure
 
       assert not_refused == [],
              "a 404 plus these failures was not :unreachable: #{inspect(not_refused)}"
