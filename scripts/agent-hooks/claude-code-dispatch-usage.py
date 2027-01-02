@@ -33,11 +33,21 @@ Task per turn. Each assistant turn is labelled (task_id, stage_id, model).
 The task and stage are the UUIDs labelled as such in the most recent user
 row with non-empty text. A user row holding only tool results does not
 change the label; neither does a compaction summary (`isCompactSummary`,
-which can mention old tasks) or a meta row (`isMeta`). A text row naming no
-task labels the turns after it with no task. There is no fallback to the
+which can mention old tasks) or a meta row (`isMeta`), EXCEPT a Burrow
+channel message: Claude Code stores those as `isMeta` user rows with
+`origin.kind == "channel"`, and their `<channel ... task_id="...">` tag is
+where a dispatch names its task, so they do set the label. A text row naming
+no task labels the turns after it with no task. Only the first
+`LABEL_SCAN_CHARS` characters of a text are searched for the task and stage
+(a dispatch names them at the top; a long pasted text would otherwise cost
+seconds per Stop on a large transcript). A `<synthetic>` assistant row
+(written by Claude Code, not the API) keeps the previous turn's model and
+never opens a segment of its own. There is no fallback to the
 first message: the first message need not name a task at all (a long main
 session is sent as soon as any turn names one). A transcript in which NO
-turn has a task is not sent, so private sessions stay out.
+turn has a task is not sent, so private sessions stay out. KNOWN LIMIT: a
+message that arrives in the middle of a turn is stored as an attachment row,
+not a user row, so it does not change the label.
 
 Helpers report too: a helper's transcript starts with its dispatch brief,
 which names the task, and SubagentStop reads the helper's own transcript
@@ -102,6 +112,8 @@ STAGE_PATTERNS = [
 HARNESS = "claude-code"
 TIMEOUT_SECONDS = 10
 MAX_SEGMENTS = 100
+LABEL_SCAN_CHARS = 20000
+SYNTHETIC_MODEL = "<synthetic>"
 TOKEN_FIELDS = ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"]
 USAGE_KEYS = {
     "input_tokens": "input_tokens",
@@ -146,11 +158,18 @@ def message_text(message):
 
 
 def first_match(patterns, text):
+    text = text[:LABEL_SCAN_CHARS]
     for pattern in patterns:
         found = pattern.search(text)
         if found:
             return found.group(1).lower()
     return None
+
+
+def channel_row(row):
+    """A Burrow channel message: an isMeta user row whose origin kind is channel."""
+    origin = row.get("origin")
+    return isinstance(origin, dict) and origin.get("kind") == "channel"
 
 
 def parse_ts(value):
@@ -218,7 +237,9 @@ def summarise(rows, own_sidechain=False):
         message = row.get("message") if isinstance(row.get("message"), dict) else {}
 
         if row.get("type") == "user":
-            if row.get("isCompactSummary") is True or row.get("isMeta") is True:
+            if row.get("isCompactSummary") is True:
+                continue
+            if row.get("isMeta") is True and not channel_row(row):
                 continue
             text = message_text(message)
             if text:
@@ -232,12 +253,19 @@ def summarise(rows, own_sidechain=False):
         message_id = message.get("id") or row.get("uuid")
         if not message_id:
             continue
+        synthetic = message.get("model") == SYNTHETIC_MODEL
+        if synthetic and not segments:
+            continue
         model = message.get("model") or (segments[-1]["model"] if segments else "unknown")
+        if synthetic:
+            model = segments[-1]["model"]
 
         if message_id not in usage_by_message:
             usage_by_message[message_id] = dict((field, 0) for field in TOKEN_FIELDS)
             label = (label_task, label_stage, model)
-            if not segments or (segments[-1]["task_id"], segments[-1]["stage_id"], segments[-1]["model"]) != label:
+            opens = not segments or (segments[-1]["task_id"], segments[-1]["stage_id"], segments[-1]["model"]) != label
+            # A synthetic row joins the current segment (one exists, see above).
+            if opens and not synthetic:
                 segments.append({"task_id": label_task, "stage_id": label_stage, "model": model})
 
         usage = message.get("usage")
@@ -437,9 +465,10 @@ def two_task_self_test(here, failures):
     t2, s2 = "0bbb2222-2222-7222-8222-222222222222", "0bbb2222-6666-7666-8666-666666666666"
     a, b = "claude-opus-5-5", "claude-sonnet-4-6"
     # Read off the fixture by hand. The first user message names no task;
-    # a tool_result-only row, a compaction summary naming t2, a helper row and
-    # a trailing user row change nothing; msg_4's timestamp goes backwards;
-    # msg_5 is split over two lines.
+    # a tool_result-only row, a compaction summary naming t2, a helper row, a
+    # plain isMeta row naming t1 and a trailing user row change nothing; t2 is
+    # named by a Burrow channel row (isMeta, origin kind "channel"); msg_4's
+    # timestamp goes backwards; msg_5 is split over two lines.
     want = [
         seg(None, None, a, 1, 10, 100, 5, 1, 0, 5000),
         seg(t1, s1, a, 3, 30, 300, 5, 2, 1, 70000),
@@ -462,6 +491,10 @@ def two_task_self_test(here, failures):
     got = payload.get("segments")
     if got != want:
         failures.append("two-task segments:\n  got  %r\n  want %r" % (got, want))
+    if not got or len(got) < 6 or (got[4].get("task_id"), got[4].get("stage_id")) != (t2, s2):
+        failures.append("two-task: the channel row (isMeta, origin channel) did not set the task label")
+    if got and len(got) >= 6 and got[5].get("task_id") is not None:
+        failures.append("two-task: a plain isMeta row changed the task label")
     if got and got[0].get("task_id") is not None:
         failures.append("two-task: first segment has a task though the first message names none")
     failures.extend("two-task: " + f for f in core_rule_failures(payload))
@@ -550,6 +583,27 @@ def inline_self_tests(failures):
     if not main.startswith("skipped: not a Burrow dispatch"):
         failures.append("helper rows in a main transcript were counted: %r" % main[:120])
     checks += 2
+
+    # A <synthetic> row (Claude Code's own, zero usage) keeps the previous
+    # model and opens no segment; as the first assistant row it is ignored.
+    rows = [user("task " + t1, "2026-10-09T04:00:00Z"),
+            answer("s0", "<synthetic>", "2026-10-09T04:00:01Z", inp=0),
+            answer("m1", opus, "2026-10-09T04:00:02Z"),
+            answer("s1", "<synthetic>", "2026-10-09T04:00:03Z", inp=0)]
+    got = [(s["task_id"], s["model"], s["turns"]) for s in summarise(iter(rows))["segments"]]
+    if got != [(t1, opus, 2)]:
+        failures.append("synthetic: segments %r, want one opus segment of 2 turns" % got)
+    checks += 1
+
+    # Only the first LABEL_SCAN_CHARS characters of a text name the task.
+    rows = [user("x" * LABEL_SCAN_CHARS + " task " + t1, "2026-10-09T05:00:00Z"),
+            answer("m1", opus, "2026-10-09T05:00:01Z"),
+            user("task " + t2 + " " + "x" * LABEL_SCAN_CHARS, "2026-10-09T05:00:02Z"),
+            answer("m2", opus, "2026-10-09T05:00:03Z")]
+    labels = [s["task_id"] for s in summarise(iter(rows))["segments"]]
+    if labels != [None, t2]:
+        failures.append("scan limit: segment tasks %r, want [None, t2]" % labels)
+    checks += 1
 
     # read_lines streams: it is a generator, not a list.
     path = write_rows([user("x", "2026-10-09T03:00:00Z")])
