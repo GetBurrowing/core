@@ -261,6 +261,23 @@ defmodule Platform.SignInAdmin.PocketIdTest do
       assert [%{method: "GET", path: "/api/users/u1/webauthn-credentials"}] =
                requests() |> assert_every_request_keyed()
     end
+
+    # An older pocket-id has no such route. Callers tell this apart from
+    # every other failure, and none of them may read it as a count.
+    test "a 404 is exactly {:error, :not_found}" do
+      stub(fn conn, _ -> json(conn, 404, %{"error" => "not found"}) end)
+      assert PocketId.passkey_count("u1") == {:error, :not_found}
+    end
+
+    test "401, 403 and 500 keep their status, and a body that is no list is :bad_response" do
+      for status <- [401, 403, 500] do
+        stub(fn conn, _ -> json(conn, status, %{"error" => "stub failure"}) end)
+        assert PocketId.passkey_count("u1") == {:error, {:http, status}}
+      end
+
+      stub(fn conn, _ -> json(conn, 200, %{"data" => []}) end)
+      assert PocketId.passkey_count("u1") == {:error, :bad_response}
+    end
   end
 
   describe "ensure_email_login_code_off/0 (task 01a1e6c9)" do

@@ -16,8 +16,9 @@ defmodule Platform.SignInAdmin do
 
   ## Authorization, on every call
 
-  Every public function takes the acting user first and starts with
-  `authorize/1`:
+  Every public function that reads or changes anything takes the acting user
+  first and starts with `authorize/1` (`passkey_counts_unsupported?/1` only
+  looks at rows `list_users/1` already returned):
 
     * `{:error, :not_found}` when `Platform.SignInAdmin.Config.enabled?/0`
       is false, so an install without the switch has no such feature;
@@ -100,7 +101,7 @@ defmodule Platform.SignInAdmin do
   @disabled_reason "sign-in disabled"
 
   @type actor :: %{:id => binary(), optional(atom()) => any()}
-  @type status :: :active | :pending | :disabled | :no_identity | :not_in_suite
+  @type status :: :active | :pending | :unknown | :disabled | :no_identity | :not_in_suite
   @type row :: %{
           user: Accounts.User.t() | nil,
           pocket_id: PocketId.User.t() | nil,
@@ -117,12 +118,16 @@ defmodule Platform.SignInAdmin do
     * `:disabled`: the pocket-id user is disabled;
     * `:pending`: the pocket-id user has no passkey yet;
     * `:active`: the pocket-id user has at least one passkey;
+    * `:unknown`: pocket-id answered this user's passkey count with a 404, so
+      `passkeys` is `nil`. An older pocket-id does that for every user, and a
+      user deleted after the list was read does too. It is never reported as
+      0 passkeys: an active person would show as pending;
     * `:no_identity`: a Burrow user with no pocket-id user;
     * `:not_in_suite`: a pocket-id user with no Burrow row.
 
-  Returns `{:error, :unreachable}` when pocket-id cannot be listed or any
-  passkey count fails or times out: a partial table would show real users
-  with a wrong status.
+  Returns `{:error, :unreachable}` when pocket-id cannot be listed, or when
+  any passkey count times out or fails with anything except a 404: a partial
+  table would show real users with a wrong status.
   """
   @spec list_users(actor()) ::
           {:ok, [row()]} | {:error, :not_found | :unauthorized | :unreachable}
@@ -160,9 +165,14 @@ defmodule Platform.SignInAdmin do
     do: %{user: user, pocket_id: identity, status: :disabled, passkeys: nil}
 
   defp row(user, identity, counts) do
-    count = Map.fetch!(counts, identity.id)
-    status = if count == 0, do: :pending, else: :active
-    %{user: user, pocket_id: identity, status: status, passkeys: count}
+    {status, passkeys} =
+      case Map.fetch!(counts, identity.id) do
+        :unknown -> {:unknown, nil}
+        0 -> {:pending, 0}
+        count -> {:active, count}
+      end
+
+    %{user: user, pocket_id: identity, status: status, passkeys: passkeys}
   end
 
   defp passkey_counts(ids) do
@@ -175,8 +185,24 @@ defmodule Platform.SignInAdmin do
     )
     |> Enum.reduce_while({:ok, %{}}, fn
       {:ok, {id, {:ok, count}}}, {:ok, acc} -> {:cont, {:ok, Map.put(acc, id, count)}}
+      {:ok, {id, {:error, :not_found}}}, {:ok, acc} -> {:cont, {:ok, Map.put(acc, id, :unknown)}}
       _failed, _acc -> {:halt, {:error, :unreachable}}
     end)
+  end
+
+  @doc """
+  Whether this pocket-id cannot say who has a passkey: at least one person in
+  `rows` (from `list_users/1`) had their passkeys counted, and every one of
+  those counts came back `:unknown`.
+
+  Only `:active`, `:pending` and `:unknown` rows were counted. `false` when
+  nobody was, because then nothing was measured, and when only some are
+  `:unknown`, because those can be people deleted between the two requests.
+  """
+  @spec passkey_counts_unsupported?([row()]) :: boolean()
+  def passkey_counts_unsupported?(rows) do
+    counted = Enum.filter(rows, &(&1.status in [:active, :pending, :unknown]))
+    counted != [] and Enum.all?(counted, &(&1.status == :unknown))
   end
 
   # -- invite ---------------------------------------------------------------
