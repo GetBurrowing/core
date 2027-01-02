@@ -43,6 +43,10 @@ defmodule Platform.SocialStudioFixtures do
 
   Gives up with an error after 5 seconds. The timeout is reset afterwards, so
   the code under test does not run with it.
+
+  Outside the sandbox, call it inside a `Repo.transaction` of its own; the lock
+  is then released when that transaction ends. Called with no transaction, the
+  timeout does not apply.
   """
   def await_trends_fetch_lock! do
     Repo.query!("SET LOCAL lock_timeout = '5s'")

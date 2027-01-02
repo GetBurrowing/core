@@ -276,6 +276,7 @@ defmodule Platform.Social.RuntimeConfigTest do
 
     test "with all three set, the refresher passes its config gates and stops at Studio" do
       :ok = Ecto.Adapters.SQL.Sandbox.checkout(Platform.Repo)
+      Platform.SocialStudioFixtures.await_trends_fetch_lock!()
 
       RuntimeConfig.apply(%{
         "SOCIAL_TRENDS_ENABLED" => "true",

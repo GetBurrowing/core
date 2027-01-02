@@ -2,6 +2,7 @@ defmodule Platform.Social.TrendsIdeaConcurrencyTest do
   use ExUnit.Case, async: false
 
   import Ecto.Query
+  import Platform.SocialStudioFixtures, only: [await_trends_fetch_lock!: 0]
   alias Ecto.Adapters.SQL.Sandbox
   alias Platform.Repo
   alias Platform.Social
@@ -9,6 +10,11 @@ defmodule Platform.Social.TrendsIdeaConcurrencyTest do
 
   setup do
     Sandbox.mode(Repo, :auto)
+
+    # No sandbox transaction here, so the wait needs one of its own. It ends at
+    # once, which frees the lock for the refreshers each test starts.
+    {:ok, :ok} = Repo.transaction(fn -> await_trends_fetch_lock!() end)
+
     n = System.unique_integer([:positive])
 
     {root, own_root?} =
