@@ -204,6 +204,7 @@ def summarise(rows, own_sidechain=False):
     label_stage = None
     session_id = None
     segments = []
+    first_text_seen = False
 
     for row in rows:
         if row.get("isSidechain") is True and not own_sidechain:
@@ -221,7 +222,8 @@ def summarise(rows, own_sidechain=False):
             if row.get("isCompactSummary") is True or row.get("isMeta") is True:
                 continue
             text = message_text(message)
-            if text:
+            if text and not first_text_seen:
+                first_text_seen = True
                 label_task = first_match(TASK_PATTERNS, text)
                 label_stage = first_match(STAGE_PATTERNS, text)
             continue
