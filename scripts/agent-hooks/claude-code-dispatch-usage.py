@@ -304,7 +304,6 @@ def build_payload(summary, hook, env):
         "cache_read_tokens": summary["cache_read_tokens"],
         "cache_write_tokens": summary["cache_write_tokens"],
         "tool_calls": summary["tool_names"],
-        "running_total": True,
         "started_at": summary["started_at"],
         "segments": [dict((k, s[k]) for k in ["task_id", "stage_id", "model"] + VALUE_FIELDS) for s in summary["segments"]],
         "metadata": metadata,
