@@ -7,6 +7,7 @@ defmodule Platform.Social.TrendsRefresherTest do
   @now ~U[2026-11-14 12:00:00Z]
 
   setup do
+    await_trends_fetch_lock!()
     keys = [:trends, :trends_wikimedia, :trends_req_options]
     old = Map.new(keys, &{&1, Application.get_env(:social, &1)})
 

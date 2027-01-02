@@ -32,6 +32,30 @@ defmodule Platform.SocialStudioFixtures do
   end
 
   @doc """
+  Waits until no other connection holds the lock `Trends.Refresher.refresh/1`
+  tries, and keeps it on the test's own sandbox connection.
+
+  The lock lasts until its transaction ends, which in the sandbox is the
+  rollback after the test. That rollback can finish after the next test has
+  started, and `refresh/1` then rightly answers `:refresh_in_progress`. Call
+  it from `setup`, in a module that is not async. Postgres lets the same
+  session take the lock again, so `refresh/1` is not blocked by it.
+
+  Gives up with an error after 5 seconds. The timeout is reset afterwards, so
+  the code under test does not run with it.
+  """
+  def await_trends_fetch_lock! do
+    Repo.query!("SET LOCAL lock_timeout = '5s'")
+
+    Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      "social:trends:fetch:wikimedia"
+    ])
+
+    Repo.query!("SET LOCAL lock_timeout TO DEFAULT")
+    :ok
+  end
+
+  @doc """
   A Studio post on `account` in `status`: draft, needs_approval, approved or
   planned. Approved and planned rows carry the approver columns and one
   `current` approval row; planned rows carry a future plan.
