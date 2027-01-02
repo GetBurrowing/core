@@ -343,6 +343,7 @@ defmodule PlatformWeb.ChatLiveChatListTest do
           leader_agent_id: agent.id,
           org_id: acme().id
         })
+        |> Platform.SpaceGoalFixtures.rail!()
 
       Application.put_env(:platform, @flag_key, true)
       _ = Sidebar.set_space_pinned(w.user.id, w.beta.id, true)
@@ -1585,6 +1586,7 @@ defmodule PlatformWeb.ChatLiveChatListTest do
           leader_agent_id: agent.id,
           org_id: acme().id
         })
+        |> Platform.SpaceGoalFixtures.rail!()
 
       Application.put_env(:platform, @flag_key, true)
       {:ok, view, _} = live(w.conn, ~p"/chat")
@@ -2236,6 +2238,7 @@ defmodule PlatformWeb.ChatLiveChatListTest do
           leader_agent_id: agent.id,
           org_id: acme().id
         })
+        |> Platform.SpaceGoalFixtures.rail!()
 
       Application.put_env(:platform, @flag_key, true)
       _ = Sidebar.set_space_pinned(w.user.id, w.beta.id, true)

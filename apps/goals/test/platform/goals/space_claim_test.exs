@@ -113,6 +113,7 @@ defmodule Platform.Goals.SpaceClaimTest do
           metadata: %{"goal_heartbeat" => prior}
         })
 
+      Platform.SpaceGoalFixtures.rail!(space)
       join_space!(space.id, :user, c.owner.id)
       %{agents_space: space, prior: prior}
     end

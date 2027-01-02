@@ -233,8 +233,8 @@ defmodule PlatformWeb.ChatLiveMainHeadTest do
 
       seat_user(goal, user)
       view = at(conn, user, goal)
-      # Positive control: the goal really renders for this space.
-      assert lv_assigns(view).goal_panel != nil
+      # Positive control: the page really holds this space's goal.
+      assert lv_assigns(view).active_space.goal == "Close backlog items"
       assert text(view, ~s([data-role="chat-subtitle"])) == "1 person"
     end
 

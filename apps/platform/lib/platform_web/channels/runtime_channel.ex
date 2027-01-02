@@ -16,6 +16,7 @@ defmodule PlatformWeb.RuntimeChannel do
   alias Platform.Federation
   alias Platform.Federation.JoinGate
   alias Platform.Federation.McpContent
+  alias Platform.Federation.Peers
   alias Platform.Federation.RuntimePresence
   alias Platform.Federation.ToolAuthorization
   alias Platform.Federation.ToolCall
@@ -502,7 +503,15 @@ defmodule PlatformWeb.RuntimeChannel do
       Platform.Federation.NodeContext.set_space(agent_id, space_id)
     end
 
-    case authorize_space_write(socket, space_id) do
+    # Only the literal `true` marks a permission request (task 01a2caea).
+    permission_request? = params["permission_request"] == true
+
+    case authorize_reply(socket, space_id, permission_request?) do
+      # Decided now, not when the client chose the space: the channel may have
+      # become shared since. Nothing is posted and nobody starts listening.
+      {:refused, error_map} ->
+        {:reply, {:error, error_map}, socket}
+
       {:error, error_map} ->
         # Kept for older bridges that only listen for the out-of-band event.
         # It carries no correlation to the push that caused it, which is why
@@ -526,14 +535,7 @@ defmodule PlatformWeb.RuntimeChannel do
           participant_id: participant_id,
           content_type: "text",
           content: content,
-          metadata:
-            Map.merge(
-              %{
-                "source" => "external_runtime",
-                "runtime_id" => socket.assigns.runtime_id
-              },
-              reply_additions
-            )
+          metadata: Map.merge(reply_metadata(socket, permission_request?), reply_additions)
         }
 
         case post_reply(message_attrs, Map.get(params, "attachment_ids"), socket) do
@@ -980,7 +982,8 @@ defmodule PlatformWeb.RuntimeChannel do
     runtime_id = socket.assigns.runtime_id
     start_time = System.monotonic_time(:millisecond)
 
-    result = ToolCall.invoke(tool, args, runtime)
+    # No web request, so nothing else tells a stop of core to wait for it.
+    result = Platform.AppStop.count(fn -> ToolCall.invoke(tool, args, runtime) end)
     elapsed = System.monotonic_time(:millisecond) - start_time
 
     case result do
@@ -1094,6 +1097,35 @@ defmodule PlatformWeb.RuntimeChannel do
       participant_id ->
         {:ok, participant_id}
     end
+  end
+
+  # The write authorization first, so an agent outside the space learns nothing
+  # about it. Then a permission request, which names commands and paths of this
+  # install, is kept out of a channel another install reads. A failed lookup
+  # refuses too.
+  defp authorize_reply(socket, space_id, permission_request?) do
+    with {:ok, participant_id} <- authorize_space_write(socket, space_id) do
+      if permission_request? and Peers.space_maybe_shared?(space_id),
+        do: {:refused, space_shared_error()},
+        else: {:ok, participant_id}
+    end
+  end
+
+  defp space_shared_error do
+    %{
+      error:
+        "Permission requests are not posted here: this channel is shared with another install.",
+      code: "space_shared",
+      recoverable: false
+    }
+  end
+
+  defp reply_metadata(socket, permission_request?) do
+    metadata = %{"source" => "external_runtime", "runtime_id" => socket.assigns.runtime_id}
+
+    # `Relay` and `SharedSpaces.replay_messages/3` read it: such a message
+    # never crosses to another install, also when the channel is shared later.
+    if permission_request?, do: Map.put(metadata, "permission_request", true), else: metadata
   end
 
   # Task 01a1655c stage 2: an optional `attachment_ids` list links

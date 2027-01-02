@@ -15,25 +15,41 @@ class BootCheckTest(unittest.TestCase):
                      '{"status":"unavailable","commit":"abc"}'):
             self.assertFalse(boot_check.healthy(body, "abc"))
 
-    def run_boot(self, running="true"):
+    def run_boot(self, running="true", exit_code="0"):
         calls = []
 
         def fake(*args, **kwargs):
             calls.append(args)
             out = ""
             if args[0] == "inspect":
-                out = running
+                out = exit_code if "{{.State.ExitCode}}" in args else running
             if "curl" in args:
                 out = '{"status":"ok","commit":"abc"}'
             return subprocess.CompletedProcess(args, 0, out, "")
 
         with patch.object(boot_check, "docker", side_effect=fake), patch("builtins.print"):
-            if running == "true":
+            if exit_code != "0":
+                with self.assertRaisesRegex(RuntimeError, "didn't end by itself"):
+                    boot_check.boot("registry/image@sha256:abc", "abc")
+            elif running == "true":
                 boot_check.boot("registry/image@sha256:abc", "abc")
             else:
                 with self.assertRaisesRegex(RuntimeError, "exited before"):
                     boot_check.boot("registry/image@sha256:abc", "abc")
         return calls
+
+    def test_stops_the_app_at_last_with_the_grace_period_of_an_install(self):
+        calls = self.run_boot()
+        stop = next(i for i, call in enumerate(calls) if call[0] == "stop")
+        self.assertEqual(calls[stop][:3], ("stop", "--time", "10"))
+        self.assertTrue(any("curl" in call for call in calls[:stop]))
+        self.assertFalse(any("curl" in call for call in calls[stop:]))
+
+    def test_an_app_that_has_to_be_killed_fails_the_release(self):
+        for code in ("137", "1", ""):
+            with self.subTest(code=code):
+                calls = self.run_boot(exit_code=code)
+                self.assertEqual(calls[-2][:2], ("rm", "-fv"))
 
     def test_real_image_command_and_disposable_database(self):
         calls = self.run_boot()
@@ -52,6 +68,28 @@ class BootCheckTest(unittest.TestCase):
         self.assertFalse(any("curl" in call for call in calls))
         self.assertEqual(calls[-2][:2], ("rm", "-fv"))
         self.assertEqual(calls[-1][:2], ("network", "rm"))
+
+    # Mutants: the code isn't checked, or before the app answers -> red.
+    def test_a_module_that_cannot_be_loaded_stops_the_release(self):
+        calls = self.run_boot()
+        check = [i for i, call in enumerate(calls) if call[2:] == boot_check.CHECK_CODE]
+        self.assertEqual(len(check), 1)
+        self.assertGreater(check[0], max(i for i, call in enumerate(calls) if "curl" in call))
+
+        seen = []
+
+        def fake(*args, **kwargs):
+            seen.append(args)
+            if args[2:] == boot_check.CHECK_CODE:
+                raise boot_check.DockerError("docker exec exited 1: can't be loaded")
+            out = '{"status":"ok","commit":"abc"}' if "curl" in args else "true"
+            return subprocess.CompletedProcess(args, 0, out, "")
+
+        with patch.object(boot_check, "docker", side_effect=fake), patch("builtins.print"):
+            with self.assertRaisesRegex(boot_check.DockerError, "can't be loaded"):
+                boot_check.boot("registry/image@sha256:abc", "abc")
+        self.assertEqual(seen[-2][:2], ("rm", "-fv"))
+        self.assertEqual(seen[-1][:2], ("network", "rm"))
 
     def test_health_timeout_is_a_failure(self):
         with patch.object(boot_check.time, "monotonic", side_effect=[0, 1, 181]), \
@@ -177,7 +215,7 @@ class DatabasePullTest(unittest.TestCase):
                 if len(pulls) <= pull_failures:
                     return 1, "", "Error response from daemon: manifest unknown\n"
             if cmd[1] == "inspect":
-                return 0, "true\n", ""
+                return 0, "0\n" if "{{.State.ExitCode}}" in cmd else "true\n", ""
             if "curl" in cmd:
                 return 0, '{"status":"ok","commit":"abc"}', ""
             return 0, "", ""

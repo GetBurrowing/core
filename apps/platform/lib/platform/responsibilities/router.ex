@@ -430,6 +430,33 @@ defmodule Platform.Responsibilities.Router do
   end
 
   @doc """
+  Fire the responsibility `key` at `agent`, whoever holds it (task
+  01a2cdeb-95e6): the goal of a space has a leader of its own.
+
+  The same path as `fire/2` from there on: gather, render, signal, telemetry.
+  Two things differ. A row declared inert is NOT skipped, because inert only
+  stops the row's own trigger. And a native hand-off is made in this process,
+  so `{:error, {:native_dispatch_failed, :runtime_offline}}` reaches the
+  caller; call it from a task, never from a GenServer.
+  """
+  @spec fire_for(atom() | binary(), Platform.Agents.Agent.t(), map()) ::
+          fire_outcome() | {:ok, :unknown_responsibility}
+  def fire_for(key, %{kind: kind} = agent, trigger_meta) when is_map(trigger_meta) do
+    trigger_meta = Map.put(trigger_meta, :deliver, :now)
+
+    case lookup_by_key(canonical_key(key)) do
+      %Responsibility{} = responsibility ->
+        not_fireable(responsibility) ||
+          guarded(responsibility, fn ->
+            dispatch_assignee(responsibility, agent, trigger_meta, kind)
+          end)
+
+      nil ->
+        {:ok, :unknown_responsibility}
+    end
+  end
+
+  @doc """
   Return `true` when the responsibility identified by `key` has a
   resolvable assignee — either a `ResponsibilityOverride` row or a
   `Role`-bundle assignment with an agent attached.
@@ -1281,6 +1308,25 @@ defmodule Platform.Responsibilities.Router do
   def fire_trigger(%Responsibility{} = responsibility, trigger_meta, _state)
       when is_map(trigger_meta) do
     cond do
+      refusal = not_fireable(responsibility) ->
+        refusal
+
+      dispatch_inert?(responsibility) ->
+        Logger.info(
+          "[ResponsibilityRouter] placeholder responsibility=#{responsibility.key} " <>
+            "— declared inert (metadata.dispatch=inert), not dispatching"
+        )
+
+        {:ok, :placeholder}
+
+      true ->
+        do_fire_trigger(responsibility, trigger_meta)
+    end
+  end
+
+  # Why this row may not fire at anybody, or nil.
+  defp not_fireable(%Responsibility{} = responsibility) do
+    cond do
       contributor_absent?(responsibility) ->
         Logger.debug(
           "[ResponsibilityRouter] skipping responsibility=#{responsibility.key} " <>
@@ -1300,16 +1346,8 @@ defmodule Platform.Responsibilities.Router do
 
         {:ok, :retired}
 
-      dispatch_inert?(responsibility) ->
-        Logger.info(
-          "[ResponsibilityRouter] placeholder responsibility=#{responsibility.key} " <>
-            "— declared inert (metadata.dispatch=inert), not dispatching"
-        )
-
-        {:ok, :placeholder}
-
       true ->
-        do_fire_trigger(responsibility, trigger_meta)
+        nil
     end
   end
 
@@ -1372,7 +1410,7 @@ defmodule Platform.Responsibilities.Router do
   defp dispatch_inert?(%Responsibility{}), do: false
 
   defp do_fire_trigger(%Responsibility{} = responsibility, trigger_meta) do
-    try do
+    guarded(responsibility, fn ->
       assignee = safe_assignee_for(responsibility.key)
 
       case assignee do
@@ -1404,6 +1442,13 @@ defmodule Platform.Responsibilities.Router do
 
           {:error, {:unknown_assignee_shape, inspect(other)}}
       end
+    end)
+  end
+
+  # Runs one fire. It never raises and never exits: see the contract above.
+  defp guarded(%Responsibility{} = responsibility, fun) do
+    try do
+      fun.()
     rescue
       DBConnection.OwnershipError ->
         # A downstream DB touch (dispatch_external → gather_context_via_provider →
@@ -2092,7 +2137,7 @@ defmodule Platform.Responsibilities.Router do
         # accepted. They used to fire unconditionally, which reported a
         # successful dispatch even when the native dispatcher was missing or
         # raised.
-        case call_agent_responder(signal) do
+        case call_agent_responder(signal, trigger_meta) do
           {:ok, :dispatched} ->
             safe_stamp_last_fire(agent, Map.get(trigger_meta, :fired_at) || DateTime.utc_now())
 
@@ -2268,10 +2313,16 @@ defmodule Platform.Responsibilities.Router do
   # `:no_space_named` skip rather than quietly inviting its agent into
   # somewhere. A responsibility starts inviting only when its provider
   # says so.
+  #
+  # A GOAL CHECK-IN NAMES ITS SPACE AND INVITES NOBODY. Its provider also sets
+  # `:goal_check_in`; the flag travels beside the space id, and
+  # `AgentResponder` then keeps the space from the invite funnel.
   defp put_dispatch_space(metadata, context) when is_map(context) do
     case Map.get(context, :dispatch_space_id) do
       space_id when is_binary(space_id) and space_id != "" ->
-        Map.put(metadata, :space_id, space_id)
+        metadata
+        |> Map.put(:space_id, space_id)
+        |> then(&if(context[:goal_check_in], do: Map.put(&1, :goal_check_in, true), else: &1))
 
       _ ->
         metadata
@@ -2743,13 +2794,18 @@ defmodule Platform.Responsibilities.Router do
   #
   # `{:ok, :dispatched}` here means the HANDOFF was accepted, not that the
   # agent responded — see the honesty-limit section on `fire_trigger/3`.
-  @spec call_agent_responder(map()) :: {:ok, :dispatched} | {:error, term()}
-  defp call_agent_responder(signal) do
+  #
+  # `deliver: :now` (`fire_for/3`) hands off in this process instead, so a
+  # failed hand-off is an error here and not a log line elsewhere.
+  @spec call_agent_responder(map(), map()) :: {:ok, :dispatched} | {:error, term()}
+  defp call_agent_responder(signal, trigger_meta) do
+    default = if trigger_meta[:deliver] == :now, do: :respond, else: :maybe_dispatch
+
     {mod, fun} =
       Application.get_env(
         :platform,
         :responsibility_router_native_dispatcher,
-        {Platform.Chat.AgentResponder, :maybe_dispatch}
+        {Platform.Chat.AgentResponder, default}
       )
 
     if Code.ensure_loaded?(mod) and function_exported?(mod, fun, 1) do

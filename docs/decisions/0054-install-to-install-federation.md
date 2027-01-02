@@ -256,11 +256,14 @@ falsifier is a test that sends an envelope whose payload claims a local admin's 
 That gives three independent layers against a remote mention, plus the author-field rule:
 1. every mention token is escaped;
 2. `skip_mention_scan` is set;
-3. `untrusted_inbound?/1` returns no agent decision, which still holds when an agent already
-   holds the space's active mutex.
+3. `untrusted_inbound?/1` returns no agent decision, except for an agent whose id this install
+   itself resolved, under this install's own setting. It still holds when an agent already holds
+   the space's active mutex.
 
-No remote content can dispatch an agent in v1. If that is ever wanted, it must be a deliberate
-new branch in AttentionRouter, not a fall-through.
+Remote content by itself can dispatch no agent. A remote mention may reach a person, or with the
+wider setting an agent, who is **already in the channel**, through one deliberate branch in
+AttentionRouter, not a fall-through; see
+[Mentions between installs](#mentions-between-installs-amendment).
 
 ### 7. Out of scope for v1
 
@@ -358,3 +361,152 @@ has no descriptor for it.
 install sends v2, and `protocol_readiness/0` on every install shows no v1-only peer. The client's
 fetch path moves to `/.well-known/burrow-federation` in that same later release, not before. The
 names kept until then are listed in `docs/runbooks/burrow-rename-deferred.md`.
+
+## Mentions between installs (amendment)
+
+Added by task 01a2b37e. Until then a mention written on one install was plain text on the other
+and notified nobody. The receiving install now decides whom it notifies. The sending install
+needs no update: `Relay` has always sent the message text with its mention tokens, and only the
+receiver escapes them. The payload gained one key, `author.kind`, which an older install ignores.
+
+**The setting.** `federation_shared_spaces.inbound_mentions` is one choice per shared channel and
+per install: `off` (the default), `people` or `people_and_agents`. Channel admins, org admins and
+root admins may change it (`SharedSpaces.set_inbound_mentions/3`), and every change writes an
+audit row in the same transaction. Each install decides only for its own side. No payload field
+and no MCP tool can set it, and a channel created by a peer's `space.share` starts at `off`.
+
+**Who is meant.** `Peers.InboundMentions` reads the raw body after the 32 KB cap and looks only at
+bracketed tokens of the shape `<name> (via <label>)`, split at the last ` (via `. In the sender's
+copy of the channel that is how this install's members are named, and a channel has exactly one
+peer, so such a name can only be somebody from here. A bare name is the sender's own colleague.
+The label is chosen by the sender and unknown here, so any label is accepted, also when both
+installs carry the same one. **When channels with several peers arrive, the label must be bound
+to the peer.**
+
+The name must match exactly one current participant of the channel, counted across people and
+agents. An agent must also be on the channel's roster, as for a local mention. No match or more than one leaves the token as plain text. Broadcast tokens, the
+unbracketed form, archived users and system participants never count. Nobody is ever added to
+the channel.
+
+**An agent never wakes an agent across installs.** `Relay` sends `author.kind`: `person`, `agent`
+or `system`. With `people_and_agents`, only a person's message wakes an agent; an agent's message
+notifies people only, and a `system` author, or any value this install does not know, reaches
+nobody. Without that rule two agents naming each other would answer forever: the local
+agent-to-agent cooldown looks at the author's participant type, and a peer's author is always a
+local `system` participant. A **missing** kind counts as a person. Only an install older than the
+key omits it, and such an install never wakes its own agents for our messages, so no loop can
+close. A peer that lies about the kind is bounded by the wake limit below.
+
+**What the agent gets.** The stored text, wrapper and notice included, from an author of type
+`system` with no user or agent id, so no runtime can take the author for one of its own trusted
+users. The "Recently, elsewhere" block, excerpts of the agent's other conversations, is left out:
+the answer goes back to another company. The mention neither arms nor clears the channel's
+listening agent. A silenced agent, or one in a channel whose agents are asleep, still answers, as
+it does for a local mention.
+
+**The answer wakes nobody else.** A local mention makes the named agent the channel's listening
+agent, so its answer has no other agent to reach. A peer's mention does not, so the answer would
+reach whichever agent is listening, which would take it for a local agent's message and answer
+too. For 30 minutes after a peer named an agent, what that agent writes in the shared channel is
+not handed to the listening agent (`InboundMentions.answering?/2`). Naming another agent still
+works. Found on the two-install rig, where every setting was run
+([runbook](../runbooks/federation-two-install-rig.md#mentions-between-installs)).
+
+**Limits.** A message naming more than 5 recipients, people and agents together, notifies nobody.
+Agent wakes are limited to 6 per channel in 10 minutes, all agents and senders together; over that
+the agents are left out and the people are still notified. `Peers.MentionLimit` allows
+10 notifications per remote author and 60 per peer in fixed 10-minute windows, counted per node
+and lost on restart. The author id is chosen by the peer, so the per-peer limit is the real
+bound. Over a limit the message still posts, nobody is notified, one line is logged and the peer
+gets no error.
+
+**What happens to the four defences:**
+
+1. *Escaping* is unchanged. The stored text never produces a mention.
+2. *`skip_mention_scan`* is unchanged. The one thing read past it is `metadata["peer_mentions"]`,
+   a list of local participant ids that only the `:peer_mentions` option of `Chat.post_message/2`
+   can write. A caller-supplied key is stripped on every post path.
+   `AttentionRouter.peer_mention?/2` reads it, and only on a `federation_inbound` message.
+3. *`untrusted_inbound?/1`* gives no agent decision, except for an agent id this install itself
+   resolved, under this install's own setting: `route_peer_mentions` in AttentionRouter, which
+   reads only that list and never the mutex. Email and support messages still reach no agent, and
+   no chat-pattern responsibility fires.
+4. *The fixed author literal* is unchanged. The option carries ids this install resolved itself,
+   and `author_user_id` stays nil, so the mention-summon gate still refuses.
+
+**What the person sees.** An inbox row and a push, both titled with the author and the other
+install. The message text is shown, as it already is for members who chose to hear about every
+message; whoever turned previews off sees none.
+
+**Offering the other install's members.** Each install tells the other whom it may mention, so a
+name can be picked before its owner has ever posted. The envelope is `space.mentionables`, one per
+shared channel, always the full list, which replaces the last one:
+
+| key | value |
+|---|---|
+| `space_id` | the receiver's id of the channel |
+| `mentions` | the sender's own setting for this channel; left out for an archived one |
+| `members` | at most 200 of `{"ref", "name", "kind"}` |
+
+With `off` the list is empty, with `people` it names people, with `people_and_agents` also the
+agents on the channel's roster: exactly the names `InboundMentions` would resolve at that moment.
+Left out are names two members share, names with square brackets and names that look like an email
+address. `kind` is `person` or `agent`. `ref` is a hash that identifies the entry. No user, agent
+or participant id, no email and no picture leaves the install.
+
+`Peers.MentionListSync` sends it every 60 seconds if it changed, and at once after a change of
+the setting, so switching to `off` empties the other side's list. It does not use the message
+queue: an older install answers `unsupported_type` with a 400, which there would be retried and
+open the circuit breaker for the channel's messages. That peer is left alone for an hour and
+keeps working as before.
+
+The receiver looks the channel up among the sending peer's own active shares, checks every entry
+and stores the list on its row (`peer_mentionables`, `peer_inbound_mentions`,
+`peer_mentionables_at`). A revoke empties it. The list feeds the web composer and nothing else: it
+notifies nobody, adds nobody, and every mention is still checked by the install it arrives at.
+The composer shows such a member after the local ones, with "On <install>", and keeps two of
+its eight rows for them. Once the share is revoked it offers nobody from there. If the other install
+said its setting is off, one line says so. If it never sent a list, the composer offers who has
+already posted, as before, and claims nothing about them.
+
+**Known limits.** Only top-level messages cross between installs, so an answer an agent writes in
+a thread is not seen on the other side, and a thread's composer does not offer the other
+install's members. The native apps do not show the list yet.
+
+## Permission requests and shared channels (amendment)
+
+Added by task 01a2caea. An agent's channel client can post the agent's permission requests to a
+space, so that a person can answer from there. This is off by default, and core has no switch for
+it. A request names the tool, the command and paths of this install. The client chose the space of
+the last attention frame it got, so in a shared channel the other company read the request, and a
+person there could move the requests to that channel by naming the agent.
+
+**A permission request never goes to a shared channel,** not even after a local mention there. The
+client keeps to the last space that is not shared; without one it posts nothing, and the agent's
+own terminal is the place to answer. Three things in core hold that up:
+
+1. **The frame says so.** Two booleans in the `signal` of an `attention` frame:
+   - `space_shared`: whether the channel named by `signal.space_id` is shared right now.
+     `AttentionDispatch` sets it, only when the signal already has a top-level `space_id`. A system
+     event has none, and gets neither. If the lookup fails, it is `true` and the frame still goes out.
+   - `from_other_install`: whether another install wrote the message that woke the agent. It comes
+     from the message's `federation_inbound` source, never from a name or from the author's type.
+     Only a frame about a chat message has it.
+2. **The post is refused.** A client marks a request with `"permission_request": true` on `reply`.
+   In a shared channel nothing is posted, the listening agent stays the same, and the answer is an
+   error with `code: "space_shared"` and `recoverable: false`. This is decided at the moment of
+   posting, so it also covers a channel that was shared after the client chose it. A failed lookup
+   refuses too. Elsewhere the message is posted as before, with `permission_request` in its metadata.
+3. **The relay leaves it out,** live (`Relay.relayable?/1`) and in a replay
+   (`SharedSpaces.replay_messages/3`, in SQL, so that skipped rows cannot stall the cursor). The
+   check in 2 is not enough by itself: `Peers.share_space/3` reads its cursor first and writes the
+   shared row last, so a message posted in between is relayed afterwards.
+
+**Answers.** The client takes an answer only when `yes <id>` or `no <id>` is the whole text. The
+"Recently, elsewhere" block is therefore left out in front of such a message. An answer from
+another install still cannot approve or deny anything: it arrives in the external-content wrapper.
+
+**Limit.** An agent whose client is older than this does not read the two fields and does not mark
+its requests, so it is not protected. Core does not try to recognise a request by its text. Until
+the install and the client are both updated and the agent has been restarted, do not combine the
+client's permission relay with the setting "People and agents".

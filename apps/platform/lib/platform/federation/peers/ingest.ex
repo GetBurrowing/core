@@ -20,16 +20,32 @@ defmodule Platform.Federation.Peers.Ingest do
        escaped by `ExternalContent.escape_mentions/1`, so no token survives
        to be matched;
     2. metadata carries `"skip_mention_scan" => true`, so AttentionRouter's
-       mention legs skip it;
+       mention legs skip it. The one thing read past it is the id list below;
     3. metadata `"source" => "federation_inbound"` makes
        `AttentionRouter.untrusted_inbound?/1` true, which yields no agent
-       decision at all (not the armed mutex holder either) and fires no
-       chat-pattern responsibility;
+       decision (not the armed mutex holder either) except for an agent whose
+       id this install itself resolved, under this install's own setting
+       (below), and fires no chat-pattern responsibility;
     4. the author is ONLY the local system participant built here. The
        message attrs are a fixed literal: the payload is never passed
        through or merged, so a payload `author_user_id` or `author_agent_id`
        never reaches `Chat.post_message/2`, which would otherwise keep a
        caller-supplied author snapshot (ADR 0054, stage 1 finding).
+
+  ## A mention may reach somebody who is already here
+
+  After the claim is won and before the post,
+  `Platform.Federation.Peers.InboundMentions` reads the RAW body (after the
+  32 KB cap) for names of this channel's own members and answers with their
+  `chat_participants` ids, only when this install's setting for the channel
+  allows it (off by default). The ids travel as the `:peer_mentions` option of
+  `Chat.post_message/2`, the only writer of that metadata key, so neither the
+  text nor a payload field can put anybody on the list. Nobody is added to the
+  channel, and `author_user_id` stays nil. An agent is on the list only when
+  the setting includes agents and a PERSON wrote the message. The payload's
+  `author.kind` says who did; a missing one counts as a person, because only
+  an install older than that key omits it, and such an install never wakes its
+  own agents for our messages, so no loop can close.
 
   ## One system participant per (peer, space, remote author)
 
@@ -59,6 +75,7 @@ defmodule Platform.Federation.Peers.Ingest do
 
   alias Platform.Chat
   alias Platform.Chat.Participant
+  alias Platform.Federation.Peers.InboundMentions
   alias Platform.Federation.Peers.MessageLink
   alias Platform.Federation.Peers.Peer
   alias Platform.Federation.Peers.SharedSpace
@@ -106,7 +123,8 @@ defmodule Platform.Federation.Peers.Ingest do
          message_id: String.downcase(message_id),
          content: String.replace_invalid(content),
          author_key: author_key(author),
-         author_name: author_name(author["name"])
+         author_name: author_name(author["name"]),
+         author_kind: author_kind(author)
        }}
     else
       {:error, :invalid_payload}
@@ -120,14 +138,23 @@ defmodule Platform.Federation.Peers.Ingest do
 
   defp author_key(_), do: "unknown"
 
-  defp author_name(name) when is_binary(name) do
+  defp author_kind(%{"kind" => kind}) when kind in ["person", "agent"], do: kind
+  defp author_kind(%{"kind" => _}), do: "system"
+  defp author_kind(_), do: "person"
+
+  @doc """
+  A display name as it crosses between installs: one line, sanitized, trimmed,
+  at most #{@name_cap} characters; `"Unknown"` when nothing is left.
+  """
+  @spec author_name(term()) :: String.t()
+  def author_name(name) when is_binary(name) do
     case name |> ExternalContent.sanitize_line() |> String.trim() |> String.slice(0, @name_cap) do
       "" -> "Unknown"
       clean -> clean
     end
   end
 
-  defp author_name(_), do: "Unknown"
+  def author_name(_), do: "Unknown"
 
   defp shared_space(%Peer{} = peer, space_id, role) do
     case SharedSpaces.get_active(peer.id, space_id) do
@@ -179,13 +206,17 @@ defmodule Platform.Federation.Peers.Ingest do
       try do
         with {:ok, participant} <- ensure_participant(peer, space.id, fields) do
           # A FIXED LITERAL: nothing from the payload but the rendered text.
-          Chat.post_message(%{
-            space_id: space.id,
-            participant_id: participant.id,
-            content_type: "text",
-            content: render_content(peer, fields),
-            metadata: metadata(peer, fields)
-          })
+          # The option carries only ids this install resolved itself.
+          Chat.post_message(
+            %{
+              space_id: space.id,
+              participant_id: participant.id,
+              content_type: "text",
+              content: render_content(peer, fields),
+              metadata: metadata(peer, fields)
+            },
+            peer_mentions(peer, space, fields)
+          )
         end
       rescue
         error -> {:error, {:raised, error.__struct__}}
@@ -206,6 +237,26 @@ defmodule Platform.Federation.Peers.Ingest do
         )
 
         {:error, :ingest_failed}
+    end
+  end
+
+  # The options of `Chat.post_message/2`: whom to notify, and by which name each
+  # was meant. The shared row is read again here: the setting that counts is the one in
+  # force now, not the one at the start of the request.
+  defp peer_mentions(peer, space, fields) do
+    {body, _truncated_from} = cap_body(fields.content)
+    shared = SharedSpaces.get_active(peer.id, space.id)
+
+    case InboundMentions.resolve_participants(peer, shared, space, %{fields | content: body}) do
+      [] ->
+        []
+
+      participants ->
+        [
+          peer_mentions: Enum.map(participants, & &1.id),
+          peer_mention_names:
+            Map.new(participants, &{InboundMentions.name_key(&1.display_name), &1.id})
+        ]
     end
   end
 

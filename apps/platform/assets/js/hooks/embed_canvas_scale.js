@@ -15,8 +15,10 @@
  * The wrapper element also embeds an expand button (`[data-embed-expand]`)
  * that opens a fullscreen overlay containing a fresh iframe with the
  * same srcdoc but with a viewport meta tag injected so mobile native
- * pinch-zoom works for detail inspection. The overlay closes on
- * backdrop click, Escape key, or explicit close button.
+ * pinch-zoom works for detail inspection. That view is built by the
+ * `embed_expand` island, fetched on the first tap. The overlay is a
+ * dismissable_overlay layer: it closes on browser back, backdrop click,
+ * Escape key, or the explicit Close button, one layer at a time.
  *
  * `phx-update="ignore"` on the wrapper means LiveView won't re-render
  * us out from under the inline styles the hook applies.
@@ -32,6 +34,13 @@
  * mode is fixed at mount (the server gives each mode its own wrapper id, so
  * toggling `scripts` replaces the element rather than updating it).
  */
+import { openLayer, CLOSE_BAR_CLASS, CLOSE_CONTROL_CLASS } from "../lib/dismissable_overlay.js"
+import { loadIsland } from "../lib/load_island.js"
+
+// The expanded view lives in the `embed_expand` island (js/lib/embed_expand.js),
+// loaded on the first tap, so app.js carries only this call site.
+const loadExpand = () => loadIsland("embed_expand", "__burrow_embed_expand")
+
 export default {
   mounted() {
     this.iframe = this.el.querySelector("iframe")
@@ -50,7 +59,6 @@ export default {
 
     this.applyScale = this.applyScale.bind(this)
     this.openExpand = this.openExpand.bind(this)
-    this.closeExpand = this.closeExpand.bind(this)
 
     this.scripted = this.el.dataset.scriptedSrc !== undefined
     this._appliedScriptedSrc = this.el.dataset.scriptedSrc || ""
@@ -125,13 +133,18 @@ export default {
   },
 
   destroyed() {
+    // An island load still in flight opens nothing once the hook is gone.
+    this._gone = true
     if (this.observer) this.observer.disconnect()
     else window.removeEventListener("resize", this.applyScale)
 
     if (this.expandBtn)
       this.expandBtn.removeEventListener("click", this.openExpand)
 
-    this.closeExpand()
+    // Going away with the overlay open (a navigation destroyed the hook):
+    // forget the layer without history.back(), which would undo the
+    // navigation itself.
+    if (this.overlay) this.overlay.release()
   },
 
   applyScale() {
@@ -176,128 +189,39 @@ export default {
   // (it opens the canvas-detail panel when the inline canvas is clicked),
   // so clicks on the expand button must be stopped from bubbling. Without
   // this, both the expand overlay AND the panel-open event fire.
+  //
+  // The view is built by the `embed_expand` island (js/lib/embed_expand.js),
+  // loaded on the first tap. A second tap while it loads joins the same load
+  // and opens nothing more; a hook destroyed while it loads opens nothing; a
+  // failed load leaves the next tap to try again. The island imports nothing
+  // from app.js, so this hook hands it `openLayer` and the close-bar classes:
+  // one overlay stack (task 01a2ba1f stage 1), so back, Escape, Close and a
+  // backdrop tap each close exactly this one layer.
+  //
+  // Returns the load in flight (a test seam; callers ignore it).
   openExpand(e) {
     if (e) {
       e.preventDefault()
       e.stopPropagation()
     }
-    if (this.overlay) return
+    if (this.overlay || this._expanding) return this._expanding
 
-    const overlay = document.createElement("div")
-    overlay.setAttribute("data-embed-expand-overlay", "")
-    overlay.setAttribute("role", "dialog")
-    overlay.setAttribute("aria-modal", "true")
-    overlay.setAttribute("aria-label", "Expanded canvas")
-    Object.assign(overlay.style, {
-      position: "fixed",
-      inset: "0",
-      zIndex: "9999",
-      background: "rgba(0,0,0,0.8)",
-      display: "flex",
-      flexDirection: "column",
-      padding: "0",
-    })
-
-    // Header bar with close button.
-    const header = document.createElement("div")
-    Object.assign(header.style, {
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "flex-end",
-      padding: "12px",
-      flex: "0 0 auto",
-    })
-    const closeBtn = document.createElement("button")
-    closeBtn.type = "button"
-    closeBtn.setAttribute("aria-label", "Close expanded canvas")
-    closeBtn.textContent = "Close"
-    Object.assign(closeBtn.style, {
-      padding: "8px 16px",
-      borderRadius: "6px",
-      background: "white",
-      color: "black",
-      border: "0",
-      cursor: "pointer",
-      fontSize: "14px",
-      fontWeight: "600",
-    })
-    closeBtn.addEventListener("click", this.closeExpand)
-    header.appendChild(closeBtn)
-
-    // Scrollable iframe wrapper. The iframe renders at natural width;
-    // the wrapper allows pan/scroll to inspect detail. On mobile, the
-    // injected viewport meta enables pinch-zoom inside the iframe.
-    const scroller = document.createElement("div")
-    Object.assign(scroller.style, {
-      flex: "1 1 auto",
-      overflow: "auto",
-      display: "flex",
-      justifyContent: "center",
-      background: "white",
-    })
-    scroller.addEventListener("click", (e) => {
-      if (e.target === scroller) this.closeExpand()
-    })
-
-    const iframe = document.createElement("iframe")
-    if (this.scripted) {
-      // Same seal as the inline frame; no viewport injection, because the
-      // bytes are served by /proto and never pass through this hook.
-      iframe.setAttribute("sandbox", "allow-scripts")
-      iframe.setAttribute("referrerpolicy", "no-referrer")
-      iframe.src = this._appliedScriptedSrc
-    } else {
-      iframe.setAttribute("sandbox", "")
-      iframe.srcdoc = this.injectViewportMeta(this.el.dataset.srcdoc || "")
-    }
-    Object.assign(iframe.style, {
-      width: this.declaredWidth + "px",
-      height: this.declaredHeight + "px",
-      border: "0",
-      display: "block",
-      maxWidth: "100%",
-    })
-    scroller.appendChild(iframe)
-
-    overlay.appendChild(header)
-    overlay.appendChild(scroller)
-
-    this.escListener = (e) => {
-      if (e.key === "Escape") this.closeExpand()
-    }
-    document.addEventListener("keydown", this.escListener)
-
-    document.body.appendChild(overlay)
-    this.overlay = overlay
+    // Test seam: vitest sets `_loadIsland` so no script tag is written.
+    return (this._expanding = (this._loadIsland || loadExpand)().then(
+      (mod) => {
+        this._expanding = null
+        // Sets this.overlay: { el, close(), release() }.
+        if (!this._gone) mod.openExpandView(this, openLayer, CLOSE_BAR_CLASS, CLOSE_CONTROL_CLASS)
+      },
+      () => {
+        this._expanding = null
+      },
+    ))
   },
 
+  // Close the overlay as a person would: through its layer, so its history
+  // entry is consumed and exactly one layer closes.
   closeExpand() {
-    if (this.overlay) {
-      this.overlay.remove()
-      this.overlay = null
-    }
-    if (this.escListener) {
-      document.removeEventListener("keydown", this.escListener)
-      this.escListener = null
-    }
-  },
-
-  // Inject `<meta name="viewport">` if not already present, so mobile
-  // pinch-zoom works inside the expanded iframe. Mockups authored
-  // without a viewport meta default to desktop layout otherwise.
-  injectViewportMeta(srcdoc) {
-    if (!srcdoc) return srcdoc
-    if (/<meta\s+name=["']viewport["']/i.test(srcdoc)) return srcdoc
-
-    const tag =
-      '<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=yes">'
-
-    if (/<head[^>]*>/i.test(srcdoc)) {
-      return srcdoc.replace(/<head([^>]*)>/i, `<head$1>${tag}`)
-    }
-    if (/<html[^>]*>/i.test(srcdoc)) {
-      return srcdoc.replace(/<html([^>]*)>/i, `<html$1><head>${tag}</head>`)
-    }
-    return tag + srcdoc
+    if (this.overlay) this.overlay.close()
   },
 }

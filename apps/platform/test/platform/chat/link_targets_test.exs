@@ -202,18 +202,24 @@ defmodule Platform.Chat.LinkTargetsTest do
       assert [%{bare_line?: true}] = targets("<https://example.com/a>")
     end
 
+    defp strip(content, url) do
+      content
+      |> ContentRenderer.sanitized_tree()
+      |> LinkTargets.strip_bare_lines([url], [])
+      |> Platform.Markdown.to_html()
+    end
+
     test "strip_bare_lines drops only the bare occurrence and keeps the sender's words" do
       url = "https://example.com/pricing/plans"
 
-      html = ContentRenderer.sanitized_html("Have a look\n#{url}")
-      stripped = LinkTargets.strip_bare_lines(html, [url], [])
+      stripped = strip("Have a look\n#{url}", url)
       assert stripped =~ "Have a look"
       refute stripped =~ url
 
-      html = ContentRenderer.sanitized_html("see #{url} for details")
-      assert LinkTargets.strip_bare_lines(html, [url], []) == html
+      assert strip("see #{url} for details", url) ==
+               ContentRenderer.sanitized_html("see #{url} for details")
 
-      assert LinkTargets.strip_bare_lines(ContentRenderer.sanitized_html(url), [url], []) == ""
+      assert strip(url, url) == ""
     end
   end
 
@@ -251,5 +257,17 @@ defmodule Platform.Chat.LinkTargetsTest do
     id = Ecto.UUID.generate()
     assert targets("`/chat/attachments/#{id}`") == []
     assert targets("```\n/chat/attachments/#{id}\n```") == []
+  end
+
+  describe "web_href/1" do
+    test "a web address or a path is a link, anything else is not" do
+      for url <- ["https://example.com/a", "HTTP://example.com", "/canvases/x", "a/b"] do
+        assert LinkTargets.web_href(url) == url
+      end
+
+      for value <- ["mailto:a@example.com", "java\nscript:x", " data:x", "", "  ", nil, %{}, 7] do
+        assert LinkTargets.web_href(value) == nil, inspect(value)
+      end
+    end
   end
 end

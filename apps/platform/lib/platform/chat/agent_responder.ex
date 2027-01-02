@@ -454,7 +454,7 @@ defmodule Platform.Chat.AgentResponder do
             author_participant = Chat.get_participant(context.message.participant_id)
 
             payload = %{
-              signal: build_external_signal(signal, space_id, context.agent),
+              signal: build_external_signal(signal, space_id, context),
               message: external_message(context, author_participant),
               history: Enum.map(context.history, &external_history_entry/1),
               context: bundle,
@@ -829,54 +829,73 @@ defmodule Platform.Chat.AgentResponder do
           {:error, reason}
       end
     else
-      Logger.error(
-        "[AgentResponder] DEAD LETTER: runtime #{runtime.runtime_id} not in presence — " <>
-          "system_event for agent #{agent.slug} responsibility=#{inspect(responsibility_key)} unreachable (topic=#{topic})"
-      )
-
-      metadata = context[:metadata] || %{}
-      subject = DeadLetters.derive_subject(metadata)
-
-      # The envelope is the point. Before this, the recorded map named the
-      # failure (`runtime_id`, `reason`, `timestamp`) but not the work, so a
-      # dead letter could be counted and never replayed.
-      _ =
-        DeadLetters.record(%{
-          runtime_id: runtime.runtime_id,
-          runtime_pk: runtime.id,
-          agent_id: agent.id,
-          agent_slug: agent.slug,
-          # The same space the live fire would have invited into. A row
-          # that recorded `nil` here while the fire named a space would
-          # replay through `DeadLetterReplay.broadcast/4` — which passes
-          # `row.space_id` to the funnel — as a delivery WITHOUT the
-          # invite, i.e. the exact dead-on-arrival dispatch this closes,
-          # reintroduced at replay time and only there.
-          space_id: space_id,
-          source: "system_event",
-          responsibility_key: responsibility_key,
-          feature: Map.get(metadata, :feature),
-          trigger_kind: Map.get(metadata, :trigger_kind),
-          subject_type: subject.subject_type,
-          subject_id: subject.subject_id,
-          payload: payload,
-          reason: :runtime_offline,
-          disposition: "pending",
-          occurred_at: DateTime.utc_now()
-        })
-
-      :telemetry.execute(
-        [:platform, :federation, :delivery_failed],
-        %{system_time: System.system_time()},
-        %{
-          runtime_id: runtime.runtime_id,
-          agent_id: agent.id,
-          reason: :runtime_offline
-        }
-      )
-
-      {:error, :runtime_offline}
+      dead_letter_system_event(runtime, agent, context, payload)
     end
+  end
+
+  # A goal check-in is not kept (task 01a2cdeb-95e6): the goal stays due and is
+  # checked in again when the runtime is back, and a stored payload would hold
+  # the text of a goal that may be private.
+  defp dead_letter_system_event(runtime, agent, %{metadata: %{goal_check_in: true}}, _payload) do
+    Logger.info(
+      "[AgentResponder] runtime #{runtime.runtime_id} not in presence — " <>
+        "goal check-in for agent #{agent.slug} not sent"
+    )
+
+    {:error, :runtime_offline}
+  end
+
+  defp dead_letter_system_event(runtime, agent, context, payload) do
+    topic = AttentionDispatch.topic(runtime.runtime_id)
+    responsibility_key = context[:responsibility_key]
+
+    Logger.error(
+      "[AgentResponder] DEAD LETTER: runtime #{runtime.runtime_id} not in presence — " <>
+        "system_event for agent #{agent.slug} responsibility=#{inspect(responsibility_key)} unreachable (topic=#{topic})"
+    )
+
+    metadata = context[:metadata] || %{}
+    subject = DeadLetters.derive_subject(metadata)
+
+    # The envelope is the point. Before this, the recorded map named the
+    # failure (`runtime_id`, `reason`, `timestamp`) but not the work, so a
+    # dead letter could be counted and never replayed.
+    _ =
+      DeadLetters.record(%{
+        runtime_id: runtime.runtime_id,
+        runtime_pk: runtime.id,
+        agent_id: agent.id,
+        agent_slug: agent.slug,
+        # The same space the live fire would have invited into. A row
+        # that recorded `nil` here while the fire named a space would
+        # replay through `DeadLetterReplay.broadcast/4` — which passes
+        # `row.space_id` to the funnel — as a delivery WITHOUT the
+        # invite, i.e. the exact dead-on-arrival dispatch this closes,
+        # reintroduced at replay time and only there.
+        space_id: dispatch_space_id(context),
+        source: "system_event",
+        responsibility_key: responsibility_key,
+        feature: Map.get(metadata, :feature),
+        trigger_kind: Map.get(metadata, :trigger_kind),
+        subject_type: subject.subject_type,
+        subject_id: subject.subject_id,
+        payload: payload,
+        reason: :runtime_offline,
+        disposition: "pending",
+        occurred_at: DateTime.utc_now()
+      })
+
+    :telemetry.execute(
+      [:platform, :federation, :delivery_failed],
+      %{system_time: System.system_time()},
+      %{
+        runtime_id: runtime.runtime_id,
+        agent_id: agent.id,
+        reason: :runtime_offline
+      }
+    )
+
+    {:error, :runtime_offline}
   end
 
   # The space a system_event dispatch NAMES, for the invite only.
@@ -901,6 +920,13 @@ defmodule Platform.Chat.AgentResponder do
   # would report `:invalid_space_id` for `""` — a resolution failure
   # reported as a malformed input, which is the reason collapse
   # `DispatchMembership`'s eight distinct refusal atoms exist to prevent.
+  #
+  # Nil for a goal check-in (task 01a2cdeb-95e6) although its metadata names a
+  # space: there `metadata.space_id` is the reply target only. A check-in
+  # never adds a participant, so a leader removed from the space a moment ago
+  # must not be invited back by it.
+  defp dispatch_space_id(%{metadata: %{goal_check_in: true}}), do: nil
+
   defp dispatch_space_id(%{metadata: metadata}) when is_map(metadata) do
     case Map.get(metadata, :space_id) do
       space_id when is_binary(space_id) and space_id != "" -> space_id
@@ -1164,7 +1190,9 @@ defmodule Platform.Chat.AgentResponder do
   #
   # The agent's recent activity in its OTHER conversations, as one fenced
   # block ahead of the body handed over. Skipped for a TaskRouter post, a
-  # message the agent wrote itself, and a space that is not a channel, dm or
+  # message the agent wrote itself, a message from outside this install (the
+  # answer to a peer install's message goes back to another company, task
+  # 01a2b37e), and a space that is not a channel, dm or
   # group. DROPPED, never trimmed into, when the space's own history plus the
   # block would pass `history_total_max_bytes/0`: the space's own turns come
   # first. A raise or exit while building is logged without content and
@@ -1181,8 +1209,20 @@ defmodule Platform.Chat.AgentResponder do
 
   defp skip_elsewhere?(%Agent{id: agent_id}, author, message) do
     task_router_post?(message) or
+      Platform.Chat.AttentionRouter.untrusted_inbound?(message) or
+      permission_answer?(message) or
       match?(%Participant{participant_type: "agent", participant_id: ^agent_id}, author)
   end
+
+  # The channel client takes an answer to a permission request only when it is
+  # the WHOLE text, so nothing may stand in front of it. This is the client's
+  # own pattern (`PERMISSION_REPLY_RE`); keep the two the same.
+  @permission_answer ~r/\A\s*(y|yes|n|no)\s+[a-km-z]{5}\s*\z/i
+
+  defp permission_answer?(%{content: content}) when is_binary(content),
+    do: Regex.match?(@permission_answer, content)
+
+  defp permission_answer?(_message), do: false
 
   defp build_elsewhere(agent, agent_participant, message, history) do
     with %Space{kind: kind} = space when kind in @elsewhere_kinds <-
@@ -1472,12 +1512,16 @@ defmodule Platform.Chat.AgentResponder do
   # the refactor that made the agent always available on the dispatch context —
   # not a call that went missing. `/3` still tolerates a nil agent via
   # `Map.get(agent || %{}, …)`, so the nil case remains expressible.
-  defp build_external_signal(signal, space_id, agent) do
+  defp build_external_signal(signal, space_id, %{agent: agent, message: message}) do
     {task_id, task_status} = execution_task_context(space_id)
 
     %{}
     |> Map.put(:reason, signal.reason)
     |> Map.put(:space_id, space_id)
+    # Whether another install wrote the message. A client must not have to
+    # guess it from `author_type`, which is "system" for other authors too, or
+    # from a name anyone can choose (task 01a2caea).
+    |> Map.put(:from_other_install, from_other_install?(message))
     |> maybe_put(:task_id, task_id)
     |> maybe_put(:task_status, task_status)
     |> maybe_put(:agent_id, Map.get(agent || %{}, :id))
@@ -1504,6 +1548,9 @@ defmodule Platform.Chat.AgentResponder do
     |> maybe_put(:feature, responsibility_field(signal, :feature))
     |> maybe_put(:trigger_kind, responsibility_field(signal, :trigger_kind))
   end
+
+  defp from_other_install?(%Message{metadata: %{"source" => "federation_inbound"}}), do: true
+  defp from_other_install?(_message), do: false
 
   defp responsibility_field(signal, key) do
     case Map.get(signal, :metadata) do

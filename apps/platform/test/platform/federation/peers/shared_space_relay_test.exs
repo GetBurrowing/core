@@ -232,7 +232,7 @@ defmodule Platform.Federation.Peers.SharedSpaceRelayTest do
       assert p["space_id"] == shared.remote_space_id
       assert p["message_id"] == msg.id
       assert p["content"] == "ping-01a0d90f-a"
-      assert p["author"] == %{"id" => author.id, "name" => "Local Pat"}
+      assert p["author"] == %{"id" => author.id, "name" => "Local Pat", "kind" => "person"}
       assert Enum.sort(Map.keys(p)) == ~w(author content message_id sent_at space_id)
 
       assert assert_eventually(fn -> cursor(shared.id) end) == msg.id
@@ -241,6 +241,34 @@ defmodule Platform.Federation.Peers.SharedSpaceRelayTest do
                SharedSpaces.list_links(peer.id)
 
       assert local_id == msg.id
+    end
+
+    test "the author's kind is sent, their user or agent id never", %{peer: peer} do
+      {space, _author} = local_space!()
+      shared = shared!(peer, space, "owner")
+
+      for {type, kind} <- [{"user", "person"}, {"agent", "agent"}, {"system", "system"}] do
+        account_id = Ecto.UUID.generate()
+
+        {:ok, author} =
+          Chat.add_participant(space.id, %{
+            participant_type: type,
+            participant_id: account_id,
+            display_name: "Local #{type}",
+            joined_at: DateTime.utc_now()
+          })
+
+        payload = Relay.payload(shared, post!(space, author, "hello"))
+
+        assert payload["author"] == %{
+                 "id" => author.id,
+                 "name" => "Local #{type}",
+                 "kind" => kind
+               }
+
+        assert Enum.sort(Map.keys(payload)) == ~w(author content message_id sent_at space_id)
+        refute Jason.encode!(payload) =~ account_id
+      end
     end
 
     test "replica: a local message goes as message.submit", %{peer: peer} do
@@ -386,6 +414,46 @@ defmodule Platform.Federation.Peers.SharedSpaceRelayTest do
     end
   end
 
+  test "a permission request never crosses, live or in a replay", %{peer: peer} do
+    {space, author} = local_space!()
+    shared = shared!(peer, space, "owner")
+
+    # As `RuntimeChannel` marks it. It refuses one in a shared channel; this is
+    # what holds when the channel became shared after that check.
+    request! = fn ->
+      {:ok, message} =
+        Chat.post_message(%{
+          space_id: space.id,
+          participant_id: author.id,
+          content_type: "text",
+          content: "May I run make deploy?",
+          metadata: %{"source" => "external_runtime", "permission_request" => true}
+        })
+
+      message
+    end
+
+    # Live. The ordinary message is posted after it, and arrives alone.
+    start_conn!(peer)
+    request!.()
+    live = post!(space, author, "live and ordinary")
+    assert collect_ok(1) == [live.id]
+    assert cursor(shared.id) == live.id
+
+    # In a replay, after the connection was down.
+    PeerSupervisor.stop_peer(peer.id)
+    request!.()
+    missed = post!(space, author, "missed and ordinary")
+
+    # Skipped in SQL: with a page of one, a skipped row would fill the page and
+    # the ordinary message would never get its turn.
+    assert [%{id: id}] = SharedSpaces.replay_messages(space.id, live.id, 1)
+    assert id == missed.id
+
+    start_conn!(peer)
+    assert collect_ok(1) == [missed.id]
+  end
+
   # ── the replica side of a share ──────────────────────────────────────────
 
   describe "space.share on the replica" do
@@ -474,6 +542,43 @@ defmodule Platform.Federation.Peers.SharedSpaceRelayTest do
 
       after_msg = post!(space, author, "after the share")
       assert collect_ok(1) == [after_msg.id]
+    end
+
+    test "the choice for inbound mentions stays here, and is off when nobody made one",
+         %{peer: peer} do
+      {undecided, _} = local_space!()
+      assert {:ok, shared} = Peers.share_space(peer, undecided.id)
+      row = Repo.get!(SharedSpace, shared.id)
+      assert {row.inbound_mentions, row.inbound_mentions_set_at} == {"off", nil}
+
+      {chosen, _} = local_space!()
+
+      assert Peers.share_space(peer, chosen.id, inbound_mentions: "everyone") ==
+               {:error, :invalid_value}
+
+      # The peer's answer names one replica id per run; free it for the second share.
+      Repo.delete!(row)
+      assert {:ok, shared} = Peers.share_space(peer, chosen.id, inbound_mentions: "people")
+      row = Repo.get!(SharedSpace, shared.id)
+      assert row.inbound_mentions == "people"
+      assert %DateTime{} = row.inbound_mentions_set_at
+
+      event = "federation.shared_space.inbound_mentions_changed"
+      # Only the share that turned it on is audited.
+      assert [audit] = Repo.all(from(e in Platform.Audit.Event, where: e.event_type == ^event))
+      assert {audit.actor_type, audit.actor_id} == {"system", nil}
+
+      assert audit.metadata == %{
+               "space_id" => chosen.id,
+               "peer_id" => peer.id,
+               "from" => "off",
+               "to" => "people"
+             }
+
+      for space <- [undecided, chosen] do
+        assert_receive {:inbox, %{"type" => "space.share", "payload" => share}, 200}, 2_000
+        assert share == %{"space_id" => space.id, "name" => space.name}
+      end
     end
 
     test "a 2xx with a non-JSON body is not an acknowledgement: the cursor stays",

@@ -64,6 +64,8 @@ defmodule PlatformWeb.ModuleGate do
     PlatformWeb.AdminUpdatesLive => {:admin, nil},
     # Task 01a23366 stage 4; the view re-checks root admin on mount.
     PlatformWeb.AdminAgentsAcrossOrgsLive => {:admin, nil},
+    # Task 01a2cdeb-95e6 stage 5; the view re-checks root admin everywhere.
+    PlatformWeb.AdminGoalsLive => {:admin, nil},
     PlatformWeb.AdminVaultLive => {:admin, nil},
     PlatformWeb.ConnectAiLive => {:admin, nil},
     PlatformWeb.GettingStartedLive => {:admin, nil},

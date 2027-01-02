@@ -50,8 +50,9 @@ defmodule Platform.Federation.AttentionDispatch do
 
   ## `:space_id` is an option, never sniffed out of the payload
 
-  This module does not look inside `payload` for a space. Callers pass
-  `space_id:` explicitly.
+  This module does not look inside `payload` for a space to INVITE into. Callers
+  pass `space_id:` explicitly. (It does read `signal.space_id` for one fact about
+  a space the payload already names; see the next section.)
 
   That separation is what protects the constraint documented at length in
   `Platform.Chat.AgentResponder` (`build_system_event_payload/1`): the
@@ -65,6 +66,21 @@ defmodule Platform.Federation.AttentionDispatch do
   the funnel can know a space the payload does not name — which is precisely the
   case a later stage needs for meeting-intent dispatch, where the space travels
   as `target_space_id`.
+
+  ## `signal.space_shared` (task 01a2caea)
+
+  When the payload's signal ALREADY names a space at its top level, the frame
+  also says whether that channel is shared with another install, `true` or
+  `false`, read at this moment (`Peers.space_maybe_shared?/1`: a failed lookup
+  says `true`, and the frame still goes out). The channel client chooses the
+  space for permission requests from these frames, and must never choose one
+  another company reads. It is set here because every attention frame passes
+  here, a replayed dead letter included, whose signal has string keys and whose
+  stored value, if any, is replaced.
+
+  A signal without a top-level `space_id` gets neither field. Nothing is read
+  from `metadata`, and this module never adds a `space_id`: the client would take
+  it for a space to answer permission requests in, as described above.
 
   ## Errors
 
@@ -87,6 +103,7 @@ defmodule Platform.Federation.AttentionDispatch do
   require Logger
 
   alias Platform.Chat.DispatchMembership
+  alias Platform.Federation.Peers
 
   @typedoc """
   Which dispatch surface asked. Carried to
@@ -150,9 +167,23 @@ defmodule Platform.Federation.AttentionDispatch do
         source: Keyword.get(opts, :source)
       )
 
-    payload = Platform.InstructionPacks.Guidance.enrich(payload, Keyword.get(opts, :agent_id))
+    payload =
+      payload
+      |> put_space_shared()
+      |> Platform.InstructionPacks.Guidance.enrich(Keyword.get(opts, :agent_id))
+
     do_broadcast(topic(runtime_id), payload)
   end
+
+  defp put_space_shared(%{signal: %{space_id: id} = signal} = payload) when not is_nil(id),
+    do: %{payload | signal: Map.put(signal, :space_shared, Peers.space_maybe_shared?(id))}
+
+  # A replayed dead letter came back from JSON.
+  defp put_space_shared(%{"signal" => %{"space_id" => id} = signal} = payload)
+       when not is_nil(id),
+       do: %{payload | "signal" => Map.put(signal, "space_shared", Peers.space_maybe_shared?(id))}
+
+  defp put_space_shared(payload), do: payload
 
   # The rescue covers the broadcast ONLY. See "Errors" in the moduledoc for why
   # ensure_writable/3 is deliberately outside it.

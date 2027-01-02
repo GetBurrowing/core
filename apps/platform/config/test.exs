@@ -319,6 +319,10 @@ config :platform, :start_responsibilities_registry, false
 # DataCase sandbox; see `Platform.Responsibilities.RouterTest`.
 config :platform, :start_responsibility_router, false
 
+# Task 01a2cdeb-95e6: the goal scheduler claims rows on a timer. Tests start
+# their own, by hand and with a clock.
+config :platform, :start_space_goal_scheduler, false
+
 # M8 stage 6 (ADR-0041): Platform.Responsibilities.CutoverMonitor
 # attaches telemetry handlers on init. Tests start per-case instances
 # with their own :name so the production singleton isn't claimed.

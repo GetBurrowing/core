@@ -49,6 +49,22 @@ defmodule Platform.Gaming do
     end
   end
 
+  @doc """
+  Whether `space` is the development channel of a game or of its project. Its
+  `metadata["goal_project_id"]` then ties the channel to the project, so
+  clearing the space's goal must leave the key alone.
+  """
+  def development_channel?(%{id: id, metadata: %{"goal_project_id" => project_id}}) do
+    Enum.any?(Platform.Games.list_published(), &(&1["development_space_id"] == id)) or
+      (Platform.UUID.valid?(project_id) and
+         match?(
+           %{config: %{"development_space_id" => ^id}},
+           Platform.Tasks.get_project(project_id)
+         ))
+  end
+
+  def development_channel?(_space), do: false
+
   def workspace_project(nil, _user), do: nil
 
   def workspace_project(space, user) do

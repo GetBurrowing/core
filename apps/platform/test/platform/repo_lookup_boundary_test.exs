@@ -142,6 +142,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "Space ID comes from Chat.create_channel in the committed provisioning transaction; user ID comes from the authenticated Accounts.User struct"},
     {"platform/gaming/studio.ex", :get_by, "Chat.Participant", 1, :safe_internal,
      "Space ID comes from a reauthorized Chat.Space row and user ID from the authenticated Accounts.User struct"},
+    {"platform/space_goals.ex", :platform_uuid_guard, "-", 3, :must_cast,
+     "task 01a2cdeb-95e6 stage 1: `locked_space/1` guards the space id of every goal write, and `participant_space_ids/2` the viewer id of a goal read, before either reaches a query; `check_in_now/3` (stage 2) guards the space id the same way; all can come from LiveView params or a tool payload. A malformed one is refused as :forbidden (:not_found on the admin entry point), or is no participant. The user id of a write goes through the total `Accounts.get_user/1`. Pinned by space_goals_test.exs \"malformed ids are refused, never raised\""},
     {"platform/gaming/studio.ex", :platform_uuid_guard, "-", 1, :must_cast,
      "Development-space references originate in operator game metadata or project config and are UUID-validated before Chat.get_space"},
     {"platform/sign_in/email_setup.ex", :platform_uuid_guard, "-", 2, :must_cast,
@@ -298,8 +300,8 @@ defmodule Platform.RepoLookupBoundaryTest do
     # ── Accounts ───────────────────────────────────────────────────────
     {"platform/games.ex", :get, "Attachment", 1, :safe_internal,
      "artifact/2 canonicalizes the manifest attachment ID with Platform.UUID.cast/1 before Repo.get; only explicitly published release metadata reaches this call"},
-    {"platform/gaming.ex", :platform_uuid_guard, "-", 1, :must_cast,
-     "Optional development-space IDs from game metadata are UUID-validated before Chat.get_space, then checked against the project org, scope and viewer chat permission"},
+    {"platform/gaming.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "Optional development-space IDs from game metadata are UUID-validated before Chat.get_space, then checked against the project org, scope and viewer chat permission. Count 1 -> 2 with task 01a2cdeb-95e6 stage 1: `development_channel?/1` guards the free-form `metadata[\"goal_project_id\"]` before `Tasks.get_project/1`; a malformed one answers false"},
     {"platform/games.ex", :platform_uuid_guard, "-", 8, :must_cast,
      "operator manifest UUIDs (including optional project references) and the browser session user ID cross a boundary; Platform.UUID.cast/1 rejects 16-byte slugs before any lookup"},
     {"platform/accounts.ex", :get, "User", 1, :safe_internal,
@@ -419,8 +421,8 @@ defmodule Platform.RepoLookupBoundaryTest do
      "resolve_actor/2 checks Platform.UUID.valid?/1 on assignee_id — routinely \"system\" or an agent slug — before the :binary_id-keyed lookup, keeping nil as the not-found value"},
     {"platform/chat/messages/edit.ex", :get, "Participant", 1, :safe_internal,
      "`message.frozen_by_participant_id` destructured off a loaded `%Message{}`"},
-    {"platform/chat/sidebar.ex", :get, "Agent", 2, :safe_internal,
-     "task 01a0b491 stage 4's `agents_leader/1`. Site one takes `Roles.agent_id_for_role/1`'s return, which is `select: ra.agent_id` off `role_assignments` — a :binary_id column, and the function is guarded `is_binary(id)` before the get. Site two takes `leader_agent_id` destructured off a `%Chat.Space{}` the function head pattern-matches, which is a :binary_id column on `chat_spaces` with an FK to `agents`. Neither id ever comes from params, an MCP payload or a URL segment: there is no caller that passes an agent id INTO this function"},
+    {"platform/chat/sidebar.ex", :get, "Agent", 1, :safe_internal,
+     "`fetch_agent/1`, called only by `agents_leader/1` with one of two ids: `leader_agent_id` destructured off a `%Chat.Space{}` the function head pattern-matches, a :binary_id column on `chat_spaces` with an FK to `agents`; or `Roles.agent_id_for_role/1`'s return, which is `select: ra.agent_id` off `role_assignments`, also a :binary_id column. The function is guarded `is_binary(id)` before the get. Neither id ever comes from params, an MCP payload or a URL segment: there is no caller that passes an agent id INTO this function"},
     {"platform/chat/sidebar.ex", :get, "Section", 1, :safe_internal,
      "update_section/2 checks Platform.UUID.valid?/1 on the phx-value- section_id, folding a malformed id into the existing {:error, :not_found}"},
     {"platform/chat/sidebar.ex", :get_by, "Section", 1, :safe_internal,
@@ -518,15 +520,19 @@ defmodule Platform.RepoLookupBoundaryTest do
      "`get_peer/1` guards the id with Platform.UUID.valid?/1 in the same `if` — later stages reach it from an admin action or an envelope — and a malformed id returns nil, the function's existing miss"},
     {"platform/federation/peers.ex", :get_by, "Peer", 1, :safe_internal,
      "`get_peer_by_install_id/1` keys `peer_install_id:` (an `Ecto.UUID` column) and guards it with Platform.UUID.valid?/1 in the same `if`; the install id will arrive in a remote envelope's `from` field, so a malformed one must be a nil miss, not a cast error"},
-    {"platform/federation/peers.ex", :platform_uuid_guard, "-", 3, :safe_internal,
-     "the two guards recorded above, in `get_peer/1` and `get_peer_by_install_id/1`. Count 2 -> 3 with task 01a0d90f stage 5: `replica_space_id/1` checks the `data.space_id` a PEER's inbox answered to `space.share` before it is stored as `remote_space_id` (an `Ecto.UUID` column); a malformed id is `{:error, :invalid_answer}` and no row is written, so the guard, not the peer, bounds the insert"},
+    {"platform/federation/peers.ex", :platform_uuid_guard, "-", 4, :safe_internal,
+     "the two guards recorded above, in `get_peer/1` and `get_peer_by_install_id/1`. Count 2 -> 3 with task 01a0d90f stage 5: `replica_space_id/1` checks the `data.space_id` a PEER's inbox answered to `space.share` before it is stored as `remote_space_id` (an `Ecto.UUID` column); a malformed id is `{:error, :invalid_answer}` and no row is written, so the guard, not the peer, bounds the insert. Count 3 -> 4 with task 01a2caea: `space_shared?/1` guards the space id of an attention frame or a runtime's reply before `SharedSpaces.get_by_local_space/1` compares it with the binary_id `local_space_id`; a malformed id is `false`, no space of this install"},
     # ── Install-to-install federation, shared spaces (task 01a0d90f stage 5) ──
+    {"platform/federation/peers/mention_names.ex", :platform_uuid_guard, "-", 1, :safe_internal,
+     "`names/1` keeps only `peer_mentions` ids that pass Platform.UUID.valid?/1 before its `p.id in ^ids` query; the ingest writes them from participant rows, and a malformed one is dropped. Pinned by peer_mentions_test.exs \"a malformed participant id is skipped\""},
     {"platform/federation/peers/ingest.ex", :platform_uuid_guard, "-", 2, :safe_internal,
      "`parse/1` checks the relay payload's `space_id` and `message_id` — both from a REMOTE install's signed envelope, so attacker-shaped — before either reaches a query (`SharedSpaces.get_active/2`'s `local_space_id ==` comparison and the `federation_message_links` claim insert). A malformed id is `{:error, :invalid_payload}`, the handler's existing refusal"},
+    {"platform/federation/peers/mention_list.ex", :platform_uuid_guard, "-", 2, :safe_internal,
+     "task 01a2b37e: `accept/2` checks a remote `space.mentionables` payload's `space_id` before `SharedSpaces.get_active/2` compares it with the binary_id `local_space_id`; a malformed id is `{:error, :invalid_payload}`. `entry/1` drops a listed member whose `ref` is no UUID"},
     {"platform/federation/peers/peer_connection.ex", :platform_uuid_guard, "-", 1, :safe_internal,
      "`acknowledged/3` checks the `data.message_id` a peer's inbox answered with before `SharedSpaces.record_outbound/3` inserts it into `federation_message_links.remote_message_id` (an `Ecto.UUID` column); a malformed id records no link and the cursor still advances"},
-    {"platform/federation/peers/shared_spaces.ex", :platform_uuid_guard, "-", 1, :safe_internal,
-     "`accept_share/2` checks a remote `space.share` payload's `space_id` before `existing_replica/2` compares it against `remote_space_id` (an `Ecto.UUID` column); a malformed id is `{:error, :invalid_payload}`"},
+    {"platform/federation/peers/shared_spaces.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "`accept_share/2` checks a remote `space.share` payload's `space_id` before `existing_replica/2` compares it against `remote_space_id` (an `Ecto.UUID` column); a malformed id is `{:error, :invalid_payload}`; task 01a2b37e: `set_inbound_mentions/3` guards the caller's space id before `Chat.get_space/1`, a malformed id is `{:error, :not_shared}`, pinned by inbound_mentions_test.exs"},
     {"platform/admin/tools.ex", :get_by, "Agent", 1, :safe_internal,
      "`execute/3` looks the calling agent up by `runtime_id: runtime.id`, where `runtime` is the %AgentRuntime{} `Federation.get_runtime_by_runtime_id/1` just loaded, so the value is that struct's own binary_id primary key and cannot be malformed"},
     # Task 01a246e2 stage 2: moved from platform/plugins/spaces.ex with the
@@ -1179,6 +1185,8 @@ defmodule Platform.RepoLookupBoundaryTest do
     # ── Web: LiveViews ─────────────────────────────────────────────────
     {"platform_web/live/chat/quoted_message.ex", :platform_uuid_guard, "-", 2, :safe_internal,
      "resolve/2 guards a message's `metadata[\"reply_to_message_id\"]` (written by agents and runtimes) with Platform.UUID.valid?/1 before Chat.get_message/2, and resolve_many/2 filters the same ids through it before Chat.get_messages_by_ids/2's `where: m.id in ^ids`; a malformed id folds into the :no_access quote state instead of raising in the chat render (task 01a174f5 stage 3)"},
+    {"platform_web/live/chat/space_goal_hooks.ex", :platform_uuid_guard, "-", 2, :must_cast,
+     "`admin_state/4` (stage 5) guards the space id of the admin page's Edit event, a client params value, before `Chat.get_space/1`; a malformed one is nothing to edit. `viewer/1` turns the socket's own user id (from the session, never from params) into the viewer of a goal read; an anonymous session's id is no uuid, and it reads as nobody. The space id of every other event goes to Platform.SpaceGoals, which guards it"},
     {"platform_web/live/chat/large_upload_hooks.ex", :get, "Attachment", 1, :must_cast,
      "task 01a120be. `delete_reservation/2` takes the `\"id\"` of the `\"large_upload_cancel\"` LiveView event, a client params value. Guarded by the `Platform.UUID.valid?/1` entry below in the same `with`, so a malformed id falls out of the `with` (nothing deleted) instead of raising `Ecto.Query.CastError`"},
     {"platform_web/live/chat/large_upload_hooks.ex", :platform_uuid_guard, "-", 1, :safe_internal,
@@ -1546,6 +1554,20 @@ defmodule Platform.RepoLookupBoundaryTest do
     # pins the account id of the `fresh/1` row it has just locked, and
     # `flag_important_agent/1` pins `a.account_id == ^id` only after `uuid?/1`.
     "platform/mail/ownership.ex" => 4,
+    # Task 01a2cdeb-95e6 stage 1: 0 -> 5, `Platform.SpaceGoals`. Triaged by
+    # hand: `locked_space/1` pins the boundary space id only after
+    # `Platform.UUID.valid?/1` (recorded in @inventory); `do_set/4` and
+    # `setting/1` pin `space.id` off a loaded `%Space{}`; `rail_space/0` pins no
+    # id. Stage 5: 5 -> 4, the leader is read with `Repo.all` for any number of
+    # goals.
+    "platform/space_goals.ex" => 4,
+    # Same task: `Policy.get/0` and `update/2` read the
+    # install_space_goal_settings singleton with `limit: 1` and no where
+    # clause, so no id is ever pinned.
+    "platform/space_goals/policy.ex" => 2,
+    # Same task, stage 2: `release/2` and `still_wanted/1` pin the space id of
+    # a claimed check-in, which the claim read off a loaded `%Space{}`.
+    "platform/space_goals/check_ins.ex" => 2,
     # Task 01a1ea5b stage 5: 0 -> 1, `Release.apply_mail_owner_mapping/2`'s
     # `mapping_user/1`. Triaged by hand: the `where:` pins `lower(u.email)`,
     # a `:string` column, against an address read from the mapping file; no
@@ -1654,11 +1676,6 @@ defmodule Platform.RepoLookupBoundaryTest do
     # verdict as the two above.
     "platform/agents/historian_audit.ex" => 4,
     "platform/analytics.ex" => 1,
-    # 0 → 1 for task 01a0e882 stage 2: `set_cron_cadence/4` locks its row
-    # with `Repo.one(... where: r.key == ^key, lock: "FOR UPDATE")`. Triaged
-    # by hand: the where clause pins `key`, a `:string` column, not an id,
-    # so no value can raise Ecto.Query.CastError; no UUID guard needed.
-    "platform/responsibilities.ex" => 1,
     # Task 019fa61c: `task_id_for/1`'s `where: p.id == ^plan_id`, whose plan_id
     # is `stage.plan_id` off a loaded `%Stage{}` — a UUID column read from a
     # persisted row, never a boundary input. Triaged by hand as this map asks:
@@ -2363,10 +2380,12 @@ defmodule Platform.RepoLookupBoundaryTest do
     # rescue, like every lookup in the file, so a bad id degrades an OPTIONAL
     # context slot to nil rather than raising out of the provider.
     "platform/responsibilities/context_providers.ex" => 1,
-    # Both are id-free aggregates: `agents_space/0` filters on
-    # `goal IS NOT NULL` and `open_task_count/0` on `status NOT IN (...)`.
-    # Neither where clause pins an id, boundary-supplied or otherwise, so
-    # neither needs a `Platform.UUID.valid?/1` guard.
+    # An id-free aggregate: `open_task_count/0` filters on
+    # `status NOT IN (...)`, so it needs no `Platform.UUID.valid?/1` guard.
+    # 2 -> 1 with task 01a2cdeb-95e6 stage 1: `agents_space/0` reads through
+    # `Platform.SpaceGoals.rail_space/0`.
+    # 1 -> 2 with stage 2: `update_beat/3` locks the space by the id of the
+    # `%Space{}` the gather loaded (or the one a claimed check-in carries).
     "platform/responsibilities/handlers/agents_goal_heartbeat.ex" => 2,
     "platform/responsibilities/handlers/architecture_cron_sweep.ex" => 1,
     # Task 019fa1ac-6685 stage 3: `lock_task/1`'s `where: t.id == ^task_id`

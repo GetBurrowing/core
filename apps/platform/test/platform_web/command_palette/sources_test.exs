@@ -56,7 +56,7 @@ defmodule PlatformWeb.CommandPalette.SourcesTest do
   defp channel!(name, opts \\ []) do
     attrs = Map.merge(%{name: name, slug: "cmdk-ch-#{n()}", kind: "channel"}, Map.new(opts))
     {:ok, ch} = Chat.create_space(attrs)
-    ch
+    Platform.SpaceGoalFixtures.rail!(ch)
   end
 
   defp join!(space, user) do

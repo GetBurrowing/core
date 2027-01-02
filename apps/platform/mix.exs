@@ -92,9 +92,17 @@ defmodule Platform.MixProject do
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
       deps: deps(),
+      releases: [platform: [steps: [:assemble, &list_code/1]]],
       compilers: [:phoenix_live_view] ++ Mix.compilers(),
       listeners: [Phoenix.CodeReloader]
     ]
+  end
+
+  # The list `Platform.CodeLoading` starts the release with.
+  defp list_code(release) do
+    first = Path.expand("priv/first_modules.txt", __DIR__)
+    :ok = apply(Platform.CodeLoading, :write!, [release.path, first])
+    release
   end
 
   # Configuration for the OTP application.
@@ -316,6 +324,8 @@ defmodule Platform.MixProject do
         "esbuild cohost_face",
         "esbuild meeting_audio",
         "esbuild compose_suggestion",
+        "esbuild goal_slider",
+        "esbuild embed_expand",
         "esbuild voice_native",
         "esbuild calendar_mobile",
         "cmd --cd assets node scripts/copy_excalidraw_assets.mjs"
@@ -334,6 +344,8 @@ defmodule Platform.MixProject do
         "esbuild cohost_face --minify",
         "esbuild meeting_audio --minify",
         "esbuild compose_suggestion --minify",
+        "esbuild goal_slider --minify",
+        "esbuild embed_expand --minify",
         "esbuild voice_native --minify",
         "esbuild calendar_mobile --minify",
         "cmd --cd assets node scripts/copy_excalidraw_assets.mjs",

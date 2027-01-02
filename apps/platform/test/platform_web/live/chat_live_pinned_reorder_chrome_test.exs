@@ -143,6 +143,7 @@ defmodule PlatformWeb.ChatLivePinnedReorderChromeTest do
           leader_agent_id: agent.id
         })
 
+      Platform.SpaceGoalFixtures.rail!(agents_space)
       join!(agents_space, user.id, user.name)
 
       a = channel_in("GripA")

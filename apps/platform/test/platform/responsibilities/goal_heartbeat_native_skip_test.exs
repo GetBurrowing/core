@@ -157,7 +157,7 @@ defmodule Platform.Responsibilities.GoalHeartbeatNativeSkipTest do
         leader_agent_id: agent.id
       })
 
-    space
+    Platform.SpaceGoalFixtures.rail!(space)
   end
 
   defp register_heartbeat_row! do
@@ -191,7 +191,10 @@ defmodule Platform.Responsibilities.GoalHeartbeatNativeSkipTest do
   end
 
   defp fire_heartbeat! do
-    Router.fire(@heartbeat_key, %{kind: :cron, fired_at: DateTime.utc_now()})
+    Router.fire_for(@heartbeat_key, Roles.assignee_for(@heartbeat_key), %{
+      kind: :cron,
+      fired_at: DateTime.utc_now()
+    })
   end
 
   # ── validation 01a0e893-c713-7006-bce9-f3515dacce76: red-first ────────

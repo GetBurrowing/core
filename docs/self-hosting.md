@@ -4,6 +4,22 @@ This guide runs Burrow on one Ubuntu 24.04 server that you control. You render t
 on your own machine, and the server sets itself up at first boot from that render, pulling
 the public Burrow images from `ghcr.io/getburrowing`.
 
+## Before you start: the license
+
+Burrow Core is under the Business Source License 1.1 (see [LICENSE](../LICENSE)). You may
+set it up to try it out, and you may run it for your own personal, family or household use,
+or inside a non-profit organization or an educational institution, without asking anyone.
+Under that free use you may not host or manage it for others.
+
+A business may run it too, for its own team, for its clients or hosted for them, as long as
+all AI model usage on every server it runs or delivers this way is bought through Burrow
+Credits (the small models Burrow supplies itself do not count). **Burrow Credits are not yet
+available on a self-hosted server like this one. Until they are, if a business will use
+this server with any AI models other than the ones Burrow supplies, including for its own
+team, you need a commercial agreement first.** See
+https://getburrow.ing for how to reach us. A hosted Burrow from us is a separate offer with
+its own terms.
+
 ## 1. What you need
 
 - An **Ubuntu 24.04 server** from any provider that accepts cloud-init user data when you
@@ -280,6 +296,34 @@ systemctl start burrow-updater.service
 
 The last line runs the updater once so it reapplies the core version it manages. Afterwards,
 `docker inspect -f '{{.HostConfig.LogConfig.Type}}' <container>` prints `local`.
+
+## Stopping and restarting core
+
+When its container is stopped, for an update too, core goes on answering for up to 7 seconds
+while requests that already run come to their end (an agent's model call, an upload). Then it
+cuts what is left and stops. With nothing running it stops at once.
+
+All of it fits into Docker's default of 10 seconds between the signal to stop and the kill, so
+`compose.yaml` needs no setting for it. A smaller `stop_grace_period` cuts core off, and a larger
+one changes nothing. If you run core without our `compose.yaml`, keep at least 10 seconds:
+`docker stop --time 10`, or `StopTimeout=10` in a Podman quadlet (both are the default).
+
+A stop during a database migration ends core at once, with exit status 1. What the next start does
+depends on the migration that was running:
+
+- Most migrations run in a transaction. The database rolls the migration back, it counts as not
+  done, and the next start runs it again.
+- A few build an index without a transaction, so that the table stays usable meanwhile. The next
+  start runs them again, and that repairs or completes what is there.
+- One old migration, `20260418120000` (April 2026), has no transaction either and can't be repeated
+  once it has changed something. Core then fails at every start with
+  `column "document" of relation "chat_canvases" already exists`. On a new install with nothing in
+  it yet, stop core, drop and recreate its database `core_platform`, and start core again. On an
+  older one you need the backup made before the update. Don't empty the database yourself first:
+  follow [Updates](burrow/installs.md#updates), "Releases that cannot be rolled back", which checks
+  the backup and saves the current database before it drops anything. Do steps 1 to 3 with the path
+  of your backup in place of `pre-update.dump` (the updater only saves that file when **Update now**
+  crosses such a release), leave out step 4, and do step 5.
 
 ## Runtime plugins
 

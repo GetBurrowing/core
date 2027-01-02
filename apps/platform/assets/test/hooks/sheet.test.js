@@ -169,6 +169,14 @@ describe("Sheet hook swipe-down", () => {
     expect(s.hook.pushEvent).toHaveBeenCalledTimes(1)
   })
 
+  it("a drag from a slider never closes, however far down it strays", () => {
+    const s = buildSheet()
+    s.hook.mounted()
+    drag(s.panel, Object.assign(new FakeNode({ parent: s.body }), { type: "range" }), { dy: 200 })
+    expect(s.hook.pushEvent).not.toHaveBeenCalled()
+    expect(s.panel.style.transform ?? "").toBe("")
+  })
+
   it("a drag that begins while the list is scrolled does nothing (the list scrolls)", () => {
     const s = buildSheet()
     s.hook.mounted()

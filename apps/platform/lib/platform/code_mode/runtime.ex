@@ -27,10 +27,11 @@ defmodule Platform.CodeMode.Runtime do
   ## Time
 
   `cm_run` receives the time remaining until the run's absolute deadline.
-  Encoding, compilation, permit queueing and native setup spend that same
-  budget. Canvas callers supply the deadline taken at ScriptEngine.run entry.
-  The permit gate prepares the shared artifact during startup, before it
-  admits calls, so ordinary requests use the cached compilation.
+  Encoding, permit queueing and native setup spend that same budget. Canvas
+  callers supply the deadline taken at ScriptEngine.run entry.
+  `Platform.CodeMode.Compiler` compiles the shared artifact once, after the
+  node's first answer. A run that comes earlier waits for it, and that wait is
+  not taken from its budget: the deadline moves by it.
 
   Wasmex interrupts through its epoch ticker but sends no timeout reply.
   At the deadline we queue a Store idle probe and return timeout as soon as
@@ -49,6 +50,7 @@ defmodule Platform.CodeMode.Runtime do
 
   require Logger
 
+  alias Platform.CodeMode.Compiler
   alias Platform.CodeMode.Limits
   alias Platform.CodeMode.Permits
   alias Wasmex.Wasi.WasiOptions
@@ -111,18 +113,22 @@ defmodule Platform.CodeMode.Runtime do
   """
   @spec run(String.t(), term(), keyword()) :: outcome()
   def run(script, inputs, opts \\ []) when is_binary(script) do
+    called_at = System.monotonic_time(:millisecond)
+    {:ok, {engine, module}} = compiled()
     started_at = System.monotonic_time(:millisecond)
     limits = Keyword.get_lazy(opts, :limits, &Limits.get/0)
     wall_ms = Keyword.get(opts, :wall_ms, Limits.wall_ms(limits, nil))
-    deadline = min(Keyword.get(opts, :deadline_ms) || started_at + wall_ms, started_at + wall_ms)
+    own_deadline = started_at + wall_ms
+    callers_deadline = Keyword.get(opts, :deadline_ms)
+    waited = started_at - called_at
+    deadline = min((callers_deadline && callers_deadline + waited) || own_deadline, own_deadline)
     host = Keyword.get(opts, :host, &refuse_all/2)
     on_store = Keyword.get(opts, :on_store, fn _store -> :ok end)
 
     config =
       Jason.encode!(%{tools: Keyword.get(opts, :tools, []), log_cap: limits.log_bytes})
 
-    with {:ok, inputs_json} <- encode_inputs(inputs),
-         {:ok, {engine, module}} <- compiled() do
+    with {:ok, inputs_json} <- encode_inputs(inputs) do
       execute(script, inputs_json, config, %{
         engine: engine,
         module: module,
@@ -147,8 +153,8 @@ defmodule Platform.CodeMode.Runtime do
   # a node-wide permit (`Platform.CodeMode.Permits`). The wait for one is
   # charged to the run's wall budget; a run that cannot get one before its
   # deadline times out like any other.
-  # The same absolute deadline includes encoding, compilation, queueing
-  # and native setup; canvas callers supply their earlier entry deadline.
+  # The same absolute deadline includes encoding, queueing and native setup;
+  # canvas callers supply their earlier entry deadline.
   defp execute(script, inputs_json, config, ctx) do
     case Permits.acquire(ctx.permit_key, ctx.deadline_ms) do
       {:ok, permit} ->
@@ -486,18 +492,15 @@ defmodule Platform.CodeMode.Runtime do
   # {engine, module}, compiled once per node. Public for the tests.
   def compiled do
     case :persistent_term.get({__MODULE__, :compiled}, nil) do
-      nil -> compile()
+      nil -> Compiler.compiled()
       compiled -> {:ok, compiled}
     end
   end
 
-  defp compile do
-    bytes = File.read!(wasm_path())
-    sha = :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
-
-    if sha != @wasm_sha256 do
-      raise "code_mode: #{wasm_path()} has sha256 #{sha}, expected #{@wasm_sha256}"
-    end
+  @doc false
+  # Only `Platform.CodeMode.Compiler` calls it, one call at a time.
+  def compile do
+    bytes = artifact!()
 
     config =
       %Wasmex.EngineConfig{}
@@ -509,5 +512,17 @@ defmodule Platform.CodeMode.Runtime do
     {:ok, module} = Wasmex.Module.compile(store, bytes)
     :persistent_term.put({__MODULE__, :compiled}, {engine, module})
     {:ok, {engine, module}}
+  end
+
+  @doc "The vendored artifact's bytes. Raises when they are not the pinned ones."
+  def artifact! do
+    bytes = File.read!(wasm_path())
+    sha = :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
+
+    if sha != @wasm_sha256 do
+      raise "code_mode: #{wasm_path()} has sha256 #{sha}, expected #{@wasm_sha256}"
+    end
+
+    bytes
   end
 end

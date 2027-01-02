@@ -374,6 +374,25 @@ defmodule Platform.Extensions do
 
   def space_goal_claimed?(_space_id), do: false
 
+  @doc """
+  The name of the module that drives the goal of the space `space_id`, for a
+  line that tells people so: the label of its first rail item, which is what
+  they know it by. Nil when no module claims the space, and when the one that
+  does has no such item; the caller then says "a module".
+  """
+  @spec space_goal_claimed_by(term()) :: String.t() | nil
+  def space_goal_claimed_by(space_id) when is_binary(space_id) do
+    with ext when not is_nil(ext) <- Enum.find(list(), &ext_claims_space_goal?(&1, space_id)),
+         true <- implements?(ext, :rail_items, 0),
+         [%{label: label} | _] when is_binary(label) <- ext.rail_items() do
+      label
+    else
+      _ -> nil
+    end
+  end
+
+  def space_goal_claimed_by(_space_id), do: nil
+
   defp ext_claims_space_goal?(ext, space_id) do
     implements?(ext, :claims_space_goal?, 1) and ext.claims_space_goal?(space_id) == true
   rescue

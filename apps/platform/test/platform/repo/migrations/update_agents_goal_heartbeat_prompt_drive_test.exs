@@ -124,8 +124,8 @@ defmodule Platform.Repo.Migrations.UpdateAgentsGoalHeartbeatPromptDriveTest do
   end
 
   describe "the handler fallback (no row at all)" do
-    test "renders the same layout, without daily or three sentences" do
-      template = PromptTemplates.get_template_by_slug(@slug)
+    test "renders the code default, whatever this row says" do
+      template = PromptTemplates.get_template_by_slug(Handler.template_slug())
       {:ok, _} = PromptTemplates.delete_template(template)
 
       context = %{
@@ -138,11 +138,11 @@ defmodule Platform.Repo.Migrations.UpdateAgentsGoalHeartbeatPromptDriveTest do
       assert {:ok, %{user: user}} = Handler.build_prompt(context)
 
       assert user =~
-               "Goal: Close backlog items in Suite\n" <>
-                 "Measurement: 7 open tasks (first measurement — no prior run to compare against)\n\n" <>
-                 "PC-FALLBACK\n\nDR-FALLBACK\n\n"
+               "Goal: Close backlog items in Suite\n\nYou lead this goal.\n\nPC-FALLBACK\n\n" <>
+                 "Measurement: 7 open tasks (first measurement — no prior run to compare " <>
+                 "against). Use this number as given.\n\nDR-FALLBACK\n\n"
 
-      assert user =~ ~s(End it with one line that starts "Next:")
+      assert user =~ ~s(end with one line starting "Next:")
       refute user =~ "daily"
       refute user =~ "three sentences"
     end

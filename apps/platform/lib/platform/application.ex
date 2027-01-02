@@ -10,11 +10,23 @@ defmodule Platform.Application do
     # Recent-log tail for the admin_logs tool (task 01a17b10 stage 3).
     Platform.Admin.LogTail.install()
 
+    # Every word the code knows, before anything looks one up; no DB (task 01a2ad41).
+    first_modules = Platform.CodeLoading.prepare()
+
     Platform.Config.validate!()
+
+    # The database first (task 01a2ad41): nothing below may see an old schema, and
+    # nothing may answer on one. A migration that fails ends the VM here.
+    Platform.Release.migrate_at_start(Platform.Role.role())
 
     # The terminal relay's refusal-audit window (task 01a17b17). An ETS table
     # owned by this start process; no DB.
     Platform.Terminal.init_refusals()
+
+    # How the app stops when its container is told to (task 01a2abf5). Its table is
+    # owned by this process as well.
+    Platform.AppStop.init()
+    if Application.get_env(:platform, :drain_on_sigterm, false), do: Platform.AppStop.trap()
 
     # Task 01a08b49 stage 1 — FIRST, ahead of the seven handlers below.
     # `:telemetry` detaches a handler that raises OR exits, VM-wide and for
@@ -68,6 +80,9 @@ defmodule Platform.Application do
     # `:telemetry` does not cross nodes. Web only; the full node is the
     # receiver. See Platform.Role.Relay.
     if role == :web, do: Platform.Role.Relay.attach()
+
+    # The first pages' code, before the endpoint takes a request.
+    Platform.CodeLoading.await(first_modules)
 
     children = children(role, &boot_flag/3)
 
@@ -177,6 +192,9 @@ defmodule Platform.Application do
          # owner (PressWindow shape), no DB and no PubSub; it must exist
          # before the Endpoint accepts the first inbox POST.
          Platform.Federation.Peers.NonceCache,
+         # How many people a peer's mentions may notify (task 01a2b37e).
+         # Pure ETS owner, same shape and same reason to start here.
+         Platform.Federation.Peers.MentionLimit,
          # Per-peer outbound connections (task 01a0d90f stage 4, ADR 0054
          # section 4). The Registry names each peer's connection
          # `{:peer, id}` and its wrapper `{:peer_sup, id}`; it must start
@@ -194,6 +212,10 @@ defmodule Platform.Application do
          Platform.Federation.Peers.Boot,
          # Task supervisor for parallel agent dispatch (ADR 0027)
          {Task.Supervisor, name: Platform.TaskSupervisor},
+         # Tells active peers whom they may mention in shared channels (task
+         # 01a2b37e), every 60 s. :ignore when federation is off. After the
+         # Task.Supervisor its sends run under.
+         Platform.Federation.Peers.MentionListSync,
          # Code mode (task 01a114a8 stage 2): burrow_run's concurrency slots
          # and its ephemeral ETS store (NonceCache shape). No DB, no
          # PubSub; both must exist before the Endpoint takes a tools/call.
@@ -210,6 +232,9 @@ defmodule Platform.Application do
            id: Platform.Canvas.ScriptEngine.Slots
          ),
          Platform.CodeMode.Store,
+         # Compiles code mode's wasm once, after the first answer or for the first
+         # run that needs it (task 01a2ad41). Before the Endpoint: a run asks it.
+         Platform.CodeMode.Compiler,
          # Push relay rate-limit counters (task 01a1261e stage 2). Pure ETS
          # lifecycle owner (NonceCache shape); must exist before the
          # Endpoint takes a relay POST. Idle on installs not in relay mode.
@@ -352,6 +377,9 @@ defmodule Platform.Application do
          # Metered agents' per-agent guard (task 01a22e24 stage 3): owns the
          # ETS counters the LLM relay admits and records calls against.
          Platform.Hosting.AgentGuard,
+         # Ends a metered Claude agent's turn whose answers keep being cut off
+         # (task 01a29e24): owns the ETS counts the LLM relay reads.
+         Platform.Hosting.CutAnswerLimit,
          # Per-ask answer accumulators for the `voice_ask` tools (task
          # 01a17b10 stage 4): a Registry and an empty DynamicSupervisor.
          # Needs PubSub (each accumulator subscribes to a space topic).
@@ -405,6 +433,7 @@ defmodule Platform.Application do
     |> maybe_add_node_client(flag)
     |> maybe_add_responsibilities_registry(flag)
     |> maybe_add_responsibility_router(flag)
+    |> maybe_add_space_goal_scheduler(flag)
     |> maybe_add_cutover_monitor(flag)
     |> maybe_add_system_event_scheduler(flag)
     |> maybe_add_wiki_indexer(flag)
@@ -454,8 +483,8 @@ defmodule Platform.Application do
 
   # The web role's boot gate (task 01a155a6 stage 2): directly after
   # Vault.Encryption and Repo, which it reads, and before everything that
-  # serves. Under :full there is no gate; the full role migrates in the
-  # entrypoint and `Platform.Release.migrate/0`.
+  # serves. Under :full there is no gate; the full role migrates at the
+  # beginning of `start/2` (`Platform.Release.migrate_at_start/3`).
   defp maybe_add_web_boot_gate(children, :web) do
     {head, tail} = Enum.split_while(children, &(&1 != Platform.Repo))
     head ++ [hd(tail), Platform.Role.BootGate | tl(tail)]
@@ -1015,6 +1044,20 @@ defmodule Platform.Application do
     end
   end
 
+  # Goal check-ins (task 01a2cdeb-95e6), directly after the Router whose
+  # `fire_for/3` they go out through. Tests disable this via
+  # `:start_space_goal_scheduler false` and start their own.
+  defp maybe_add_space_goal_scheduler(children, flag) do
+    if flag.(:platform, :start_space_goal_scheduler, true) do
+      router = Enum.find_index(children, &(&1 == Platform.Responsibilities.Router))
+      endpoint = Enum.find_index(children, &(&1 == PlatformWeb.Endpoint))
+      idx = if router, do: router + 1, else: endpoint || length(children)
+      List.insert_at(children, idx, Platform.SpaceGoals.Scheduler)
+    else
+      children
+    end
+  end
+
   # Cutover monitor (ADR-0041 M8 stage 6): subscribes to
   # `[:platform, :responsibility, :fired]` + `[:platform, :responsibilities, :dual_write]`
   # telemetry events to maintain per-day counters of router vs legacy
@@ -1297,6 +1340,15 @@ defmodule Platform.Application do
         List.insert_at(others, insert_at, watcher)
     end
   end
+
+  @impl true
+  def prep_stop(state) do
+    Platform.AppStop.stopping()
+    state
+  end
+
+  @impl true
+  def stop(_state), do: Platform.AppStop.stopped()
 
   @impl true
   def config_change(changed, _new, removed) do

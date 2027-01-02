@@ -172,7 +172,7 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatFireTest do
         leader_agent_id: agent.id
       })
 
-    space
+    Platform.SpaceGoalFixtures.rail!(space)
   end
 
   # The production entry point, not a provider-level shortcut. The
@@ -183,7 +183,10 @@ defmodule Platform.Responsibilities.AgentsGoalHeartbeatFireTest do
   defp fire! do
     {result, _log} =
       with_log([level: :info], fn ->
-        Router.fire(@key, %{kind: :cron, fired_at: DateTime.utc_now()})
+        Router.fire_for(@key, Roles.assignee_for(@key), %{
+          kind: :cron,
+          fired_at: DateTime.utc_now()
+        })
       end)
 
     result

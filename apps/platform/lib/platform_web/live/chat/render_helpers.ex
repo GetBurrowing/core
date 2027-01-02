@@ -321,7 +321,7 @@ defmodule PlatformWeb.ChatLive.RenderHelpers do
         true -> "No searchable text"
       end
 
-    marked_text(headline)
+    headline |> Platform.Chat.plain_mentions() |> marked_text()
   end
 
   @doc """

@@ -290,7 +290,10 @@ defmodule Platform.Federation.ToolSurface do
   defp tools_for_bundle("task"), do: tag(task_tools(), "task")
   defp tools_for_bundle("plan"), do: tag(plan_tools(), "plan")
   defp tools_for_bundle("review"), do: tag(review_tools(), "review")
-  defp tools_for_bundle("space"), do: tag(space_tools(), "space")
+
+  # `space_goal_get`, `space_goal_set`, `space_goal_clear`: task 01a2cdeb-95e6.
+  defp tools_for_bundle("space"),
+    do: tag(space_tools() ++ Platform.Federation.SpaceGoalTools.definitions(), "space")
 
   defp tools_for_bundle("context_read"),
     do:
@@ -4864,6 +4867,23 @@ defmodule Platform.Federation.ToolSurface do
            }}
       end
     end
+  end
+
+  def execute("space_goal_get", args, context) do
+    space_id = Map.get(args, "space_id")
+
+    with :ok <- assert_agent_in_space(space_id, context),
+         do: Platform.Federation.SpaceGoalTools.get(space_id, context)
+  end
+
+  def execute("space_goal_set", args, context) do
+    with {:ok, _space_id} <- require_string(args, "space_id", "space_goal_set"),
+         do: Platform.Federation.SpaceGoalTools.set(args, context)
+  end
+
+  def execute("space_goal_clear", args, context) do
+    with {:ok, _space_id} <- require_string(args, "space_id", "space_goal_clear"),
+         do: Platform.Federation.SpaceGoalTools.clear(args, context)
   end
 
   def execute("space_list", args, context) do

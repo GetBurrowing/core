@@ -47,6 +47,7 @@ defmodule PlatformWeb.ChatLive.Partials.DetailsPanel do
   alias Phoenix.LiveView.JS
   alias PlatformWeb.ChatLive.MembersComponent
   alias PlatformWeb.ChatLive.Partials.AgentsSheet
+  alias PlatformWeb.ChatLive.Partials.SharedChannelSheet
   alias PlatformWeb.ChatLive.Partials.SpaceSheet
 
   attr(:details_panel, :any, required: true)
@@ -70,13 +71,7 @@ defmodule PlatformWeb.ChatLive.Partials.DetailsPanel do
   attr(:pins, :list, required: true)
   attr(:details_pins, :list, required: true)
   attr(:details_threads, :list, required: true)
-  attr(:goal_panel, :any, required: true)
-  attr(:goal_edit, :boolean, required: true)
-  attr(:can_edit_goal?, :boolean, required: true)
-  attr(:goal_invite?, :boolean, default: false)
-  attr(:goal_scope_options, :list, default: [])
-  attr(:goal_scope_error, :atom, default: nil)
-  attr(:goal_cadence_form, :map, default: nil)
+  attr(:space_goal, :map, required: true)
   attr(:goal_time_zone, :string, default: nil)
   attr(:active_space_scope, :any, required: true)
   attr(:active_space_org, :any, default: nil)
@@ -86,6 +81,10 @@ defmodule PlatformWeb.ChatLive.Partials.DetailsPanel do
   # The desktop Members and Agents popovers (Burrow redesign 22 stage 4),
   # anchored under their panel rows: open flags and what they render.
   attr(:agents_sheet_open, :boolean, default: false)
+  # The "Shared with" row and its popover (task 01a2b37e stage 3).
+  attr(:shared_channel, :any, default: nil)
+  attr(:shared_channel_open, :boolean, default: false)
+  attr(:shared_channel_save, :any, default: nil)
   attr(:show_members, :boolean, default: false)
   attr(:current_user_record, :any, default: nil)
   # The viewer's own participant row: the Notifications row (task 01a14a91).
@@ -143,13 +142,7 @@ defmodule PlatformWeb.ChatLive.Partials.DetailsPanel do
           pins={@pins}
           page_pins={@details_pins}
           page_threads={@details_threads}
-          goal_panel={@goal_panel}
-          goal_edit={@goal_edit}
-          can_edit_goal?={@can_edit_goal?}
-          goal_invite?={@goal_invite?}
-          goal_scope_options={@goal_scope_options}
-          goal_scope_error={@goal_scope_error}
-          goal_cadence_form={@goal_cadence_form}
+          space_goal={@space_goal}
           goal_time_zone={@goal_time_zone}
           active_space_scope={@active_space_scope}
           active_space_org={@active_space_org}
@@ -157,6 +150,7 @@ defmodule PlatformWeb.ChatLive.Partials.DetailsPanel do
           page_files={@details_files}
           page_links={@details_links}
           current_participant={@current_participant}
+          shared_channel={@shared_channel}
         >
           <:members_popover>
             <.live_component
@@ -186,6 +180,14 @@ defmodule PlatformWeb.ChatLive.Partials.DetailsPanel do
               active_space={@active_space}
             />
           </:agents_popover>
+          <:shared_channel_popover>
+            <SharedChannelSheet.shared_channel_sheet
+              surface={:popover}
+              open={@shared_channel_open}
+              state={@shared_channel}
+              save={@shared_channel_save}
+            />
+          </:shared_channel_popover>
         </SpaceSheet.sections>
       </div>
     </aside>

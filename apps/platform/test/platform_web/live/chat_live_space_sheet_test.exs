@@ -4,8 +4,8 @@ defmodule PlatformWeb.ChatLiveSpaceSheetTest do
   title button that opens `#space-sheet`, the phone Call button, the sheet's
   stage-1 rows (Canvases in this space, Members, Agents, Start a call, Space
   settings), stage 2's pushed pages (Search, Pinned, Threads), stage 3's
-  (Goal, Scope), with the header's icon row and mobile scope pill gone below
-  lg, and stage 4's Links & files segments, where the title tap now lands.
+  Scope (Goal has its own file, `chat_live_space_goal_test.exs`), with the
+  header's icon row and mobile scope pill gone below lg, and stage 4's Links & files segments, where the title tap now lands.
 
   Every absence assertion sits beside a presence assertion on the same
   fixture, so an empty render cannot pass it. The mask tests are a matched
@@ -839,135 +839,7 @@ defmodule PlatformWeb.ChatLiveSpaceSheetTest do
     end
   end
 
-  # ── stage 3: Goal, Scope and the phone header ──────────────────────────
-
-  @goal_flag :agents_goal_surface
-
-  defp with_goal_flag(_context) do
-    previous = Application.get_env(:platform, @goal_flag)
-    Application.put_env(:platform, @goal_flag, true)
-    on_exit(fn -> Application.put_env(:platform, @goal_flag, previous) end)
-    :ok
-  end
-
-  defp make_admin(user) do
-    %Platform.Tenancy.OrgMembership{}
-    |> Platform.Tenancy.OrgMembership.changeset(%{
-      user_id: user.id,
-      org_id: Tenancy.get_org_by_slug!("acme").id,
-      role: "admin"
-    })
-    |> Repo.insert!()
-  end
-
-  # Every `id` in the rendered document, and the ones that occur twice.
-  defp duplicate_ids(html) do
-    html
-    |> LazyHTML.from_document()
-    |> LazyHTML.query("[id]")
-    |> LazyHTML.attribute("id")
-    |> Enum.frequencies()
-    |> Enum.filter(fn {_id, n} -> n > 1 end)
-  end
-
-  describe "Goal" do
-    setup :with_goal_flag
-
-    test "the row previews the goal and the page renders the goal panel, no duplicate ids",
-         %{conn: conn} do
-      user = user!("goal")
-      leader = agent!("Lead")
-      channel = space!("channel", %{goal: "Ship the space sheet", leader_agent_id: leader.id})
-      seat_user(channel, user)
-      {view, _html} = open_as(conn, user, channel)
-
-      # The desktop strip is gone (Burrow redesign 22 stage 4): the goal
-      # renders only on a Goal page.
-      refute render(view) =~ ~s(data-role="agents-goal-strip")
-      refute render(view) =~ ~s(data-role="agents-goal-sentence")
-
-      open_sheet(view)
-      row = row_preview(view, "space-sheet-goal")
-      assert row =~ "Ship the space sheet"
-      assert row =~ "text-subtle"
-
-      go_page(view, "goal")
-      page = view |> element("#space-sheet [data-page='goal']") |> render()
-      assert page =~ ~s(data-role="agents-goal-sentence")
-      assert page =~ "Ship the space sheet"
-      assert has_element?(view, "#space-sheet-title", "Goal")
-      assert duplicate_ids(render(view)) == []
-    end
-
-    test "an admin with no goal: 'Add a goal', then edit and save from the sheet",
-         %{conn: conn} do
-      user = user!("goal-admin")
-      make_admin(user)
-      channel = space!("channel", %{name: "agents-sheet-invite"})
-      seat_user(channel, user)
-      {view, _html} = open_as(conn, user, channel)
-      assert lv_assigns(view).goal_invite? == true
-
-      open_sheet(view)
-      row = row_preview(view, "space-sheet-goal")
-      assert row =~ "Add a goal"
-      assert row =~ "text-base-content"
-      refute row =~ "text-subtle"
-
-      go_page(view, "goal")
-      view |> element("#space-sheet [data-role='agents-goal-invite']") |> render_click()
-      assert has_element?(view, "#space-sheet [data-role='agents-goal-form']")
-      assert duplicate_ids(render(view)) == []
-
-      view
-      |> form("#space-sheet [data-role='agents-goal-form']", %{goal: "Close the sheet backlog"})
-      |> render_submit()
-
-      assert Repo.reload!(channel).goal == "Close the sheet backlog"
-      # The page stays open and re-renders in its read state.
-      assert lv_assigns(view).space_sheet == :goal
-
-      assert has_element?(
-               view,
-               "#space-sheet [data-role='agents-goal-sentence']",
-               "Close the sheet backlog"
-             )
-
-      refute has_element?(view, "#space-sheet [data-role='agents-goal-form']")
-    end
-
-    test "editing with the cadence controls open keeps every id unique", %{conn: conn} do
-      user = user!("goal-cadence")
-      make_admin(user)
-      channel = space!("channel", %{name: "agents-sheet-cadence", goal: "Keep it unique"})
-      seat_user(channel, user)
-      {view, _html} = open_as(conn, user, channel)
-      assert lv_assigns(view).can_edit_goal? == true
-
-      open_sheet(view)
-      go_page(view, "goal")
-      render_click(view, "edit_goal", %{})
-
-      # With the details panel's Goal page open too, both copies carry
-      # their own prefix.
-      html = render_click(view, "details_open", %{"page" => "goal"})
-      html = if html =~ ~s(id="details-agents-goal-cadence"), do: html, else: render(view)
-      assert html =~ ~s(id="details-agents-goal-cadence")
-      assert html =~ ~s(id="space-sheet-agents-goal-cadence")
-      assert duplicate_ids(html) == []
-    end
-
-    test "no goal and no invitation: no Goal row", %{conn: conn} do
-      user = user!("goal-none")
-      channel = space!("channel")
-      seat_user(channel, user)
-      {view, _html} = open_as(conn, user, channel)
-      open_sheet(view)
-
-      assert has_element?(view, @row_settings)
-      refute has_element?(view, "#space-sheet button[data-role='space-sheet-goal']")
-    end
-  end
+  # ── stage 3: Scope and the phone header ────────────────────────────────
 
   defp scoped_channel!(user) do
     org = Tenancy.get_org_by_slug("vandelay_ind")
@@ -1201,7 +1073,7 @@ defmodule PlatformWeb.ChatLiveSpaceSheetTest do
         |> LazyHTML.from_fragment()
         |> LazyHTML.query("#space-sheet [role='tab']")
 
-      assert LazyHTML.attribute(tabs, "data-seg") == ~w(all canvas file site video space)
+      assert LazyHTML.attribute(tabs, "data-seg") == ~w(all canvas file site video goal space)
 
       assert has_element?(
                w.view,

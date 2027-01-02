@@ -114,7 +114,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   import PlatformWeb.Components.Sheet, only: [sheet: 1]
 
   import PlatformWeb.ChatLive.Partials.Conversation,
-    only: [agents_entry?: 3, goal_panel: 1, title_prefix: 1]
+    only: [agents_entry?: 3, title_prefix: 1]
 
   alias Phoenix.LiveView.JS
   alias Platform.Chat
@@ -125,7 +125,10 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   alias PlatformWeb.ChatLive.MembersComponent
   alias PlatformWeb.ChatLive.Partials.DetailsPanel
   alias PlatformWeb.ChatLive.Partials.AgentsSheet
+  alias PlatformWeb.ChatLive.Partials.SharedChannelSheet
+  alias PlatformWeb.ChatLive.Partials.SpaceGoalPage
   alias PlatformWeb.ChatLive.PresenceHooks
+  alias PlatformWeb.ChatLive.SpaceGoalHooks
 
   attr(:space_sheet, :any, required: true)
   attr(:active_space, :any, required: true)
@@ -152,14 +155,8 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   attr(:pins, :list, required: true)
   attr(:space_sheet_pins, :list, required: true)
   attr(:space_sheet_threads, :list, required: true)
-  # Stage 3's pages: the goal (`goal_panel/1`'s attrs) and the scope.
-  attr(:goal_panel, :any, required: true)
-  attr(:goal_edit, :boolean, required: true)
-  attr(:can_edit_goal?, :boolean, required: true)
-  attr(:goal_invite?, :boolean, default: false)
-  attr(:goal_scope_options, :list, default: [])
-  attr(:goal_scope_error, :atom, default: nil)
-  attr(:goal_cadence_form, :map, default: nil)
+  # The Goal page (`SpaceGoalHooks`' `@space_goal`) and stage 3's Scope.
+  attr(:space_goal, :map, required: true)
   attr(:goal_time_zone, :string, default: nil)
   attr(:active_space_scope, :any, required: true)
   attr(:active_space_org, :any, default: nil)
@@ -170,6 +167,8 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   # The viewer's own `chat_participants` row in the space (task 01a14a91):
   # the Notifications row reads its `attention_mode`.
   attr(:current_participant, :any, default: nil)
+  # `Peers.shared_channel/2`, or nil: the "Shared with" row.
+  attr(:shared_channel, :any, default: nil)
 
   @doc "The space sheet. The caller gates it on `@active_space && !@embedded`."
   def space_sheet(assigns) do
@@ -216,13 +215,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
         pins={@pins}
         page_pins={@space_sheet_pins}
         page_threads={@space_sheet_threads}
-        goal_panel={@goal_panel}
-        goal_edit={@goal_edit}
-        can_edit_goal?={@can_edit_goal?}
-        goal_invite?={@goal_invite?}
-        goal_scope_options={@goal_scope_options}
-        goal_scope_error={@goal_scope_error}
-        goal_cadence_form={@goal_cadence_form}
+        space_goal={@space_goal}
         goal_time_zone={@goal_time_zone}
         active_space_scope={@active_space_scope}
         active_space_org={@active_space_org}
@@ -230,6 +223,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
         page_files={@space_sheet_files}
         page_links={@space_sheet_links}
         current_participant={@current_participant}
+        shared_channel={@shared_channel}
       />
     </.sheet>
     """
@@ -254,7 +248,6 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   def page_title(:search, name), do: "Search in " <> name
   def page_title(:pinned, _name), do: "Pinned"
   def page_title(:threads, _name), do: "Threads"
-  def page_title(:goal, _name), do: "Goal"
   def page_title(:scope, _name), do: "Scope"
   def page_title(:notifications, name), do: "Notifications for " <> name
   def page_title(_page, name), do: name
@@ -290,13 +283,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   attr(:pins, :list, required: true)
   attr(:page_pins, :list, required: true)
   attr(:page_threads, :list, required: true)
-  attr(:goal_panel, :any, required: true)
-  attr(:goal_edit, :boolean, required: true)
-  attr(:can_edit_goal?, :boolean, required: true)
-  attr(:goal_invite?, :boolean, default: false)
-  attr(:goal_scope_options, :list, default: [])
-  attr(:goal_scope_error, :atom, default: nil)
-  attr(:goal_cadence_form, :map, default: nil)
+  attr(:space_goal, :map, required: true)
   attr(:goal_time_zone, :string, default: nil)
   attr(:active_space_scope, :any, required: true)
   attr(:active_space_org, :any, default: nil)
@@ -304,11 +291,14 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   attr(:page_files, :any, default: nil)
   attr(:page_links, :any, default: nil)
   attr(:current_participant, :any, default: nil)
+  # `Peers.shared_channel/2`, or nil: the "Shared with" row.
+  attr(:shared_channel, :any, default: nil)
   # Panel only (Burrow redesign 22 stage 4): the desktop Members and Agents
   # popovers, rendered right under their rows so the row is their anchor.
   # The sheet passes neither; its rows open the phone sheets.
   slot(:members_popover)
   slot(:agents_popover)
+  slot(:shared_channel_popover)
 
   @doc """
   The space sheet's body (Burrow redesign 22 stage 3): the title line or the
@@ -399,7 +389,13 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
         {@title}
       </p>
     </div>
-    <.segment_strip :if={strip_page?(@page)} surface={@surface} prefix={@prefix} page={@page} />
+    <.segment_strip
+      :if={strip_page?(@page)}
+      surface={@surface}
+      prefix={@prefix}
+      page={@page}
+      goal?={SpaceGoalHooks.goal_space?(@active_space)}
+    />
     <.links_page
       :if={match?({:links, _}, @page)}
       surface={@surface}
@@ -461,6 +457,16 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
       <%= if agents_entry?(@agent_presence, @has_agent_participant, @active_space) do %>
         {render_slot(@agents_popover)}
       <% end %>
+      <%!-- A channel shared with another install (task 01a2b37e stage 3):
+           who its mentions may notify here. Never for an external viewer. --%>
+      <SharedChannelSheet.shared_channel_row
+        :if={@shared_channel && !@external?}
+        surface={@surface}
+        role={@prefix <> "-shared-channel"}
+        state={@shared_channel}
+        click={lead(@surface) |> JS.push("shared_channel_open")}
+      />
+      {render_slot(@shared_channel_popover)}
       <.sheet_row
         surface={@surface}
         role={@prefix <> "-threads"}
@@ -477,16 +483,16 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
         preview={count_preview(@pins)}
         click={JS.push(page_event(@surface), value: %{page: "pinned"})}
       />
-      <%!-- The goal strip's own condition. No goal yet (an admin's
-           invitation): "Add a goal" in body text, no number. --%>
+      <%!-- Opens the Goal pill. Without a goal, an editor reads "Add a goal"
+           in body text, anyone else that there is none. --%>
       <.sheet_row
-        :if={@goal_panel || @goal_invite?}
+        :if={SpaceGoalHooks.goal_space?(@active_space)}
         surface={@surface}
         role={@prefix <> "-goal"}
         icon="hero-flag"
         label="Goal"
-        preview={if @goal_panel, do: @goal_panel.goal, else: "Add a goal"}
-        preview_body={is_nil(@goal_panel)}
+        preview={SpaceGoalPage.row_preview(@space_goal)}
+        preview_body={is_nil(@space_goal.goal) and @space_goal.can_edit?}
         click={JS.push(page_event(@surface), value: %{page: "goal"})}
       />
       <%!-- The mobile header pill's condition (internal users, a channel
@@ -576,29 +582,16 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
       prefix={@prefix}
       threads={@page_threads}
     />
-    <%!-- Rendered only on this page, with prefixed ids. Gated on the Goal
-         row's own condition (the deleted desktop strip's, Burrow redesign 22
-         stage 4), so a page pushed with no goal and no invitation shows no
-         goal UI. --%>
-    <div
-      :if={@page == :goal and (@goal_panel || @goal_invite?)}
-      class={pick(@surface, "flex items-start gap-2 px-4 pb-3", "flex items-start gap-2 px-2 pb-3")}
-      data-role={@prefix <> "-page"}
-      data-page="goal"
-    >
-      <.goal_panel
-        active_space={@active_space}
-        goal_panel={@goal_panel}
-        goal_edit={@goal_edit}
-        can_edit_goal?={@can_edit_goal?}
-        goal_invite?={@goal_invite?}
-        goal_scope_options={@goal_scope_options}
-        goal_scope_error={@goal_scope_error}
-        goal_cadence_form={@goal_cadence_form}
-        goal_time_zone={@goal_time_zone}
-        id_prefix={@prefix <> "-"}
-      />
-    </div>
+    <SpaceGoalPage.goal_page
+      :if={@page == :goal and SpaceGoalHooks.goal_space?(@active_space)}
+      surface={@surface}
+      prefix={@prefix}
+      state={@space_goal}
+      kind={@active_space.kind}
+      name={@name}
+      real_name={@active_space.name}
+      zone={@goal_time_zone}
+    />
     <.scope_page
       :if={@page == :scope && !@external? && @active_space_scope}
       surface={@surface}
@@ -848,12 +841,16 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
 
   # One line of a message body: whitespace collapsed; the row truncates it.
   defp excerpt(nil), do: nil
-  defp excerpt(content), do: content |> String.split() |> Enum.join(" ")
 
-  # The Space page and the Links & files segments share the strip and the
-  # visible name line; every other page is pushed, with a back arrow.
+  defp excerpt(content),
+    do: content |> Platform.Chat.plain_mentions() |> String.split() |> Enum.join(" ")
+
+  # The Space page, the Goal page and the Links & files segments share the
+  # strip and the visible name line; every other page is pushed, with a back
+  # arrow.
   defp strip_page?(nil), do: true
   defp strip_page?(:space), do: true
+  defp strip_page?(:goal), do: true
   defp strip_page?({:links, _seg}), do: true
   defp strip_page?(_page), do: false
 
@@ -865,19 +862,27 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
     {"file", "Files"},
     {"site", "Sites"},
     {"video", "Videos"},
+    {"goal", "Goal"},
     {"space", "Space"}
   ]
 
   attr(:surface, :atom, required: true)
   attr(:prefix, :string, required: true)
   attr(:page, :any, required: true)
+  attr(:goal?, :boolean, required: true)
 
   # Prototype v3's strip (master-mobile.html:666-671): All, Canvases, Files,
-  # Sites, Videos, Space. `role="tablist"`; scrolls sideways at 375px. The
+  # Sites, Videos, Space, with Goal before Space (task 01a2cdeb-95e6) in every
+  # channel, group and DM. `role="tablist"`; scrolls sideways at 375px. The
   # selected tab is the one with the base-content border and the base-200
   # fill; the others carry a --subtle border, measured at 3:1 on base-100.
   defp segment_strip(assigns) do
-    assigns = assign(assigns, :tabs, @segment_tabs)
+    assigns =
+      assign(
+        assigns,
+        :tabs,
+        Enum.filter(@segment_tabs, fn {key, _label} -> key != "goal" or assigns.goal? end)
+      )
 
     ~H"""
     <div
@@ -905,10 +910,12 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   end
 
   defp segment_selected?(:space, "space"), do: true
+  defp segment_selected?(:goal, "goal"), do: true
   defp segment_selected?({:links, seg}, key), do: Atom.to_string(seg) == key
   defp segment_selected?(_page, _key), do: false
 
-  defp segment_click(surface, "space"), do: JS.push(page_event(surface), value: %{page: "space"})
+  defp segment_click(surface, page) when page in ["space", "goal"],
+    do: JS.push(page_event(surface), value: %{page: page})
 
   defp segment_click(surface, seg),
     do: JS.push(page_event(surface), value: %{page: "links", seg: seg})

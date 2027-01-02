@@ -197,6 +197,23 @@ defmodule Platform.Chat.LinkTargets do
   def open_href(href, _opts), do: href
 
   @doc """
+  A stored URL as the href of a link, or nil when it is not one: anything but
+  a string, a blank one, or a scheme other than http and https
+  (`Platform.Markdown.safe_url/2`). A caller shows such a value as text. For
+  every link whose address a person, an agent or another service wrote.
+  """
+  @spec web_href(term()) :: String.t() | nil
+  def web_href(url) when is_binary(url) do
+    case Platform.Markdown.safe_url(url, ~w(http https)) do
+      {:ok, ""} -> nil
+      {:ok, href} -> href
+      :error -> nil
+    end
+  end
+
+  def web_href(_url), do: nil
+
+  @doc """
   True when `uri`'s scheme is http(s), it carries no userinfo, its authority
   is a plain `host[:port]`, and either host and port equal this install's, or
   the host is a configured alias (exact, case-insensitive) on the endpoint's
@@ -270,27 +287,17 @@ defmodule Platform.Chat.LinkTargets do
   end
 
   @doc """
-  Remove every bare-line occurrence of the given URLs (or keys) from
-  sanitized html: a paragraph line holding only that link. A paragraph left
-  empty is dropped. A mid-sentence occurrence keeps the sender's words.
+  Remove every bare-line occurrence of the given URLs (or keys) from a
+  `Platform.Markdown` tree: a paragraph line holding only that link. A
+  paragraph left empty is dropped. A mid-sentence occurrence keeps the
+  sender's words.
   """
-  @spec strip_bare_lines(String.t(), [String.t() | term()], keyword()) :: String.t()
-  def strip_bare_lines(html, [], _opts), do: html
+  @spec strip_bare_lines([Platform.Markdown.tree_node()], [String.t() | term()], keyword()) ::
+          [Platform.Markdown.tree_node()]
+  def strip_bare_lines(tree, [], _opts), do: tree
 
-  def strip_bare_lines(html, urls, opts) when is_binary(html) do
-    keys = MapSet.new(urls, &to_key(&1, opts))
-
-    Regex.replace(~r/<p>(.*?)<\/p>\n?/s, html, fn whole, inner ->
-      lines = split_lines(inner)
-      kept = Enum.reject(lines, &(bare_key(&1, opts) in keys))
-
-      cond do
-        length(kept) == length(lines) -> whole
-        Enum.all?(kept, &(String.trim(&1) == "")) -> ""
-        true -> "<p>" <> Enum.join(kept, "<br>\n") <> "</p>\n"
-      end
-    end)
-  end
+  def strip_bare_lines(tree, urls, opts) when is_list(tree),
+    do: strip_lines(tree, MapSet.new(urls, &to_key(&1, opts)), opts)
 
   # ── internals ────────────────────────────────────────────────────────
 
@@ -305,6 +312,83 @@ defmodule Platform.Chat.LinkTargets do
 
     is_binary(base.host) and String.downcase(uri.host) == String.downcase(base.host) and
       uri.port == base.port
+  end
+
+  defp strip_lines(tree, keys, opts) do
+    Enum.flat_map(tree, fn
+      {"p", attrs, children, layout} ->
+        kept = drop_lines(children, keys, opts, :paragraph)
+
+        if kept != children and Enum.all?(kept, &(blank?(&1) or br?(&1))),
+          do: [],
+          else: [{"p", attrs, kept, layout}]
+
+      {tag, attrs, children, layout} ->
+        [{tag, attrs, strip_lines(children, keys, opts), layout}]
+
+      other ->
+        [other]
+    end)
+  end
+
+  # Inside an element of the paragraph (`:inline`) the first and the last line
+  # go on outside it, so only the ones between can be bare.
+  defp drop_lines(children, keys, opts, place) do
+    lines =
+      children
+      |> Enum.map(fn
+        {tag, attrs, inner, layout} when tag != "a" ->
+          {tag, attrs, drop_lines(inner, keys, opts, :inline), layout}
+
+        node ->
+          node
+      end)
+      |> tree_lines()
+
+    last = length(lines) - 1
+
+    lines
+    |> Enum.with_index()
+    |> Enum.reject(fn {line, index} ->
+      (place == :paragraph or index not in [0, last]) and bare_node_key(line, opts) in keys
+    end)
+    |> Enum.map(&elem(&1, 0))
+    |> Enum.intersperse([{"br", [], [], :block}])
+    |> Enum.concat()
+  end
+
+  defp tree_lines(children) do
+    children
+    |> Enum.reduce([[]], fn node, [line | done] ->
+      if br?(node), do: [[], line | done], else: [[node | line] | done]
+    end)
+    |> Enum.map(&Enum.reverse/1)
+    |> Enum.reverse()
+  end
+
+  defp br?(node), do: match?({"br", _, _, _}, node)
+  defp blank?(node), do: is_binary(node) and String.trim(node) == ""
+
+  # `bare_key/2` for a line of a tree.
+  defp bare_node_key(line, opts) do
+    case Enum.reject(line, &blank?/1) do
+      [{"a", attrs, _children, _layout}] ->
+        with {"href", href} <- List.keyfind(attrs, "href", 0),
+             true <- classify(href, opts) != nil do
+          key(href, opts)
+        else
+          _ -> nil
+        end
+
+      ["/" <> _ = path] ->
+        case classify(path, opts) do
+          {:attachment, id, nil} -> {:attachment, id, nil}
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
   end
 
   defp to_key(url, opts) when is_binary(url), do: key(url, opts)

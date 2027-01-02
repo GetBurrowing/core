@@ -118,6 +118,9 @@ defmodule Platform.Federation.ToolAuthorizationTest do
       assert "task_create" in names
       assert "canvas_create" in names
       assert "space_leave" in names
+      assert "space_goal_get" in names
+      assert "space_goal_set" in names
+      assert "space_goal_clear" in names
     end
 
     test "external_principal?/1 distinguishes the two owners", ctx do

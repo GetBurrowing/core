@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
+import fs from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import installNativeBack, {
   EVENT,
   ATTR,
@@ -398,3 +401,33 @@ describe("promise safety", () => {
     await Promise.resolve()
   })
 })
+
+// Return-to-conversation fix (sponsor report, task 01a2ba1f stage 2). The phone
+// Live Canvas panel sits over a conversation whose header carries the chat-back
+// ("back", patch to /chat). Native Back must mirror the panel's Close, not the
+// chat-back, or closing a canvas in the iPhone app lands on the root list. The
+// marker is read from the real panel markup in live/chat/partials.ex, so
+// dropping it there turns this red.
+describe("phone Live Canvas panel over a conversation", () => {
+  const here = path.dirname(fileURLToPath(import.meta.url))
+  const src = fs.readFileSync(path.resolve(here, "../../../lib/platform_web/live/chat/partials.ex"), "utf8")
+
+  function panelCloseAttrs() {
+    const m = src.match(/<button\b(?:(?!<\/button>)[\s\S])*?data-role="canvas-panel-close"[\s\S]*?>/)
+    expect(m).not.toBe(null)
+    const attrs = {}
+    for (const [, k, v] of m[0].matchAll(/([\w-]+)="([^"]*)"/g)) attrs[k] = v
+    return attrs
+  }
+
+  it("backTarget picks the panel's Close over the conversation's chat-back", () => {
+    const e = env()
+    const attrs = panelCloseAttrs()
+    const chatBack = e.control("back", { attrs: { "aria-label": "Back to chat list" } })
+    const panelClose = node({ parent: e.body, attrs })
+    e.setControls([chatBack, ...(attrs[MARKER] ? [panelClose] : [])])
+    expect(backTarget(e.win, e.doc)).toBe(panelClose)
+    expect(stateOf(e.win, e.doc)).toEqual({ back: { kind: "close", label: "Close canvas" } })
+  })
+})
+

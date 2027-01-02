@@ -66,6 +66,7 @@ defmodule Platform.Chat do
   alias Platform.Chat.PeopleVisible
   alias Platform.Chat.PubSub, as: ChatPubSub
   alias Platform.Chat.SpaceAccess
+  alias Platform.Federation.Peers.MentionNames
   alias Platform.Repo
   alias Platform.Tenancy
 
@@ -2848,6 +2849,15 @@ defmodule Platform.Chat do
   broadcast to open screens and counted as usual. Only this option sets the
   key: a caller-supplied `"attention"` in `:metadata` is always STRIPPED, so
   a client-supplied metadata map can never silence routing.
+
+  Option `peer_mentions: ids` stores a list of `chat_participants` ids as
+  metadata `"peer_mentions"`: the local people a peer install's message
+  notifies, resolved by `Platform.Federation.Peers.InboundMentions` and read
+  by `AttentionRouter.peer_mention?/2`. The same rule holds: only this option
+  sets the key, a caller-supplied one is always STRIPPED. `peer_mention_names`,
+  a map from the name each was meant by to its id, goes with it as metadata
+  `"peer_mention_names"` under the same rule; it is for display only
+  (`Platform.Federation.Peers.MentionNames`).
   """
   @spec post_message(map(), keyword()) ::
           {:ok, Message.t()}
@@ -2906,7 +2916,17 @@ defmodule Platform.Chat do
   # is dropped first, so a metadata map that came from a client can never
   # silence routing, and only the option writes it back. Metadata may arrive
   # under `:metadata` or `"metadata"`, and its keys as strings or atoms.
+  # `"peer_mentions"` (option `:peer_mentions`, task 01a2b37e) is owned the
+  # same way, so no caller can name the people a peer's message notifies.
   @route_none_attention "none"
+  @server_owned_metadata [
+    "attention",
+    :attention,
+    "peer_mentions",
+    :peer_mentions,
+    "peer_mention_names",
+    :peer_mention_names
+  ]
 
   defp apply_route_option(attrs, opts) when is_map(attrs) do
     key =
@@ -2919,14 +2939,28 @@ defmodule Platform.Chat do
 
     attrs =
       case Map.get(attrs, key) do
-        %{} = metadata -> Map.put(attrs, key, Map.drop(metadata, ["attention", :attention]))
+        %{} = metadata -> Map.put(attrs, key, Map.drop(metadata, @server_owned_metadata))
         _ -> attrs
       end
 
-    case Keyword.get(opts, :route) do
-      :none ->
-        metadata = Map.get(attrs, key) || %{}
-        Map.put(attrs, key, Map.put(metadata, "attention", @route_none_attention))
+    attrs =
+      case Keyword.get(opts, :route) do
+        :none ->
+          metadata = Map.get(attrs, key) || %{}
+          Map.put(attrs, key, Map.put(metadata, "attention", @route_none_attention))
+
+        _ ->
+          attrs
+      end
+
+    case Keyword.get(opts, :peer_mentions) do
+      [_ | _] = ids ->
+        owned = %{
+          "peer_mentions" => ids,
+          "peer_mention_names" => Keyword.get(opts, :peer_mention_names, %{})
+        }
+
+        Map.put(attrs, key, Map.merge(Map.get(attrs, key) || %{}, owned))
 
       _ ->
         attrs
@@ -3973,7 +4007,12 @@ defmodule Platform.Chat do
 
   @doc """
   The newest non-deleted, non-log-only message in `space_id` authored by
-  one of `agent_ids` and inserted STRICTLY after `since`, or `nil`.
+  one of `agent_ids` and inserted STRICTLY after `since` (any time when that
+  is nil), or `nil`. What an agent's own client posted in its name about a
+  turn that failed (`ReplyFailure.ClientNotice`) is not the agent's message.
+
+  `:matching` is a PostgreSQL regular expression, matched without case, that
+  the content must match.
 
   Built for `Platform.Responsibilities.Handlers.AgentsGoalHeartbeat`
   (task `01a0ca24` stage 3), which reads the leader's last reply back as
@@ -3988,20 +4027,30 @@ defmodule Platform.Chat do
   the beat that wrote `since`, not to the one after it. `m.id`
   (UUIDv7, time-ordered) breaks `inserted_at` ties.
   """
-  @spec latest_agent_message_since(binary(), [binary()], DateTime.t()) :: Message.t() | nil
-  def latest_agent_message_since(space_id, agent_ids, %DateTime{} = since)
+  @spec latest_agent_message_since(binary(), [binary()], DateTime.t() | nil, keyword()) ::
+          Message.t() | nil
+  def latest_agent_message_since(space_id, agent_ids, since, opts \\ [])
       when is_binary(space_id) and is_list(agent_ids) do
-    from(m in Message,
-      where:
-        m.space_id == ^space_id and
-          m.author_agent_id in ^agent_ids and
-          is_nil(m.deleted_at) and
-          m.log_only == false and
-          m.inserted_at > ^since,
-      order_by: [desc: m.inserted_at, desc: m.id],
-      limit: 1
-    )
-    |> Repo.one()
+    query =
+      from(m in Message,
+        where:
+          m.space_id == ^space_id and
+            m.author_agent_id in ^agent_ids and
+            is_nil(m.deleted_at) and
+            m.log_only == false,
+        order_by: [desc: m.inserted_at, desc: m.id],
+        limit: 1
+      )
+
+    query = if since, do: where(query, [m], m.inserted_at > ^since), else: query
+
+    query =
+      case opts[:matching] do
+        nil -> query
+        pattern -> where(query, [m], fragment("? ~* ?", m.content, ^pattern))
+      end
+
+    query |> Platform.Chat.ReplyFailure.ClientNotice.exclude() |> Repo.one()
   end
 
   @doc """
@@ -9531,15 +9580,20 @@ defmodule Platform.Chat do
   def last_message_excerpts([], _opts), do: %{}
 
   def last_message_excerpts(space_ids, opts) when is_list(space_ids) do
-    space_ids
-    |> newest_top_level_messages_query()
-    |> ExternalScope.scope_by_space_id(Keyword.get(opts, :scope))
-    |> select([m], {m.space_id, m.content, m.metadata, m.author_display_name, m.inserted_at})
-    |> Repo.all()
-    |> Map.new(fn {space_id, content, metadata, author_name, inserted_at} ->
+    rows =
+      space_ids
+      |> newest_top_level_messages_query()
+      |> ExternalScope.scope_by_space_id(Keyword.get(opts, :scope))
+      |> select([m], {m.space_id, m.content, m.metadata, m.author_display_name, m.inserted_at})
+      |> Repo.all()
+
+    names = rows |> Enum.map(&elem(&1, 2)) |> MentionNames.names()
+
+    Map.new(rows, fn {space_id, content, metadata, author_name, inserted_at} ->
       {space_id,
        %{
-         content: message_excerpt(human_content(%{content: content, metadata: metadata})),
+         content:
+           message_excerpt(human_content(%{content: content, metadata: metadata}, names: names)),
          author_name: human_author_name(%{metadata: metadata}) || author_name,
          inserted_at: inserted_at
        }}
@@ -9551,17 +9605,38 @@ defmodule Platform.Chat do
   (`metadata["source"] == "federation_inbound"`) is stored wrapped in the
   SECURITY NOTICE and boundary markers for agents; this returns its body
   without them (`Platform.Federation.Peers.human_content/1`, which returns the
-  input unchanged on anything it cannot parse whole). Every other message,
-  inbound email (`"email_inbound"`) included, comes back byte-identical.
+  input unchanged on anything it cannot parse whole), its mentions as plain
+  text: `@Name` for somebody it notified, the token's own text for any other
+  (`Platform.Federation.Peers.MentionNames`). Every other message, inbound
+  email (`"email_inbound"`) included, comes back byte-identical.
 
-  For human render surfaces only. Agent reads keep `message.content`.
+  For human surfaces that show plain text. The chat itself highlights the
+  mentions (`PlatformWeb.Components.ChatHelpers.message_html/3`). Agent reads
+  keep `message.content`.
+
+  Options:
+
+    * `:names` - `MentionNames.names/1` of the messages at hand, for a caller
+      with several; without it the names are read here.
+    * `:at` - the at-sign before a name. A copy that may be pasted into a
+      message takes the fullwidth one, so the text stays inert there.
   """
-  @spec human_content(map()) :: String.t() | nil
-  def human_content(%{content: content, metadata: %{"source" => "federation_inbound"}})
-      when is_binary(content),
-      do: Platform.Federation.Peers.human_content(content)
+  @spec human_content(map(), keyword()) :: String.t() | nil
+  def human_content(message, opts \\ [])
 
-  def human_content(%{content: content}), do: content
+  def human_content(
+        %{content: content, metadata: %{"source" => "federation_inbound"} = metadata},
+        opts
+      )
+      when is_binary(content) do
+    names = Keyword.get_lazy(opts, :names, fn -> MentionNames.names([metadata]) end)
+
+    content
+    |> Platform.Federation.Peers.human_content()
+    |> MentionNames.plain(MentionNames.reader(metadata, names), Keyword.get(opts, :at, "@"))
+  end
+
+  def human_content(%{content: content}, _opts), do: content
 
   @doc """
   The author name a HUMAN sees for a peer install's message: the plain remote
@@ -9581,8 +9656,17 @@ defmodule Platform.Chat do
   def human_author_name(_message), do: nil
 
   @doc """
-  One message body as a list excerpt: whitespace (newlines included) collapsed
-  to single spaces, truncated to #{@excerpt_max_graphemes} graphemes. `nil`
+  `text` with its mention tokens as a person reads them: `@[Name]` is `@Name`.
+  For a line that shows a message as plain text.
+  """
+  @spec plain_mentions(String.t()) :: String.t()
+  def plain_mentions(text) when is_binary(text),
+    do: String.replace(text, ~r/@\[([^\[\]]+)\]/, "@\\1")
+
+  @doc """
+  One message body as a list excerpt: mentions as `@Name`, whitespace
+  (newlines included) collapsed to single spaces, truncated to
+  #{@excerpt_max_graphemes} graphemes. `nil`
   gives `""`. The SAME shaping `last_message_excerpts/2` applies, exposed so
   a LiveView that patches one entry from an arriving message cannot shape it
   differently from the query that loaded the rest.
@@ -9592,6 +9676,7 @@ defmodule Platform.Chat do
 
   def message_excerpt(content) when is_binary(content) do
     content
+    |> plain_mentions()
     |> String.split()
     |> Enum.join(" ")
     |> String.slice(0, @excerpt_max_graphemes)

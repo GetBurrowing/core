@@ -56,17 +56,8 @@ defmodule PlatformWeb.ChatLive.DetailsPanelHooks do
   import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView, only: [attach_hook: 4, push_event: 3]
 
+  alias PlatformWeb.ChatLive.SpaceGoalHooks
   alias PlatformWeb.ChatLive.SpaceSheetHooks
-
-  @pages %{
-    "space" => :space,
-    "search" => :search,
-    "pinned" => :pinned,
-    "threads" => :threads,
-    "goal" => :goal,
-    "scope" => :scope,
-    "notifications" => :notifications
-  }
 
   @segments %{
     "all" => :all,
@@ -109,7 +100,7 @@ defmodule PlatformWeb.ChatLive.DetailsPanelHooks do
         socket
 
       true ->
-        page = if strip_page?(page), do: page, else: :space
+        page = if strip_page?(page, socket.assigns.active_space), do: page, else: :space
 
         socket
         |> clear()
@@ -120,7 +111,7 @@ defmodule PlatformWeb.ChatLive.DetailsPanelHooks do
   end
 
   defp handle_event("details_open", params, socket) do
-    case {active_space_id(socket), page_from(params)} do
+    case {active_space_id(socket), page_from(params, socket.assigns[:active_space])} do
       {nil, _} -> {:halt, socket}
       {_id, :error} -> {:halt, open(socket, :space)}
       {_id, {:ok, page}} -> {:halt, open(socket, page)}
@@ -135,7 +126,7 @@ defmodule PlatformWeb.ChatLive.DetailsPanelHooks do
   end
 
   defp handle_event("details_page", params, socket) do
-    case {socket.assigns[:details_panel], page_from(params)} do
+    case {socket.assigns[:details_panel], page_from(params, socket.assigns[:active_space])} do
       {nil, _} -> {:halt, socket}
       {_open, {:ok, page}} -> {:halt, socket |> assign(:details_panel, page) |> load(page)}
       {_open, :error} -> {:halt, socket}
@@ -145,7 +136,7 @@ defmodule PlatformWeb.ChatLive.DetailsPanelHooks do
   defp handle_event("details_back", _params, socket) do
     case socket.assigns[:details_panel] do
       nil -> {:halt, socket}
-      _page -> {:halt, assign(socket, :details_panel, :space)}
+      _page -> {:halt, socket |> assign(:details_panel, :space) |> load(:space)}
     end
   end
 
@@ -198,15 +189,17 @@ defmodule PlatformWeb.ChatLive.DetailsPanelHooks do
     |> push_event("details:changed", %{open: true})
   end
 
-  defp page_from(%{"page" => "links", "seg" => seg}) do
+  defp page_from(%{"page" => "links", "seg" => seg}, _space) do
     case Map.fetch(@segments, seg) do
       {:ok, seg} -> {:ok, {:links, seg}}
       :error -> :error
     end
   end
 
-  defp page_from(%{"page" => key}) when is_binary(key), do: Map.fetch(@pages, key)
-  defp page_from(_params), do: :error
+  defp page_from(%{"page" => key}, space) when is_binary(key),
+    do: SpaceSheetHooks.page(key, space)
+
+  defp page_from(_params, _space), do: :error
 
   defp load(socket, page) do
     socket = SpaceSheetHooks.load_threads(socket, :details_threads)
@@ -214,6 +207,7 @@ defmodule PlatformWeb.ChatLive.DetailsPanelHooks do
     case page do
       {:links, _seg} -> SpaceSheetHooks.load_links(socket, :details_files, :details_links)
       :pinned -> SpaceSheetHooks.load_pins(socket, :details_pins)
+      page when page in [:space, :goal] -> SpaceGoalHooks.load(socket)
       _ -> socket
     end
   end
@@ -226,9 +220,10 @@ defmodule PlatformWeb.ChatLive.DetailsPanelHooks do
     |> assign(:details_links, nil)
   end
 
-  defp strip_page?(:space), do: true
-  defp strip_page?({:links, _seg}), do: true
-  defp strip_page?(_page), do: false
+  defp strip_page?(:space, _space), do: true
+  defp strip_page?({:links, _seg}, _space), do: true
+  defp strip_page?(:goal, space), do: SpaceGoalHooks.goal_space?(space)
+  defp strip_page?(_page, _space), do: false
 
   defp active_space_id(socket) do
     case socket.assigns[:active_space] do

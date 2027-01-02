@@ -203,6 +203,7 @@ defmodule Platform.Role do
     Platform.Federation.NodeContext,
     Platform.Federation.RuntimePresence,
     Platform.Federation.Peers.NonceCache,
+    Platform.Federation.Peers.MentionLimit,
     Platform.Federation.Peers.Registry,
     Platform.Federation.RuntimeHostRegistry,
     Platform.TaskSupervisor,
@@ -210,6 +211,8 @@ defmodule Platform.Role do
     Platform.CodeMode.Permits,
     Platform.Canvas.ScriptEngine.Slots,
     Platform.CodeMode.Store,
+    # Compiles this node's wasm after its first answer (task 01a2ad41); no DB.
+    Platform.CodeMode.Compiler,
     Platform.Push.RelayRateLimit,
     # A timer is set only by a push from this node and sends only that push again
     # (task 01a2b0fc).
@@ -254,6 +257,9 @@ defmodule Platform.Role do
     # the LLM relay's request path; its only timer prunes old minute keys and
     # never touches the DB (task 01a22e24 stage 3).
     Platform.Hosting.AgentGuard,
+    # ETS owner: the LLM relay's counts of cut-off answers, read and written on
+    # its request path; its only timer prunes old rows (task 01a29e24).
+    Platform.Hosting.CutAnswerLimit,
     # Inert: a Registry and an empty DynamicSupervisor; an accumulator starts
     # only on a voice_ask_agent call on this node (task 01a17b10 stage 4).
     Platform.Meetings.VoiceAsk.Supervisor,
@@ -289,6 +295,8 @@ defmodule Platform.Role do
     Platform.Federation.DeliveryQueue,
     Platform.Federation.Peers.Supervisor,
     Platform.Federation.Peers.Boot,
+    # Sends each peer its mention lists on a 60 s timer (task 01a2b37e).
+    Platform.Federation.Peers.MentionListSync,
     Platform.Chat.ContextPlane,
     # Telemetry consumer that reads the DB on every post and on boot
     # (task 01a233b6): it goes where ContextPlane goes.
@@ -307,6 +315,8 @@ defmodule Platform.Role do
     Platform.SupportAccess.Sweeper,
     Platform.Responsibilities.Registry,
     Platform.Responsibilities.Router,
+    # Claims and sends goal check-ins every 60 s (task 01a2cdeb-95e6).
+    Platform.SpaceGoals.Scheduler,
     Platform.Responsibilities.CutoverMonitor,
     Platform.Agents.SystemEventScheduler,
     Platform.Agents.MeetingHistorianHandler,
@@ -384,6 +394,7 @@ defmodule Platform.Role do
     Platform.Chat.AttentionRouter,
     Platform.Agents.SystemEventScheduler,
     Platform.Responsibilities.Router,
+    Platform.SpaceGoals.Scheduler,
     Platform.Mail.Outbox,
     # Each node would tick its own claimer over the same queue.
     Platform.Plugins.Directory.Publisher,
@@ -608,7 +619,8 @@ defmodule Platform.Role do
       kind: :http,
       file: "lib/platform/federation/peers/client.ex",
       class: :follows_caller,
-      note: "PeerConnection under Peers.Supervisor (full only), and a request that calls a peer"
+      note:
+        "PeerConnection under Peers.Supervisor and MentionListSync (full only), and a request that calls a peer"
     },
     %{
       kind: :http,
@@ -802,6 +814,11 @@ defmodule Platform.Role do
       note: "whereis guard; prod's Boot starts the connection at its next 60s scan"
     },
     %{
+      target: "Platform.Federation.Peers.MentionListSync.peer_changed/2",
+      handling: :tolerates,
+      note: "whereis guard; prod's sync sends the changed list at its next 60s round"
+    },
+    %{
       target: "Platform.Orchestration.TaskRouterSupervisor.stop_assignment/1 from Platform.Tasks",
       handling: :tolerates,
       note:
@@ -848,7 +865,7 @@ defmodule Platform.Role do
     },
     %{
       target:
-        "Platform.Chat.AttentionRouter: mentioned?/2,3, extract_bracketed_tokens/1, untrusted_inbound?/1, voice_record?/1, dm_voice_record?/2, caller_suppressed?/1",
+        "Platform.Chat.AttentionRouter: mentioned?/2,3, peer_mention?/2, mention_roster_ok?/1, extract_bracketed_tokens/1, untrusted_inbound?/1, voice_record?/1, dm_voice_record?/2, caller_suppressed?/1",
       handling: :pure,
       note: "Platform.Chat and Responsibilities.Router call them; no process state"
     },

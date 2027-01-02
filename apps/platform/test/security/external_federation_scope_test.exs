@@ -42,6 +42,9 @@ defmodule Platform.Security.ExternalFederationScopeTest do
       refute "task_create" in names
       refute "canvas_create" in names
       refute "space_leave" in names
+      refute "space_goal_get" in names
+      refute "space_goal_set" in names
+      refute "space_goal_clear" in names
       refute "principal_search" in names
     end
 
@@ -58,6 +61,19 @@ defmodule Platform.Security.ExternalFederationScopeTest do
       %{"error" => %{"code" => code, "message" => message}} = json_response(conn, 200)
       assert code == -32001
       assert message =~ "requires permission"
+    end
+
+    test "the space goal tools are forbidden with -32001", ctx do
+      {_rt, token} = runtime_for(ctx.ext.id, @broad_bundles)
+
+      for name <- ~w(space_goal_get space_goal_set space_goal_clear) do
+        args = %{"space_id" => ctx.a.id, "goal" => "Anything"}
+
+        conn =
+          mcp_post(build_conn(), token, rpc("tools/call", %{"name" => name, "arguments" => args}))
+
+        assert %{"error" => %{"code" => -32001}} = json_response(conn, 200)
+      end
     end
 
     test "tools/call react is NOT rejected by the external gate", ctx do

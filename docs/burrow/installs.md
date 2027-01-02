@@ -44,7 +44,33 @@ A single-host install updates its core server itself. A small updater on the hos
 - **Releases that cannot be rolled back.** A release whose database migration the previous release cannot run against is never applied by the hourly check. It waits for **Update now**, which first saves a database dump to `/var/lib/burrow-updater/state/pre-update.dump` on the host. If such a release then fails its health check, the updater does not roll back on its own, because the old release cannot run on the migrated database. To go back by hand, as root on the host:
   1. Stop the updater: `systemctl disable --now burrow-updater.timer burrow-updater.path`.
   2. Stop core: `cd /opt/burrow && docker compose stop core-platform`.
-  3. Restore the dump: `docker exec -i core-postgres pg_restore -U core_platform -d core_platform --clean --if-exists < /var/lib/burrow-updater/state/pre-update.dump`.
+  3. Restore the dump. Run these four commands one at a time. Each prints a line that starts with `ok:` when it worked. If one does not, stop there.
+
+     Read the whole dump once. This changes nothing:
+
+     ```sh
+     docker exec -i core-postgres pg_restore -f /dev/null < /var/lib/burrow-updater/state/pre-update.dump && echo "ok: the dump can be read"
+     ```
+
+     Save the database as it is now, as a way back. It never overwrites an earlier `before-restore.dump`. If you are trying again after a failed restore, keep that file and skip this command. If it is left from an older restore, move it away first.
+
+     ```sh
+     test ! -e /var/lib/burrow-updater/state/before-restore.dump && (umask 077 && docker exec core-postgres pg_dump -U core_platform -d core_platform -Fc > /var/lib/burrow-updater/state/before-restore.partial) && docker exec -i core-postgres pg_restore -f /dev/null < /var/lib/burrow-updater/state/before-restore.partial && mv /var/lib/burrow-updater/state/before-restore.partial /var/lib/burrow-updater/state/before-restore.dump && echo "ok: the current database is saved"
+     ```
+
+     Empty core's database by dropping and recreating it. Restoring over the existing one does not work: tables that newer ones refer to, such as the users, are not restored, the newer tables stay behind, and the next update fails on them. Other databases in the same Postgres are not touched. If this says the database is being accessed by other users, core is still running: go back to step 2.
+
+     ```sh
+     test -s /var/lib/burrow-updater/state/before-restore.dump && docker exec core-postgres dropdb -U core_platform --if-exists core_platform && docker exec core-postgres createdb -U core_platform -T template0 core_platform && echo "ok: core_platform is empty"
+     ```
+
+     Restore the dump into it:
+
+     ```sh
+     docker exec -i core-postgres pg_restore -U core_platform -d core_platform --exit-on-error < /var/lib/burrow-updater/state/pre-update.dump && echo "ok: the dump is restored"
+     ```
+
+     If the restore fails, go back to where you were: run the third command again, then the fourth with `before-restore.dump` in place of `pre-update.dump`. That is the newer release's database, so leave out step 4. Once core runs well again, delete `before-restore.dump`.
   4. Pin the previous release: copy the line in `/var/lib/burrow-updater/state/previous_digest` into `/var/lib/burrow-updater/state/pinned`, and into the `image:` line of `/opt/burrow/compose.override.yaml`.
   5. Start core on it: `docker compose up -d --no-deps core-platform`, then turn the updater back on with `systemctl enable --now burrow-updater.timer burrow-updater.path`.
 - **Turning it off.** The toggle on `/admin/updates` stops automatic updates and keeps **Update now**. To stop the updater completely, run `systemctl disable --now burrow-updater.timer burrow-updater.path` as root on the host.

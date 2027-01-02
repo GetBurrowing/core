@@ -315,6 +315,29 @@ defmodule Platform.Chat.AgentResponderRecentElsewhereTest do
     refute Chat.get_message(message.id).content =~ @header
   end
 
+  # ── a permission answer (task 01a2caea) ───────────────────────────────
+
+  test "a permission answer reaches the runtime without the elsewhere block" do
+    agent = external_agent!()
+    asker = user!("asker")
+    _channel = taught_channel!(agent, asker)
+    {dm, human} = dm!(agent, asker)
+
+    # The client takes an answer only when it is the whole text.
+    for answer <- ["yes abcde", "  N  FGHJK "] do
+      {_message, [payload | _]} = post_and_capture(dm, human, answer)
+      assert payload.message.content == String.trim(answer)
+    end
+
+    # POSITIVE CONTROL: anything else still gets the block. `l` is in no
+    # request id, and an answer with more text is no answer.
+    for ordinary <- ["yes about iOS builds", "yes abcdl", "yes abcde please"] do
+      {_message, [payload | _]} = post_and_capture(dm, human, ordinary)
+      assert String.starts_with?(payload.message.content, @header <> "\n")
+      assert String.ends_with?(payload.message.content, ordinary)
+    end
+  end
+
   # ── (2) nothing elsewhere ─────────────────────────────────────────────
 
   test "(2) with no activity elsewhere message.content is the plain trimmed body" do
@@ -395,6 +418,59 @@ defmodule Platform.Chat.AgentResponderRecentElsewhereTest do
     # Positive control: a person's message in the same DM carries it.
     {_message, [payload | _]} = post_and_capture(dm, human, "PERSON-POST about ios builds")
     assert String.starts_with?(payload.message.content, @header)
+  end
+
+  # ── a peer install's message (task 01a2b37e stage 2) ─────────────────
+
+  test "a peer install's mention carries no block; a local one in the same channel does" do
+    agent = external_agent!()
+    asker = user!("asker")
+    taught = taught_channel!(agent, asker)
+    n = System.unique_integer([:positive])
+
+    {:ok, shared} =
+      Chat.create_space(%{
+        name: "shared-#{n}",
+        slug: "shared-#{n}",
+        kind: "channel",
+        org_id: taught.org_id
+      })
+
+    {:ok, agent_p} = Chat.add_agent_participant(shared.id, agent, display_name: "Helper")
+    human = human!(shared, "Avery", asker.id)
+
+    {:ok, remote} =
+      Chat.add_participant(shared.id, %{
+        participant_type: "system",
+        participant_id: Ecto.UUID.generate(),
+        display_name: "Pat (via Remote)",
+        joined_at: DateTime.utc_now()
+      })
+
+    settle()
+    flush()
+
+    {:ok, _} =
+      Chat.post_message(
+        %{
+          space_id: shared.id,
+          participant_id: remote.id,
+          content_type: "text",
+          content: "PEER-POST about ios builds",
+          metadata: %{"source" => "federation_inbound", "skip_mention_scan" => true}
+        },
+        peer_mentions: [agent_p.id]
+      )
+
+    settle()
+    assert [payload] = capture!("PEER-POST")
+    assert payload.message.content == "PEER-POST about ios builds"
+
+    # Positive control: the same agent, channel and question from a member.
+    local = "@" <> "[Helper] LOCAL-POST about ios builds"
+    {_message, [payload | _]} = post_and_capture(shared, human, local)
+    assert String.starts_with?(payload.message.content, @header)
+    assert payload.message.content =~ "scripts/ios-build.sh"
   end
 
   # ── (5) built-in path ─────────────────────────────────────────────────

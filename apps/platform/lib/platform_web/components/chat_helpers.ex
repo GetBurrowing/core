@@ -7,6 +7,53 @@ defmodule PlatformWeb.Components.ChatHelpers do
 
   use PlatformWeb, :verified_routes
 
+  alias Platform.Chat.ContentRenderer
+  alias Platform.Federation.Peers.MentionNames
+
+  @doc """
+  A message's text as the chat shows it. `opts` as in
+  `Platform.Chat.ContentRenderer.render_message/2`.
+
+  In a peer install's message the people and agents it notified are
+  highlighted by the names they have in `participants_map`.
+  """
+  def message_html(msg, participants_map, opts \\ [])
+
+  def message_html(
+        %{content: content, metadata: %{"source" => "federation_inbound"} = metadata},
+        participants_map,
+        opts
+      )
+      when is_binary(content) do
+    reader = MentionNames.reader(metadata, participant_names(participants_map))
+
+    content
+    |> Platform.Federation.Peers.human_content()
+    |> ContentRenderer.render_message([peer_mentions: reader] ++ opts)
+  end
+
+  def message_html(%{content: content}, _participants_map, opts),
+    do: ContentRenderer.render_message(content, opts)
+
+  @doc """
+  A message's text for the clipboard. The at-sign of a peer install's mention
+  is the fullwidth one, so pasting it into a message notifies nobody.
+  """
+  def message_copy_text(%{metadata: %{"source" => "federation_inbound"}} = msg, participants_map) do
+    names = participant_names(participants_map)
+    Platform.Chat.human_content(msg, names: names, at: "＠") || ""
+  end
+
+  def message_copy_text(%{content: content}, _participants_map), do: content || ""
+
+  defp participant_names(participants_map) do
+    for {id, entry} <- participants_map,
+        name = if(is_map(entry), do: entry[:name], else: entry),
+        is_binary(name),
+        into: %{},
+        do: {id, name}
+  end
+
   def relative_time(nil), do: ""
 
   def relative_time(%DateTime{} = datetime) do

@@ -3258,6 +3258,41 @@ defmodule Platform.Orchestration.PromptTemplates do
         """
       },
       %{
+        slug: "agents.goal_check_in.v1",
+        name: "Agents: Goal Check-in",
+        description:
+          "What the leader of a space's goal gets at each check-in " <>
+            "(`agents.goal_heartbeat`, task 01a2cdeb-95e6). Seeded by " <>
+            "`20261231233000_seed_goal_check_in_prompt.exs`. `setter` and `measurement` " <>
+            "are whole sentences with their own spacing, or empty.",
+        # Every assign comes from `AgentsGoalHeartbeat.render_instruction/1`.
+        variables: [
+          "space",
+          "space_id",
+          "priority",
+          "goal",
+          "setter",
+          "prior_claim",
+          "measurement",
+          "drive"
+        ],
+        content: """
+        Goal check-in for {{space}} (space id {{space_id}}). Priority: {{priority}}.
+
+        Goal: {{goal}}
+
+        {{setter}}You lead this goal.
+
+        {{prior_claim}}
+
+        {{measurement}}{{drive}}
+
+        Do the next piece of work now, post what changed in the space, and end with one line starting "Next:".
+
+        If the goal is finished, say so and clear it with space_goal_clear.
+        """
+      },
+      %{
         slug: "doctor.checkup.v1",
         name: "Doctor — Hourly Checkup",
         description:

@@ -706,7 +706,19 @@ defmodule PlatformWeb.ChatLiveCodeLineRatchetTest do
   # line) and entered on both space-entry paths (one line each). Scheduling,
   # the async call and the events live in
   # `PlatformWeb.ChatLive.ComposerSuggestionHooks`.
-  @chat_live_code_line_count 2062
+  # Task 01a2b37e stage 3 (the "Shared with <install>" row): +2, counted for
+  # this guard (2062 -> 2064). `SharedChannelHooks` is attached at mount and
+  # resolved in `handle_params/3`, one pipeline line each; the embed has no
+  # details, so it is not resolved there. The state, the events and the async
+  # write live in `PlatformWeb.ChatLive.SharedChannelHooks`.
+  # Task 01a2cdeb-95e6 stage 4 (the Goal page of every space): -74,
+  # measured by this guard (2064 -> 1990). `edit_goal`, `cancel_goal_edit`,
+  # `goal_form_change`, `save_goal`, `maybe_save_goal_cadence/2` and the goal
+  # assigns went; the events and state live in
+  # `PlatformWeb.ChatLive.SpaceGoalHooks`, attached and told of a space change
+  # in one pipeline line each. In came the one-clause
+  # `handle_info({:space_goal_changed, _})` that repaints the rail block.
+  @chat_live_code_line_count 1990
 
   @doc """
   Count the CODE lines of a source file.

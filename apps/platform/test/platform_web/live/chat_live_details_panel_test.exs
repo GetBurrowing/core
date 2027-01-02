@@ -129,7 +129,7 @@ defmodule PlatformWeb.ChatLiveDetailsPanelTest do
 
       # Segments: All .. Space, Space selected.
       assert w.view |> q("#details-segs button[role='tab']") |> LazyHTML.attribute("data-seg") ==
-               ~w(all canvas file site video space)
+               ~w(all canvas file site video goal space)
 
       assert count(w.view, ~s(#details-segs button[data-seg="space"][aria-selected="true"])) == 1
       assert count(w.view, ~s(#details-segs button[aria-selected="true"])) == 1
@@ -140,6 +140,7 @@ defmodule PlatformWeb.ChatLiveDetailsPanelTest do
                "details-members",
                "details-threads",
                "details-pinned",
+               "details-goal",
                # Task 01a14a91 stage 3: the viewer's own Notifications row.
                "details-notifications",
                "details-settings",

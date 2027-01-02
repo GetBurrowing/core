@@ -15,6 +15,13 @@ defmodule Platform.Federation.Peers.Relay do
   stage 2): it belongs to a mailbox, and no mailbox owner shared it with
   another install.
 
+  An agent's permission request (`metadata["permission_request"] == true`) never
+  crosses (task 01a2caea). It names commands and paths of this install.
+  `RuntimeChannel` refuses one in a shared channel, but a channel can become
+  shared between that check and the relay: `Peers.share_space/3` reads its
+  cursor first and writes the shared row last. This rule, and the same one in
+  `SharedSpaces.replay_messages/3`, close that gap.
+
   ## Direction
 
   The owner sends `message.replicate`, the replica sends `message.submit`
@@ -25,11 +32,14 @@ defmodule Platform.Federation.Peers.Relay do
   ## Payload
 
       %{"space_id" => <receiver's space id>, "message_id" => <our id>,
-        "author" => %{"id" => <our participant id>, "name" => <display name>},
+        "author" => %{"id" => <our participant id>, "name" => <display name>,
+                      "kind" => "person" | "agent" | "system"},
         "content" => <text, capped at 32 KB>, "sent_at" => <iso8601>}
 
   Only these fields leave the install. The author's user or agent id is
-  never sent.
+  never sent. `kind` says who wrote it (task 01a2b37e): the receiver never
+  wakes an agent for a message an agent wrote. An install older than that
+  ignores the key.
   """
 
   alias Platform.Chat.Message
@@ -52,6 +62,7 @@ defmodule Platform.Federation.Peers.Relay do
   # it belongs to a mailbox, and no mailbox owner shared it with another
   # install, even when its channel is a shared space.
   def relayable?(%Message{metadata: %{"source" => "email_inbound"}}), do: false
+  def relayable?(%Message{metadata: %{"permission_request" => true}}), do: false
 
   def relayable?(%Message{
         thread_id: nil,
@@ -88,12 +99,17 @@ defmodule Platform.Federation.Peers.Relay do
       "message_id" => msg.id,
       "author" => %{
         "id" => msg.participant_id,
-        "name" => msg.author_display_name || "Unknown"
+        "name" => msg.author_display_name || "Unknown",
+        "kind" => author_kind(msg.author_participant_type)
       },
       "content" => cap(msg.content),
       "sent_at" => sent_at(msg.inserted_at)
     }
   end
+
+  defp author_kind("user"), do: "person"
+  defp author_kind("agent"), do: "agent"
+  defp author_kind(_), do: "system"
 
   defp sent_at(%DateTime{} = at), do: DateTime.to_iso8601(at)
   defp sent_at(%NaiveDateTime{} = at), do: NaiveDateTime.to_iso8601(at)

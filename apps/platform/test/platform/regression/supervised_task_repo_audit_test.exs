@@ -140,6 +140,22 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     # `test/platform/chat/message_attention_test.exs`.
     "lib/platform/chat.ex",
 
+    # `Platform.Federation.Peers.MentionListSync` (task 01a2b37e) spawns one
+    # `async_nolink` send per peer. The GenServer that spawns them answers
+    # `:ignore` when federation is off, as it is in the test env, so no
+    # ambient instance exists. `Peers.MentionListTest` starts its own with
+    # `start_supervised!/1` under `async: false` (shared sandbox). The spawned
+    # body only reads; a crash of it reaches the server as a `:DOWN` message
+    # and becomes the error value `:task_died`.
+    "lib/platform/federation/peers/mention_list_sync.ex",
+
+    # `Platform.SpaceGoals.Scheduler` (task 01a2cdeb-95e6) sends each goal
+    # check-in from its own `start_child`. `:start_space_goal_scheduler` is
+    # false in the test env, so no ambient instance exists;
+    # `SpaceGoals.CheckInsTest` starts its own under `async: false` (shared
+    # sandbox). Its spawned body also rescues every exception.
+    "lib/platform/space_goals/scheduler.ex",
+
     # `Platform.Chat.Canvas.Server.persist_async/5` (canvas/server.ex:398)
     # is gated on `Application.get_env(:platform, :canvas_persist_sync,
     # false)`. In `config/test.exs` this is set to `true`, so the
@@ -249,6 +265,7 @@ defmodule Platform.Regression.SupervisedTaskRepoAuditTest do
     :start_system_event_scheduler,
     :start_responsibilities_registry,
     :start_responsibility_router,
+    :start_space_goal_scheduler,
     :start_cutover_monitor,
     :start_wiki_indexer,
     :start_meeting_historian_handler,

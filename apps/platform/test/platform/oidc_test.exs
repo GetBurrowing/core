@@ -235,6 +235,21 @@ defmodule Platform.OIDCTest do
       assert File.read!(CAStore.file_path()) =~ "-----BEGIN CERTIFICATE-----"
     end
 
+    # CAStore asks the process that loads code, at every sign-in; it can be waiting for the
+    # drive (task 01a2ad41). Mutant: asks each time -> red.
+    test "where CAStore's file is, is looked up once" do
+      key = {OIDC, :cacertfile}
+      OIDC.http_adapter(Assent.HTTPAdapter.Httpc)
+      file = :persistent_term.get(key)
+      on_exit(fn -> :persistent_term.put(key, file) end)
+      assert file == CAStore.file_path()
+
+      :persistent_term.put(key, "/remembered.pem")
+
+      assert OIDC.http_adapter(Assent.HTTPAdapter.Httpc) ==
+               {Assent.HTTPAdapter.Httpc, ssl: [cacertfile: "/remembered.pem"]}
+    end
+
     test "only the trust store is supplied, so Assent keeps peer and hostname verification" do
       {Assent.HTTPAdapter.Httpc, opts} = OIDC.http_adapter(Assent.HTTPAdapter.Httpc)
 

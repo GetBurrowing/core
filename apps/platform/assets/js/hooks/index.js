@@ -12,8 +12,10 @@ import CalendarScroll from "./calendar_scroll"
 import {CalendarAgenda, CalendarDay, CalendarPhoneLayout, CalendarSwipe} from "../lib/load_calendar_mobile"
 import CalendarSelection, {CalendarEditorFocus} from "./calendar_selection"
 import CandidateClock, { SheetHandleClock } from "./candidate_clock"
+import CanvasBack from "./canvas_back"
 import CanvasRoomBridge from "./canvas_room_bridge"
 import CanvasSidebarResize from "./canvas_sidebar_resize"
+import CanvasMobilePanel from "./canvas_mobile_panel"
 import ChannelPicker from "./channel_picker"
 import ChatDock from "./chat_dock"
 import ChatClip from "./chat_clip"
@@ -87,6 +89,7 @@ import DetailsPanelState from "./details_panel_state"
 import ChatListSettle from "./chat_list_settle"
 import ScrollToBottom from "./scroll_to_bottom"
 import Sheet from "./sheet"
+import SpaceGoal from "./space_goal"
 import ModeToggle from "./mode_toggle"
 import SidebarCollapse from "./sidebar_collapse"
 import TabPill from "./tab_pill"
@@ -127,10 +130,12 @@ export default {
   CalendarSelection,
   CalendarEditorFocus,
   CandidateClock,
+  CanvasBack,
   CanvasRoomBridge,
   ChatClip,
   ChatViewer,
   CanvasSidebarResize,
+  CanvasMobilePanel,
   ChannelPicker,
   ChatDock,
   ChatScrollToMessage,
@@ -205,6 +210,7 @@ export default {
   ScrollToBottom,
   Sheet,
   SheetHandleClock,
+  SpaceGoal,
   ModeToggle,
   SidebarCollapse,
   TabPill,
