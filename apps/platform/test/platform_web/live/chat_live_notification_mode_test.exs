@@ -15,6 +15,7 @@ defmodule PlatformWeb.ChatLiveNotificationModeTest do
   import Platform.MaskAssertions
 
   alias Platform.Accounts.User
+  alias Platform.Agents.Agent
   alias Platform.Chat
   alias Platform.Chat.Participant
   alias Platform.Repo
@@ -379,5 +380,288 @@ defmodule PlatformWeb.ChatLiveNotificationModeTest do
     assert mode(w.row) == "all"
     assert lv_assigns(w.view).details_panel == :space
     assert text(w.view, panel_row) == "Notifications All"
+  end
+
+  # ── people-only groups (task 01a2c911 stage 2) ────────────────────────
+  #
+  # A group with no agent notifies on every message by default. The picker
+  # shows the mode IN EFFECT (`Chat.effective_notification_mode/3`), and
+  # marks it "Default" only while the viewer follows that default.
+
+  @helper "#space-sheet [data-role='space-sheet-notifications-helper']"
+  @default "#space-sheet [data-role='space-sheet-notifications-default']"
+  @reason "#space-sheet [data-role='space-sheet-notifications-default-reason']"
+
+  defp agent! do
+    n = System.unique_integer([:positive])
+
+    Repo.insert!(%Agent{
+      slug: "notif-mode-agent-#{n}",
+      name: "Helper #{n}",
+      status: "active",
+      model_config: %{"primary" => "anthropic/claude-sonnet-4-6"}
+    })
+  end
+
+  defp seat_agent(space, agent) do
+    {:ok, p} =
+      Chat.add_participant(space.id, %{
+        participant_type: "agent",
+        participant_id: agent.id,
+        display_name: agent.name,
+        joined_at: DateTime.utc_now()
+      })
+
+    p
+  end
+
+  # A group of the viewer and one other person. No slug, so nothing seats an
+  # agent on create; `agent?: true` seats one; `mode:` is the viewer's
+  # explicit choice before the page opens.
+  defp group_world(conn, opts \\ []) do
+    user = user!("group-viewer")
+    other = user!("group-other")
+    n = System.unique_integer([:positive])
+
+    attrs = %{name: "Notif Group #{n}", kind: "group", is_direct: false}
+    {:ok, space} = Chat.create_space(attrs)
+
+    row = seat_user(space, user)
+    seat_user(space, other)
+    agent_row = if Keyword.get(opts, :agent?, false), do: seat_agent(space, agent!())
+
+    case Keyword.get(opts, :mode) do
+      nil -> :ok
+      mode -> {:ok, _} = Chat.set_notification_mode(user.id, space.id, mode)
+    end
+
+    # Anti-vacuity: the fixture is the kind of group the test names.
+    people_only? = Chat.people_only_group?(space, Chat.list_participants(space.id))
+    assert people_only? == is_nil(agent_row)
+
+    {:ok, view, _html} =
+      conn
+      |> init_test_session(current_user_id: user.id)
+      |> live(~p"/chat/#{Chat.space_path_segment(space)}")
+
+    %{user: user, space: space, row: row, agent_row: agent_row, view: view}
+  end
+
+  defp chosen?(row), do: Participant.notification_mode_chosen?(Repo.get!(Participant, row.id))
+
+  defp checked(view) do
+    view
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("#{@option}[aria-checked='true']")
+    |> LazyHTML.attribute("data-mode")
+  end
+
+  defp count(view, selector) do
+    view |> render() |> LazyHTML.from_fragment() |> LazyHTML.query(selector) |> Enum.count()
+  end
+
+  test "people-only group at defaults: All checked, marked Default with its reason",
+       %{conn: conn} do
+    w = group_world(conn)
+    open_sheet(w.view)
+    assert text(w.view, @row) == "Notifications All"
+
+    w.view |> element(@row) |> render_click()
+
+    assert checked(w.view) == ["all"]
+    assert text(w.view, @helper) == "Choose when this chat notifies you"
+
+    assert has_element?(w.view, "#{@page}[aria-describedby='space-sheet-notifications-helper']")
+
+    # The marker and its reason sit on the checked All row, once each.
+    all = "#{@option}[data-mode='all']"
+    assert text(w.view, "#{all} [data-role='space-sheet-notifications-default']") == "Default"
+
+    assert text(w.view, "#{all} #space-sheet-notifications-default-reason") ==
+             "Default for groups of people"
+
+    assert count(w.view, @default) == 1
+    assert count(w.view, @reason) == 1
+
+    described = "space-sheet-notifications-all-meaning space-sheet-notifications-default-reason"
+    assert has_element?(w.view, "#{all}[aria-describedby='#{described}']")
+
+    # Nothing was written by looking.
+    assert mode(w.row) == "mention"
+    refute chosen?(w.row)
+  end
+
+  test "people-only group, explicit Mentions: Mentions checked, no marker", %{conn: conn} do
+    w = group_world(conn, mode: "mention")
+    open_picker(w.view)
+
+    assert checked(w.view) == ["mention"]
+    assert has_element?(w.view, @helper)
+    refute has_element?(w.view, @default)
+    refute has_element?(w.view, @reason)
+  end
+
+  test "people-only group, Off: Off checked, no marker", %{conn: conn} do
+    w = group_world(conn, mode: "off")
+    open_picker(w.view)
+
+    assert checked(w.view) == ["off"]
+    assert has_element?(w.view, @helper)
+    refute has_element?(w.view, @default)
+    refute has_element?(w.view, @reason)
+  end
+
+  test "people-only group, explicit All: All checked, no marker", %{conn: conn} do
+    w = group_world(conn, mode: "all")
+    open_picker(w.view)
+
+    assert checked(w.view) == ["all"]
+    refute has_element?(w.view, @default)
+    refute has_element?(w.view, @reason)
+  end
+
+  test "group with an agent at defaults: Mentions checked, no marker", %{conn: conn} do
+    w = group_world(conn, agent?: true)
+    open_sheet(w.view)
+    assert text(w.view, @row) == "Notifications Mentions"
+
+    w.view |> element(@row) |> render_click()
+
+    assert checked(w.view) == ["mention"]
+    assert has_element?(w.view, @helper)
+    refute has_element?(w.view, @default)
+    refute has_element?(w.view, @reason)
+  end
+
+  test "an agent joining while the picker is open moves it to Mentions; leaving moves it back",
+       %{conn: conn} do
+    w = group_world(conn)
+    open_picker(w.view)
+    assert checked(w.view) == ["all"]
+    assert has_element?(w.view, @default)
+
+    agent_row = seat_agent(w.space, agent!())
+
+    assert checked(w.view) == ["mention"]
+    refute has_element?(w.view, @default)
+    refute has_element?(w.view, @reason)
+
+    {:ok, _} = Chat.remove_participant(agent_row)
+
+    assert checked(w.view) == ["all"]
+    assert text(w.view, @default) == "Default"
+    assert text(w.view, @reason) == "Default for groups of people"
+
+    # The membership change wrote no mode.
+    assert mode(w.row) == "mention"
+    refute chosen?(w.row)
+  end
+
+  test "choosing All while on the default writes nothing and stays on the default",
+       %{conn: conn} do
+    w = group_world(conn)
+    open_picker(w.view)
+
+    w.view |> element("#{@option}[data-mode='all']") |> render_click()
+
+    assert mode(w.row) == "mention"
+    refute chosen?(w.row)
+    refute has_element?(w.view, @toast)
+
+    # POSITIVE CONTROL: Mentions is a real change from the default.
+    render_click(w.view, "notification_mode_set", %{"mode" => "mention"})
+    assert mode(w.row) == "mention"
+    assert chosen?(w.row)
+    assert has_element?(w.view, @toast)
+  end
+
+  test "choosing Mentions then All writes all WITH the marker, which survives an agent joining",
+       %{conn: conn} do
+    w = group_world(conn)
+
+    render_click(w.view, "notification_mode_set", %{"mode" => "mention"})
+    assert mode(w.row) == "mention"
+    assert chosen?(w.row)
+
+    render_click(w.view, "notification_mode_set", %{"mode" => "all"})
+    assert mode(w.row) == "all"
+    assert chosen?(w.row)
+
+    seat_agent(w.space, agent!())
+    open_picker(w.view)
+
+    assert checked(w.view) == ["all"]
+    refute has_element?(w.view, @default)
+  end
+
+  test "Undo after leaving the default returns to following it", %{conn: conn} do
+    w = group_world(conn)
+
+    render_click(w.view, "notification_mode_set", %{"mode" => "off"})
+    assert mode(w.row) == "off"
+    assert chosen?(w.row)
+    assert lv_assigns(w.view).notification_undo.previous == :default
+
+    w.view |> element("#{@toast} button[data-role='notification-undo-button']") |> render_click()
+
+    assert mode(w.row) == "mention"
+    refute chosen?(w.row)
+    refute has_element?(w.view, @toast)
+
+    open_picker(w.view)
+    assert checked(w.view) == ["all"]
+    assert has_element?(w.view, @default)
+  end
+
+  test "Undo after an explicit choice restores that choice, marker kept", %{conn: conn} do
+    w = group_world(conn, mode: "mention")
+
+    render_click(w.view, "notification_mode_set", %{"mode" => "off"})
+    assert lv_assigns(w.view).notification_undo.previous == "mention"
+
+    w.view |> element("#{@toast} button[data-role='notification-undo-button']") |> render_click()
+
+    assert mode(w.row) == "mention"
+    assert chosen?(w.row)
+  end
+
+  test "a channel and a DM show the helper line and never the marker", %{conn: conn} do
+    w = world(conn)
+    open_picker(w.view)
+    assert checked(w.view) == ["mention"]
+    assert text(w.view, @helper) == "Choose when this chat notifies you"
+    refute has_element?(w.view, @default)
+    refute has_element?(w.view, @reason)
+
+    viewer = user!("dm-marker-viewer")
+    dm = space!("dm")
+    seat_user(dm, viewer)
+    seat_user(dm, user!("dm-marker-other"))
+    view = open_as(conn, viewer, dm)
+    open_picker(view)
+
+    assert checked(view) == ["mention"]
+    assert has_element?(view, @helper)
+    refute has_element?(view, @default)
+    refute has_element?(view, @reason)
+  end
+
+  test "the details panel shows the effective value and the marker", %{conn: conn} do
+    w = group_world(conn)
+    render_click(w.view, "details_open", %{"page" => "space"})
+
+    panel_row = "#details-panel button[data-role='details-notifications']"
+    assert text(w.view, panel_row) == "Notifications All"
+
+    w.view |> element(panel_row) |> render_click()
+
+    option = "#details-panel button[data-role='details-notifications-option']"
+    assert has_element?(w.view, "#{option}[data-mode='all'][aria-checked='true']")
+
+    assert text(w.view, "#details-panel [data-role='details-notifications-default']") == "Default"
+
+    assert text(w.view, "#details-panel [data-role='details-notifications-helper']") ==
+             "Choose when this chat notifies you"
   end
 end
