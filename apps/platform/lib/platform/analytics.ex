@@ -64,7 +64,17 @@ defmodule Platform.Analytics do
           total_tokens: coalesce(sum(e.total_tokens), 0),
           total_input_tokens: coalesce(sum(e.input_tokens), 0),
           total_output_tokens: coalesce(sum(e.output_tokens), 0),
-          total_cache_read_tokens: coalesce(sum(e.cache_read_tokens), 0),
+          total_cache_read_tokens:
+            coalesce(
+              sum(
+                fragment(
+                  "COALESCE((?->'reported_total'->>'cache_read_tokens')::bigint, ?)",
+                  e.metadata,
+                  e.cache_read_tokens
+                )
+              ),
+              0
+            ),
           total_cache_write_tokens: coalesce(sum(e.cache_write_tokens), 0),
           total_cost: coalesce(sum(e.cost_usd), 0.0),
           avg_latency_ms: coalesce(avg(e.latency_ms), 0.0)
