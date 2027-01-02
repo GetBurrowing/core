@@ -265,6 +265,8 @@ def summarise(rows, own_sidechain=False):
         else:
             segment["wall_ms"] = 0
 
+    for s in segments:
+        s["model"] = segments[-1]["model"]
     segments = fold_segments(segments)
     last = segments[-1] if segments else None
     summary = {
