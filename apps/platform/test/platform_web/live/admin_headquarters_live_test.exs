@@ -189,7 +189,7 @@ defmodule PlatformWeb.AdminHeadquartersLiveTest do
       {:ok, view, _} = conn |> conn_for(root_admin!()) |> live(~p"/admin/headquarters")
       update = view |> element(~s([data-role="last-update"])) |> render()
       assert update =~ ~s(data-mark="failing">✕</span>)
-      assert update =~ ~r/· updates failing since \w{3} \d+, 2026 \d\d:\d\d UTC/
+      assert update =~ ~r/· updates failing since \w{3} \d+, \d{4} \d\d:\d\d UTC/
       assert update =~ ~s(<p class="text-sm text-base-content" data-role="last-update")
     end
   end
