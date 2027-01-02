@@ -12,6 +12,10 @@ defmodule PlatformWeb.TrendsReviewRegressionsTest do
              __DIR__
            )
 
+  setup do
+    await_trends_fetch_lock!()
+  end
+
   test "article filtering also excludes User_talk pages" do
     body = @fixture |> File.read!() |> Jason.decode!()
     [entry] = body["items"]
