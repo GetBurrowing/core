@@ -133,7 +133,9 @@ defmodule Platform.Analytics.UsageReport do
   def record(attrs, :http) when is_map(attrs) do
     attrs = discard_server_owned(attrs)
 
-    if running_total?(attrs), do: record_running_total(attrs), else: insert_one(attrs)
+    if running_total?(attrs) and attrs["segments"] == :never,
+      do: record_running_total(attrs),
+      else: insert_one(attrs)
   end
 
   @doc "True when an HTTP report is a running total (see the moduledoc)."
