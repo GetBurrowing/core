@@ -89,6 +89,67 @@ defmodule Platform.AnalyticsTest do
     end
   end
 
+  # Task 01a2acfd stage 1: the token and latency columns are Postgres
+  # `integer`. A value they cannot hold used to raise DBConnection.EncodeError
+  # inside Repo.insert; it is now a changeset error naming the field.
+  @range_fields ~w(input_tokens output_tokens cache_read_tokens cache_write_tokens latency_ms)a
+
+  describe "integer column range" do
+    for field <- @range_fields do
+      test "refuses #{field} above 2_147_483_647 with an error naming it" do
+        attrs = Map.put(@valid_attrs, unquote(field), 2_147_483_648)
+
+        assert {:error, changeset} = Analytics.record_usage_event(attrs)
+        errors = errors_on(changeset)
+        assert errors[unquote(field)] == ["must be less than or equal to 2147483647"]
+      end
+
+      test "refuses #{field} below -2_147_483_648 with an error naming it" do
+        attrs = Map.put(@valid_attrs, unquote(field), -2_147_483_649)
+
+        assert {:error, changeset} = Analytics.record_usage_event(attrs)
+        assert Map.has_key?(errors_on(changeset), unquote(field))
+      end
+    end
+
+    test "the 25 Dec value is refused, not raised" do
+      attrs = Map.put(@valid_attrs, :cache_read_tokens, 2_924_641_294)
+
+      assert {:error, changeset} = Analytics.record_usage_event(attrs)
+      assert Map.has_key?(errors_on(changeset), :cache_read_tokens)
+    end
+
+    test "parts that each fit but sum past the column are refused on total_tokens" do
+      attrs =
+        Map.merge(@valid_attrs, %{
+          input_tokens: 600_000_000,
+          output_tokens: 600_000_000,
+          cache_read_tokens: 600_000_000,
+          cache_write_tokens: 600_000_000
+        })
+
+      assert {:error, changeset} = Analytics.record_usage_event(attrs)
+      errors = errors_on(changeset)
+      assert errors[:total_tokens] == ["must be less than or equal to 2147483647"]
+      refute Map.has_key?(errors, :input_tokens)
+    end
+
+    test "the column's edges are accepted, and so are negative values accepted today" do
+      attrs =
+        Map.merge(@valid_attrs, %{
+          input_tokens: 2_147_483_647,
+          output_tokens: -5,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          latency_ms: -2_147_483_648
+        })
+
+      assert {:ok, event} = Analytics.record_usage_event(attrs)
+      assert event.total_tokens == 2_147_483_642
+      assert event.latency_ms == -2_147_483_648
+    end
+  end
+
   describe "binary_id validation" do
     # Ecto's `cast/4` does not check UUID shape for `:binary_id`; without an
     # explicit validation the failure is a RAISED Ecto.ChangeError at dump
@@ -238,4 +299,156 @@ defmodule Platform.AnalyticsTest do
       assert hd(events).agent_id == agent_id
     end
   end
+
+  # Task 01a2acfd stage 4: the consumers read the difference rows the ingest
+  # writes for a running total, never the raw totals and never
+  # metadata.reported_total.
+  describe "consumers of a running-total session" do
+    alias Platform.Analytics.Pricing
+    alias Platform.Analytics.UsageEvent
+    alias Platform.UsageRunningTotalFixtures, as: F
+
+    setup do
+      agent_id = Ecto.UUID.generate()
+      t1 = {Ecto.UUID.generate(), Ecto.UUID.generate()}
+      t2 = {Ecto.UUID.generate(), Ecto.UUID.generate()}
+      %{agent_id: agent_id, t1: t1, t2: t2}
+    end
+
+    test "usage_summary and usage_time_series equal the LAST reported total", ctx do
+      rows = F.feed_session!(ctx.agent_id, ctx.t1, ctx.t2)
+      assert length(rows) == 3
+      last = F.last_total()
+
+      summary = Analytics.usage_summary(%{agent_id: ctx.agent_id})
+      assert summary.total_requests == 3
+      assert summary.total_input_tokens == last["input_tokens"]
+      assert summary.total_output_tokens == last["output_tokens"]
+      assert summary.total_cache_read_tokens == last["cache_read_tokens"]
+      assert summary.total_cache_write_tokens == last["cache_write_tokens"]
+      assert summary.total_tokens == 6_470
+      refute summary.total_input_tokens == F.raw_sum()["input_tokens"]
+
+      # Each difference row is priced by its own model, and the summary adds them.
+      expected_cost =
+        F.difference_rows()
+        |> Enum.map(fn {_task, model, v} ->
+          Pricing.calculate_cost(%{
+            model: model,
+            input_tokens: v["input_tokens"],
+            output_tokens: v["output_tokens"],
+            cache_read_tokens: v["cache_read_tokens"],
+            cache_write_tokens: v["cache_write_tokens"]
+          })
+        end)
+        |> Enum.sum()
+
+      assert expected_cost > 0
+      assert_in_delta summary.total_cost, expected_cost, 1.0e-9
+
+      series = Analytics.usage_time_series(%{agent_id: ctx.agent_id}, :day)
+      assert series |> Enum.map(& &1.requests) |> Enum.sum() == 3
+      assert series |> Enum.map(& &1.tokens) |> Enum.sum() == 6_470
+      assert series |> Enum.map(& &1.cache_read_tokens) |> Enum.sum() == 6_000
+
+      hourly = Analytics.usage_time_series(%{agent_id: ctx.agent_id}, :hour)
+      assert hourly |> Enum.map(& &1.input_tokens) |> Enum.sum() == last["input_tokens"]
+    end
+
+    test "the rows split the last total by task", ctx do
+      {t1, _} = ctx.t1
+      {t2, _} = ctx.t2
+      rows = F.feed_session!(ctx.agent_id, ctx.t1, ctx.t2)
+      by_task = F.by_task()
+
+      for {task_id, expected} <- [{t1, by_task.t1}, {t2, by_task.t2}] do
+        mine = Enum.filter(rows, &(&1.task_id == task_id))
+
+        for field <- ~w(input_tokens output_tokens cache_read_tokens cache_write_tokens) do
+          atom = String.to_existing_atom(field)
+          assert mine |> Enum.map(&Map.fetch!(&1, atom)) |> Enum.sum() == expected[field]
+        end
+      end
+    end
+
+    test "a huge metadata.reported_total changes no sum", ctx do
+      {t1, s1} = ctx.t1
+      F.huge_reported_total_row!(ctx.agent_id, t1, s1)
+
+      summary = Analytics.usage_summary(%{agent_id: ctx.agent_id})
+      assert summary.total_requests == 1
+      assert summary.total_input_tokens == 3
+      assert summary.total_output_tokens == 2
+      assert summary.total_cache_read_tokens == 1
+      assert summary.total_cache_write_tokens == 0
+      assert summary.total_tokens == 6
+
+      [bucket] = Analytics.usage_time_series(%{agent_id: ctx.agent_id}, :day)
+      assert {bucket.tokens, bucket.input_tokens, bucket.cache_read_tokens} == {6, 3, 1}
+    end
+
+    test "a catch-up row is counted on the day it is stored, not the day it covers", ctx do
+      key = "sess-cons-catchup-0001"
+      three_days_ago = DateTime.add(DateTime.utc_now(), -3, :day)
+
+      # A row the old hook wrote: itself a running total.
+      Repo.insert!(%UsageEvent{
+        agent_id: ctx.agent_id,
+        model: F.model_a(),
+        provider: "anthropic",
+        session_key: key,
+        cache_read_tokens: 1_000,
+        total_tokens: 1_000,
+        metadata: %{"harness" => "claude-code"},
+        inserted_at: three_days_ago
+      })
+
+      assert {:ok, [row]} =
+               Analytics.record_usage_report(
+                 %{
+                   "agent_id" => ctx.agent_id,
+                   "model" => F.model_a(),
+                   "provider" => "anthropic",
+                   "session_key" => key,
+                   "running_total" => true,
+                   "cache_read_tokens" => 1_500,
+                   "metadata" => %{"harness" => "claude-code"}
+                 },
+                 :http
+               )
+
+      assert row.cache_read_tokens == 500
+      assert row.metadata["catch_up"] == true
+      assert {:ok, _, _} = DateTime.from_iso8601(row.metadata["covers_from"])
+
+      stored_day = row.inserted_at |> DateTime.to_date()
+      covered_day = DateTime.to_date(three_days_ago)
+
+      by_day =
+        %{agent_id: ctx.agent_id}
+        |> Analytics.usage_time_series(:day)
+        |> Map.new(&{to_date(&1.period), &1.cache_read_tokens})
+
+      assert by_day == %{covered_day => 1_000, stored_day => 500}
+    end
+
+    test "no consumer module reads metadata.reported_total" do
+      lib = Path.expand("../../../lib", __DIR__)
+
+      for path <- [
+            "platform/analytics.ex",
+            "platform/designer/loop.ex",
+            "platform/orchestration/dispatch_metrics.ex",
+            "platform/experiments/metric_kinds/dispatch_usage.ex",
+            "platform_web/live/usage_live.ex"
+          ] do
+        source = File.read!(Path.join(lib, path))
+        refute source =~ "reported_total", "#{path} reads reported_total"
+      end
+    end
+  end
+
+  defp to_date(%DateTime{} = dt), do: DateTime.to_date(dt)
+  defp to_date(%NaiveDateTime{} = dt), do: NaiveDateTime.to_date(dt)
+  defp to_date(%Date{} = d), do: d
 end

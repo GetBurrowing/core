@@ -60,7 +60,31 @@ defmodule Platform.Analytics.UsageEvent do
     |> validate_uuid_fields()
     |> normalize_dispatch_metadata()
     |> compute_total_tokens()
+    |> validate_column_range()
     |> compute_cost()
+  end
+
+  # Task 01a2acfd stage 1: the token and latency columns are Postgres
+  # `integer` (migration 20260322130000). A value outside that range passed
+  # `cast/4` and raised `DBConnection.EncodeError` inside `Repo.insert`: a 500
+  # on the HTTP path, a raise inside the channel process on the other. Checked
+  # here so every caller gets `{:error, changeset}` naming the field instead.
+  # `total_tokens` is checked after `compute_total_tokens/1`, because the sum
+  # can overflow while each part fits. No lower bound of 0: negative values
+  # are accepted today, and this check is about what the column can hold.
+  @int4_min -2_147_483_648
+  @int4_max 2_147_483_647
+  @range_fields ~w(
+    input_tokens output_tokens cache_read_tokens cache_write_tokens latency_ms total_tokens
+  )a
+
+  defp validate_column_range(changeset) do
+    Enum.reduce(@range_fields, changeset, fn field, acc ->
+      validate_number(acc, field,
+        greater_than_or_equal_to: @int4_min,
+        less_than_or_equal_to: @int4_max
+      )
+    end)
   end
 
   # `cast/4` does NOT validate UUID shape for `:binary_id` — it passes any

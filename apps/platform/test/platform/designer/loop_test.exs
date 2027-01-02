@@ -159,6 +159,32 @@ defmodule Platform.Designer.LoopTest do
     end
   end
 
+  # Task 01a2acfd stage 4: the scout budget's weekly spend reads the
+  # difference rows of a running total, never the raw totals and never
+  # metadata.reported_total.
+  describe "scout budget over a running-total session" do
+    alias Platform.UsageRunningTotalFixtures, as: F
+
+    test "this week's spend equals the last reported total's input + output",
+         %{designer: designer} do
+      t1 = {Ecto.UUID.generate(), Ecto.UUID.generate()}
+      t2 = {Ecto.UUID.generate(), Ecto.UUID.generate()}
+      F.feed_session!(designer.id, t1, t2)
+      last = F.last_total()
+
+      budget = Loop.scout_budget(designer.id, DateTime.utc_now())
+      assert budget.spent_this_week == last["input_tokens"] + last["output_tokens"]
+      assert budget.spent_this_week == 450
+      raw = F.raw_sum()
+      refute budget.spent_this_week == raw["input_tokens"] + raw["output_tokens"]
+    end
+
+    test "a huge metadata.reported_total does not count as spend", %{designer: designer} do
+      F.huge_reported_total_row!(designer.id, Ecto.UUID.generate(), Ecto.UUID.generate())
+      assert Loop.scout_budget(designer.id, DateTime.utc_now()).spent_this_week == 5
+    end
+  end
+
   describe "scout" do
     test "is cron'd twice a week" do
       assert DesignScout.cron_expression() == "0 9 * * 1,4"

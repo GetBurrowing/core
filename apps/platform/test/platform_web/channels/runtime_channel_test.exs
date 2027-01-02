@@ -2402,6 +2402,158 @@ defmodule PlatformWeb.RuntimeChannelTest do
 
       assert event.space_id == ctx.space.id
     end
+
+    # Task 01a2acfd stage 1: a value the integer column cannot hold raised
+    # DBConnection.EncodeError inside Repo.insert, in the channel process. The
+    # changeset now refuses it, the existing warning logs it, and the channel
+    # stays joined.
+    test "an out-of-range token count is refused without killing the channel", ctx do
+      {:ok, socket} =
+        connect(PlatformWeb.RuntimeSocket, %{
+          "runtime_id" => ctx.runtime.runtime_id,
+          "token" => ctx.raw_token
+        })
+
+      {:ok, _reply, socket} =
+        subscribe_and_join(socket, "runtime:#{ctx.runtime.runtime_id}", %{})
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :warning], fn ->
+          push(socket, "usage_event", %{
+            "model" => "anthropic/claude-sonnet-4-6",
+            "provider" => "anthropic",
+            "session_key" => "sess-rt-range-0001",
+            "input_tokens" => 3_000_000_000,
+            "output_tokens" => 34
+          })
+
+          # Synchronous call: flushes the push and exits if the channel died.
+          :sys.get_state(socket.channel_pid)
+        end)
+
+      assert Process.alive?(socket.channel_pid)
+      assert log =~ "usage_event failed"
+      assert log =~ "input_tokens"
+
+      refused =
+        Platform.Repo.all(
+          from(e in Platform.Analytics.UsageEvent,
+            where: e.session_key == "sess-rt-range-0001"
+          )
+        )
+
+      assert refused == []
+
+      # Still joined: a later, valid event on the same socket is recorded.
+      push(socket, "usage_event", %{
+        "model" => "anthropic/claude-sonnet-4-6",
+        "provider" => "anthropic",
+        "session_key" => "sess-rt-range-0002",
+        "input_tokens" => 10,
+        "output_tokens" => 5
+      })
+
+      :sys.get_state(socket.channel_pid)
+
+      event =
+        Platform.Repo.one!(
+          from(e in Platform.Analytics.UsageEvent,
+            where: e.session_key == "sess-rt-range-0002"
+          )
+        )
+
+      assert event.total_tokens == 15
+    end
+  end
+
+  # Task 01a2acfd stage 2: channel reports (dsh, pi) are per-turn and never
+  # differenced, never enter a running-total base, and carry the socket's
+  # runtime_id whatever the client sent.
+  describe "usage_event is never a running total" do
+    defp channel_rows(key) do
+      Platform.Repo.all(
+        from(e in Platform.Analytics.UsageEvent,
+          where: e.session_key == ^key,
+          order_by: [asc: e.inserted_at, asc: e.id]
+        )
+      )
+    end
+
+    defp frame(key, harness, extra \\ %{}) do
+      Map.merge(
+        %{
+          "model" => "claude-opus-4-6",
+          "provider" => "anthropic",
+          "session_key" => key,
+          "cache_read_tokens" => 7_000,
+          "metadata" => %{"harness" => harness, "turns" => 1}
+        },
+        extra
+      )
+    end
+
+    for {name, harness} <- [{"T7 dsh", "dsh"}, {"T8 pi", "openai_compatible"}] do
+      test "#{name}: the same values twice are stored twice, as sent", ctx do
+        socket = joined_socket(ctx)
+        key = "sess-rt-chan-#{unquote(harness)}"
+
+        push(socket, "usage_event", frame(key, unquote(harness)))
+        push(socket, "usage_event", frame(key, unquote(harness)))
+        :sys.get_state(socket.channel_pid)
+
+        rows = channel_rows(key)
+        assert Enum.map(rows, & &1.cache_read_tokens) == [7_000, 7_000]
+        assert Enum.all?(rows, &(not Map.has_key?(&1.metadata, "reported_total")))
+
+        # Neither enters a base: an HTTP running total on the same key is
+        # differenced against zero, not against 7_000.
+        report = %{
+          "model" => "claude-opus-4-6",
+          "provider" => "anthropic",
+          "session_key" => key,
+          "running_total" => true,
+          "cache_read_tokens" => 9_000,
+          "metadata" => %{"harness" => "claude-code"}
+        }
+
+        assert {:ok, [row]} = Platform.Analytics.record_usage_report(report, :http)
+        assert row.cache_read_tokens == 9_000
+      end
+    end
+
+    test "T9: a frame marked running_total is stored as sent, with a warning", ctx do
+      socket = joined_socket(ctx)
+      key = "sess-rt-chan-marked"
+
+      extra = %{
+        "running_total" => true,
+        "metadata" => %{"harness" => "dsh", "reported_total" => %{"cache_read_tokens" => 1}}
+      }
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :warning], fn ->
+          push(socket, "usage_event", frame(key, "dsh", extra))
+          push(socket, "usage_event", frame(key, "dsh", extra))
+          :sys.get_state(socket.channel_pid)
+        end)
+
+      rows = channel_rows(key)
+      assert Enum.map(rows, & &1.cache_read_tokens) == [7_000, 7_000]
+      assert Enum.all?(rows, &(not Map.has_key?(&1.metadata, "reported_total")))
+      assert log =~ "marked running_total is stored as sent"
+    end
+
+    test "a client-sent runtime_id is replaced by the socket's", ctx do
+      socket = joined_socket(ctx)
+      key = "sess-rt-chan-spoof"
+      extra = %{"metadata" => %{"harness" => "dsh", "runtime_id" => "spoofed"}}
+
+      push(socket, "usage_event", frame(key, "dsh", extra))
+      :sys.get_state(socket.channel_pid)
+
+      assert [row] = channel_rows(key)
+      assert row.metadata["runtime_id"] == ctx.runtime.runtime_id
+    end
   end
 
   describe "reply_with_media" do
