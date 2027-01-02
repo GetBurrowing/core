@@ -239,7 +239,7 @@ def summarise(rows, own_sidechain=False):
         if row.get("type") == "user":
             if row.get("isCompactSummary") is True:
                 continue
-            if row.get("isMeta") is True and not channel_row(row):
+            if row.get("isMeta") is True:
                 continue
             text = message_text(message)
             if text:
