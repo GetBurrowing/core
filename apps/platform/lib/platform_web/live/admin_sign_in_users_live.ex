@@ -31,6 +31,14 @@ defmodule PlatformWeb.AdminSignInUsersLive do
   it; one timer at `expires_at` swaps in the expired copy. The row then shows
   "Link expires HH:MM" from `:link_expiries`, a map of user id to expiry that
   holds no link. Nothing here logs the link or the code.
+
+  ## Two states without a passkey count
+
+  `:unknown` comes from the context: pocket-id answered that person's count
+  with a 404. The row reads "Unknown" and keeps every action of an active row,
+  and when it is so for everyone counted, one line above the list says the
+  sign-in server is too old. `:unchecked` is this page's own placeholder on
+  every row while pocket-id cannot be reached: "N/A", and no actions.
   """
 
   use PlatformWeb, :live_view
@@ -65,6 +73,7 @@ defmodule PlatformWeb.AdminSignInUsersLive do
       |> assign(:time_zone, zone)
       |> assign(:pocket_id_admin_url, pocket_id_admin_url())
       |> assign(:service, :loading)
+      |> assign(:passkeys_unsupported?, false)
       |> assign(:query, "")
       |> assign(:invite_open?, false)
       |> assign(:invite_values, blank_invite())
@@ -313,6 +322,7 @@ defmodule PlatformWeb.AdminSignInUsersLive do
     {:noreply,
      socket
      |> assign(:service, :ok)
+     |> assign(:passkeys_unsupported?, SignInAdmin.passkey_counts_unsupported?(context_rows))
      |> assign(:rows, context_rows |> Enum.map(&row_from_context(&1, socket)) |> sort_rows())
      |> assign_visible()}
   end
@@ -324,7 +334,11 @@ defmodule PlatformWeb.AdminSignInUsersLive do
 
   def handle_async(:identities, _failed, socket) do
     {:noreply,
-     socket |> assign(:service, :unreachable) |> assign_suite_rows() |> assign_visible()}
+     socket
+     |> assign(:service, :unreachable)
+     |> assign(:passkeys_unsupported?, false)
+     |> assign_suite_rows()
+     |> assign_visible()}
   end
 
   @impl true
@@ -353,7 +367,7 @@ defmodule PlatformWeb.AdminSignInUsersLive do
   defp assign_suite_rows(socket) do
     users = Accounts.list_users(include_archived: true)
     admins = MapSet.new(for u <- users, Tenancy.root_admin?(u), do: u.id)
-    status = if socket.assigns.service == :unreachable, do: :unknown, else: :loading
+    status = if socket.assigns.service == :unreachable, do: :unchecked, else: :loading
     # Vendor support users (task 01a1b362 stage 2): marker + "leaves at".
     socket =
       assign(
@@ -588,7 +602,7 @@ defmodule PlatformWeb.AdminSignInUsersLive do
   @doc false
   def expiry_line(expiries, row, zone) do
     case Map.get(expiries, row.id) do
-      %DateTime{} = at when row.status in [:pending, :active, :loading] ->
+      %DateTime{} = at when row.status in [:pending, :active, :unknown, :loading] ->
         if DateTime.compare(at, DateTime.utc_now()) == :gt,
           do: "Link expires #{expiry_when(at, zone)}",
           else: "Link expired"
@@ -634,8 +648,13 @@ defmodule PlatformWeb.AdminSignInUsersLive do
         <span class="skeleton inline-block h-4 w-16" data-role="status-loading">
           <span class="sr-only">Loading</span>
         </span>
+      <% :unchecked -> %>
+        <span class="text-xs text-base-content" data-role="status-unchecked">N/A</span>
       <% :unknown -> %>
-        <span class="text-xs text-base-content" data-role="status-unknown">N/A</span>
+        <span class="badge badge-ghost badge-sm gap-1" data-role="status-unknown">
+          <span class="hero-question-mark-circle size-3.5" aria-hidden="true"></span>
+          <span class="sr-only">Passkey status: </span>Unknown
+        </span>
       <% :pending -> %>
         <span class="badge badge-info badge-sm gap-1" data-role="status-pending">
           <span class="hero-clock size-3.5" aria-hidden="true"></span> Pending
@@ -671,7 +690,7 @@ defmodule PlatformWeb.AdminSignInUsersLive do
     ~H"""
     <div class={["flex items-center gap-1", !@mobile && "justify-end", @mobile && "flex-wrap"]}>
       <button
-        :if={@row.id && @row.status in [:pending, :active] && !@row.archived?}
+        :if={@row.id && @row.status in [:pending, :active, :unknown] && !@row.archived?}
         type="button"
         class={@btn}
         phx-click="resend_link"
@@ -713,7 +732,7 @@ defmodule PlatformWeb.AdminSignInUsersLive do
         </button>
       <% else %>
         <button
-          :if={@row.id && @row.status in [:pending, :active]}
+          :if={@row.id && @row.status in [:pending, :active, :unknown]}
           type="button"
           class={@btn}
           phx-click="disable"

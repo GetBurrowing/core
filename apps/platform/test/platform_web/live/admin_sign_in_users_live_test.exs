@@ -112,6 +112,9 @@ defmodule PlatformWeb.AdminSignInUsersLiveTest do
 
   # -- fake pocket-id -------------------------------------------------------
 
+  # opts: :users, :passkeys (%{id => n}), :fail (%{kind => status}),
+  # :passkey_status (%{id => 404 | 500 | ... | :transport_timeout}: how that
+  # one user's passkey count goes wrong).
   defp fake!(opts) do
     test = self()
 
@@ -122,7 +125,8 @@ defmodule PlatformWeb.AdminSignInUsersLiveTest do
            %{
              users: Map.new(Keyword.get(opts, :users, []), &{&1["id"], &1}),
              passkeys: Keyword.get(opts, :passkeys, %{}),
-             fail: Keyword.get(opts, :fail, %{})
+             fail: Keyword.get(opts, :fail, %{}),
+             passkey_status: Keyword.get(opts, :passkey_status, %{})
            }
          end}
       )
@@ -136,7 +140,11 @@ defmodule PlatformWeb.AdminSignInUsersLiveTest do
     conn = Plug.Conn.fetch_query_params(conn)
     body = if raw == "", do: nil, else: Jason.decode!(raw)
     kind = kind(conn.method, conn.path_info)
-    send(test, {:pocket_id_req, %{method: conn.method, path: conn.request_path, kind: kind}})
+
+    send(
+      test,
+      {:pocket_id_req, %{method: conn.method, path: conn.request_path, kind: kind, body: body}}
+    )
 
     case Agent.get(agent, &get_in(&1, [:fail, kind])) do
       nil -> route(kind, conn, body, agent)
@@ -213,8 +221,19 @@ defmodule PlatformWeb.AdminSignInUsersLiveTest do
   end
 
   defp route(:passkeys, conn, _body, agent) do
-    n = Agent.get(agent, &Map.get(&1.passkeys, Enum.at(conn.path_info, 2), 0))
-    json(conn, 200, for(i <- 1..n//1, do: %{"id" => "cred-#{i}"}))
+    id = id_of(conn)
+
+    case Agent.get(agent, &Map.get(&1.passkey_status, id)) do
+      nil ->
+        n = Agent.get(agent, &Map.get(&1.passkeys, id, 0))
+        json(conn, 200, for(i <- 1..n//1, do: %{"id" => "cred-#{i}"}))
+
+      :transport_timeout ->
+        Req.Test.transport_error(conn, :timeout)
+
+      status ->
+        json(conn, status, %{"error" => "stub failure"})
+    end
   end
 
   defp route(:token, conn, _body, agent) do
@@ -264,6 +283,22 @@ defmodule PlatformWeb.AdminSignInUsersLiveTest do
 
     %{pending: pending, active: active, disabled: disabled, agent: agent}
   end
+
+  # `people!/1` with these people's passkey counts going wrong.
+  defp people!(admin, statuses) do
+    people = people!(admin)
+
+    passkey_status =
+      Map.new(statuses, fn
+        {:admin, status} -> {admin.oidc_sub, status}
+        {who, status} -> {people[who].oidc_sub, status}
+      end)
+
+    Agent.update(people.agent, &%{&1 | passkey_status: passkey_status})
+    people
+  end
+
+  @all_404 %{admin: 404, pending: 404, active: 404, disabled: 404}
 
   # -- gate -----------------------------------------------------------------
 
@@ -419,6 +454,182 @@ defmodule PlatformWeb.AdminSignInUsersLiveTest do
       for role <- ~w(open-invite resend-link disable enable open-remove pocket-id-admin-link) do
         refute has_element?(view, "[data-role=#{role}]"), "#{role} rendered while unreachable"
       end
+    end
+  end
+
+  describe "passkey counts answered with a 404 (task 01a2d478)" do
+    @line "[data-role=passkeys-unsupported]"
+
+    test "all counts 404: the old-server line, and every counted person is Unknown",
+         %{conn: conn, admin: admin} do
+      %{pending: pending, active: active, disabled: disabled} = people!(admin, @all_404)
+      view = mount!(conn, admin)
+
+      assert has_element?(view, @line <> "[role=status]")
+
+      assert view |> element(@line) |> render() |> text() ==
+               "This sign-in server is too old to show who has a passkey. Update Pocket ID."
+
+      for user <- [admin, pending, active], list <- ["table", "list"] do
+        assert has_element?(view, "##{list}-user-#{user.id} [data-role=status-unknown]")
+      end
+
+      assert has_element?(view, "#table-user-#{disabled.id} [data-role=status-disabled]")
+      refute has_element?(view, "[data-role=status-pending]")
+      refute has_element?(view, "[data-role=service-unreachable]")
+      assert has_element?(view, "[data-role=open-invite]")
+    end
+
+    test "one of several counts 404: only that person is Unknown, and there is no line",
+         %{conn: conn, admin: admin} do
+      %{pending: pending, active: active, disabled: disabled} = people!(admin, %{active: 404})
+      view = mount!(conn, admin)
+
+      assert has_element?(view, "#table-user-#{active.id} [data-role=status-unknown]")
+      assert has_element?(view, "#table-user-#{pending.id} [data-role=status-pending]")
+      assert has_element?(view, "#table-user-#{disabled.id} [data-role=status-disabled]")
+      assert has_element?(view, "#table-user-#{admin.id} [data-role=status-active]")
+      refute has_element?(view, @line)
+    end
+
+    test "a timeout on one count: the red banner and N/A, never Unknown or the line",
+         %{conn: conn, admin: admin} do
+      %{pending: pending, active: active, disabled: disabled} =
+        people!(admin, %{@all_404 | active: :transport_timeout})
+
+      view = mount!(conn, admin)
+
+      assert has_element?(view, "[data-role=service-unreachable]")
+      refute has_element?(view, @line)
+      refute has_element?(view, "[data-role=status-unknown]")
+
+      for user <- [admin, pending, active, disabled] do
+        assert has_element?(
+                 view,
+                 "#table-user-#{user.id} [data-role=status-unchecked]",
+                 "N/A"
+               )
+      end
+
+      for role <- ~w(open-invite resend-link disable enable open-remove) do
+        refute has_element?(view, "[data-role=#{role}]"), "#{role} rendered while unreachable"
+      end
+    end
+
+    test "Send link on an Unknown row opens the slip with a 30-minute link",
+         %{conn: conn, admin: admin} do
+      %{active: active} = people!(admin, @all_404)
+      view = mount!(conn, admin)
+
+      view |> element("#table-user-#{active.id} [data-role=resend-link]") |> render_click()
+
+      assert has_element?(view, "[data-role=slip-link]")
+      %{slip: %{expires_at: expires_at}} = :sys.get_state(view.pid).socket.assigns
+      assert_in_delta DateTime.diff(expires_at, DateTime.utc_now()), 30 * 60, 60
+      assert [%{body: %{"ttl" => "30m"}}] = Enum.filter(requests(), &(&1.kind == :token))
+
+      view |> element("[data-role=slip-done]") |> render_click()
+      refute has_element?(view, "[data-role=credential-slip]")
+
+      assert has_element?(
+               view,
+               "#table-user-#{active.id} [data-role=link-expiry]",
+               "Link expires"
+             )
+    end
+
+    test "Disable on an Unknown row offers Undo, and Undo brings back Unknown, not a guess",
+         %{conn: conn, admin: admin} do
+      %{active: active} = people!(admin, @all_404)
+      view = mount!(conn, admin)
+      row = "#table-user-#{active.id}"
+
+      view |> element(row <> " [data-role=disable]") |> render_click()
+      assert has_element?(view, row <> " [data-role=status-disabled]")
+      assert has_element?(view, "[data-role=undo-disable]")
+      _ = render_async(view)
+      assert has_element?(view, row <> " [data-role=status-disabled]")
+
+      view |> element("[data-role=undo-disable]") |> render_click()
+      refute has_element?(view, row <> " [data-role=status-pending]")
+      refute has_element?(view, row <> " [data-role=status-active]")
+      _ = render_async(view)
+      assert has_element?(view, row <> " [data-role=status-unknown]")
+      assert has_element?(view, @line)
+    end
+
+    test "a one-person list with a 404 shows the line", %{conn: conn, admin: admin} do
+      fake!(
+        users: [pid_user(admin.oidc_sub, admin.email)],
+        passkey_status: %{admin.oidc_sub => 404}
+      )
+
+      view = mount!(conn, admin)
+      assert has_element?(view, "#table-user-#{admin.id} [data-role=status-unknown]")
+      assert has_element?(view, @line)
+    end
+
+    test "a list where nobody is counted has no line", %{conn: conn, admin: admin} do
+      disabled = suite_user!("disabled")
+      fake!(users: [pid_user(disabled.oidc_sub, disabled.email, %{"disabled" => true})])
+
+      view = mount!(conn, admin)
+      assert has_element?(view, "#table-user-#{disabled.id} [data-role=status-disabled]")
+      assert has_element?(view, "#table-user-#{admin.id} [data-role=status-no-identity]")
+      refute has_element?(view, @line)
+      refute has_element?(view, "[data-role=service-unreachable]")
+    end
+
+    test "searching neither adds the line nor removes it", %{conn: conn, admin: admin} do
+      %{active: active, pending: pending, agent: agent} = people!(admin, %{active: 404})
+      view = mount!(conn, admin)
+
+      view |> element("[data-role=search-form]") |> render_change(%{"q" => active.email})
+      assert has_element?(view, "#table-user-#{active.id} [data-role=status-unknown]")
+      refute has_element?(view, "#table-user-#{pending.id}")
+      refute has_element?(view, @line)
+
+      everyone = Map.new([admin, active, pending], &{&1.oidc_sub, 404})
+      Agent.update(agent, &%{&1 | passkey_status: everyone})
+      view = mount!(conn, admin)
+
+      view |> element("[data-role=search-form]") |> render_change(%{"q" => "zzz-nobody"})
+      assert has_element?(view, "[data-role=no-results]")
+      assert has_element?(view, @line)
+    end
+
+    test "the line goes away once the counts work, and when pocket-id stops answering",
+         %{conn: conn, admin: admin} do
+      %{agent: agent} = people!(admin, @all_404)
+      view = mount!(conn, admin)
+      assert has_element?(view, @line)
+
+      Agent.update(agent, &%{&1 | fail: %{list: 503}})
+      render_click(view, "retry")
+      _ = render_async(view)
+      assert has_element?(view, "[data-role=service-unreachable]")
+      refute has_element?(view, @line)
+
+      Agent.update(agent, &%{&1 | fail: %{}, passkey_status: %{}})
+      view = mount!(conn, admin)
+      assert has_element?(view, "[data-role=status-pending]")
+      refute has_element?(view, "[data-role=status-unknown]")
+      refute has_element?(view, @line)
+    end
+
+    test "the pill says what is unknown in words, and hides its icon from a screen reader",
+         %{conn: conn, admin: admin} do
+      %{active: active} = people!(admin, %{active: 404})
+      view = mount!(conn, admin)
+      pill = "#table-user-#{active.id} [data-role=status-unknown]"
+
+      assert view |> element(pill) |> render() |> text() == "Passkey status: Unknown"
+      assert has_element?(view, pill <> " .hero-question-mark-circle[aria-hidden=true]")
+    end
+
+    # The visible and screen-reader text of some HTML, on one line.
+    defp text(html) do
+      html |> String.replace(~r/<[^>]*>/, "") |> String.replace(~r/\s+/, " ") |> String.trim()
     end
   end
 

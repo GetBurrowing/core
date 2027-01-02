@@ -87,6 +87,18 @@
         </div>
       </div>
 
+      <div
+        :if={@passkeys_unsupported?}
+        role="status"
+        class="alert alert-warning"
+        data-role="passkeys-unsupported"
+      >
+        <span class="hero-exclamation-triangle size-5" aria-hidden="true"></span>
+        <div class="flex-1 text-sm">
+          This sign-in server is too old to show who has a passkey. Update Pocket ID.
+        </div>
+      </div>
+
       <form phx-change="search" phx-submit="search" data-role="search-form" role="search">
         <label for="sign-in-users-search" class="sr-only">Search name or email</label>
         <input
