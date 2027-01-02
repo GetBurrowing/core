@@ -207,6 +207,28 @@ defmodule Platform.Federation do
     end)
   end
 
+  @doc """
+  Find the runtime a raw token belongs to, whatever its status and whether
+  or not it has an agent. For DIAGNOSIS ONLY: it never authenticates
+  anything. `get_runtime_by_token/1` stays the one auth rule.
+
+  The usage-event endpoint (task 01a2acfd stage 1) calls this after a 401 so
+  its log line can name which runtime sent a refused token, and why it was
+  refused (revoked, suspended, agentless), without logging the token.
+  Returns `nil` when the hash matches no runtime.
+  """
+  @spec find_runtime_by_token_any_status(String.t()) :: %AgentRuntime{} | nil
+  def find_runtime_by_token_any_status(raw_token) when is_binary(raw_token) do
+    hash = AgentRuntime.hash_token(raw_token)
+
+    from(r in AgentRuntime,
+      where: r.auth_token_hash == ^hash,
+      order_by: [desc: r.updated_at],
+      limit: 1
+    )
+    |> Repo.one()
+  end
+
   @doc "List all runtimes owned by a user."
   def list_runtimes(owner_user_id) do
     Repo.all(from(r in AgentRuntime, where: r.owner_user_id == ^owner_user_id))

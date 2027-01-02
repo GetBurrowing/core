@@ -15,6 +15,33 @@ defmodule Platform.Analytics do
   end
 
   @doc """
+  Record one usage report from `source` (`:http` or `:channel`).
+
+  Over HTTP, a running total (`"running_total": true`, or the unmarked
+  Claude Code hook) stores only what is new against the session's last
+  reported total; anything else is stored as sent. Over the channel nothing
+  is differenced. `{:ok, []}` means nothing was new. See
+  `Platform.Analytics.UsageReport` (task 01a2acfd stage 2).
+  """
+  @spec record_usage_report(map(), :http | :channel) ::
+          {:ok, [UsageEvent.t()]} | {:error, Ecto.Changeset.t()}
+  defdelegate record_usage_report(attrs, source), to: Platform.Analytics.UsageReport, as: :record
+
+  @doc """
+  Sets `metadata["runtime_id"]` to the authenticated runtime, overriding any
+  client value. A non-map `metadata` is left as sent, so the changeset still
+  refuses it.
+  """
+  @spec put_server_runtime_id(map(), String.t()) :: map()
+  def put_server_runtime_id(attrs, runtime_id) do
+    case Map.get(attrs, "metadata") do
+      %{} = metadata -> Map.put(attrs, "metadata", Map.put(metadata, "runtime_id", runtime_id))
+      nil -> Map.put(attrs, "metadata", %{"runtime_id" => runtime_id})
+      _other -> attrs
+    end
+  end
+
+  @doc """
   Returns aggregated usage stats.
 
   Filters: `:agent_id`, `:space_id`, `:from` (DateTime), `:to` (DateTime)

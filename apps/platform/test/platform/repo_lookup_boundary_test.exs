@@ -1676,6 +1676,11 @@ defmodule Platform.RepoLookupBoundaryTest do
     # verdict as the two above.
     "platform/agents/historian_audit.ex" => 4,
     "platform/analytics.ex" => 1,
+    # Task 01a2acfd stage 2: `load_base/1`'s newest-running-total row. Triaged
+    # by hand: its `where:` pins `session_key`, a string column, plus two
+    # JSONB text tests; no id is compared, so no Ecto.Query.CastError is
+    # reachable and no Platform.UUID.valid?/1 guard applies.
+    "platform/analytics/usage_report.ex" => 1,
     # Task 019fa61c: `task_id_for/1`'s `where: p.id == ^plan_id`, whose plan_id
     # is `stage.plan_id` off a loaded `%Stage{}` — a UUID column read from a
     # persisted row, never a boundary input. Triaged by hand as this map asks:
@@ -1855,7 +1860,11 @@ defmodule Platform.RepoLookupBoundaryTest do
     # `m.id == ^inbound_id` behind a `Platform.UUID.valid?/1` guard (inventory
     # entry above).
     "platform/experiments/signals/mail_source.ex" => 1,
-    "platform/federation.ex" => 1,
+    # 1 → 2 for task 01a2acfd stage 1's `find_runtime_by_token_any_status/1`.
+    # Triaged by hand: it pins `r.auth_token_hash == ^hash`, a plain string
+    # column computed from the token, with no UUID type on either side. No
+    # `Platform.UUID.valid?/1` guard applies.
+    "platform/federation.ex" => 2,
     # 0 → 1 for task 01a1b34b stage 4's `OrphanRuntimes.revoke_one/2`, which
     # re-locks one orphan row before revoking it. Triaged by hand: it pins
     # `r.id == ^id`, where the id was read from `agent_runtimes` by

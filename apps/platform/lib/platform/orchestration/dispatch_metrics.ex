@@ -70,8 +70,11 @@ defmodule Platform.Orchestration.DispatchMetrics do
   (or absent, with the report inside the window), and its `agent_id` is the
   dispatch's agent. **These numbers are self-reported:** the
   `/api/internal/usage-events` endpoint checks only that some runtime token
-  is valid and does not bind `agent_id` to that runtime, so a report cannot
-  be traced to the runtime that sent it.
+  is valid and does not bind `agent_id` to that runtime. Since task 01a2acfd,
+  each new row does name its sender: the server writes `metadata.runtime_id`
+  from the authenticated token (HTTP) or the joined socket (runtime channel),
+  overriding any client value. Rows stored before that carry no trustworthy
+  runtime_id.
 
   `burrow_reply` and typing frames are channel events, not tool calls, and
   are not counted anywhere.

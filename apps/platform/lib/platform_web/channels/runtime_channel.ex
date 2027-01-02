@@ -814,15 +814,19 @@ defmodule PlatformWeb.RuntimeChannel do
   def handle_in("usage_event", params, socket) when is_map(params) do
     Logger.info("[RuntimeChannel] usage_event received: #{inspect(Map.keys(params))}")
 
-    # Enrich with agent_id from the socket if not provided
+    # Enrich with agent_id from the socket if not provided. The runtime_id is
+    # the socket's, overriding any client value, as on the HTTP path (task
+    # 01a2acfd stage 2). Channel reports are per-turn and never differenced.
     attrs =
       params
       |> Map.put_new("agent_id", socket.assigns[:agent_id])
       |> sanitize_uuid_fields(socket.assigns.runtime_id)
+      |> Platform.Analytics.put_server_runtime_id(socket.assigns.runtime_id)
 
-    case Platform.Analytics.record_usage_event(attrs) do
-      {:ok, event} ->
-        Logger.info("[RuntimeChannel] usage_event recorded: #{event.id}")
+    case Platform.Analytics.record_usage_report(attrs, :channel) do
+      {:ok, events} ->
+        ids = Enum.map_join(events, ",", & &1.id)
+        Logger.info("[RuntimeChannel] usage_event recorded: #{ids}")
 
       {:error, changeset} ->
         Logger.warning("[RuntimeChannel] usage_event failed: #{inspect(changeset.errors)}")
