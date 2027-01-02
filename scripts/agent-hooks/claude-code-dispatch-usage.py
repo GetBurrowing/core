@@ -265,6 +265,9 @@ def summarise(rows, own_sidechain=False):
         else:
             segment["wall_ms"] = 0
 
+    for before, after in reversed(list(zip(segments, segments[1:]))):
+        for field in VALUE_FIELDS:
+            after[field] = after[field] - before[field]
     segments = fold_segments(segments)
     last = segments[-1] if segments else None
     summary = {
