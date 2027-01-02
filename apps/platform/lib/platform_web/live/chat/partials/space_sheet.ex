@@ -75,6 +75,20 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   `details_back`. `NotificationModeHooks` writes it and arms the undo toast
   (`notification_undo_toast/1`).
 
+  The row and the checked radio show the mode IN EFFECT, not the stored one
+  (task 01a2c911, direction canvas 01a2c914): `effective_notification/3`
+  calls `Chat.effective_notification_mode/3`, the router's own rule, with
+  `:space_participants`. So a member of a people-only group (a group with no
+  agent, `Chat.people_only_group?/2`) who never chose sees All checked, a
+  trailing "Default" marker (subtle) and, beneath the meaning line, "Default
+  for groups of people" (info). An explicit choice, even one matching the
+  default, shows neither, and neither appears in a group with an agent, a
+  channel or a DM. The helper line "Choose when this chat notifies you" sits
+  under the heading on every kind. PresenceHooks re-reads
+  `:space_participants` when an agent joins or leaves the active space, so
+  the selection follows the membership. There is no return-to-default
+  option; Undo after leaving the default restores following it.
+
   Toast copy: the Off line is verbatim from canvas rule 1. The Mentions and
   All lines are DERIVED from their meaning lines (the canvas gives only the
   Off example).
@@ -103,7 +117,10 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
     only: [agents_entry?: 3, title_prefix: 1]
 
   alias Phoenix.LiveView.JS
+  alias Platform.Chat
+  alias Platform.Chat.Participant
   alias Platform.Chat.SidebarMask
+  alias Platform.Chat.Space
   alias PlatformWeb.ChatLive
   alias PlatformWeb.ChatLive.MembersComponent
   alias PlatformWeb.ChatLive.Partials.DetailsPanel
@@ -317,7 +334,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
       |> assign(:title, page_title(assigns.page, assigns.name))
       |> assign(:scope_label, scope_label(assigns))
       |> assign(:notification_mode_row?, notification_mode_row?(assigns.current_participant))
-      |> assign(:notification_mode, notification_mode(assigns.current_participant))
+      |> assign_notification()
 
     ~H"""
     <p
@@ -588,6 +605,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
       surface={@surface}
       prefix={@prefix}
       mode={@notification_mode}
+      default?={@notification_default?}
     />
     """
   end
@@ -1237,8 +1255,45 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   defp notification_mode_row?(%{participant_type: "user"}), do: true
   defp notification_mode_row?(_participant), do: false
 
-  defp notification_mode(%{participant_type: "user", attention_mode: mode}), do: mode
-  defp notification_mode(_participant), do: nil
+  # The row preview and the checked radio read the EFFECTIVE mode (task
+  # 01a2c911); the "Default" marker shows only while the viewer follows a
+  # people-only group's every-message default.
+  defp assign_notification(assigns) do
+    {mode, source} =
+      effective_notification(
+        assigns.current_participant,
+        assigns.active_space,
+        assigns.space_participants
+      )
+
+    default? =
+      source == :default and
+        Chat.people_only_group?(assigns.active_space, assigns.space_participants)
+
+    assigns
+    |> assign(:notification_mode, mode)
+    |> assign(:notification_default?, default?)
+  end
+
+  @doc """
+  The viewer's notification mode in effect for the space on screen and its
+  source, `{mode, :default | :chosen}`, through
+  `Chat.effective_notification_mode/3` (the router's own rule). `{nil, nil}`
+  when the viewer has no user row. `NotificationModeHooks` reads it too, so
+  the picker and the write path agree on what is already in effect.
+  """
+  def effective_notification(
+        %Participant{participant_type: "user"} = participant,
+        %Space{} = space,
+        participants
+      )
+      when is_list(participants),
+      do: Chat.effective_notification_mode(participant, space, participants)
+
+  def effective_notification(%{participant_type: "user", attention_mode: mode}, _space, _ps),
+    do: {mode, nil}
+
+  def effective_notification(_participant, _space, _participants), do: {nil, nil}
 
   @doc """
   The Notifications row's trailing value for an `attention_mode`: "All"
@@ -1258,10 +1313,14 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
   attr(:surface, :atom, required: true)
   attr(:prefix, :string, required: true)
   attr(:mode, :any, required: true)
+  # True while the viewer follows a people-only group's default (task
+  # 01a2c911): the checked row then carries "Default" and its reason.
+  attr(:default?, :boolean, default: false)
 
-  # The picker (I2-I7): the back row's heading names it, the radiogroup is
-  # labelled by that heading, each radio is described by its meaning line.
-  # A choice applies at once and closes the list; there is no Save.
+  # The picker (I2-I7): the back row's heading names it, the helper line
+  # describes it, the radiogroup is labelled by that heading, each radio is
+  # described by its meaning line (and, on a default, by its reason). A
+  # choice applies at once and closes the list; there is no Save.
   defp notifications_page(assigns) do
     assigns =
       assigns
@@ -1269,10 +1328,18 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
       |> assign(:checked, checked_option(assigns.mode))
 
     ~H"""
+    <p
+      id={@prefix <> "-notifications-helper"}
+      class={["pb-2 text-[13px] text-subtle", pick(@surface, "px-4", "px-2")]}
+      data-role={@prefix <> "-notifications-helper"}
+    >
+      Choose when this chat notifies you
+    </p>
     <div
       class="flex flex-col pb-2"
       role="radiogroup"
       aria-labelledby={@prefix <> "-page-heading"}
+      aria-describedby={@prefix <> "-notifications-helper"}
       data-role={@prefix <> "-page"}
       data-page="notifications"
     >
@@ -1281,7 +1348,7 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
         type="button"
         role="radio"
         aria-checked={to_string(@checked == value)}
-        aria-describedby={@prefix <> "-notifications-" <> value <> "-meaning"}
+        aria-describedby={described_by(@prefix, value, @default? and @checked == value)}
         phx-click={choose_notification(@surface, value)}
         data-role={@prefix <> "-notifications-option"}
         data-mode={value}
@@ -1304,18 +1371,40 @@ defmodule PlatformWeb.ChatLive.Partials.SpaceSheet do
           <span :if={@checked == value} class="size-2.5 rounded-full bg-base-content"></span>
         </span>
         <span class="flex min-w-0 flex-1 flex-col">
-          <span class="text-[15px] text-base-content">{label}</span>
+          <span class="flex items-baseline gap-2">
+            <span class="text-[15px] text-base-content">{label}</span>
+            <span
+              :if={@default? and @checked == value}
+              class="ml-auto shrink-0 text-xs text-subtle"
+              data-role={@prefix <> "-notifications-default"}
+            >
+              Default
+            </span>
+          </span>
           <span
             id={@prefix <> "-notifications-" <> value <> "-meaning"}
             class="text-[13px] text-subtle"
           >
             {meaning}
           </span>
+          <span
+            :if={@default? and @checked == value}
+            id={@prefix <> "-notifications-default-reason"}
+            class="text-xs text-info"
+            data-role={@prefix <> "-notifications-default-reason"}
+          >
+            Default for groups of people
+          </span>
         </span>
       </button>
     </div>
     """
   end
+
+  defp described_by(prefix, value, false), do: prefix <> "-notifications-" <> value <> "-meaning"
+
+  defp described_by(prefix, value, true),
+    do: described_by(prefix, value, false) <> " " <> prefix <> "-notifications-default-reason"
 
   defp choose_notification(:sheet, mode),
     do: JS.push("close_space_sheet") |> JS.push("notification_mode_set", value: %{mode: mode})

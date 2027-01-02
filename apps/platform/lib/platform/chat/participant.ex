@@ -65,4 +65,29 @@ defmodule Platform.Chat.Participant do
     |> validate_inclusion(:attention_mode, @attention_modes)
     |> unique_constraint(:participant_id, name: :chat_participants_unique)
   end
+
+  # The person deliberately picked their per-space notification mode (task
+  # 01a2c911). Written only by `Platform.Chat.set_notification_mode/3` and
+  # removed only by `Platform.Chat.reset_notification_mode/2`, inside the
+  # existing `attention_config` map (no column of its own). Read only where a
+  # space kind has a default other than the stored "mention": a people-only
+  # group, see `Platform.Chat.effective_notification_mode/3`.
+  @notification_mode_chosen_key "notification_mode_chosen"
+
+  @doc "The `attention_config` key that marks an explicitly chosen notification mode."
+  @spec notification_mode_chosen_key() :: String.t()
+  def notification_mode_chosen_key, do: @notification_mode_chosen_key
+
+  @doc """
+  Whether this row's notification mode was explicitly chosen by its person,
+  as opposed to following the space's default. Pure. Rows written before the
+  marker existed carry none and count as following the default.
+  """
+  @spec notification_mode_chosen?(term()) :: boolean()
+  def notification_mode_chosen?(%__MODULE__{
+        attention_config: %{@notification_mode_chosen_key => true}
+      }),
+      do: true
+
+  def notification_mode_chosen?(_participant), do: false
 end
