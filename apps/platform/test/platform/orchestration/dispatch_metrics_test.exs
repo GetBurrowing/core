@@ -275,6 +275,81 @@ defmodule Platform.Orchestration.DispatchMetricsTest do
     end
   end
 
+  # Task 01a2acfd stage 4: DispatchMetrics, and the dispatch_usage metric kind
+  # that Experiments read through it, see the difference rows of a running
+  # total split by task, never the raw totals and never reported_total.
+  describe "a running-total session through the real ingest" do
+    alias Platform.Experiments.MetricKinds.DispatchUsage
+    alias Platform.UsageRunningTotalFixtures, as: F
+
+    setup ctx do
+      started = DateTime.add(DateTime.utc_now(), -2, :hour)
+      ended = DateTime.add(DateTime.utc_now(), 1, :hour)
+      s1 = insert_stage!(ctx.plan, 1, "passed", started, ended)
+
+      {:ok, task2} =
+        Tasks.create_task(%{
+          project_id: ctx.task.project_id,
+          title: "Metrics task two",
+          phase_assignees: %{
+            "execution" => %{"assignee_id" => ctx.agent.id, "assignee_type" => "agent"}
+          }
+        })
+
+      {:ok, plan2} = Tasks.create_plan(%{task_id: task2.id, status: "approved"})
+      s2 = insert_stage!(plan2, 1, "passed", started, ended)
+      %{s1: s1, task2: task2, s2: s2}
+    end
+
+    test "client_* per task equal the last total split by task; client_reports counts rows",
+         ctx do
+      F.feed_session!(ctx.agent.id, {ctx.task.id, ctx.s1.id}, {ctx.task2.id, ctx.s2.id})
+      by_task = F.by_task()
+
+      rows = DispatchMetrics.for_tasks([ctx.task.id, ctx.task2.id])
+      assert length(rows) == 2
+      one = Enum.find(rows, &(&1.task_id == ctx.task.id))
+      two = Enum.find(rows, &(&1.task_id == ctx.task2.id))
+
+      for {row, expected, reports} <- [{one, by_task.t1, 2}, {two, by_task.t2, 1}] do
+        # Difference rows, not reports: t1 got two (one per model), t2 one.
+        assert row.client_reports == reports
+        assert row.client_tokens_in == expected["input_tokens"]
+        assert row.client_tokens_out == expected["output_tokens"]
+        assert row.client_cache_read_tokens == expected["cache_read_tokens"]
+        assert row.client_cache_write_tokens == expected["cache_write_tokens"]
+        assert row.client_turns == expected["turns"]
+        assert row.client_tool_calls == expected["client_tool_calls"]
+        assert row.client_wall_ms == expected["wall_ms"]
+        assert row.client_harness == "claude-code"
+      end
+
+      # The task-scoped list/1 reads the same rows.
+      assert [listed] = DispatchMetrics.list(%{task_id: ctx.task.id}).dispatches
+      assert listed.client_tokens_in == by_task.t1["input_tokens"]
+
+      # What an experiment arm holding both tasks would read.
+      assert {:ok, tokens_in} = DispatchUsage.aggregate(rows, "client_tokens_in", "mean")
+      assert {tokens_in.value, tokens_in.n} == {200.0, 2}
+      assert {:ok, tokens_out} = DispatchUsage.aggregate(rows, "client_tokens_out", "mean")
+      assert tokens_out.value == 25.0
+      assert {:ok, turns} = DispatchUsage.aggregate(rows, "client_turns", "median")
+      assert turns.value == 2.0
+    end
+
+    test "a huge metadata.reported_total changes no client_* figure", ctx do
+      F.huge_reported_total_row!(ctx.agent.id, ctx.task.id, ctx.s1.id)
+
+      [row] = DispatchMetrics.for_tasks([ctx.task.id])
+      assert row.client_reports == 1
+      assert {row.client_tokens_in, row.client_tokens_out} == {3, 2}
+      assert {row.client_cache_read_tokens, row.client_cache_write_tokens} == {1, 0}
+      assert {row.client_turns, row.client_tool_calls, row.client_wall_ms} == {1, 1, 1}
+
+      assert {:ok, %{value: 3.0}} = DispatchUsage.aggregate([row], "client_tokens_in", "mean")
+    end
+  end
+
   # ── helpers ───────────────────────────────────────────────────────────
 
   defp u, do: System.unique_integer([:positive])
