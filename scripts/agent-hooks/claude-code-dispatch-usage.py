@@ -364,10 +364,15 @@ def run(stdin_text, env, dry_run=False):
     summary = summarise(read_lines(path), own_sidechain=own_sidechain)
     if not summary["has_task"]:
         return "skipped: not a Burrow dispatch (no turn names a task id)"
-    payload = build_payload(summary, hook, env)
+    payloads = []
+    for model in sorted(set(s["model"] for s in summary["segments"])):
+        part = dict(summary)
+        part["segments"] = [s for s in summary["segments"] if s["model"] == model]
+        part["model"] = model
+        payloads.append(build_payload(part, hook, env))
     if dry_run:
-        return json.dumps(payload, sort_keys=True)
-    return post(payload, env)
+        return json.dumps(payloads[0] if len(payloads) == 1 else payloads, sort_keys=True)
+    return "; ".join(post(p, env) for p in payloads)
 
 
 # ── self-test ──────────────────────────────────────────────────────────
