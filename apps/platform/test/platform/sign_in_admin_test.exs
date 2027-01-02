@@ -124,6 +124,8 @@ defmodule Platform.SignInAdminTest do
     Repo.get_by!(OrgMembership, user_id: user.id, org_id: org.id)
   end
 
+  defp row_of(rows, user), do: Enum.find(rows, &(&1.user && &1.user.id == user.id))
+
   defp user_count, do: Repo.aggregate(Accounts.User, :count)
 
   # A recorded link expiry 1 second in the past: no live link.
@@ -148,7 +150,9 @@ defmodule Platform.SignInAdminTest do
   # -- fake pocket-id -------------------------------------------------------
 
   # opts: :users (list of pocket-id user maps), :passkeys (%{id => n}),
-  # :ids (ids handed to successive creates), :fail (%{kind => status}).
+  # :ids (ids handed to successive creates), :fail (%{kind => status}),
+  # :passkey_status (%{id => 404 | 500 | ... | :not_a_list | :transport_timeout
+  # | :stall}: how that one user's passkey count goes wrong).
   defp fake!(opts \\ []) do
     test = self()
 
@@ -160,7 +164,8 @@ defmodule Platform.SignInAdminTest do
              users: Map.new(Keyword.get(opts, :users, []), &{&1["id"], &1}),
              passkeys: Keyword.get(opts, :passkeys, %{}),
              ids: Keyword.get(opts, :ids, []),
-             fail: Keyword.get(opts, :fail, %{})
+             fail: Keyword.get(opts, :fail, %{}),
+             passkey_status: Keyword.get(opts, :passkey_status, %{})
            }
          end}
       )
@@ -285,8 +290,26 @@ defmodule Platform.SignInAdminTest do
   end
 
   defp route(:passkeys, conn, _body, agent) do
-    n = Agent.get(agent, &Map.get(&1.passkeys, Enum.at(conn.path_info, 2), 0))
-    json(conn, 200, for(i <- 1..n//1, do: %{"id" => "cred-#{i}"}))
+    id = id_of(conn)
+
+    case Agent.get(agent, &Map.get(&1.passkey_status, id)) do
+      nil ->
+        n = Agent.get(agent, &Map.get(&1.passkeys, id, 0))
+        json(conn, 200, for(i <- 1..n//1, do: %{"id" => "cred-#{i}"}))
+
+      :not_a_list ->
+        json(conn, 200, %{"data" => []})
+
+      :transport_timeout ->
+        Req.Test.transport_error(conn, :timeout)
+
+      # Runs in the counting task, which the context kills at its timeout.
+      :stall ->
+        Process.sleep(:infinity)
+
+      status ->
+        json(conn, status, %{"error" => "stub failure"})
+    end
   end
 
   defp route(:token, conn, _body, agent) do
@@ -515,6 +538,119 @@ defmodule Platform.SignInAdminTest do
 
       fail!(agent, :list, 503)
       assert {:error, :unreachable} = SignInAdmin.list_users(admin)
+    end
+
+    test "all counts 404 (an older pocket-id): every counted person is :unknown, not :pending",
+         %{admin: admin} do
+      one = suite_user!("one")
+      two = suite_user!("two")
+
+      fake!(
+        users: [pid_user(one.oidc_sub, one.email), pid_user(two.oidc_sub, two.email)],
+        passkey_status: %{one.oidc_sub => 404, two.oidc_sub => 404}
+      )
+
+      assert {:ok, rows} = SignInAdmin.list_users(admin)
+
+      for user <- [one, two] do
+        assert %{status: :unknown, passkeys: nil} = row_of(rows, user)
+      end
+
+      refute Enum.any?(rows, &(&1.status == :pending))
+      assert SignInAdmin.passkey_counts_unsupported?(rows)
+    end
+
+    test "one of several counts 404: only that person is :unknown", %{admin: admin} do
+      unknown = suite_user!("unknown")
+      active = suite_user!("active")
+      pending = suite_user!("pending")
+
+      fake!(
+        users: for(u <- [unknown, active, pending], do: pid_user(u.oidc_sub, u.email)),
+        passkeys: %{active.oidc_sub => 2},
+        passkey_status: %{unknown.oidc_sub => 404}
+      )
+
+      assert {:ok, rows} = SignInAdmin.list_users(admin)
+      assert %{status: :unknown, passkeys: nil} = row_of(rows, unknown)
+      assert %{status: :active, passkeys: 2} = row_of(rows, active)
+      assert %{status: :pending, passkeys: 0} = row_of(rows, pending)
+      refute SignInAdmin.passkey_counts_unsupported?(rows)
+    end
+
+    test "a 404 for one person never hides another person's failed count", %{admin: admin} do
+      missing = suite_user!("missing")
+      failing = suite_user!("failing")
+
+      agent =
+        fake!(users: for(u <- [missing, failing], do: pid_user(u.oidc_sub, u.email)))
+
+      results =
+        for failure <- [401, 403, 500, :not_a_list, :transport_timeout] do
+          statuses = %{missing.oidc_sub => 404, failing.oidc_sub => failure}
+          Agent.update(agent, &%{&1 | passkey_status: statuses})
+          {failure, SignInAdmin.list_users(admin)}
+        end
+
+      not_refused =
+        for {failure, result} <- results, result != {:error, :unreachable}, do: failure
+
+      assert not_refused == [],
+             "a 404 plus these failures was not :unreachable: #{inspect(not_refused)}"
+    end
+
+    # Takes about 5 s: the real per-count timeout.
+    test "a count that stalls past the timeout is :unreachable, also next to a 404",
+         %{admin: admin} do
+      missing = suite_user!("missing")
+      stalled = suite_user!("stalled")
+
+      fake!(
+        users: for(u <- [missing, stalled], do: pid_user(u.oidc_sub, u.email)),
+        passkey_status: %{missing.oidc_sub => 404, stalled.oidc_sub => :stall}
+      )
+
+      assert {:error, :unreachable} = SignInAdmin.list_users(admin)
+    end
+
+    test "a disabled person next to all-404 people stays :disabled and is not counted",
+         %{admin: admin} do
+      unknown = suite_user!("unknown")
+      disabled = suite_user!("disabled")
+
+      fake!(
+        users: [
+          pid_user(unknown.oidc_sub, unknown.email),
+          pid_user(disabled.oidc_sub, disabled.email, %{"disabled" => true})
+        ],
+        passkey_status: %{unknown.oidc_sub => 404, disabled.oidc_sub => 404}
+      )
+
+      assert {:ok, rows} = SignInAdmin.list_users(admin)
+      assert %{status: :unknown} = row_of(rows, unknown)
+      assert %{status: :disabled, passkeys: nil} = row_of(rows, disabled)
+      assert SignInAdmin.passkey_counts_unsupported?(rows)
+
+      assert [count] = Enum.filter(requests(), &(&1.kind == :passkeys))
+      assert count.path == "/api/users/#{unknown.oidc_sub}/webauthn-credentials"
+    end
+  end
+
+  describe "passkey_counts_unsupported?/1" do
+    test "is true only when someone was counted and every count is unknown" do
+      for {statuses, expected} <- [
+            {[], false},
+            {[:disabled, :no_identity, :not_in_suite], false},
+            {[:unknown], true},
+            {[:unknown, :active], false},
+            {[:unknown, :pending], false},
+            {[:unknown, :disabled], true}
+          ] do
+        rows = for s <- statuses, do: %{user: nil, pocket_id: nil, status: s, passkeys: nil}
+
+        assert SignInAdmin.passkey_counts_unsupported?(rows) == expected,
+               "#{inspect(statuses)} should be #{expected}"
+      end
     end
   end
 
@@ -1040,6 +1176,25 @@ defmodule Platform.SignInAdminTest do
 
       assert log =~ "sign_in_admin.passkey_count_failed suite_user_id=#{pending.id}"
       refute_secret(log, "the log")
+    end
+
+    test "(d2) a 404 on the passkey count falls back to 30m too", %{admin: admin} do
+      person = suite_user!("count-404")
+
+      fake!(
+        users: [pid_user(person.oidc_sub, person.email)],
+        passkey_status: %{person.oidc_sub => 404}
+      )
+
+      assert {:ok, %Link{} = link} = SignInAdmin.resend_link(admin, person.id)
+
+      reqs = requests()
+      assert [_] = Enum.filter(reqs, &(&1.kind == :passkeys))
+      assert [token] = Enum.filter(reqs, &(&1.kind == :token))
+      assert token.body == %{"ttl" => "30m"}
+
+      half_hour = DateTime.add(DateTime.utc_now(), 30 * 60, :second)
+      assert abs(DateTime.diff(link.expires_at, half_hour, :second)) <= 60
     end
 
     test "(e) a 30m Send link after a 7-day invite does not shorten the recorded expiry",

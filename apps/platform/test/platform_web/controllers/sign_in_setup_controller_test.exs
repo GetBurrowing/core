@@ -100,12 +100,18 @@ defmodule PlatformWeb.SignInSetupControllerTest do
           end
 
         path ->
-          if String.ends_with?(path, "/webauthn-credentials") do
-            passkeys = opts[:passkeys] || if(opts[:enrolled], do: 1, else: 0)
-            Req.Test.json(conn, List.duplicate(%{id: "passkey"}, passkeys))
-          else
-            send(pid, :provider_token_minted)
-            Req.Test.json(conn, %{token: @code})
+          cond do
+            not String.ends_with?(path, "/webauthn-credentials") ->
+              send(pid, :provider_token_minted)
+              Req.Test.json(conn, %{token: @code})
+
+            # An older provider has no such route.
+            opts[:passkeys] == :not_found ->
+              conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{error: "not found"})
+
+            true ->
+              passkeys = opts[:passkeys] || if(opts[:enrolled], do: 1, else: 0)
+              Req.Test.json(conn, List.duplicate(%{id: "passkey"}, passkeys))
           end
       end
     end)
@@ -291,6 +297,42 @@ defmodule PlatformWeb.SignInSetupControllerTest do
 
       refute_received :provider_token_minted
     end
+  end
+
+  test "an otherwise eligible account whose passkey count is a 404 is mailed no code", %{
+    user: user
+  } do
+    count_path = "/api/users/#{user.oidc_sub}/webauthn-credentials"
+
+    provider(user, passkeys: :not_found)
+    refused = post(build_conn(), "/auth/email/setup", %{email: user.email})
+    assert html_response(refused, 200) =~ @neutral
+    assert delivered(refused) == :skipped
+    # The count was asked for, so the 404 is what refused.
+    assert_received {:provider_request, ^count_path}
+    refute_received {:mail_test_adapter, _, _}
+
+    # Positive control: the same account with a readable count.
+    :ets.delete_all_objects(:sign_in_email_setup_rate)
+    provider(user)
+    sent = post(build_conn(), "/auth/email/setup", %{email: user.email})
+    assert html_response(sent, 200) =~ @neutral
+    assert delivered(sent) == :sent
+    assert_receive {:mail_test_adapter, _, _}, 2_000
+  end
+
+  test "a code mailed before the passkey count became a 404 cannot be redeemed", %{user: user} do
+    provider(user)
+    sent = post(build_conn(), "/auth/email/setup", %{email: user.email})
+    assert delivered(sent) == :sent
+    assert_receive {:mail_test_adapter, mail, _}, 2_000
+
+    provider(user, passkeys: :not_found)
+
+    assert {:error, :invalid} =
+             EmailSetup.complete(get_session(sent, :email_setup), mailed_code(mail))
+
+    refute_received :provider_token_minted
   end
 
   test "the sent page is identical for unknown, eligible, archived and unverified addresses" do
