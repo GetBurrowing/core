@@ -378,5 +378,93 @@ defmodule PlatformWeb.UsageEventControllerTest do
       assert [event] = usage_rows(key)
       refute Map.has_key?(event.metadata, "reported_total")
     end
+
+    # Architect, 2 Jan 2027: a marked running total whose metadata is not a map
+    # would otherwise be stored without the server-set runtime_id.
+    test "a running total whose metadata is not a map: 422 naming metadata, no row", %{
+      conn: conn
+    } do
+      token = create_runtime_with_token()
+      key = "sess-rt-meta-0101"
+      body = running_total(key, %{"input_tokens" => 100, "metadata" => "not-a-map"})
+
+      assert %{"errors" => %{"metadata" => [_]}} =
+               json_response(post_usage(conn, token, body), 422)
+
+      plain = Map.merge(@valid_body, %{"session_key" => key, "metadata" => "not-a-map"})
+
+      assert %{"errors" => %{"metadata" => [_]}} =
+               json_response(post_usage(conn, token, plain), 422)
+
+      assert usage_rows(key) == []
+    end
+
+    # The payload the stage-3 hook sends for its two-task fixture
+    # (scripts/agent-hooks/fixtures/claude-code-transcript-two-tasks.jsonl):
+    # an untasked first segment, cumulative values, integer wall_ms, and a top
+    # level equal to the last segment.
+    test "the hook's segmented payload is accepted, one row per segment", %{conn: conn} do
+      token = create_runtime_with_token()
+      key = "sess-rt-hook-0101"
+      t1 = "0aaa1111-1111-7111-8111-111111111111"
+      s1 = "0aaa1111-5555-7555-8555-555555555555"
+      t2 = "0bbb2222-2222-7222-8222-222222222222"
+      s2 = "0bbb2222-6666-7666-8666-666666666666"
+      a = "claude-opus-5-5"
+      b = "claude-sonnet-4-6"
+
+      segment = fn task, stage, model, [i, o, cr, cw, turns, tools, wall] ->
+        %{
+          "task_id" => task,
+          "stage_id" => stage,
+          "model" => model,
+          "input_tokens" => i,
+          "output_tokens" => o,
+          "cache_read_tokens" => cr,
+          "cache_write_tokens" => cw,
+          "turns" => turns,
+          "client_tool_calls" => tools,
+          "wall_ms" => wall
+        }
+      end
+
+      segments = [
+        segment.(nil, nil, a, [1, 10, 100, 5, 1, 0, 5000]),
+        segment.(t1, s1, a, [3, 30, 300, 5, 2, 1, 70_000]),
+        segment.(t1, s1, b, [6, 60, 600, 5, 3, 1, 90_000]),
+        segment.(t1, s1, a, [10, 100, 1000, 15, 4, 1, 110_000]),
+        segment.(t2, s2, a, [15, 150, 1500, 15, 5, 2, 191_000]),
+        segment.(nil, nil, a, [21, 210, 2100, 15, 6, 2, 250_000])
+      ]
+
+      body = %{
+        "model" => a,
+        "provider" => "anthropic",
+        "session_key" => key,
+        "task_id" => nil,
+        "input_tokens" => 21,
+        "output_tokens" => 210,
+        "cache_read_tokens" => 2100,
+        "cache_write_tokens" => 15,
+        "tool_calls" => ["Bash", "Read"],
+        "running_total" => true,
+        "started_at" => DateTime.utc_now() |> DateTime.add(-1, :hour) |> DateTime.to_iso8601(),
+        "segments" => segments,
+        "metadata" => %{
+          "turns" => 6,
+          "client_tool_calls" => 2,
+          "wall_ms" => 250_000,
+          "harness" => "claude-code"
+        }
+      }
+
+      assert %{"ids" => ids} = json_response(post_usage(conn, token, body), 201)
+      assert length(ids) == 6
+      rows = usage_rows(key)
+      assert Enum.sum(Enum.map(rows, & &1.input_tokens)) == 21
+      assert Enum.sum(Enum.map(rows, & &1.cache_read_tokens)) == 2100
+      assert Enum.count(rows, &is_nil(&1.task_id)) == 2
+      assert Enum.count(rows, &(&1.model == b)) == 1
+    end
   end
 end

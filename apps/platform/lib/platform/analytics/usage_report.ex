@@ -160,8 +160,10 @@ defmodule Platform.Analytics.UsageReport do
 
   # ── plain rows ──────────────────────────────────────────────────
 
+  # The plain insert is Analytics.record_usage_event/1; this only wraps its
+  # result in a list.
   defp insert_one(attrs) do
-    case %UsageEvent{} |> UsageEvent.changeset(attrs) |> Repo.insert() do
+    case Platform.Analytics.record_usage_event(attrs) do
       {:ok, event} -> {:ok, [event]}
       {:error, changeset} -> {:error, changeset}
     end
@@ -239,6 +241,7 @@ defmodule Platform.Analytics.UsageReport do
       |> Map.merge(counters(metadata))
 
     with true <- changeset.valid?,
+         :ok <- metadata_map(attrs),
          {:ok, segments} <- parse_segments(changeset, attrs, metadata, top) do
       {:ok,
        %{
@@ -250,7 +253,19 @@ defmodule Platform.Analytics.UsageReport do
        }}
     else
       false -> {:error, changeset}
+      {:error, :metadata} -> {:error, add_error(changeset, :metadata, "is invalid")}
       {:error, message} -> {:error, add_error(changeset, :segments, message)}
+    end
+  end
+
+  # A running total whose metadata is not a map is refused, as a plain
+  # report's is by the changeset: otherwise its rows would be stored with a
+  # fresh map and lose the server-set runtime_id.
+  defp metadata_map(attrs) do
+    case Map.get(attrs, "metadata") do
+      nil -> :ok
+      %{} -> :ok
+      _other -> {:error, :metadata}
     end
   end
 

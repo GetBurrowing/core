@@ -2433,6 +2433,27 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python3 -m unittest discover -s deployment/release -v
 
+  # The Claude Code usage hook's self-test (task 01a2acfd stage 3): the
+  # fixtures under scripts/agent-hooks/fixtures, no network. Standard library
+  # only, so the installer job's image serves. The self-test exits 1 on any
+  # failed check, which fails this job.
+  agent-hooks:
+    name: Agent hooks (self-test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    container:
+      image: ghcr.io/getburrowing/python:3.12-slim@sha256:5b8b1421ccb6a525860a77863c049eab5847076cda34e030c75a80c58faf3f3c
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Run the usage hook self-test
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 scripts/agent-hooks/claude-code-dispatch-usage.py --self-test
+
   # The self-test of scripts/fetch-github-release-binaries.sh (task 01a230e4):
   # shellcheck, then the harness, which runs the real script against a stub
   # of the release host on 127.0.0.1 (retry, checksum and cache-key behaviour)

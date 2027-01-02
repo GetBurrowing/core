@@ -226,8 +226,10 @@ start, so the hook takes effect at the next session.
    ```
 
    `SubagentStop` covers dispatches the agent hands to a subagent (Dalton's
-   pattern). `Stop` covers dispatches the main session works itself. A
-   session with no task id in its first user message sends nothing.
+   pattern). `Stop` covers dispatches the main session works itself. Each
+   report is the session's running total; each turn is filed under the task
+   named by the most recent user prompt (task 01a2acfd). A session in which no
+   prompt names a task sends nothing.
 
 5. Verify on the agent's next dispatch: `dispatch_metrics_list` with
    `{"agent_id": "<id>", "task_id": "<that task>"}` shows `client_reports`
